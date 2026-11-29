@@ -88,6 +88,7 @@ _DIAGNOSTIC_SECRET_KEYS = {"authorization", "cookie", "cookies", "password", "to
 _API_SCOPES = {"read", "enqueue", "account_admin", "diagnostics", "provider_admin", "worker_control"}
 _TERMINAL_TASK_STATES = {"completed", "canceled"}
 _ACTIVATABLE_TASK_STATES = {"queued", "paused", "needs_user"}
+_RUNNING_TASK_STATES = {"resolving", "preflight", "downloading", "verifying", "postprocessing", "retrying", "running"}
 # Integrity states that count as "good enough to continue". `verified` means a
 # checksum proved the content; `size_verified` means only the length was checked
 # because the provider published no checksum. They are deliberately distinct so
@@ -3364,9 +3365,12 @@ class EngineService:
             return result
         if method == "download_task":
             existing = self.store.get(params["id"])
-            if existing and (existing.state in {"resolving", "preflight", "downloading", "verifying", "postprocessing", "retrying", "running"} or existing.state in _TERMINAL_TASK_STATES):
+            if existing and (existing.state in _RUNNING_TASK_STATES or existing.state in _TERMINAL_TASK_STATES):
                 return existing.to_dict()
             task = self._check_task_revision(params["id"], params.get("expected_revision", params.get("revision")))
+            if task.state in _RUNNING_TASK_STATES or task.state in _TERMINAL_TASK_STATES:
+                # The scheduler started it between the two reads.
+                return task.to_dict()
             normalized_url = _normalize_input_url(task.source_url)
             if normalized_url != task.source_url:
                 task.source_url = normalized_url

@@ -281,12 +281,8 @@ class TestMultipartDownloadHardening(unittest.TestCase):
 
         # Rapidly invoke download_task repeatedly to simulate double-dispatch
         for _ in range(3):
-            for task_id in (t1["id"], t2["id"]):
-                try:
-                    self.service.dispatch("download_task", {"id": task_id})
-                except ValueError as err:
-                    # Already started (the scheduler may win): refusing is correct.
-                    self.assertIn("cannot be started or resumed", str(err))
+            self.service.dispatch("download_task", {"id": t1["id"]})
+            self.service.dispatch("download_task", {"id": t2["id"]})
 
         tasks = self._wait_for_tasks_completion(2, timeout=20.0)
         self.assertEqual(len(tasks), 2)

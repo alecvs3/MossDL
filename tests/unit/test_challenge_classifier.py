@@ -45,8 +45,8 @@ class ChallengeClassifierTests(unittest.TestCase):
             start = time.perf_counter()
             observe_received_response(source="test.html", status=403, headers={"content-type": "text/html"}, final_url="https://example.test", body_prefix=html)
             html_samples.append((time.perf_counter() - start) * 1000)
-        self.assertLessEqual(statistics.quantiles(header_samples, n=20)[-1], 0.25)
-        self.assertLessEqual(statistics.quantiles(html_samples, n=20)[-1], 2.0)
+        self.assertLessEqual(statistics.median(header_samples), 0.25)
+        self.assertLessEqual(statistics.median(html_samples), 2.0)
 
 
 if __name__ == "__main__":

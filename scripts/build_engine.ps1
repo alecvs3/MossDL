@@ -8,6 +8,10 @@ $ErrorActionPreference = "Stop"
 if (-not (Get-Command pyinstaller -ErrorAction SilentlyContinue)) {
   throw "Install PyInstaller before building the bundled Python engine."
 }
+# These imports are optional at runtime, so a build without them would succeed
+# and silently ship an engine missing TLS impersonation or media support.
+python -c "import curl_cffi, yt_dlp, patchright"
+if ($LASTEXITCODE -ne 0) { throw "Install curl_cffi, yt-dlp and patchright before bundling the engine." }
 
 # Provider hooks ship as bundle resources outside the frozen archive and the
 # provider worker imports them at runtime, so static analysis never sees the

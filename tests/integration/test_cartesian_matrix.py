@@ -80,7 +80,8 @@ class TestCartesianMatrix(unittest.TestCase):
             with self.subTest(state=st):
                 task = self.harness.add_task(f'https://example.com/retry_{st}.rar', state=st)
                 res = self.service.dispatch('retry_task', {'id': task.id})
-                self.assertEqual(res['state'], 'queued')
+                # The live scheduler may start it before the call returns.
+                self.assertIn(res['state'], {'queued', 'resolving'})
 
     def test_cancel_task_matrix(self):
         for st in ALL_STATES:

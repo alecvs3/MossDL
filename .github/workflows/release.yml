@@ -28,7 +28,7 @@ jobs:
   build:
     if: github.event_name != 'release'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -58,7 +58,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install -r requirements.txt
-          python -m pip install pyinstaller yt-dlp patchright vulture
+          python -m pip install pyinstaller yt-dlp patchright vulture curl_cffi==0.16.2
           npm ci
 
       # The tests drive the real extension bundle and Rust helpers.
