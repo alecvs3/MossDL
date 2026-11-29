@@ -25,6 +25,8 @@ export function useHotkeys(map: HotkeyMap, handlers: HotkeyHandlers, enabled = t
     const onKeyDown = (event: KeyboardEvent) => {
       // A page that handled the key itself (Explore's Delete, a table's Ctrl+A) wins.
       if (event.defaultPrevented) return;
+      // A dialog owns the keyboard while it is open: Delete must not act on the list behind it.
+      if (document.querySelector("[aria-modal='true']")) return;
       const binding = bindingFromEvent(event);
       if (!binding) return;
       const commandId = commandForBinding(binding, mapRef.current);

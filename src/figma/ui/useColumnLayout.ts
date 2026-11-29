@@ -8,6 +8,7 @@ import {
   canResize,
   columnSize,
   defaultState,
+  dropToWidth,
   fitToWidth,
   gridTemplate,
   isDefaultState,
@@ -55,10 +56,13 @@ interface TableViewport {
 }
 
 function resolveLayout(defs: ColumnDef[], preferred: ColumnState, viewport: TableViewport | null) {
-  const columns = visibleColumns(defs, preferred);
+  // Gaps are counted before dropping: each dropped column frees one more.
+  const room = (count: number) => viewport ? viewport.width - viewport.rowInset - Math.max(0, count - 1) * viewport.gap : Infinity;
+  const kept = dropToWidth(defs, preferred, room(visibleColumns(defs, preferred).length));
+  const columns = visibleColumns(defs, kept);
   const gaps = Math.max(0, columns.length - 1);
-  const available = viewport ? viewport.width - viewport.rowInset - gaps * viewport.gap : Infinity;
-  const renderedState = fitToWidth(defs, preferred, available);
+  const available = room(columns.length);
+  const renderedState = fitToWidth(defs, kept, available);
   const tracksWidth = minTableWidth(defs, renderedState);
   const pin = columns.find((def) => def.pinEnd);
   return {

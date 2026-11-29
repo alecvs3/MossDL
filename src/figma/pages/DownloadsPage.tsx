@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import type { DownloadWithHistory, Page } from "../types";
 import {
   captchaBannerCopy,
@@ -11,16 +11,17 @@ import {
 import { ColumnHeader, TableScroll, useColumnLayout } from "../ui/ColumnHeader";
 import { DOWNLOAD_COLUMNS, DOWNLOAD_COLUMNS_KEY } from "../ui/downloadColumns";
 import { selectRange, toggleSelection } from "../../lib/rangeSelection";
-import { renameTask, openPath, type CaptchaChallenge } from "../../api";
+import { renameTask, type CaptchaChallenge } from "../../api";
 import { Icon, ic } from "../icons";
 import { GroupHeader } from "../ui/GroupHeader";
-import { ContextMenu } from "../components/ContextMenu";
+import { ActionMenu } from "../ui/ActionMenu";
+import { copyText } from "../ui/copyText";
+import { downloadMenu, type DownloadMenuAction } from "../components/downloadMenu";
 import { DownloadSheet } from "../components/DownloadSheet";
 import { DownloadPackageRow } from "../components/DownloadPackageRow";
 import { DownloadRow } from "../components/DownloadRow";
 import { DownloadsStatusBar } from "../components/DownloadsStatusBar";
-import { DeleteConfirmModal } from "../components/DeleteConfirmModal";
-import { detectMultiPart, normalizePackageName, partitionMultiPartItems } from "../../lib/multipart";
+import { partitionMultiPartItems } from "../../lib/multipart";
 
 export function DownloadsPage({
   rowSize = "medium",
@@ -35,7 +36,7 @@ export function DownloadsPage({
   onSelectionChange,
   onTaskAction,
   onBulkAction,
-  onRemove,
+  onRequestDelete,
   onAddUrl,
   onOpenSettings,
   onPrioritize,
@@ -67,7 +68,7 @@ export function DownloadsPage({
   onNavigate?: (page: Page) => void;
   onTaskAction?: (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => void;
   onBulkAction?: (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => void;
-  onRemove?: (id: string | string[], deleteFiles?: boolean) => void;
+  onRequestDelete?: (ids: string[]) => void;
   onAddUrl?: (
     url: string,
     destination?: string,
@@ -96,7 +97,6 @@ export function DownloadsPage({
     setPkgCollapsed((prev) => ({ ...prev, [key]: !(prev[key] ?? true) }));
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; d: DownloadWithHistory; packageTaskIds?: string[] } | null>(null);
   const [renameState, setRenameState] = useState<{ id: string; value: string } | null>(null);
-  const [deletePrompt, setDeletePrompt] = useState<{ ids: string[]; names: string[] } | null>(null);
   const sheet = sheetId ? downloads.find((x) => x.id === sheetId) ?? null : null;
 
   const focusRow = (id: string) => {
@@ -134,6 +134,12 @@ export function DownloadsPage({
   const selectedCount = selectedIds.length;
 
   const taskById = (id: string) => viewDownloads.find((d) => d.id === id);
+  // A package menu acts on its parts; a menu on a selected row acts on the selection.
+  const ctxIds = !ctxMenu ? []
+    : ctxMenu.packageTaskIds?.length ? ctxMenu.packageTaskIds
+    : selectedIds.length > 1 && selectedIds.includes(ctxMenu.d.id) ? selectedIds
+    : [ctxMenu.d.id];
+  const ctxTargets = ctxIds.flatMap((id) => taskById(id) ?? []);
 
   const needsUserTasks = useMemo(
     () => viewDownloads.filter((d) => d.status === "needs_user" || d.rawState === "needs_user"),
@@ -174,25 +180,7 @@ export function DownloadsPage({
         : "resume";
     onTaskAction?.(task, action);
   };
-  const promptDelete = (ids: string[]) => {
-    if (!ids.length) return;
-    const names = ids
-      .map((id) => downloads.find((d) => d.id === id)?.name || "download")
-      .filter(Boolean);
-    setDeletePrompt({ ids, names });
-  };
-
-  const confirmDelete = (deleteFilesFromDisk: boolean) => {
-    if (!deletePrompt) return;
-    const { ids } = deletePrompt;
-    if (ids.length === 1) {
-      onRemove?.(ids[0], deleteFilesFromDisk);
-    } else if (ids.length > 1) {
-      onRemove?.(ids, deleteFilesFromDisk);
-    }
-    onSelectionChange?.(selectedIds.filter((id) => !ids.includes(id)));
-    setDeletePrompt(null);
-  };
+  const promptDelete = (ids: string[]) => onRequestDelete?.(ids);
 
   const removeDl = (id: string) => {
     promptDelete([id]);
@@ -208,39 +196,7 @@ export function DownloadsPage({
   };
   const toggleCollapse = (g: string) => setCollapsed((p) => ({ ...p, [g]: !p[g] }));
 
-  // Listen for Delete and Backspace keyboard shortcuts across selected items
-  useEffect(() => {
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Delete" && e.key !== "Backspace") return;
-      // Do not trigger if typing inside input, textarea, or contentEditable
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (selectedIds.length > 0) {
-        e.preventDefault();
-        promptDelete(selectedIds);
-      }
-    };
-
-    window.addEventListener("keydown", handleGlobalKeyDown);
-    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [selectedIds, downloads]);
-
-  const handleCtxAction = (action: string, id: string) => {
-    // If context menu came from a package row or multi-selection, apply action to the whole set
-    const targetIds =
-      ctxMenu?.packageTaskIds && ctxMenu.packageTaskIds.length > 0
-        ? ctxMenu.packageTaskIds
-        : selectedIds.includes(id) && selectedIds.length > 1
-        ? selectedIds
-        : [id];
-
+  const handleCtxAction = (action: DownloadMenuAction, id: string, targetIds: string[]) => {
     switch (action) {
       case "open":
         openSheet(id);
@@ -249,9 +205,7 @@ export function DownloadsPage({
         const urls = targetIds
           .map((tid) => downloads.find((x) => x.id === tid)?.url)
           .filter(Boolean);
-        if (urls.length > 0) {
-          navigator.clipboard.writeText(urls.join("\n")).catch(() => {});
-        }
+        if (urls.length > 0) copyText(urls.join("\n"), urls.length > 1 ? "addresses" : "address");
         break;
       }
       case "prioritize":
@@ -306,25 +260,6 @@ export function DownloadsPage({
       // Engine error shown in console; rename reverts visually on next snapshot
     } finally {
       setRenameState(null);
-    }
-  };
-
-  /** Remove all-but-one duplicate tasks (same source fingerprint or URL+size). */
-  const deduplicateDownloads = () => {
-    const seen = new Map<string, string>(); // fingerprint → first id
-    const dupIds: string[] = [];
-    for (const d of downloads) {
-      const key = (d as { source_fingerprint?: string }).source_fingerprint || `${d.url}|${d.size}`;
-      if (seen.has(key)) {
-        dupIds.push(d.id);
-      } else {
-        seen.set(key, d.id);
-      }
-    }
-    if (dupIds.length === 1) {
-      onRemove?.(dupIds[0]);
-    } else if (dupIds.length > 1) {
-      onRemove?.(dupIds);
     }
   };
 
@@ -425,22 +360,14 @@ export function DownloadsPage({
 
   return (
     <>
-      {deletePrompt && (
-        <DeleteConfirmModal
-          isOpen={true}
-          itemNames={deletePrompt.names}
-          onConfirm={confirmDelete}
-          onCancel={() => setDeletePrompt(null)}
-        />
-      )}
       {ctxMenu && (
-        <ContextMenu
+        <ActionMenu
           x={ctxMenu.x}
           y={ctxMenu.y}
-          d={ctxMenu.d}
-          packageCount={ctxMenu.packageTaskIds?.length}
+          label={ctxTargets.length > 1 ? `Actions for ${ctxTargets.length} downloads` : `Actions for ${ctxMenu.d.name}`}
           onClose={() => setCtxMenu(null)}
-          onAction={handleCtxAction}
+          items={downloadMenu(ctxTargets, Boolean(ctxMenu.packageTaskIds && ctxMenu.packageTaskIds.length > 1), (action) =>
+            handleCtxAction(action, ctxMenu.d.id, ctxTargets.map((d) => d.id)))}
         />
       )}
       <div className="flex flex-col h-full min-h-0">

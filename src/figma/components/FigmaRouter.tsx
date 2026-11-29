@@ -21,6 +21,7 @@ export interface FigmaRouterProps extends FigmaAppProps {
   selectedHistoryIds: string[];
   setSelectedHistoryIds: React.Dispatch<React.SetStateAction<string[]>>;
   changeSetting: (tab: SettingsTab, key: string, value: string | boolean) => void;
+  onRequestDelete: (ids: string[]) => void;
   openSettings: () => void;
   /** A page URL handed to Explore from elsewhere (e.g. the Add URL window). */
   exploreUrl?: string | null;
@@ -42,6 +43,7 @@ export function FigmaRouter(props: FigmaRouterProps) {
     onTaskAction,
     onBulkAction,
     onRemoveTask,
+    onRequestDelete,
     onAddUrl,
     openSettings,
     onPrioritizeTask,
@@ -90,7 +92,7 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onFocusChange={setFocusedDownloadId}
           onTaskAction={onTaskAction as any}
           onBulkAction={onBulkAction as any}
-          onRemove={onRemoveTask}
+          onRequestDelete={onRequestDelete}
           onAddUrl={onAddUrl as any}
           onOpenSettings={openSettings}
           onPrioritize={onPrioritizeTask}

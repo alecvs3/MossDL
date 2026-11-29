@@ -28,7 +28,7 @@ export const HOTKEY_COMMANDS: HotkeyCommand[] = [
   { id: "pause-all", label: "Pause all", group: "Transfers", defaultBindings: ["ctrl+shift+p"] },
   { id: "resume-all", label: "Resume all", group: "Transfers", defaultBindings: ["ctrl+shift+r"] },
   { id: "clear-finished", label: "Clear finished", group: "Transfers", defaultBindings: ["ctrl+shift+l"] },
-  { id: "delete-selected", label: "Remove selected", group: "Transfers", defaultBindings: ["delete"] },
+  { id: "delete-selected", label: "Remove selected", group: "Transfers", defaultBindings: ["delete", "backspace"] },
   { id: "select-all", label: "Select everything", group: "Transfers", defaultBindings: ["ctrl+a"], fixed: true },
 
   { id: "go-downloads", label: "Downloads", group: "Navigation", defaultBindings: ["ctrl+1"] },

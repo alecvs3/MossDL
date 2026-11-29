@@ -36,6 +36,8 @@ export interface ColumnDef {
   enableResizing?: boolean;
   enableHiding?: boolean;
   sortKey?: string;
+  /** Leaves a window too narrow for every column's minimum; lowest goes first. */
+  dropOrder?: number;
   /** Available in the column menu, but off until the user turns it on. */
   hiddenByDefault?: boolean;
   description?: string;
@@ -204,21 +206,59 @@ export function isDefaultState(defs: ColumnDef[], state: ColumnState): boolean {
   return Object.keys(state.sizing).length === 0;
 }
 
-/** Fits default tracks to the viewport without altering the user's preferred sizes. */
+/** The flexible column keeps this much until every other column is at its minimum. */
+const FLEX_COMFORT = 260;
+
+/**
+ * Fits tracks to the viewport without altering the user's preferred sizes: the
+ * saved widths return with the space. Columns give way in this order, each as
+ * far as it goes before the next: a dragged flexible column down to a readable
+ * width, columns at their default size, columns the user sized, and only then
+ * the flexible column's last bit. Widths dragged in a maximised window used to
+ * push the last columns off the edge of a smaller one.
+ */
 export function fitToWidth(defs: ColumnDef[], state: ColumnState, available: number): ColumnState {
-  const slack = available - minTableWidth(defs, state);
-  if (slack >= 0) return state;
-  const defaults = visibleColumns(defs, state).filter((def) =>
-    canResize(def) && !isFlexing(def, state) && !Object.hasOwn(state.sizing, def.id)
-  );
-  const shrinkable = defaults.reduce((total, def) => total + columnSize(def) - (def.minSize ?? DEFAULT_MIN_SIZE), 0);
-  if (shrinkable <= 0) return state;
-  const factor = Math.max(0, 1 + slack / shrinkable);
+  const min = (def: ColumnDef) => def.minSize ?? DEFAULT_MIN_SIZE;
+  const comfort = (def: ColumnDef) => Math.max(min(def), Math.min(FLEX_COMFORT, columnSize(def, state)));
+  const visible = visibleColumns(defs, state).filter(canResize);
+  const flexing = visible.find((def) => isFlexing(def, state));
+  // A flexing column has no width of its own to give up, only room to ask for.
+  let over = minTableWidth(defs, state) - available + (flexing ? Math.max(0, FLEX_COMFORT - min(flexing)) : 0);
+  if (over <= 0) return state;
+
   const next = clone(state);
-  for (const def of defaults) {
-    const min = def.minSize ?? DEFAULT_MIN_SIZE;
-    // Leave any rounding remainder to the flexible track.
-    next.sizing[def.id] = Math.floor(min + (columnSize(def) - min) * factor);
+  const pinned = visible.filter((def) => def.flex && def !== flexing);
+  const fixed = visible.filter((def) => !def.flex);
+  const dragged = (def: ColumnDef) => Object.hasOwn(state.sizing, def.id);
+  const shrink = (tier: ColumnDef[], floor: (def: ColumnDef) => number) => {
+    if (over <= 0) return;
+    const sizes = tier.map((def) => columnSize(def, next));
+    const total = tier.reduce((sum, def, i) => sum + Math.max(0, sizes[i] - floor(def)), 0);
+    if (total <= 0) return;
+    const keep = Math.max(0, 1 - over / total);
+    tier.forEach((def, i) => {
+      // Rounding down leaves any remainder to the flexible or trailing track.
+      const width = Math.floor(floor(def) + Math.max(0, sizes[i] - floor(def)) * keep);
+      over -= sizes[i] - width;
+      next.sizing[def.id] = width;
+    });
+  };
+  shrink(pinned, comfort);
+  shrink(fixed.filter((def) => !dragged(def)), min);
+  shrink(fixed.filter(dragged), min);
+  shrink(pinned, min);
+  return next;
+}
+
+/** Drops low-priority columns until the minimums fit. What the user hid is not touched. */
+export function dropToWidth(defs: ColumnDef[], state: ColumnState, available: number): ColumnState {
+  let next = state;
+  const smallest = () => visibleColumns(defs, next).reduce(
+    (total, def) => total + (canResize(def) ? def.minSize ?? DEFAULT_MIN_SIZE : columnSize(def, next)), 0);
+  const order = defs.filter((def) => def.dropOrder !== undefined).sort((a, b) => a.dropOrder! - b.dropOrder!);
+  for (const def of order) {
+    if (smallest() <= available) break;
+    if (!next.hidden.includes(def.id)) next = { ...next, hidden: [...next.hidden, def.id] };
   }
   return next;
 }

@@ -1,10 +1,18 @@
-// Keyboard-first context menu used by Explore, Connections and the column
-// header. Items are data; the menu owns focus, positioning and dismissal.
+// The app's one right-click menu. Items are data; the menu owns focus,
+// positioning and dismissal.
+//
+// It renders into the shell's overlay layer rather than where it is declared:
+// pages sit inside a CSS `zoom` and below the toolbar, so a menu left in place
+// opened away from the pointer and slid under the chrome.
 //
 // Keys: ↑/↓/Home/End move, Enter/Space run, Esc/Tab close, a letter jumps to
 // the next item starting with it. Focus returns to where it was on close.
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Icon, ic } from "../icons";
+
+/** Where menus render: outside the zoomed page, inside the themed shell. */
+export const OVERLAY_ID = "figma-overlay";
 
 export type MenuAction = {
   label: string;
@@ -41,32 +49,40 @@ export function ActionMenu({ x, y, items, label, onClose, className = "" }: {
   const ref = useRef<HTMLDivElement | null>(null);
   const returnFocus = useRef<HTMLElement | null>(document.activeElement as HTMLElement | null);
   const [pos, setPos] = useState({ left: x, top: y });
+  // Callers pass inline handlers. Depending on one would re-run the effect on
+  // every engine update and throw focus out of the open menu.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   // Keep the whole menu on screen: flip up when it would run off the bottom.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    setPos({
-      left: Math.max(6, Math.min(x, window.innerWidth - width - 6)),
-      top: y + height > window.innerHeight - 6 ? Math.max(6, y - height) : y,
-    });
-    el.querySelector<HTMLElement>("[data-menu-item]:not([aria-disabled=true])")?.focus();
+    // The menu carries the interface zoom itself, so its own offsets are scaled.
+    // Layout sizes, not the painted box: that one is mid-way through opening.
+    const scale = parseFloat(getComputedStyle(el).zoom) || 1;
+    const width = el.offsetWidth * scale;
+    const height = el.offsetHeight * scale;
+    const left = Math.max(6, Math.min(x, window.innerWidth - width - 6));
+    const top = y + height > window.innerHeight - 6 ? Math.max(6, y - height) : y;
+    setPos({ left: left / scale, top: top / scale });
+    el.querySelector<HTMLElement>("[data-menu-item]:not([aria-disabled=true])")?.focus({ preventScroll: true });
   }, [x, y]);
 
   useEffect(() => {
     const target = returnFocus.current;
-    const outside = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) onClose(); };
+    const close = () => closeRef.current();
+    const outside = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) close(); };
     window.addEventListener("mousedown", outside, true);
-    window.addEventListener("resize", onClose);
-    window.addEventListener("blur", onClose);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
     return () => {
       window.removeEventListener("mousedown", outside, true);
-      window.removeEventListener("resize", onClose);
-      window.removeEventListener("blur", onClose);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
       if (target?.isConnected) target.focus({ preventScroll: true });
     };
-  }, [onClose]);
+  }, []);
 
   const run = (entry: MenuAction) => {
     if (entry.disabled) return;
@@ -75,6 +91,8 @@ export function ActionMenu({ x, y, items, label, onClose, className = "" }: {
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    // The list underneath must not also act on keys meant for the menu.
+    event.stopPropagation();
     const nodes = [...(ref.current?.querySelectorAll<HTMLElement>("[data-menu-item]:not([aria-disabled=true])") ?? [])];
     const index = nodes.indexOf(document.activeElement as HTMLElement);
     const move = (to: number) => { event.preventDefault(); nodes[(to + nodes.length) % nodes.length]?.focus(); };
@@ -91,7 +109,7 @@ export function ActionMenu({ x, y, items, label, onClose, className = "" }: {
     }
   };
 
-  return (
+  return createPortal(
     <div
       ref={ref}
       className={`context-menu action-menu ${className}`}
@@ -99,7 +117,12 @@ export function ActionMenu({ x, y, items, label, onClose, className = "" }: {
       role="menu"
       aria-label={label}
       onKeyDown={onKeyDown}
-      onContextMenu={(event) => event.preventDefault()}
+      // Portalled events still bubble to the React parent: without these, picking
+      // an item in a table's column menu cleared that table's selection.
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
     >
       {items.map((entry, i) => {
         if (entry === "-") return <div key={i} className="context-menu-sep" role="separator" />;
@@ -119,7 +142,7 @@ export function ActionMenu({ x, y, items, label, onClose, className = "" }: {
             onClick={() => run(entry)}
             onMouseMove={(event) => { if (!entry.disabled) event.currentTarget.focus(); }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); run(entry); }
+              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); run(entry); }
             }}
           >
             <span className="action-menu-icon" aria-hidden="true">
@@ -130,6 +153,7 @@ export function ActionMenu({ x, y, items, label, onClose, className = "" }: {
           </button>
         );
       })}
-    </div>
+    </div>,
+    document.getElementById(OVERLAY_ID) ?? document.body
   );
 }

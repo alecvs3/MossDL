@@ -7,7 +7,7 @@ import { AddUrlWindow } from "./components/AddUrlWindow";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { Icon, ic } from "./icons";
 import { useHotkeys } from "./hooks/useHotkeys";
-import { parseHotkeyMap } from "../lib/hotkeys";
+import { isTypingTarget, parseHotkeyMap } from "../lib/hotkeys";
 import { splitPastedLinks } from "../lib/pageLinks";
 import { setWindowMaterial } from "../api";
 import { pruneSelection } from "../lib/rangeSelection";
@@ -21,7 +21,9 @@ import { Sidebar } from "./components/Sidebar";
 import { NowPlayingBar } from "./components/NowPlayingBar";
 import { DevLogDrawer } from "./components/DevLogDrawer";
 import { FigmaRouter } from "./components/FigmaRouter";
-import { DesktopContextMenu } from "./components/DesktopContextMenu";
+import { desktopMenu } from "./components/desktopMenu";
+import { DeleteConfirmModal } from "./components/DeleteConfirmModal";
+import { ActionMenu, OVERLAY_ID } from "./ui/ActionMenu";
 import { useFigmaShellState } from "./hooks/useFigmaShellState";
 import type {
   Download,
@@ -54,6 +56,15 @@ export type {
 };
 export { fmtBytes, pct } from "./types";
 export { Icon, ic, ProviderIcon, detectProvider, providerLabel, ProviderPresentationContext } from "./icons";
+
+/** Text fields and selected text keep the system menu, for Cut, Copy and Paste. */
+function usesNativeMenu(target: HTMLElement | null): boolean {
+  if (!target) return false;
+  const field = target.closest("input, textarea, [contenteditable='true']");
+  if (field && isTypingTarget(field)) return !["checkbox", "radio", "button", "range", "color"].includes((field as HTMLInputElement).type);
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.containsNode(target, true));
+}
 
 export default function FigmaApp(props: FigmaAppProps) {
   const {
@@ -100,15 +111,17 @@ export default function FigmaApp(props: FigmaAppProps) {
   const [capturedIntake, setCapturedIntake] = useState<{ url: string; batchId: string } | null>(null);
   const autoOpenedBatchesRef = useRef<Set<string>>(new Set());
 
+  // One right-click opens one menu. A row, header or list that opened its own has
+  // already called preventDefault; only a click nothing claimed gets the page menu.
   const handleMainContextMenu = (e: React.MouseEvent) => {
+    const claimed = e.defaultPrevented;
+    const target = e.target as HTMLElement;
+    if (usesNativeMenu(target)) {
+      setDesktopCtxMenu(null);
+      return;
+    }
     e.preventDefault();
-    const target = e.target as HTMLElement | null;
-    if (
-      !target ||
-      target.closest(
-        "[class*='dl-row'], [class*='dl-pkg-row'], .context-menu, button, input, select, textarea, a, [role='button'], [role='option'], [data-no-desktop-ctx]"
-      )
-    ) {
+    if (claimed || target.closest("button, a, select, [role='button'], [role='row'], [role='option'], [data-no-desktop-ctx]")) {
       setDesktopCtxMenu(null);
       return;
     }
@@ -116,9 +129,19 @@ export default function FigmaApp(props: FigmaAppProps) {
   };
 
   const handleSuppressContextMenu = (e: React.MouseEvent) => {
-    e.preventDefault();
+    if (!usesNativeMenu(e.target as HTMLElement)) e.preventDefault();
     setDesktopCtxMenu(null);
   };
+
+  // Dialogs sit outside the shell; the webview's own menu (Reload, Print) does
+  // not belong there either.
+  useEffect(() => {
+    const suppress = (event: MouseEvent) => {
+      if (!event.defaultPrevented && !usesNativeMenu(event.target as HTMLElement | null)) event.preventDefault();
+    };
+    window.addEventListener("contextmenu", suppress);
+    return () => window.removeEventListener("contextmenu", suppress);
+  }, []);
 
   const pendingCaptureBatch = useMemo(() => {
     return (captureBatches ?? []).find(
@@ -184,10 +207,35 @@ export default function FigmaApp(props: FigmaAppProps) {
     setClearPrompt(true);
   };
 
+  // Every way to remove downloads (Delete key, toolbar, row button, menu) asks the
+  // same question once.
+  const [deletePrompt, setDeletePrompt] = useState<string[] | null>(null);
+  const requestDelete = (ids: string[]) => { if (ids.length) setDeletePrompt(ids); };
+  const deleteNames = (deletePrompt ?? []).flatMap((id) => downloads.find((d) => d.id === id)?.name ?? []);
+  const confirmDelete = (deleteFiles: boolean) => {
+    const ids = (deletePrompt ?? []).filter((id) => downloads.some((d) => d.id === id));
+    setDeletePrompt(null);
+    if (!ids.length) return;
+    onRemoveTask?.(ids.length === 1 ? ids[0] : ids, deleteFiles);
+    setSelectedDownloadIds((current) => current.filter((id) => !ids.includes(id)));
+  };
+
   // The Add window opens over whatever page is showing.
   const requestAddUrl = () => {
     setCapturedIntake(null);
     setAddWindowOpen(true);
+  };
+
+  const addFromClipboard = () => {
+    void navigator.clipboard
+      ?.readText()
+      .then((text) => {
+        const links = splitPastedLinks(text || "");
+        if (links.length) void onAddUrl?.(links[0]);
+        else requestAddUrl();
+      })
+      // Without clipboard access the Add window is where a link gets pasted.
+      .catch(() => requestAddUrl());
   };
 
   // Every shortcut in the app resolves through one map, so rebinding in
@@ -195,16 +243,7 @@ export default function FigmaApp(props: FigmaAppProps) {
   const hotkeyMap = useMemo(() => parseHotkeyMap(localSettings.hotkeys), [localSettings.hotkeys]);
   useHotkeys(hotkeyMap, {
     "add-url": requestAddUrl,
-    "add-from-clipboard": () => {
-      void navigator.clipboard
-        ?.readText()
-        .then((text) => {
-          const links = splitPastedLinks(text || "");
-          if (links.length) void onAddUrl?.(links[0]);
-          else requestAddUrl();
-        })
-        .catch(() => requestAddUrl());
-    },
+    "add-from-clipboard": addFromClipboard,
     "focus-search": () => {
       const search = document.querySelector<HTMLInputElement>(
         'input[placeholder^="Filter"], input[placeholder^="Search"]'
@@ -217,7 +256,7 @@ export default function FigmaApp(props: FigmaAppProps) {
     "resume-all": () => onBulkAction?.("resume", downloads.filter((d) => d.status === "paused").map((d) => d.id)),
     "clear-finished": requestClearCompleted,
     // Only on Downloads: elsewhere Delete belongs to that page's own list.
-    "delete-selected": () => { if (page === "downloads") selectedDownloadIds.forEach((id) => onRemoveTask?.(id)); },
+    "delete-selected": () => { if (page === "downloads") requestDelete(selectedDownloadIds); },
     "go-downloads": () => onPageChange("downloads"),
     "go-grabber": () => onPageChange("explore"),
     "go-captchas": () => onPageChange("captchas"),
@@ -332,7 +371,7 @@ export default function FigmaApp(props: FigmaAppProps) {
             selectedIds={selectedDownloadIds}
             onTaskAction={onTaskAction}
             onBulkAction={onBulkAction}
-            onRemove={onRemoveTask}
+            onRequestDelete={requestDelete}
             onClearCompleted={requestClearCompleted}
             onAddUrl={requestAddUrl}
             onOpenFolder={onOpenFolder}
@@ -428,6 +467,7 @@ export default function FigmaApp(props: FigmaAppProps) {
                 selectedHistoryIds={selectedHistoryIds}
                 setSelectedHistoryIds={setSelectedHistoryIds}
                 changeSetting={changeSetting}
+                onRequestDelete={requestDelete}
                 openSettings={() => onPageChange("settings")}
                 exploreUrl={exploreUrl}
               />
@@ -448,39 +488,42 @@ export default function FigmaApp(props: FigmaAppProps) {
               />
             )}
             {desktopCtxMenu && (
-              <DesktopContextMenu
+              <ActionMenu
                 x={desktopCtxMenu.x}
                 y={desktopCtxMenu.y}
-                currentPage={page}
+                label="Page actions"
                 onClose={() => setDesktopCtxMenu(null)}
-                onAddUrl={requestAddUrl}
-                onPasteUrl={async () => {
-                  try {
-                    const text = await navigator.clipboard.readText();
-                    if (text.trim()) requestAddUrl();
-                  } catch {
-                    /* clipboard denied */
-                  }
-                }}
-                onOpenFolder={onOpenFolder ? () => onOpenFolder(defaultSavePath) : undefined}
-                onNavigatePage={onPageChange}
-                onSelectAll={
-                  page === "downloads"
-                    ? () => setSelectedDownloadIds(downloadViews.map((d) => d.id))
-                    : page === "history"
-                    ? () => setSelectedHistoryIds(history.map((h: HistoryItem) => h.id))
-                    : undefined
-                }
-                onClearCompleted={
-                  page === "downloads" && downloadViews.some((d) => d.status === "completed")
-                    ? requestClearCompleted
-                    : undefined
-                }
+                items={desktopMenu({
+                  page,
+                  hotkeys: hotkeyMap,
+                  addUrl: requestAddUrl,
+                  pasteUrl: addFromClipboard,
+                  openFolder: onOpenFolder ? () => onOpenFolder(defaultSavePath) : undefined,
+                  goTo: onPageChange,
+                  selectAll:
+                    page === "downloads"
+                      ? () => setSelectedDownloadIds(downloadViews.map((d) => d.id))
+                      : page === "history"
+                      ? () => setSelectedHistoryIds(history.map((h: HistoryItem) => h.id))
+                      : undefined,
+                  clearFinished: page === "downloads" && finishedCount > 0 ? requestClearCompleted : undefined,
+                })}
               />
             )}
           </main>
         </div>
+        {/* Menus portal here: themed by the shell, outside the zoomed page. */}
+        <div id={OVERLAY_ID} style={{ display: "contents" }} />
       </div>
+      {/* Mounted per question, so "also delete files" always starts unticked. */}
+      {deleteNames.length > 0 && (
+        <DeleteConfirmModal
+          isOpen
+          itemNames={deleteNames}
+          onConfirm={confirmDelete}
+          onCancel={() => setDeletePrompt(null)}
+        />
+      )}
       <ConfirmDialog
         open={clearPrompt}
         title={`Clear ${finishedCount} finished download${finishedCount === 1 ? "" : "s"}?`}

@@ -1128,9 +1128,16 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
   display: block;
   position: absolute;
   inset-block: 0;
-  inset-inline: calc(var(--dt-gap) / -2) calc(-1 * var(--dt-pin-end));
+  /* Sticky stops at the scroller's padding, so the cover also spans that. */
+  inset-inline: calc(var(--dt-gap) / -2) calc(-1 * (var(--dt-pin-end) + var(--dt-scroll-pad-end)));
   pointer-events: none;
 }
+/* These rows show their buttons on hover. Until then the cover would be an empty
+   block over the last columns, plainly visible on a glass window. */
+.dl-row:not(:hover, :focus-within) > [data-pin-end]::before,
+.dl-row:not(:hover, :focus-within) > [data-pin-end]::after,
+.dl-row-small:not(:hover, :focus-within) > [data-pin-end]::before,
+.dl-row-small:not(:hover, :focus-within) > [data-pin-end]::after { opacity: 0; }
 .dt-scroll[data-overflows] [data-pin-end]::before {
   background: var(--app-bg);
   z-index: -2;
@@ -1606,7 +1613,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
 /* ── Right-click context menu ──────────────────────────────── */
 .context-menu {
   position: fixed;
-  z-index: 90;
+  z-index: 110;
+  /* Rendered outside the zoomed page, so it carries the interface scale itself. */
+  zoom: var(--app-zoom, 1);
   background: rgba(20,20,28,0.98);
   backdrop-filter: blur(32px) saturate(180%);
   -webkit-backdrop-filter: blur(32px) saturate(180%);

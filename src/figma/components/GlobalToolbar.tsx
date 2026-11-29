@@ -1,6 +1,7 @@
 import React from "react";
 import type { DownloadWithHistory } from "../types";
 import { Icon, ic } from "../icons";
+import { copyText } from "../ui/copyText";
 import { canPerformTransferAction, getCommandState, normalizeTaskStatus } from "../commands";
 
 export function GlobalToolbar({
@@ -8,7 +9,7 @@ export function GlobalToolbar({
   selectedIds = [],
   onTaskAction,
   onBulkAction,
-  onRemove,
+  onRequestDelete,
   onClearCompleted,
   onAddUrl,
   onOpenFolder,
@@ -18,7 +19,7 @@ export function GlobalToolbar({
   selectedIds?: string[];
   onTaskAction?: (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => void;
   onBulkAction?: (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => void;
-  onRemove?: (id: string | string[]) => void;
+  onRequestDelete?: (ids: string[]) => void;
   onClearCompleted?: () => void;
   onAddUrl: () => void;
   onOpenFolder?: (path: string) => void;
@@ -50,7 +51,6 @@ export function GlobalToolbar({
   }, [downloads, selectedIds]);
 
   const deleteState = getCommandState("delete-selected", { selectedCount: selectedIds.length, capabilities: {} });
-  const [confirmDelete, setConfirmDelete] = React.useState(false);
 
   const groups: {
     label: string;
@@ -113,6 +113,7 @@ export function GlobalToolbar({
         icon: ic.clearDone,
         title: "Clear Completed",
         action: () => onClearCompleted?.(),
+        disabled: !downloads.some((d) => d.status === "completed"),
         variant: "clear",
       },
       {
@@ -128,24 +129,10 @@ export function GlobalToolbar({
     ],
     [
       {
-        label: confirmDelete ? "Confirm?" : "Delete",
+        label: "Delete",
         icon: ic.trash,
-        title: confirmDelete
-          ? `Click to confirm deleting ${selected.length} download${selected.length === 1 ? "" : "s"}`
-          : "Delete Selected",
-        action: () => {
-          if (!confirmDelete && selected.length > 1) {
-            setConfirmDelete(true);
-            setTimeout(() => setConfirmDelete(false), 4000);
-            return;
-          }
-          if (selected.length === 1) {
-            onRemove?.(selected[0].id);
-          } else if (selected.length > 1) {
-            onRemove?.(selected.map((task) => task.id));
-          }
-          setConfirmDelete(false);
-        },
+        title: "Delete Selected",
+        action: () => onRequestDelete?.(selected.map((task) => task.id)),
         disabled: !deleteState.enabled,
         variant: "delete",
       },
@@ -155,7 +142,7 @@ export function GlobalToolbar({
         title: "Copy URL",
         action: () => {
           const urls = downloads.filter((d) => d.selected).map((d) => d.url).join("\n");
-          if (urls) navigator.clipboard.writeText(urls).catch(() => {});
+          if (urls) copyText(urls, selected.length > 1 ? "addresses" : "address");
         },
         disabled: selected.length === 0,
         variant: "copy",

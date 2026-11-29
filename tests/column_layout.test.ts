@@ -8,6 +8,7 @@ import {
   canResize,
   columnSize,
   defaultState,
+  dropToWidth,
   fitToWidth,
   gridTemplate,
   isDefaultState,
@@ -120,14 +121,31 @@ const squeezed = fitToWidth(defs, base, 535);
 assert.ok(minTableWidth(defs, squeezed) <= 535, "a narrow table fits when minimum widths allow it");
 assert.deepEqual(base.sizing, {}, "fitting defaults does not change saved preferences");
 const manual = setColumnSize(defs, base, "status", 200);
+const roomy = fitToWidth(defs, manual, 690);
+assert.equal(columnSize(defs[2], roomy), 200, "a sized track keeps its width while default tracks can give way");
+assert.ok(minTableWidth(defs, roomy) <= 690);
+const tight = fitToWidth(defs, manual, 540);
+assert.ok(minTableWidth(defs, tight) <= 540, "a sized track gives way rather than pushing columns off the edge");
+assert.equal(manual.sizing.status, 200, "and its saved width is untouched");
+// Widths dragged in a maximised window, reopened in the default one.
+const wide = setColumnSize(defs, setColumnSize(defs, base, "name", 900), "status", 200);
+const reopened = fitToWidth(defs, wide, 800);
+assert.ok(minTableWidth(defs, reopened) <= 800, "a dragged name column gives way first");
+assert.ok(columnSize(defs[1], reopened) > columnSize(defs[2], reopened), "and is still the widest column");
+assert.deepEqual(fitToWidth(defs, wide, 2000), wide, "and the widths return with the space");
 const narrow = fitToWidth(defs, manual, 420);
-assert.equal(columnSize(defs[2], narrow), 200, "manually sized tracks keep their width");
 assert.equal(columnSize(defs[6], narrow), 64, "row actions keep their full width");
 assert.ok(minTableWidth(defs, narrow) > 420, "the remaining columns can scroll when they cannot fit");
 for (const def of defs) {
   if (!canResize(def)) continue;
   assert.equal(columnSize(def, squeezed) >= (def.minSize ?? 0), true, `${def.id} never shrinks past its minimum`);
 }
+
+// A very narrow window drops low-priority columns instead of scrolling.
+const droppable = defs.map((d) => (d.id === "speed" ? { ...d, dropOrder: 1 } : d.id === "size" ? { ...d, dropOrder: 2 } : d));
+assert.deepEqual(dropToWidth(droppable, base, 600).hidden, ["host"], "nothing drops while the minimums fit");
+assert.deepEqual(dropToWidth(droppable, base, 440).hidden, ["host", "speed"]);
+assert.deepEqual(base.hidden, ["host"], "the saved columns are untouched");
 
 assert.equal(isDefaultState(defs, base), true);
 assert.equal(isDefaultState(defs, setColumnSize(defs, base, "name", 200)), false);

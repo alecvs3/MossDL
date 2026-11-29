@@ -24,6 +24,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
         e.preventDefault();
         onCancel();
       } else if (e.key === "Enter") {
+        // Enter on a focused button (Cancel) presses that button, not the default.
+        if ((e.target as HTMLElement | null)?.closest?.("[aria-modal='true'] button")) return;
         e.preventDefault();
         onConfirm(deleteFiles);
       }
@@ -55,6 +57,9 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
       onClick={onCancel}
     >
       <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={isSingle ? "Delete download" : `Delete ${count} downloads`}
         style={{
           width: "100%",
           maxWidth: "420px",
@@ -100,7 +105,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                 margin: 0,
                 fontSize: "13px",
                 fontWeight: 700,
-                color: "#fff",
+                color: "var(--ink-90)",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
@@ -132,7 +137,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                 wordBreak: "break-word",
               }}
             >
-              Are you sure you want to delete <strong style={{ color: "#fff" }}>"{displayName}"</strong>?
+              Are you sure you want to delete <strong style={{ color: "var(--ink-90)" }}>"{displayName}"</strong>?
             </p>
           ) : (
             <>
@@ -144,7 +149,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                   lineHeight: 1.5,
                 }}
               >
-                Are you sure you want to delete these <strong style={{ color: "#fff" }}>{count}</strong> downloads?
+                Are you sure you want to delete these <strong style={{ color: "var(--ink-90)" }}>{count}</strong> downloads?
               </p>
 
               <div

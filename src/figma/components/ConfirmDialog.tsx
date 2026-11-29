@@ -45,6 +45,8 @@ export function ConfirmDialog({
         event.preventDefault();
         onCancel();
       } else if (event.key === "Enter") {
+        // Enter on a focused button (Cancel) presses that button, not the default.
+        if ((event.target as HTMLElement | null)?.closest?.("[aria-modal='true'] button")) return;
         event.preventDefault();
         onConfirm(remember);
       }

@@ -5,6 +5,7 @@ import { fmtBytes, pct, quotaSignal } from "../types";
 import { Icon, ic, detectProvider, providerLabel } from "../icons";
 import { TypeChip } from "../ui/TypeChip";
 import { StatusBadge } from "../ui/StatusBadge";
+import { copyText } from "../ui/copyText";
 import { engine } from "../../api";
 
 export function DownloadSheet({
@@ -52,7 +53,7 @@ export function DownloadSheet({
 
   const copyUrl = () => {
     if (!d) return;
-    navigator.clipboard.writeText(d.url).catch(() => {});
+    copyText(d.url, "address");
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
