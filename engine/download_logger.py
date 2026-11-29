@@ -700,6 +700,7 @@ class DownloadLoggerRegistry:
         total_size: int | None = None,
         backend: str = "custom",
         streams_count: int = 1,
+        logs_dir: str | Path | None = None,
     ) -> DownloadSessionLogger:
         logger = DownloadSessionLogger(
             task_id=task_id,
@@ -710,6 +711,7 @@ class DownloadLoggerRegistry:
             total_size=total_size,
             backend=backend,
             streams_count=streams_count,
+            logs_dir=logs_dir,
         )
         with self._lock:
             self._loggers[task_id] = logger

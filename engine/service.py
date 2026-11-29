@@ -313,10 +313,51 @@ def _normalize_input_url(value: Any) -> str:
     return url
 
 
+class _NotifyingEvent(threading.Event):
+    """threading.Event that notifies registered listeners immediately on set()."""
+
+    def __init__(self, on_set: Callable[[], None]) -> None:
+        super().__init__()
+        self._on_set = on_set
+
+    def set(self) -> None:
+        super().set()
+        self._on_set()
+
+
 class _TaskControl:
     def __init__(self) -> None:
-        self.pause = threading.Event()
-        self.cancel = threading.Event()
+        self._listeners_lock = threading.Lock()
+        self._listeners: list[Callable[[], None]] = []
+        self.pause: threading.Event = _NotifyingEvent(self._notify)
+        self.cancel: threading.Event = _NotifyingEvent(self._notify)
+
+    def _notify(self) -> None:
+        with self._listeners_lock:
+            callbacks = list(self._listeners)
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def register_wakeup(self, callback: Callable[[], None]) -> Callable[[], None]:
+        with self._listeners_lock:
+            self._listeners.append(callback)
+        if self.pause.is_set() or self.cancel.is_set():
+            try:
+                callback()
+            except Exception:
+                pass
+
+        def _unregister() -> None:
+            with self._listeners_lock:
+                try:
+                    self._listeners.remove(callback)
+                except ValueError:
+                    pass
+
+        return _unregister
 
 
 class EngineService:
@@ -374,16 +415,17 @@ class EngineService:
                 concurrency=limits.get("max_concurrent_items"),
                 requests_per_second=limits.get("requests_per_second"),
             )
-        planner_mode = os.environ.get("TRANSFER_RANGE_PLANNER", "shadow").lower().strip()
+        planner_mode = os.environ.get("TRANSFER_RANGE_PLANNER", "static").lower().strip()
         if planner_mode not in {"static", "shadow", "adaptive"}:
             telemetry_bus.record(
                 level="WARN", subsystem="engine:concurrency",
                 message="[RANGE_PLANNER_MODE_REJECTED] Unknown range planner mode",
-                context={"fallback": "shadow"},
+                context={"fallback": "static"},
             )
-            planner_mode = "shadow"
+            planner_mode = "static"
         self.rust_backend = RustTransferBackend(
             max_segments=self.resources.policy.max_segments_per_file,
+            min_segment_size=self.resources.policy.min_segment_size,
             max_retries=self.resources.policy.max_retries,
             bandwidth_rate=self.resources.policy.bandwidth_bytes_per_second,
             planner_mode=planner_mode,
@@ -467,7 +509,13 @@ class EngineService:
         # wakes tasks waiting at preflight when a real engine transition occurs;
         # persisted task state remains the readiness source of truth.
         self._multipart_transfer_events: dict[str, asyncio.Event] = {}
-        self.storage_concurrency = StorageHostConcurrencyManager(self.data_dir)
+        self._origin_queue_counts: dict[str, tuple[int, int]] = {}
+        self._live_progress: dict[str, dict[str, Any]] = {}
+        self._last_progress_db_save: dict[str, float] = {}
+        self._terminal_listeners: list[Callable[[str, str, str | None], None]] = []
+        self.storage_concurrency = StorageHostConcurrencyManager(
+            self.data_dir, default_limit=self.resources.policy.max_active_tasks,
+        )
         self.custom_backend.storage_concurrency = self.storage_concurrency
         self._deleted_task_ids: set[str] = set()
         try:
@@ -544,6 +592,13 @@ class EngineService:
                 "max_active_tasks": self.resources.policy.max_active_tasks,
             },
         )
+        if self.rust_backend.available():
+            from . import rust_session
+            threading.Thread(
+                target=rust_session.session().prewarm,
+                name="rust-core-prewarm",
+                daemon=True,
+            ).start()
 
     def close(self) -> None:
         telemetry_bus.record(
@@ -581,6 +636,8 @@ class EngineService:
             )
         self.captcha.loopback_solver.stop()
         self._clipboard_watcher.stop()
+        concurrency_auditor.close()
+        telemetry_bus.flush(close=True)
         try:
             from .http_client import close_sessions
             close_sessions()
@@ -899,6 +956,7 @@ class EngineService:
         general, network = settings["general"], settings["network"]
         self.resources.policy.max_active_tasks = int(general.get("maxConcurrent", _DEFAULT_MAX_CONCURRENT))
         self.resources.policy.provider_limits["generic"] = self.resources.policy.max_active_tasks
+        self.storage_concurrency.set_default_limit(self.resources.policy.max_active_tasks)
         self.resources.policy.max_retries = int(general.get("retryCount", 3)) if general.get("retryFailed", True) else 0
         self.resources.policy.max_segments_per_file = int(network.get("connectionsPerFile", 8))
         self.resources.policy.request_timeout_seconds = int(network.get("timeoutSeconds", 30))
@@ -3739,11 +3797,19 @@ class EngineService:
                 eta_seconds=task.eta_seconds,
             )
         task.attempt_count = max(task.attempt_count, task.retry_count + 1)
+        self._live_progress[task.id] = {
+            "completed_bytes": task.completed_bytes,
+            "size": task.size,
+            "speed_bytes_per_second": task.speed_bytes_per_second,
+            "average_speed_bytes_per_second": task.average_speed_bytes_per_second,
+            "eta_seconds": task.eta_seconds,
+            "telemetry_updated_at": task.telemetry_updated_at,
+        }
         last_saved = self._last_progress_save.get(task.id, 0.0)
         is_complete = bool(task.size and count >= task.size)
-        if (now - last_saved >= 0.250) or is_complete:
+        if (now - last_saved >= 2.0) or is_complete:
             self._last_progress_save[task.id] = now
-            if item_index is not None:
+            if item_index is not None and task.backend != "rust":
                 item = task.resolved[item_index] if item_index < len(task.resolved) else None
                 if item:
                     self.store.save_item_progress(task.id, item.item_id or f"{item_index}:{item.display_name}",
@@ -3751,18 +3817,17 @@ class EngineService:
                 self.store.save_segment(task.id, item_index, 0, 0, item.size if item else None, False,
                                         "downloading", item_bytes or 0,
                                         (item.metadata or {}).get("validator") if item else None)
-            self.store.save_progress(task)
-            # W4/W5 fix: push live progress fields to the frontend via the event
-            # outbox so child speed and parent progress update in real time rather
-            # than only through snapshot polling. No revision bump — progress ticks
-            # are informational and must not race with state transitions.
-            self.events.emit("TaskUpdated", task.id, {
-                "completed_bytes": task.completed_bytes,
-                "size": task.size,
-                "speed_bytes_per_second": task.speed_bytes_per_second,
-                "average_speed_bytes_per_second": task.average_speed_bytes_per_second,
-                "eta_seconds": task.eta_seconds,
-            }, dedupe_key=f"progress:{task.id}")
+            if not is_complete:
+                self.store.save_progress(task)
+                # Push live progress fields to the frontend via the event outbox.
+                # No revision bump — progress ticks are informational and must not race with state transitions.
+                self.events.emit("TaskUpdated", task.id, {
+                    "completed_bytes": task.completed_bytes,
+                    "size": task.size,
+                    "speed_bytes_per_second": task.speed_bytes_per_second,
+                    "average_speed_bytes_per_second": task.average_speed_bytes_per_second,
+                    "eta_seconds": task.eta_seconds,
+                }, dedupe_key=f"progress:{task.id}")
 
     def _bulk_transfer_action(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Apply a global action without deleting task history or partial files."""
@@ -3836,6 +3901,10 @@ class EngineService:
         self.store.record_transition(task.id, task.revision, previous, state, "TaskStateChanged")
         return task.to_dict()
 
+    def add_terminal_listener(self, listener: Callable[[str, str, str | None], None]) -> None:
+        """Register a callback invoked as ``listener(task_id, state, error)`` on terminal transitions."""
+        self._terminal_listeners.append(listener)
+
     def _transition(self, task: DownloadTask, state: str, event_type: str, error: str | None = None) -> None:
         if task.id in self._deleted_task_ids:
             return
@@ -3859,15 +3928,31 @@ class EngineService:
         elif state in {"completed", "failed", "canceled", "paused", "queued"}:
             task.lease_id, task.heartbeat_at = None, None
         task.finished_at = time.time() if state in {"completed", "failed", "canceled"} else None
-        self.store.save_with_event(task, event_type, {**task.to_dict(), "reason": error}, from_state=previous)
+        # Fold canonical state->stage sync into the same single SQLite transaction
+        # instead of firing a second save_with_event("TaskStageChanged") commit.
+        sync_stage = lifecycle.STATE_STAGE_SYNC.get(state)
+        if sync_stage and task.stage != sync_stage:
+            prev_stage = task.stage
+            entered_at = lifecycle.now_us()
+            forced = not lifecycle.is_legal_transition(prev_stage, sync_stage)
+            task.stage = sync_stage
+            task.stage_entered_at = entered_at
+            task.stage_detail = {}
+            task.stage_history = (task.stage_history or [])[-(lifecycle.MAX_STAGE_HISTORY - 1):] + [
+                lifecycle.history_entry(prev_stage, sync_stage, {}, entered_at, forced, f"state:{state}")]
+        task_dict = task.to_dict()
+        self.store.save_with_event(task, event_type, {**task_dict, "reason": error}, from_state=previous)
         if state in {"completed", "failed", "canceled"}:
-            self.store.record_history(task.to_dict())
+            self._live_progress.pop(task.id, None)
+            self.store.record_history(task_dict)
+            for listener in list(self._terminal_listeners):
+                try:
+                    listener(task.id, state, error)
+                except Exception:
+                    pass
         self._signal_multipart_transfer_events()
         self._log_task(task, "info" if state not in {"failed", "needs_user"} else "warn",
                        "state", f"Task state changed to {state}", {"event": event_type, "error": error})
-        sync_stage = lifecycle.STATE_STAGE_SYNC.get(state)
-        if sync_stage and task.stage != sync_stage:
-            self._transition_stage(task, sync_stage, source=f"state:{state}")
 
     def _transition_stage(self, task: DownloadTask, stage: TaskStage,
                            detail: dict[str, Any] | None = None, source: str = "engine",
@@ -4054,8 +4139,6 @@ class EngineService:
         safe_details = _redact_diagnostic(details or {})
         safe_message = _redact_diagnostic(message)
         self.store.record_diagnostic(task.id, level, stage, str(safe_message), safe_details)
-        self.events.emit("Diagnostic", task.id, {"level": level, "stage": stage,
-                                                  "message": str(safe_message), "details": safe_details})
         lvl_map = {"debug": "DEBUG", "info": "INFO", "warn": "WARN", "warning": "WARN", "error": "ERROR", "fatal": "FATAL"}
         telemetry_bus.record(
             level=lvl_map.get(level.lower(), "INFO"),
@@ -5073,18 +5156,36 @@ class EngineService:
                         )
                 auto_start = bool(self._ui_settings()["general"].get("autoStart", True))
                 tasks = self.store.list_non_terminal()
+                # Track per-origin backlog (queued + active files & bytes) for transfer-core's unified pool.
+                origin_counts: dict[str, list[int]] = {}
+                for t in tasks:
+                    if t.state in {"queued", "resolving", "preflight", "downloading", "retrying"}:
+                        h = (urlsplit(t.source_url or "").hostname or "").lower()
+                        if h:
+                            entry = origin_counts.get(h)
+                            rem = max(0, int(t.size or 0) - int(t.completed_bytes or 0))
+                            if entry is None:
+                                origin_counts[h] = [1, rem]
+                            else:
+                                entry[0] += 1
+                                entry[1] += rem
+                self._origin_queue_counts = {h: (v[0], v[1]) for h, v in origin_counts.items()}
                 if not self._engine_paused and auto_start:
                     # PIPE-01 & PIPE-04: Sentinel Part 1 Probe & Staggered Jitter Admission
                     pkg_map = self._multipart_package_map(tasks)
                     self._release_multipart_probe_lanes(pkg_map, now)
+                    queues_by_id: dict[str, dict[str, Any] | None] = {}
                     for task in tasks:
-                        queue = self.store.get_queue(task.queue_id or "default")
                         if task.state != "queued":
                             continue
                         if self._scheduler and self._scheduler.has_job(f"task:{task.id}"):
                             continue
                         if task.id in self._futures and not self._futures[task.id].done():
                             continue
+                        qid = task.queue_id or "default"
+                        if qid not in queues_by_id:
+                            queues_by_id[qid] = self.store.get_queue(qid)
+                        queue = queues_by_id[qid]
                         if not queue or not queue.get("enabled") or queue.get("paused") or not self._queue_in_window(queue):
                             continue
                         if task.scheduled_at is not None and float(task.scheduled_at) > time.time():
@@ -5440,6 +5541,8 @@ class EngineService:
                 target_host = (urlsplit(url_to_resolve).hostname or "").lower()
                 cached_session = self.get_host_session(target_host, task.route_profile_id) if target_host else {}
                 effective_secrets = {**cached_session, **secrets, "task_id": task.id}
+                if self.rust_backend.available() and requested_backend in {None, "", "auto", "rust"}:
+                    effective_secrets["allow_direct_fast_path"] = True
                 continuation = self._provider_continuations.get(task.id)
                 if continuation:
                     expires_ns = int(continuation.get("expires_unix_ns") or 0)
@@ -5701,25 +5804,26 @@ class EngineService:
             self.store.save_plan(task.id, task.provider, task.destination, task.size,
                                  self.resources.policy.to_dict(), task.password_ref,
                                  {"task_id": task.id, "items": [self.store._persisted_item(item) for item in task.resolved]})
-            self._transition(task, "downloading", "TaskResolved")
             task.backend = backend_name
             task.attempt_count = max(task.attempt_count, task.retry_count + 1)
-            self.store.save(task)
+            self._transition(task, "downloading", "TaskResolved")
             self._propagate_multipart_size(task)
             self.events.emit("TaskAdmitted", task.id, {"expected_bytes": task.size, "provider": task.provider})
             self.events.emit("TaskStarted", task.id, {"backend": backend_name})
-            display_title = task.display_name or task.source_url.split("/")[-1].split("?")[0] or task.provider or task.id
-            sess_logger = download_loggers.create(
-                task_id=task.id,
-                display_name=display_title,
-                source_url=task.source_url,
-                provider=task.provider or "generic",
-                destination_path=str(task.destination),
-                total_size=task.size or 0,
-                backend=backend_name or "custom",
-                streams_count=max(1, len(task.resolved or [])),
-            )
-            sess_logger.log_event("DISPATCH", f"Task started downloading with backend {backend_name}")
+            if os.environ.get("MOSSDL_DOWNLOAD_LOGS") == "1":
+                display_title = task.display_name or task.source_url.split("/")[-1].split("?")[0] or task.provider or task.id
+                sess_logger = download_loggers.create(
+                    task_id=task.id,
+                    display_name=display_title,
+                    source_url=task.source_url,
+                    provider=task.provider or "generic",
+                    destination_path=str(task.destination),
+                    total_size=task.size or 0,
+                    backend=backend_name or "custom",
+                    streams_count=max(1, len(task.resolved or [])),
+                    logs_dir=self.data_dir / "logs" / "downloads",
+                )
+                sess_logger.log_event("DISPATCH", f"Task started downloading with backend {backend_name}")
             completed_before_item = 0
             progress_lock = threading.Lock()
             item_progress_bytes: dict[int, int] = {}
@@ -5739,7 +5843,6 @@ class EngineService:
                     current_task_size = sum(it.size or item_progress_bytes.get(i, 0) for i, it in enumerate(task.resolved))
                     if current_task_size > 0 and task.size != current_task_size:
                         task.size = current_task_size
-                        self.store.save(task)
                         self._propagate_multipart_size(task)
                     total_done = sum(item_progress_bytes.values())
                     self._progress(task, total_done, item_index, count)
@@ -5869,6 +5972,7 @@ class EngineService:
                 else:
                     checksum_algorithm, expected_checksum = "sha256", None
                 rust_verified = (item.metadata or {}).pop("_rust_verified_checksum", None)
+                rust_html_checked = bool((item.metadata or {}).pop("_rust_html_checked", False))
                 observed_checksum = None
                 if (
                     isinstance(rust_verified, dict)
@@ -5880,16 +5984,10 @@ class EngineService:
                     and downloaded_path.stat().st_size == int(rust_verified.get("size") or -1)
                 ):
                     observed_checksum = str(rust_verified.get("digest") or "").strip() or None
-                self._transition_stage(task, "verifying_integrity" if is_last_item else "downloading", {
-                    "source": "integrity",
-                    "algorithm": checksum_algorithm or "sha256",
-                    "item": item.display_name,
-                    "item_index": item_index,
-                    "expected_checksum": expected_checksum is not None,
-                }, source="integrity:verify", refresh_only=True)
-                self.store.save(task)
-                if is_last_item:
-                    self.events.emit("TaskUpdated", task.id, {"state": "verifying"})
+                task.stage_detail = {**(task.stage_detail or {}), "source": "integrity",
+                                     "algorithm": checksum_algorithm or "sha256",
+                                     "item": item.display_name, "item_index": item_index,
+                                     "expected_checksum": expected_checksum is not None}
 
                 integrity = await asyncio.to_thread(
                     verify_file,
@@ -5901,6 +5999,7 @@ class EngineService:
                     etag=(item.metadata or {}).get("etag"),
                     last_modified=(item.metadata or {}).get("last_modified"),
                     observed_checksum=observed_checksum,
+                    html_checked=rust_html_checked,
                 )
                 if integrity.state in {"corrupt", "provider_rejected"}:
                     raise RuntimeError(integrity.reason or "download integrity validation failed")
@@ -5909,9 +6008,8 @@ class EngineService:
                     sess_log.log_event("ITEM_VERIFIED", f"Item {item_index + 1} integrity: {integrity.state}", {"reason": integrity.reason})
                 with progress_lock:
                     task.integrity[item.item_id or f"{item_index}:{item.display_name}"] = integrity.to_dict()
-                    self.store.save(task)
                 if downloaded_path and downloaded_path.is_file():
-                    actual_sz = downloaded_path.stat().st_size
+                    actual_sz = integrity.observed_size if integrity.observed_size is not None else downloaded_path.stat().st_size
                     if item.size is None or item.size != actual_sz:
                         item.size = actual_sz
                 with progress_lock:
@@ -5919,9 +6017,10 @@ class EngineService:
                     task.size = sum(it.size or item_progress_bytes.get(i, 0) for i, it in enumerate(task.resolved))
                     total_done = sum(item_progress_bytes.values())
                     self._progress(task, total_done, item_index, item.size or item_progress_bytes.get(item_index, 0))
-                self.store.save_segment(task.id, item_index, 0, 0, item.size or total_done, True, "completed", item.size or total_done)
-                self.store.save_item_progress(task.id, item.item_id or f"{item_index}:{item.display_name}",
-                                              item.size or 0, "completed")
+                if backend_name != "rust":
+                    self.store.save_segment(task.id, item_index, 0, 0, item.size or total_done, True, "completed", item.size or total_done)
+                    self.store.save_item_progress(task.id, item.item_id or f"{item_index}:{item.display_name}",
+                                                  item.size or 0, "completed")
                 if downloaded_path and downloaded_path.is_file():
                     if item.checksum:
                         digest = getattr(integrity, "observed_checksum", None)
@@ -6022,8 +6121,8 @@ class EngineService:
             else:
                 task.integrity_state = "unverifiable"
             metrics.set_integrity(task.integrity_state)
-            self._transition(task, "verifying", "TaskVerifying")
-            self._transition(task, "postprocessing", "TaskPostprocessing")
+            if task.state != "verifying":
+                self._transition(task, "verifying", "TaskVerifying")
             for lease_id in leases:
                 self.store.release_lease(lease_id)
             # Publish the terminal transport snapshot before committing the
@@ -6045,10 +6144,8 @@ class EngineService:
                 for _it in task.resolved or []:
                     if _it.size is None or _it.size == 0:
                         _it.size = final_bytes // max(1, len(task.resolved))
-                self.store.save(task)
             elif task.completed_bytes != task.size:
                 task.completed_bytes = task.size
-                self.store.save(task)
             self._transition(task, "completed", "TaskCompleted")
             await self._on_download_completed(task)
             self._log_task(task, "info", "complete", "Download completed", {"bytes": task.completed_bytes})
@@ -6838,7 +6935,12 @@ class EngineService:
         rather than on one event firing at the right moment.
         """
         by_package: dict[str, list[DownloadTask]] = {}
-        for candidate in self.store.list():
+        tasks = (
+            self.store.list_multipart_tasks()
+            if isinstance(self.store, TaskStore)
+            else self.store.list()
+        )
+        for candidate in tasks:
             if candidate.package_key:
                 by_package.setdefault(candidate.package_key, []).append(candidate)
         if not by_package:
@@ -7323,10 +7425,16 @@ class EngineService:
                              progress, control, route_profile):
         """Move one item's bytes through the named transport."""
         if backend_name == "rust":
+            host = (urlsplit(item.direct_url or item.source_url or "").hostname or "").lower()
+            origin_files, origin_bytes = self._origin_queue_counts.get(host, (1, int(item.size or 0)))
             # The route profile is bound here rather than threaded through
             # _download_external_item, which stays a generic admission wrapper.
             transfer = functools.partial(
-                self.rust_backend.download, route_profile=route_profile, planner_priority=task.priority,
+                self.rust_backend.download,
+                route_profile=route_profile,
+                planner_priority=task.priority,
+                origin_queue_files=origin_files,
+                origin_queue_bytes=origin_bytes,
             )
             outcome = await self._download_external_item(
                 transfer, item, destination, progress, control, task.id)

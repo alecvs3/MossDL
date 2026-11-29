@@ -215,6 +215,10 @@ class Handler(BaseHTTPRequestHandler):
         pacer = Pacer(profile.conn_rate)
         chunk = pacer.chunk_size()
         sent = 0
+        pending_bytes = 0
+        reported_first = False
+        last_flush = time.perf_counter()
+        stats_batch = 1024 * 1024
         try:
             for piece in pieces:
                 for offset in range(0, len(piece), chunk):
@@ -227,16 +231,27 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.bucket.consume(len(part))
                     self.wfile.write(part)
                     sent += len(part)
-                    now = time.time()
-                    with stats.lock:
-                        stats.bytes_sent += len(part)
-                        stats.first_payload_at = stats.first_payload_at or now
-                        stats.last_payload_at = now
+                    pending_bytes += len(part)
+                    now_mono = time.perf_counter()
+                    if not reported_first or pending_bytes >= stats_batch or (now_mono - last_flush) >= 0.05:
+                        now = time.time()
+                        with stats.lock:
+                            stats.bytes_sent += pending_bytes
+                            stats.first_payload_at = stats.first_payload_at or now
+                            stats.last_payload_at = now
+                        pending_bytes = 0
+                        reported_first = True
+                        last_flush = now_mono
         except (ConnectionError, OSError):
             stats.add("aborted")
             self.close_connection = True
         finally:
+            now = time.time() if pending_bytes else None
             with stats.lock:
+                if pending_bytes:
+                    stats.bytes_sent += pending_bytes
+                    stats.first_payload_at = stats.first_payload_at or now
+                    stats.last_payload_at = now
                 stats.active -= 1
 
 

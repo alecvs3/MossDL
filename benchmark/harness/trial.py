@@ -153,14 +153,24 @@ def run(adapter: Adapter, scenario, job: Job, record: dict, link: ServerLink | N
                 sampler.add_pid(pid)
             continue
         remaining = pending_files(job, remaining)
-        server_idle = not link or stats.get("active", 0) == 0
+        bytes_ok = not link or scenario.total_bytes == 0 or stats.get("bytes_sent", 0) >= scenario.total_bytes
+        server_idle = not link or (stats.get("active", 0) == 0 and bytes_ok)
         client_done = client is None or client.get("done", True)
         if not remaining and server_idle and client_done:
+            quiet_s = 0.5
             candidate = time.time()
-            if wait_quiet([job.dest / spec.name for spec in job.files[:50]], quiet_s=0.5, timeout_s=10):
-                timing["completed_at"] = candidate
-                record["status"] = "ok"
-                break
+            if wait_quiet([job.dest / spec.name for spec in job.files[:50]], quiet_s=quiet_s, timeout_s=10):
+                post_idle = True
+                if link:
+                    stats = link.stats()
+                    post_idle = stats.get("active", 0) == 0 and (
+                        scenario.total_bytes == 0 or stats.get("bytes_sent", 0) >= scenario.total_bytes
+                    )
+                if post_idle:
+                    # Never backdate completion earlier than when the files actually went quiet.
+                    timing["completed_at"] = max(candidate, time.time() - quiet_s)
+                    record["status"] = "ok"
+                    break
     else:
         record.update(status="timeout", error=f"{len(remaining)} file(s) incomplete after {scenario.timeout_s:.0f}s")
     _stop_sampler(sampler, record)

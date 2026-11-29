@@ -6,6 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_WAIT: f64 = 120.0;
 /// The first retry after a dropped connection: the host did not refuse us.
 const FIRST_DROP_WAIT: f64 = 0.1;
+/// Bytes delivered before a drop that prove the connection was productive and
+/// can be re-issued immediately without a penalty sleep.
+pub const PRODUCTIVE_DROP_BYTES: u64 = 256 * 1024;
 
 /// Decorrelated backoff mirror of `reliability.decorrelated_jitter`.
 #[derive(Default)]
@@ -29,6 +32,16 @@ impl Backoff {
         }
         self.next(1.0, 60.0)
     }
+
+    /// Delay after a non-refusal connection drop, returning 0.0 immediately
+    /// when the dropped request delivered at least `PRODUCTIVE_DROP_BYTES`.
+    pub fn after_drop_with_progress(&mut self, delivered: u64) -> f64 {
+        if delivered >= PRODUCTIVE_DROP_BYTES {
+            self.previous = 0.0;
+            return 0.0;
+        }
+        self.after_drop()
+    }
 }
 
 pub async fn sleep_retry(response: Option<&reqwest::Response>, backoff: &mut Backoff) {
@@ -37,6 +50,22 @@ pub async fn sleep_retry(response: Option<&reqwest::Response>, backoff: &mut Bac
         None => backoff.after_drop(),
     };
     tokio::time::sleep(Duration::from_secs_f64(seconds.min(MAX_WAIT))).await;
+}
+
+/// Like `sleep_retry`, but skips sleeping when a non-refusal mid-stream drop
+/// delivered at least `PRODUCTIVE_DROP_BYTES` before disconnecting.
+pub async fn sleep_retry_productive(
+    delivered: u64,
+    response: Option<&reqwest::Response>,
+    backoff: &mut Backoff,
+) {
+    let seconds = match response {
+        Some(response) => parse_retry_after(response.headers()).unwrap_or_else(|| backoff.next(1.0, 60.0)),
+        None => backoff.after_drop_with_progress(delivered),
+    };
+    if seconds > 0.0 {
+        tokio::time::sleep(Duration::from_secs_f64(seconds.min(MAX_WAIT))).await;
+    }
 }
 
 /// Seconds to wait, from either form of Retry-After (a delay or a date).
@@ -121,5 +150,14 @@ mod tests {
         assert!(backoff.after_drop() >= 1.0);
         // A refusal is never retried at once.
         assert!(Backoff::default().next(1.0, 60.0) >= 1.0);
+    }
+
+    #[test]
+    fn productive_drop_retries_with_zero_delay() {
+        let mut backoff = Backoff::default();
+        assert_eq!(backoff.after_drop_with_progress(PRODUCTIVE_DROP_BYTES), 0.0);
+        assert_eq!(backoff.after_drop_with_progress(8 * 1024 * 1024), 0.0);
+        // A zero-progress drop still uses the normal drop delay.
+        assert_eq!(backoff.after_drop_with_progress(0), FIRST_DROP_WAIT);
     }
 }

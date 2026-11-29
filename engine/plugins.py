@@ -281,10 +281,11 @@ class PluginProcessPool:
                     break
 
 
-def _matches_manifest(manifest: dict[str, Any], url: str) -> bool:
+def _matches_manifest(manifest: dict[str, Any], url: str, parsed: Any | None = None) -> bool:
     import fnmatch
     import urllib.parse
-    parsed = urllib.parse.urlsplit(url)
+    if parsed is None:
+        parsed = urllib.parse.urlsplit(url)
     match = manifest.get("match", {})
     hostname = (parsed.hostname or "").lower()
     host_patterns = manifest.get("hosts", [])
@@ -341,22 +342,63 @@ class PluginRegistry:
         if not self.order:
             logger.error("[PLUGIN_DISCOVERY] no providers installed; searched roots: %s",
                          [str(base) for base in roots])
+        existing_health: dict[str, dict[str, Any]] = {}
+        if health_store:
+            try:
+                existing_health = {
+                    row["plugin_id"]: row
+                    for row in health_store.list_plugin_health()
+                    if isinstance(row, dict) and "plugin_id" in row
+                }
+            except Exception:
+                existing_health = {}
+        to_persist: list[dict[str, Any]] = []
+        now_ts = time.time()
         for provider_id in self.order:
-            persisted = next((row for row in (health_store.list_plugin_health() if health_store else [])
-                              if row["plugin_id"] == provider_id), None)
+            persisted = existing_health.get(provider_id)
             self.health[provider_id] = persisted or {
                 "plugin_id": provider_id, "version": self.manifests[provider_id].get("version", ""),
                 "enabled": True, "quarantined": False, "failure_count": 0, "last_error": None,
             }
             if self.health[provider_id].get("quarantined"):
                 updated_at = float(self.health[provider_id].get("updated_at") or 0)
-                if updated_at and (time.time() - updated_at > 300.0):
+                if updated_at and (now_ts - updated_at > 300.0):
                     # Startup auto-healing: unquarantine on engine boot if 5m probation has elapsed
                     self.health[provider_id]["quarantined"] = False
                     self.health[provider_id]["failure_count"] = 0
-                    self._persist_health(provider_id)
+                    to_persist.append(self.health[provider_id])
             elif health_store and not persisted:
-                self._persist_health(provider_id)
+                to_persist.append(self.health[provider_id])
+        if health_store and to_persist:
+            batch_fn = getattr(health_store, "save_plugin_health_batch", None)
+            if callable(batch_fn):
+                batch_fn(to_persist)
+            else:
+                for rec in to_persist:
+                    self._persist_health(rec["plugin_id"])
+        # Pre-index resolver providers by host for O(1) lookup on common URLs.
+        self._specific_resolvers: list[str] = []
+        self._catchall_resolvers: list[str] = []
+        self._exact_host_index: dict[str, list[str]] = {}
+        self._wildcard_host_resolvers: list[str] = []
+        for provider_id in sorted(self.order):
+            manifest = self.manifests[provider_id]
+            if "resolver" not in manifest.get("roles", ["resolver"]):
+                continue
+            hosts = manifest.get("hosts") or []
+            if hosts == ["*"]:
+                self._catchall_resolvers.append(provider_id)
+                continue
+            self._specific_resolvers.append(provider_id)
+            has_wildcard = False
+            for pat in hosts:
+                pat_l = str(pat).lower()
+                if "*" in pat_l or "?" in pat_l or "[" in pat_l:
+                    has_wildcard = True
+                else:
+                    self._exact_host_index.setdefault(pat_l, []).append(provider_id)
+            if has_wildcard or not hosts:
+                self._wildcard_host_resolvers.append(provider_id)
 
     def is_quarantined(self, provider_id: str) -> bool:
         health = self.health.get(provider_id, {})
@@ -563,15 +605,30 @@ class PluginRegistry:
         return process
 
     def provider_for(self, url: str) -> str:
-        resolver_ids = [provider_id for provider_id in self.order
-                        if "resolver" in self.manifests[provider_id].get("roles", ["resolver"])
-                        and self.health[provider_id].get("enabled", True)
-                        and not self.is_quarantined(provider_id)]
-        ordered = sorted(resolver_ids, key=lambda provider_id: (self.manifests[provider_id].get("hosts") == ["*"], provider_id))
-        for provider_id in ordered:
-            if self.manifests[provider_id].get("hosts") == ["*"]:
+        parsed = urllib.parse.urlsplit(url)
+        hostname = (parsed.hostname or "").lower()
+        # Collect specific candidate providers via O(1) suffix lookup + wildcard manifests.
+        candidates: list[str] = []
+        seen: set[str] = set()
+        if hostname:
+            parts = hostname.split(".")
+            for i in range(len(parts)):
+                suffix = ".".join(parts[i:])
+                for pid in self._exact_host_index.get(suffix, ()):
+                    if pid not in seen:
+                        seen.add(pid)
+                        candidates.append(pid)
+        for pid in self._wildcard_host_resolvers:
+            if pid not in seen:
+                seen.add(pid)
+                candidates.append(pid)
+        if len(candidates) > 1:
+            candidates.sort()
+
+        for provider_id in candidates:
+            if not self.health[provider_id].get("enabled", True) or self.is_quarantined(provider_id):
                 continue
-            if not _matches_manifest(self.manifests[provider_id], url):
+            if not _matches_manifest(self.manifests[provider_id], url, parsed=parsed):
                 continue
             if self.manifests[provider_id].get("hooks", {}).get("match"):
                 try:
@@ -582,17 +639,18 @@ class PluginRegistry:
             return provider_id
 
         # Finally check catch-all resolvers (generic, media, etc.)
-        for provider_id in ordered:
-            if self.manifests[provider_id].get("hosts") == ["*"]:
-                if not _matches_manifest(self.manifests[provider_id], url):
-                    continue
-                if self.manifests[provider_id].get("hooks", {}).get("match"):
-                    try:
-                        if not self._call(provider_id, "match", {"url": url}):
-                            continue
-                    except EngineError:
+        for provider_id in self._catchall_resolvers:
+            if not self.health[provider_id].get("enabled", True) or self.is_quarantined(provider_id):
+                continue
+            if not _matches_manifest(self.manifests[provider_id], url, parsed=parsed):
+                continue
+            if self.manifests[provider_id].get("hooks", {}).get("match"):
+                try:
+                    if not self._call(provider_id, "match", {"url": url}):
                         continue
-                return provider_id
+                except EngineError:
+                    continue
+            return provider_id
         raise EngineError("no installed provider recognizes this URL")
 
     def detect_provider(self, url: str) -> str | None:
@@ -703,11 +761,9 @@ class PluginRegistry:
         visited = {current}
         traversed_shortlink = False
         for hop in range(max_hops):
-            if on_hop:
-                on_hop(hop, current, "shortlink")
             extracted = self.shortlink_extract(current, secrets)
             if not extracted:
-                if on_hop:
+                if on_hop and traversed_shortlink:
                     on_hop(hop, current, "provider")
                 resolved = self.resolve(current, secrets)
                 # Generic HTTP resolution follows redirects for metadata, but
@@ -767,6 +823,8 @@ class PluginRegistry:
                         {"url": current, "reason": "html_interstitial", "candidate_count": len(candidates)},
                     )
                 return resolved
+            if on_hop:
+                on_hop(hop, current, "shortlink")
             traversed_shortlink = True
             target = extracted[0].direct_url
             if not target or target in visited:

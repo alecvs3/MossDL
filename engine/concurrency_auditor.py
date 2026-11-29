@@ -270,13 +270,33 @@ class HostConcurrencyAuditor:
         self._profiles: dict[str, HostConcurrencyProfile] = {}
         self._watchdog_thread: Optional[threading.Thread] = None
         self._running = True
+        self._audit_fh: Any = None
+        self._audit_fh_path: Optional[Path] = None
+        self._audit_fh_bytes: int = 0
+        self._keep_audit_handle_open: bool = False
         # Profiles are loaded by attach_store() once the DB is live.
         # If a store was passed directly (e.g. in tests), load immediately.
         if store is not None:
             self.load_persisted_profiles()
 
+    def _close_audit_handle(self) -> None:
+        if self._audit_fh is not None:
+            try:
+                self._audit_fh.flush()
+                self._audit_fh.close()
+            except Exception:
+                pass
+            self._audit_fh = None
+            self._audit_fh_path = None
+            self._audit_fh_bytes = 0
+
+    def close(self) -> None:
+        """Close any persistent audit log handle cleanly."""
+        with self._lock:
+            self._close_audit_handle()
+
     def _append_audit(self, event_type: str, host: str, data: dict[str, Any]) -> None:
-        """Atomically append a structured JSON line with microsecond timestamp to disk."""
+        """Append a structured JSON line (keeps handle persistent under EngineService to avoid Defender churn)."""
         now_utc = datetime.now(timezone.utc).isoformat()
         entry = {
             "timestamp": now_utc,
@@ -286,15 +306,47 @@ class HostConcurrencyAuditor:
             **data,
         }
         try:
-            line = json.dumps(entry) + "\n"
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.log_path, "a", encoding="utf-8") as f:
-                f.write(line)
+            line = json.dumps(entry, separators=(",", ":")) + "\n"
+            with self._lock:
+                target = Path(self.log_path)
+                if self._keep_audit_handle_open:
+                    if self._audit_fh is None or self._audit_fh_path != target:
+                        self._close_audit_handle()
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        self._audit_fh_bytes = target.stat().st_size if target.exists() else 0
+                        self._audit_fh = open(target, "a", encoding="utf-8", buffering=65536)
+                        self._audit_fh_path = target
+                    if self._audit_fh_bytes >= 2 * 1024 * 1024:
+                        self._close_audit_handle()
+                        try:
+                            backup = target.with_name(f"{target.name}.1")
+                            if backup.exists():
+                                backup.unlink()
+                            if target.exists():
+                                target.rename(backup)
+                        except OSError:
+                            pass
+                        self._audit_fh = open(target, "a", encoding="utf-8", buffering=65536)
+                        self._audit_fh_path = target
+                        self._audit_fh_bytes = 0
+                    self._audit_fh.write(line)
+                    self._audit_fh_bytes += len(line.encode("utf-8"))
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with open(target, "a", encoding="utf-8") as f:
+                        f.write(line)
         except Exception as exc:
+            with self._lock:
+                self._close_audit_handle()
             logger.warning("Failed to write concurrency audit log: %s", exc)
 
-        # Telemetry bus mirror
-        mirror_level = "WARN" if any(tag in event_type for tag in ("DENIED", "TRIPPED", "STALL", "PREEMPTION")) else "INFO"
+        # Telemetry bus mirror (routine stream lifecycle stays DEBUG so ring buffer keeps it without extra JSONL churn)
+        if any(tag in event_type for tag in ("DENIED", "TRIPPED", "STALL", "PREEMPTION")):
+            mirror_level = "WARN"
+        elif event_type in {"STREAM_STARTED", "STREAM_FINISHED"}:
+            mirror_level = "DEBUG"
+        else:
+            mirror_level = "INFO"
         telemetry_bus.record(
             level=mirror_level,
             subsystem="engine:concurrency",
@@ -313,7 +365,9 @@ class HostConcurrencyAuditor:
         self.store = store
         if log_dir is not None:
             with self._lock:
+                self._close_audit_handle()
                 self._profiles.clear()
+                self._keep_audit_handle_open = True
             self.log_path = Path(log_dir) / "host_concurrency_audit.jsonl"
             self.profiles_path = Path(log_dir) / "host_concurrency_profiles.json"
         self.load_persisted_profiles()

@@ -1,34 +1,48 @@
-//! RFC 8305 Happy Eyeballs DNS & TCP connect racer with winning-IP cache.
+//! RFC 8305 family-interleaving DNS resolver with TTL-bounded address cache.
 //!
-//! When a CDN returns multiple A/AAAA addresses and the first address is dead
-//! or blackholed, hyper's sequential connect loop can stall for 15 s per new
-//! connection. This resolver interleaves IPv6/IPv4 addresses, races staggered
-//! TCP connects on port 443 for multi-homed public hosts, and caches the
-//! fastest responding IP for `CACHE_TTL` so subsequent connections connect
-//! immediately. Single-address and loopback hosts bypass racing completely.
+//! Interleaves IPv6 and IPv4 addresses and caches DNS answers for `CACHE_TTL`
+//! so subsequent range connections skip redundant OS `getaddrinfo` lookups.
+//! Actual TCP Happy Eyeballs racing is delegated to hyper/reqwest's native
+//! `happy_eyeballs_timeout`, which races AND keeps the winning socket instead
+//! of opening and discarding a throwaway port-443 connection.
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
-use tokio::task::JoinSet;
 
-/// How long a winning IP stays pinned to the front of a host's address list.
+/// How long resolved & interleaved DNS answers stay cached per hostname.
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
-/// RFC 8305 stagger delay between successive address-family connection attempts.
-const STAGGER: Duration = Duration::from_millis(250);
-/// Overall cap on a Happy Eyeballs race before falling back to interleaved order.
-const RACE_TIMEOUT: Duration = Duration::from_secs(2);
-/// Maximum distinct candidates raced for one host.
-const MAX_RACE_CANDIDATES: usize = 6;
 
 #[derive(Default)]
 pub struct HappyEyeballsResolver {
     winners: Arc<Mutex<HashMap<String, (IpAddr, Instant)>>>,
+    dns_cache: Arc<Mutex<HashMap<String, (Vec<IpAddr>, Instant)>>>,
 }
 
 impl HappyEyeballsResolver {
+    fn cached_addrs(&self, host: &str) -> Option<Vec<IpAddr>> {
+        let mut map = self.dns_cache.lock().unwrap_or_else(|p| p.into_inner());
+        match map.get(host) {
+            Some((ips, at)) if at.elapsed() < CACHE_TTL => Some(ips.clone()),
+            Some(_) => {
+                map.remove(host);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn store_addrs(&self, host: &str, ips: Vec<IpAddr>) {
+        let mut map = self.dns_cache.lock().unwrap_or_else(|p| p.into_inner());
+        if map.len() >= 256 {
+            let now = Instant::now();
+            map.retain(|_, (_, at)| now.duration_since(*at) < CACHE_TTL);
+        }
+        map.insert(host.to_string(), (ips, Instant::now()));
+    }
+
+    #[cfg(test)]
     fn cached_winner(&self, host: &str) -> Option<IpAddr> {
         let mut map = self.winners.lock().unwrap_or_else(|p| p.into_inner());
         match map.get(host) {
@@ -41,6 +55,7 @@ impl HappyEyeballsResolver {
         }
     }
 
+    #[cfg(test)]
     fn record_winner(&self, host: &str, ip: IpAddr) {
         let mut map = self.winners.lock().unwrap_or_else(|p| p.into_inner());
         if map.len() >= 256 {
@@ -80,6 +95,7 @@ pub fn interleave_families(addrs: &[IpAddr]) -> Vec<IpAddr> {
 }
 
 /// Promote `winner` to the front of `ordered` if present.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn promote(mut ordered: Vec<IpAddr>, winner: IpAddr) -> Vec<IpAddr> {
     if let Some(pos) = ordered.iter().position(|&ip| ip == winner) {
         ordered.remove(pos);
@@ -88,62 +104,26 @@ pub fn promote(mut ordered: Vec<IpAddr>, winner: IpAddr) -> Vec<IpAddr> {
     ordered
 }
 
-/// Race staggered TCP connects to `targets`, returning the first address that connects.
-async fn race_targets(targets: &[SocketAddr], stagger: Duration, timeout: Duration) -> Option<SocketAddr> {
-    if targets.len() <= 1 {
-        return targets.first().copied();
-    }
-    let race = async {
-        let mut set = JoinSet::new();
-        for (idx, &addr) in targets.iter().take(MAX_RACE_CANDIDATES).enumerate() {
-            let delay = stagger.saturating_mul(idx as u32);
-            set.spawn(async move {
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-                TcpStream::connect(addr).await.ok().map(|_| addr)
-            });
-        }
-        while let Some(joined) = set.join_next().await {
-            if let Ok(Some(winner)) = joined {
-                set.abort_all();
-                return Some(winner);
-            }
-        }
-        None
-    };
-    tokio::time::timeout(timeout, race).await.ok().flatten()
-}
-
 impl Resolve for HappyEyeballsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_ascii_lowercase();
-        let winners = self.winners.clone();
+        let resolver = HappyEyeballsResolver {
+            winners: self.winners.clone(),
+            dns_cache: self.dns_cache.clone(),
+        };
         Box::pin(async move {
-            let looked_up: Vec<IpAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
-                .map(|sa| sa.ip())
-                .collect();
-            let ordered = interleave_families(&looked_up);
-            let final_ips = if ordered.len() <= 1 || ordered.iter().all(|ip| ip.is_loopback()) {
-                ordered
+            let final_ips = if let Some(cached) = resolver.cached_addrs(&host) {
+                cached
             } else {
-                let resolver = HappyEyeballsResolver { winners: winners.clone() };
-                if let Some(cached) = resolver.cached_winner(&host) {
-                    if ordered.contains(&cached) {
-                        promote(ordered, cached)
-                    } else {
-                        ordered
-                    }
-                } else {
-                    let targets: Vec<SocketAddr> = ordered.iter().map(|&ip| SocketAddr::new(ip, 443)).collect();
-                    if let Some(winner) = race_targets(&targets, STAGGER, RACE_TIMEOUT).await {
-                        resolver.record_winner(&host, winner.ip());
-                        promote(ordered, winner.ip())
-                    } else {
-                        ordered
-                    }
+                let looked_up: Vec<IpAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                    .await?
+                    .map(|sa| sa.ip())
+                    .collect();
+                let ordered = interleave_families(&looked_up);
+                if !ordered.is_empty() && !ordered.iter().all(|ip| ip.is_loopback()) {
+                    resolver.store_addrs(&host, ordered.clone());
                 }
+                ordered
             };
             let addrs: Addrs = Box::new(final_ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
             Ok(addrs)
@@ -155,7 +135,6 @@ impl Resolve for HappyEyeballsResolver {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
-    use tokio::net::TcpListener;
 
     #[test]
     fn interleave_families_alternates_v6_and_v4_without_duplicates() {
@@ -177,16 +156,14 @@ mod tests {
         assert_eq!(promote(vec![a, b], b), vec![b, a]);
     }
 
-    #[tokio::test]
-    async fn race_picks_live_listener_over_closed_port() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let live = listener.local_addr().unwrap();
-        // Reserve and drop a listener to obtain a closed loopback port.
-        let dead = {
-            let tmp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tmp.local_addr().unwrap()
-        };
-        let winner = race_targets(&[dead, live], Duration::from_millis(20), Duration::from_secs(2)).await;
-        assert_eq!(winner, Some(live));
+    #[test]
+    fn dns_cache_stores_and_returns_interleaved_addrs() {
+        let resolver = HappyEyeballsResolver::default();
+        let ips = vec![
+            IpAddr::V6("2001:db8::1".parse().unwrap()),
+            IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+        ];
+        resolver.store_addrs("cdn.example", ips.clone());
+        assert_eq!(resolver.cached_addrs("cdn.example"), Some(ips));
     }
 }

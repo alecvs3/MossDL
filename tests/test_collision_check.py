@@ -19,7 +19,9 @@ class TestDestinationCollision(unittest.TestCase):
         self.service = EngineService(str(self.data_dir))
 
     def tearDown(self):
-        if hasattr(self.service, "store"):
+        if hasattr(self.service, "close"):
+            self.service.close()
+        elif hasattr(self.service, "store"):
             self.service.store.close()
         self.temp_dir.cleanup()
 

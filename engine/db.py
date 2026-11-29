@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
 import threading
@@ -1207,6 +1208,32 @@ class TaskStore:
                int(values.get("failure_count", 0)), values.get("last_error"), now))
             self.db.commit()
 
+    def save_plugin_health_batch(self, records: list[dict[str, Any]]) -> None:
+        if not records:
+            return
+        now = time.time()
+        rows = [
+            (
+                str(rec["plugin_id"]),
+                str(rec.get("version", "")),
+                int(rec.get("enabled", True)),
+                int(rec.get("quarantined", False)),
+                int(rec.get("failure_count", 0)),
+                rec.get("last_error"),
+                now,
+            )
+            for rec in records
+        ]
+        with self._lock:
+            self.db.executemany(
+                """INSERT INTO plugin_health(plugin_id,version,enabled,quarantined,failure_count,last_error,updated_at)
+                   VALUES (?,?,?,?,?,?,?) ON CONFLICT(plugin_id) DO UPDATE SET version=excluded.version,
+                   enabled=excluded.enabled,quarantined=excluded.quarantined,failure_count=excluded.failure_count,
+                   last_error=excluded.last_error,updated_at=excluded.updated_at""",
+                rows,
+            )
+            self.db.commit()
+
     def list_plugin_health(self) -> list[dict[str, Any]]:
         with self._lock:
             return [dict(row) | {"enabled": bool(row["enabled"]), "quarantined": bool(row["quarantined"])}
@@ -1285,6 +1312,14 @@ class TaskStore:
                             AND package_key IS NOT NULL AND package_key != ''
                       ))
                    ORDER BY created_at"""
+            ).fetchall()
+        return [self._row_to_task(r) for r in rows if r]
+
+    def list_multipart_tasks(self) -> list["DownloadTask"]:
+        """Return only tasks belonging to a multipart package (avoids full table scan)."""
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM tasks WHERE package_key IS NOT NULL AND package_key != '' ORDER BY created_at"
             ).fetchall()
         return [self._row_to_task(r) for r in rows if r]
 
@@ -1479,15 +1514,32 @@ class TaskStore:
             return True
 
     def get_setting(self, key: str, default: Any = None) -> Any:
+        cache = getattr(self, "_settings_cache", None)
+        if cache is None:
+            cache = {}
+            self._settings_cache = cache
         with self._lock:
+            if key in cache:
+                raw = cache[key]
+                return copy.deepcopy(raw) if isinstance(raw, (dict, list)) else raw
             row = self.db.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
-        return json.loads(row[0]) if row else default
+            if row:
+                val = json.loads(row[0])
+                cache[key] = copy.deepcopy(val) if isinstance(val, (dict, list)) else val
+                return val
+            return default
 
     def set_setting(self, key: str, value: Any) -> None:
         with self._lock:
             self.db.execute("INSERT INTO settings(key,value_json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at",
                             (key, json.dumps(value), time.time()))
             self.db.commit()
+            cache = getattr(self, "_settings_cache", None)
+            if cache is None:
+                cache = {}
+                self._settings_cache = cache
+            cache[key] = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+            self._settings_version = getattr(self, "_settings_version", 0) + 1
 
     def record_provider_attempt(self, task_id: str, source_fingerprint: str, provider_id: str,
                                 route_profile_id: str, outcome: str, status_code: int | None = None,
@@ -1783,52 +1835,53 @@ class TaskStore:
 
     @staticmethod
     def _row_to_task(row: sqlite3.Row) -> DownloadTask:
+        cols = set(row.keys())
         return DownloadTask(
             id=row["id"], source_url=row["source_url"], destination=row["destination"],
             display_name=row["display_name"], password_ref=row["password_ref"], provider=row["provider"],
             state=row["state"], size=row["size"], completed_bytes=row["completed_bytes"],
             error=row["error"], retry_count=row["retry_count"],
             resolved=[ResolvedItem(**item) for item in json.loads(row["resolved_json"])],
-            route_profile_id=row["route_profile_id"] if "route_profile_id" in row.keys() else None,
-            alternate_urls=json.loads(row["alternates_json"]) if "alternates_json" in row.keys() else [],
-            priority=row["priority"] if "priority" in row.keys() else 0,
-            queue_id=row["queue_id"] if "queue_id" in row.keys() else "default",
-            queue_order=row["queue_order"] if "queue_order" in row.keys() else 0,
-            scheduled_at=row["scheduled_at"] if "scheduled_at" in row.keys() else None,
-            paused_reason=row["paused_reason"] if "paused_reason" in row.keys() else None,
-            category=row["category"] if "category" in row.keys() else None,
-            duplicate_strategy=row["duplicate_strategy"] if "duplicate_strategy" in row.keys() else "skip",
-            source_fingerprint=row["source_fingerprint"] if "source_fingerprint" in row.keys() else None,
-            finished_at=row["finished_at"] if "finished_at" in row.keys() else None,
-            user_action=row["user_action"] if "user_action" in row.keys() else None,
-            user_challenge=json.loads(row["user_challenge_json"] or "{}") if "user_challenge_json" in row.keys() else {},
-            request_headers=json.loads(row["request_headers_json"] or "{}") if "request_headers_json" in row.keys() else {},
-            referrer=row["referrer"] if "referrer" in row.keys() else None,
-            browser_context=json.loads(row["browser_context_json"] or "{}") if "browser_context_json" in row.keys() else {},
-            selected_item_ids=json.loads(row["selection_json"] or "null") if "selection_json" in row.keys() else None,
-            account_ref=row["account_ref"] if "account_ref" in row.keys() else None,
-            revision=int(row["revision"] or 0) if "revision" in row.keys() else 0,
-            lease_id=row["lease_id"] if "lease_id" in row.keys() else None,
-            heartbeat_at=row["heartbeat_at"] if "heartbeat_at" in row.keys() else None,
-            recovery_reason=row["recovery_reason"] if "recovery_reason" in row.keys() else None,
-            integrity=json.loads(row["integrity_json"] or "{}") if "integrity_json" in row.keys() else {},
-            folder_path=row["folder_path"] if "folder_path" in row.keys() else None,
-            package_key=row["package_key"] if "package_key" in row.keys() else None,
-            package_part_number=int(row["package_part_number"]) if "package_part_number" in row.keys() and row["package_part_number"] is not None else None,
-            package_part_count=int(row["package_part_count"]) if "package_part_count" in row.keys() and row["package_part_count"] is not None else None,
-            package_leader_id=row["package_leader_id"] if "package_leader_id" in row.keys() else None,
-            speed_bytes_per_second=float(row["speed_bytes_per_second"] or 0) if "speed_bytes_per_second" in row.keys() else 0,
-            average_speed_bytes_per_second=float(row["average_speed_bytes_per_second"] or 0) if "average_speed_bytes_per_second" in row.keys() else 0,
-            eta_seconds=float(row["eta_seconds"]) if "eta_seconds" in row.keys() and row["eta_seconds"] is not None else None,
-            backend=row["backend"] if "backend" in row.keys() else None,
-            attempt_count=int(row["attempt_count"] or 0) if "attempt_count" in row.keys() else 0,
-            started_at=float(row["started_at"]) if "started_at" in row.keys() and row["started_at"] is not None else None,
-            telemetry_updated_at=float(row["telemetry_updated_at"]) if "telemetry_updated_at" in row.keys() and row["telemetry_updated_at"] is not None else None,
-            integrity_state=row["integrity_state"] if "integrity_state" in row.keys() else "unverified",
-            stage=row["stage"] if "stage" in row.keys() else None,
-            stage_detail=json.loads(row["stage_detail_json"] or "{}") if "stage_detail_json" in row.keys() else {},
-            stage_entered_at=float(row["stage_entered_at"]) if "stage_entered_at" in row.keys() and row["stage_entered_at"] is not None else None,
-            stage_history=json.loads(row["stage_history_json"] or "[]") if "stage_history_json" in row.keys() else [])
+            route_profile_id=row["route_profile_id"] if "route_profile_id" in cols else None,
+            alternate_urls=json.loads(row["alternates_json"]) if "alternates_json" in cols else [],
+            priority=row["priority"] if "priority" in cols else 0,
+            queue_id=row["queue_id"] if "queue_id" in cols else "default",
+            queue_order=row["queue_order"] if "queue_order" in cols else 0,
+            scheduled_at=row["scheduled_at"] if "scheduled_at" in cols else None,
+            paused_reason=row["paused_reason"] if "paused_reason" in cols else None,
+            category=row["category"] if "category" in cols else None,
+            duplicate_strategy=row["duplicate_strategy"] if "duplicate_strategy" in cols else "skip",
+            source_fingerprint=row["source_fingerprint"] if "source_fingerprint" in cols else None,
+            finished_at=row["finished_at"] if "finished_at" in cols else None,
+            user_action=row["user_action"] if "user_action" in cols else None,
+            user_challenge=json.loads(row["user_challenge_json"] or "{}") if "user_challenge_json" in cols else {},
+            request_headers=json.loads(row["request_headers_json"] or "{}") if "request_headers_json" in cols else {},
+            referrer=row["referrer"] if "referrer" in cols else None,
+            browser_context=json.loads(row["browser_context_json"] or "{}") if "browser_context_json" in cols else {},
+            selected_item_ids=json.loads(row["selection_json"] or "null") if "selection_json" in cols else None,
+            account_ref=row["account_ref"] if "account_ref" in cols else None,
+            revision=int(row["revision"] or 0) if "revision" in cols else 0,
+            lease_id=row["lease_id"] if "lease_id" in cols else None,
+            heartbeat_at=row["heartbeat_at"] if "heartbeat_at" in cols else None,
+            recovery_reason=row["recovery_reason"] if "recovery_reason" in cols else None,
+            integrity=json.loads(row["integrity_json"] or "{}") if "integrity_json" in cols else {},
+            folder_path=row["folder_path"] if "folder_path" in cols else None,
+            package_key=row["package_key"] if "package_key" in cols else None,
+            package_part_number=int(row["package_part_number"]) if "package_part_number" in cols and row["package_part_number"] is not None else None,
+            package_part_count=int(row["package_part_count"]) if "package_part_count" in cols and row["package_part_count"] is not None else None,
+            package_leader_id=row["package_leader_id"] if "package_leader_id" in cols else None,
+            speed_bytes_per_second=float(row["speed_bytes_per_second"] or 0) if "speed_bytes_per_second" in cols else 0,
+            average_speed_bytes_per_second=float(row["average_speed_bytes_per_second"] or 0) if "average_speed_bytes_per_second" in cols else 0,
+            eta_seconds=float(row["eta_seconds"]) if "eta_seconds" in cols and row["eta_seconds"] is not None else None,
+            backend=row["backend"] if "backend" in cols else None,
+            attempt_count=int(row["attempt_count"] or 0) if "attempt_count" in cols else 0,
+            started_at=float(row["started_at"]) if "started_at" in cols and row["started_at"] is not None else None,
+            telemetry_updated_at=float(row["telemetry_updated_at"]) if "telemetry_updated_at" in cols and row["telemetry_updated_at"] is not None else None,
+            integrity_state=row["integrity_state"] if "integrity_state" in cols else "unverified",
+            stage=row["stage"] if "stage" in cols else None,
+            stage_detail=json.loads(row["stage_detail_json"] or "{}") if "stage_detail_json" in cols else {},
+            stage_entered_at=float(row["stage_entered_at"]) if "stage_entered_at" in cols and row["stage_entered_at"] is not None else None,
+            stage_history=json.loads(row["stage_history_json"] or "[]") if "stage_history_json" in cols else [])
 
     # History outlives the downloads list: removing a finished download (or
     # clearing completed ones) keeps its history row; only History's own Clear

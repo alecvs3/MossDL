@@ -137,6 +137,30 @@ class AdaptiveTransferController:
             if requests_per_second is not None:
                 state["rps"] = max(0.0, float(requests_per_second))
 
+    def try_acquire(self, key: str, *, ceiling: int | None = None,
+                    requests_per_second: float | None = None,
+                    initial_concurrency: int | None = None) -> AdaptivePermit | None:
+        """Non-blocking fast path when a permit is immediately available."""
+        self.configure(
+            key,
+            ceiling=ceiling,
+            requests_per_second=requests_per_second,
+            initial_concurrency=initial_concurrency,
+        )
+        with self._condition:
+            state = self._states[key]
+            now = time.monotonic()
+            self._recover(state, now)
+            slot_ready = int(state["in_flight"]) < int(state["concurrency"]) and self._global_in_flight < self.global_concurrency
+            start_ready = max(float(state["cooldown_until"]), float(state["next_start"])) <= now
+            if slot_ready and start_ready:
+                state["in_flight"] = int(state["in_flight"]) + 1
+                self._global_in_flight += 1
+                rps = float(state["rps"])
+                state["next_start"] = now + (1.0 / rps if rps > 0 else 0.0)
+                return AdaptivePermit(self, key)
+        return None
+
     def acquire(self, key: str, *, ceiling: int | None = None,
                 requests_per_second: float | None = None,
                 initial_concurrency: int | None = None,
@@ -685,6 +709,13 @@ class ResourceManager:
         The wait runs on a thread that outlives its cancelled awaiter, so a
         permit granted after the cancellation has to be handed straight back.
         """
+        if (
+            isinstance(self.adaptive, AdaptiveTransferController)
+            and getattr(self.adaptive.acquire, "__func__", None) is AdaptiveTransferController.acquire
+        ):
+            fast = self.adaptive.try_acquire(key, **options)
+            if fast is not None:
+                return fast
         abort = threading.Event()
         waiting = asyncio.ensure_future(
             asyncio.to_thread(self.adaptive.acquire, key, abort=abort, **options))

@@ -197,6 +197,13 @@ class StorageHostConcurrencyManager:
         self._auditor = auditor
         self.load()
 
+    def set_default_limit(self, limit: int) -> None:
+        """Update the uncalibrated host concurrency limit and resize uncalibrated semaphores."""
+        self.default_limit = max(1, int(limit))
+        for host, sem in list(self._semaphores.items()):
+            if host not in self._profiles:
+                sem.set_limit(self.get_limit(host))
+
     def _auditor_ref(self):
         if self._auditor is not None:
             return self._auditor

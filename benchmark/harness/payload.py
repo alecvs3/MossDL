@@ -31,25 +31,37 @@ def _pattern(seed: int) -> bytes:
     return random.Random(seed).randbytes(BLOCK)
 
 
+@lru_cache(maxsize=16)
+def _doubled_pattern(seed: int) -> memoryview:
+    pattern = _pattern(seed)
+    return memoryview(pattern + pattern)
+
+
 @lru_cache(maxsize=64)  # 64 MiB: enough for 32 concurrent ranges, bounded server RAM
 def block(seed: int, index: int) -> bytes:
     """Return the full 1 MiB block ``index`` for ``seed``."""
-    pattern = _pattern(seed)
+    doubled = _doubled_pattern(seed)
     shift = (index * _ROTATE_STEP) % BLOCK
-    rotated = pattern[shift:] + pattern[:shift]
-    return struct.pack("<QQ", seed, index) + rotated[16:]
+    return struct.pack("<QQ", seed, index) + doubled[shift + 16:shift + BLOCK].tobytes()
 
 
 def read_range(size: int, seed: int, start: int, end_inclusive: int):
-    """Yield the bytes ``[start, end_inclusive]`` of the file in <=1 MiB pieces."""
+    """Yield the bytes ``[start, end_inclusive]`` of the file via zero-copy slices."""
     if start < 0 or end_inclusive >= size or start > end_inclusive:
         raise ValueError(f"range {start}-{end_inclusive} outside file of {size} bytes")
+    doubled = _doubled_pattern(seed)
     position = start
     while position <= end_inclusive:
         index, offset = divmod(position, BLOCK)
-        data = block(seed, index)
         take = min(BLOCK - offset, end_inclusive - position + 1)
-        yield memoryview(data)[offset:offset + take]
+        end_in_block = offset + take
+        if offset < 16:
+            header = struct.pack("<QQ", seed, index)
+            yield memoryview(header)[offset:min(16, end_in_block)]
+        if end_in_block > 16:
+            shift = (index * _ROTATE_STEP) % BLOCK
+            body_start = 16 if offset < 16 else offset
+            yield doubled[shift + body_start:shift + end_in_block]
         position += take
 
 

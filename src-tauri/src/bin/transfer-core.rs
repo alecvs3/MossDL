@@ -9,6 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[path = "transfer_core/adblock.rs"]
 mod adblock;
 #[path = "transfer_core/checkpoint.rs"]
@@ -47,7 +50,7 @@ mod tunnel;
 mod writer;
 
 use limiter::RateLimiter;
-use retry::{parse_retry_after, sleep_retry, Backoff};
+use retry::{parse_retry_after, sleep_retry, sleep_retry_productive, Backoff};
 
 /// Smallest first range worth its own connection.
 const MIN_INITIAL_RANGE: u64 = 1024 * 1024;
@@ -62,16 +65,30 @@ struct Shared {
     limiter: Arc<RateLimiter>,
 }
 
+#[derive(Serialize)]
+struct ProgressParams<'a> {
+    transfer_id: Option<&'a str>,
+    bytes: u64,
+    total: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ProgressNotification<'a> {
+    jsonrpc: &'static str,
+    method: &'static str,
+    params: ProgressParams<'a>,
+}
+
 fn emit_progress(transfer_id: Option<&str>, bytes: u64, total: Option<u64>) {
-    session::emit(&serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "progress",
-        "params": {
-            "transfer_id": transfer_id,
-            "bytes": bytes,
-            "total": total
-        }
-    }));
+    session::emit_serializable(&ProgressNotification {
+        jsonrpc: "2.0",
+        method: "progress",
+        params: ProgressParams {
+            transfer_id,
+            bytes,
+            total,
+        },
+    });
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,6 +166,13 @@ struct DownloadParams {
     /// Decryption applied while the bytes are in flight, when the provider
     /// serves ciphertext.
     transform: Option<TransformSpec>,
+    /// Number of queued + active files sharing this origin (supplied by engine
+    /// so batch downloads choose single-stream immediately on file 1).
+    #[serde(default)]
+    origin_queue_files: Option<usize>,
+    /// Total queued + active bytes sharing this origin.
+    #[serde(default)]
+    origin_queue_bytes: Option<u64>,
     /// Names this transfer so progress can be attributed and pause or cancel
     /// can find it while many run in one process.
     #[serde(default)]
@@ -203,6 +227,7 @@ struct DownloadResult {
     verified_algorithm: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_digest: Option<String>,
+    html_checked: bool,
 }
 
 fn default_segments() -> usize {
@@ -241,10 +266,81 @@ fn safe_destination(root: &str, relative: &str) -> Result<PathBuf, String> {
     Ok(Path::new(root).join(relative_path))
 }
 
+fn is_html_target(relative_path: &str) -> bool {
+    let lower = relative_path.to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm") || lower.ends_with(".xhtml")
+}
+
 fn rejects_html_response(params: &DownloadParams, content_type: Option<&str>) -> bool {
-    let lower = params.relative_path.to_ascii_lowercase();
-    let html_target = lower.ends_with(".html") || lower.ends_with(".htm") || lower.ends_with(".xhtml");
-    !html_target && content_type.unwrap_or_default().to_ascii_lowercase().starts_with("text/html")
+    !is_html_target(&params.relative_path)
+        && content_type
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .starts_with("text/html")
+}
+
+/// In-memory byte-0 HTML prefix sniffer (mirrors `engine/reliability.py`
+/// `verify_file`), so completed files never need to be reopened from disk
+/// (saving an extra Windows Defender scan open/close).
+struct HtmlPrefixSniffer {
+    active: bool,
+    checked: bool,
+    buf: Vec<u8>,
+}
+
+impl HtmlPrefixSniffer {
+    fn new(params: &DownloadParams, starts_at_zero: bool) -> Self {
+        let html_target = is_html_target(&params.relative_path);
+        Self {
+            active: starts_at_zero && !html_target,
+            checked: html_target,
+            buf: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, offset: u64, data: &[u8]) -> Result<(), String> {
+        if !self.active || self.checked || data.is_empty() {
+            return Ok(());
+        }
+        if offset > 512 {
+            self.active = false;
+            return Ok(());
+        }
+        let expected = self.buf.len() as u64;
+        if offset == expected {
+            let take = (512 - self.buf.len()).min(data.len());
+            self.buf.extend_from_slice(&data[..take]);
+            if self.buf.len() >= 512 {
+                self.evaluate()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<bool, String> {
+        if self.active && !self.checked && !self.buf.is_empty() {
+            self.evaluate()?;
+        }
+        Ok(self.checked)
+    }
+
+    fn evaluate(&mut self) -> Result<(), String> {
+        self.checked = true;
+        self.active = false;
+        let trimmed = self.buf.trim_ascii_start();
+        let lower: Vec<u8> = trimmed.iter().take(16).map(u8::to_ascii_lowercase).collect();
+        if lower.starts_with(b"<!doctype html")
+            || lower.starts_with(b"<html")
+            || lower.starts_with(b"<head")
+            || lower.starts_with(b"<body")
+        {
+            let text = String::from_utf8_lossy(&self.buf);
+            let msg = extract_html_error_message(&text)
+                .unwrap_or_else(|| "provider returned an HTML error page instead of a file".into());
+            return Err(msg);
+        }
+        Ok(())
+    }
 }
 
 fn extract_html_error_message(html: &str) -> Option<String> {
@@ -279,8 +375,7 @@ fn headers(values: &HashMap<String, String>) -> Result<HeaderMap, String> {
 /// size in Content-Range (MEGA-style storage nodes publish rounded sizes
 /// elsewhere); a 200 means the host ignores ranges. Either way the response is
 /// handed on unread, so no HEAD or `bytes=0-0` round trip precedes the data.
-async fn probe(client: &Client, params: &DownloadParams) -> Result<Probe, String> {
-    let request_headers = headers(&params.headers)?;
+async fn probe(client: &Client, params: &DownloadParams, request_headers: &HeaderMap) -> Result<Probe, String> {
     // The probe gets the same transport retries as the transfer itself: one
     // refused connection on a busy host must not fail a file before it starts.
     let mut backoff = Backoff::default();
@@ -508,6 +603,7 @@ impl Drop for StreamingGuard {
 async fn download_range(
     client: Client,
     params: DownloadParams,
+    request_headers: Arc<HeaderMap>,
     start: u64,
     sink: writer::Sink,
     trackers: scheduler::Trackers,
@@ -517,9 +613,9 @@ async fn download_range(
     retire: Arc<session::TransferControl>,
     initial: Option<reqwest::Response>,
     connection: hosts::Connection,
+    link: hosts::Link,
     pace: Arc<pace::Pace>,
 ) -> Result<u64, String> {
-    let request_headers = headers(&params.headers)?;
     let bound = || trackers.end.load(Ordering::Acquire);
     let stopped = || async {
         tokio::select! {
@@ -532,6 +628,7 @@ async fn download_range(
     // One keystream per worker. Seeking to each chunk's absolute offset means
     // a retry or a stolen range needs no special handling here.
     let mut transform = params.transform.as_ref().map(TransformSpec::cipher).transpose()?;
+    let mut html_sniffer = HtmlPrefixSniffer::new(&params, start == 0);
     let mut current_offset = start;
     let mut backoff = Backoff::default();
     // The probe's open `bytes=0-` response, already 206 from byte 0: this
@@ -566,20 +663,34 @@ async fn download_range(
         }
         let effective_end = bound();
         if current_offset > effective_end {
+            if html_sniffer.finish()? {
+                metrics.html_checked.store(true, Ordering::Release);
+            }
             let written = current_offset - start;
             return Ok(written);
         }
+        // If this host exhibits periodic mid-stream drops, cap individual HTTP
+        // Range requests cleanly below the drop ceiling so each finishes on
+        // keep-alive with zero TCP resets.
+        let req_end = match link.fault_chunk_cap() {
+            Some(cap) if effective_end.saturating_sub(current_offset) >= cap => {
+                current_offset.saturating_add(cap).saturating_sub(1).min(effective_end)
+            }
+            _ => effective_end,
+        };
         let mut from_probe = false;
+        let attempt_start = current_offset;
         let response = if let Some(response) = initial.take() {
             from_probe = true;
             response
         } else {
+            let req_started = Instant::now();
             let mut req = client
                 .get(&params.url)
-                .headers(request_headers.clone())
+                .headers((*request_headers).clone())
                 .header(
                     reqwest::header::RANGE,
-                    format!("bytes={current_offset}-{effective_end}"),
+                    format!("bytes={current_offset}-{req_end}"),
                 );
             if let Some(tag) = expected_validator.as_deref().filter(|tag| tag.starts_with('"')) {
                 req = req.header(reqwest::header::IF_RANGE, tag);
@@ -589,7 +700,16 @@ async fn download_range(
                 response = req.send() => response,
             };
             match sent {
-                Ok(response) => response,
+                Ok(response) => {
+                    if response.status() == StatusCode::PARTIAL_CONTENT {
+                        let ttfb = req_started.elapsed();
+                        link.record_warm_rtt(ttfb.as_secs_f64());
+                        metrics
+                            .warm_ttfb_ns
+                            .store(ttfb.as_nanos().min(u64::MAX as u128) as u64, Ordering::Relaxed);
+                    }
+                    response
+                }
                 Err(error) if attempt < params.max_retries => {
                     eprintln!("range attempt {attempt} failed: {}", describe_error(&error));
                     tokio::select! {
@@ -690,11 +810,14 @@ async fn download_range(
         let mut batch = writer::Batch::new(current_offset);
         let stall = Duration::from_secs(15);
         let mut stall_at = tokio::time::Instant::now() + stall;
+        let timer = tokio::time::sleep_until(stall_at);
+        tokio::pin!(timer);
         loop {
             if current_offset > bound() {
                 break;
             }
             let flush_at = batch.deadline().unwrap_or(stall_at).min(stall_at);
+            timer.as_mut().reset(flush_at);
             let next_chunk = tokio::select! {
                 biased;
                 reason = stopped() => {
@@ -702,7 +825,7 @@ async fn download_range(
                     publish(batch.submit(&sink).await?);
                     return Err(reason);
                 }
-                _ = tokio::time::sleep_until(flush_at) => {
+                _ = &mut timer => {
                     if flush_at < stall_at {
                         publish(batch.submit(&sink).await?);
                         continue;
@@ -761,6 +884,10 @@ async fn download_range(
                 cipher.seek(current_offset);
                 cipher.apply(region);
             }
+            html_sniffer.feed(current_offset, region)?;
+            if html_sniffer.checked {
+                metrics.html_checked.store(true, Ordering::Release);
+            }
             current_offset += actual_len;
             metrics.received.fetch_add(actual_len, Ordering::Relaxed);
             pace.add(actual_len);
@@ -778,11 +905,13 @@ async fn download_range(
         // Whatever arrived before the stream ended (or broke) is written
         // before deciding to retry, so a retry resumes after it.
         publish(batch.submit(&sink).await?);
+        let delivered = current_offset.saturating_sub(attempt_start);
         if let Some(error) = stream_error {
+            link.record_drop_length(delivered);
             if attempt < params.max_retries {
                 tokio::select! {
                     reason = stopped() => return Err(reason),
-                    _ = sleep_retry(None, &mut backoff) => {}
+                    _ = sleep_retry_productive(delivered, None, &mut backoff) => {}
                 }
                 attempt += 1;
                 continue;
@@ -792,13 +921,20 @@ async fn download_range(
         if trackers.is_absorbed() {
             return Ok(current_offset - start);
         }
-        // Verify: we may have stopped early due to dynamic end truncation
+        // Clean completion of a fault-capped sub-request: immediately issue the
+        // next sub-request on the pooled keep-alive socket with zero penalty.
         let expected_stop = bound() + 1;
+        let sub_stop = req_end.min(bound()) + 1;
+        if whole_body && current_offset >= sub_stop && current_offset < expected_stop {
+            continue;
+        }
+        // Verify: we may have stopped early due to dynamic end truncation
         if current_offset < expected_stop {
+            link.record_drop_length(delivered);
             if attempt < params.max_retries {
                 tokio::select! {
                     reason = stopped() => return Err(reason),
-                    _ = sleep_retry(None, &mut backoff) => {}
+                    _ = sleep_retry_productive(delivered, None, &mut backoff) => {}
                 }
                 attempt += 1;
                 continue;
@@ -807,6 +943,9 @@ async fn download_range(
                 "range length mismatch: expected up to offset {expected_stop}, got {}",
                 current_offset
             )));
+        }
+        if html_sniffer.finish()? {
+            metrics.html_checked.store(true, Ordering::Release);
         }
         return Ok(current_offset - start);
     }
@@ -818,11 +957,13 @@ struct SingleOutcome {
     sha256: String,
     verified_algorithm: Option<String>,
     verified_digest: Option<String>,
+    html_checked: bool,
 }
 
 async fn download_single(
     client: &Client,
     params: &DownloadParams,
+    request_headers: &HeaderMap,
     destination: &Path,
     initial: Option<reqwest::Response>,
 ) -> Result<SingleOutcome, String> {
@@ -833,7 +974,6 @@ async fn download_single(
             .and_then(|v| v.to_str())
             .unwrap_or("download")
     ));
-    let request_headers = headers(&params.headers)?;
     let mut transform = params.transform.as_ref().map(TransformSpec::cipher).transpose()?;
     let mut backoff = Backoff::default();
     // The probe's response streams from byte 0, so it is only usable when
@@ -912,6 +1052,8 @@ async fn download_single(
             }
         });
         let mut total = if resumed { offset } else { 0 };
+        let attempt_start = total;
+        let mut html_sniffer = HtmlPrefixSniffer::new(params, !resumed);
         let expected_algo = match params.checksum.as_deref() {
             Some(value) => Some(checksum::split(value)?.0),
             None => None,
@@ -926,18 +1068,15 @@ async fn download_single(
         let mut stream = response.bytes_stream();
         let mut stream_error = None;
         let mut last_report = Instant::now();
+        let stall = Duration::from_secs(15);
+        let timer = tokio::time::sleep(stall);
+        tokio::pin!(timer);
         loop {
-            let next_chunk = match params.interruptible(tokio::time::timeout(
-                Duration::from_millis(15000),
-                stream.next(),
-            )).await?
-            {
-                Ok(Some(chunk_res)) => chunk_res,
-                Ok(None) => {
-                    // True socket EOF reached (EOF-01)
-                    break;
-                }
-                Err(_elapsed) => {
+            timer.as_mut().reset(tokio::time::Instant::now() + stall);
+            let next_chunk = tokio::select! {
+                biased;
+                reason = params.stopped() => return Err(reason),
+                _ = &mut timer => {
                     let reached_known_size = effective_size
                         .map(|expected| total >= expected)
                         .unwrap_or(false);
@@ -947,6 +1086,13 @@ async fn download_single(
                         break;
                     } else {
                         stream_error = Some("chunk read timed out after 15s".into());
+                        break;
+                    }
+                }
+                chunk = stream.next() => match chunk {
+                    Some(value) => value,
+                    None => {
+                        // True socket EOF reached (EOF-01)
                         break;
                     }
                 }
@@ -966,11 +1112,13 @@ async fn download_single(
                         let mut plain = chunk.to_vec();
                         cipher.seek(total);
                         cipher.apply(&mut plain);
+                        html_sniffer.feed(total, &plain)?;
                         if let Some(hasher) = live_hasher.as_mut() {
                             hasher.update(&plain);
                         }
                         file.write_all(&plain).await.map_err(|e| e.to_string())?;
                     } else {
+                        html_sniffer.feed(total, &chunk)?;
                         if let Some(hasher) = live_hasher.as_mut() {
                             hasher.update(&chunk);
                         }
@@ -999,9 +1147,12 @@ async fn download_single(
         emit_progress(params.transfer_id(), total, Some(final_total));
         file.flush().await.map_err(|e| e.to_string())?;
         drop(file); // EOF-02: explicitly close file descriptor immediately
+        let delivered = total.saturating_sub(attempt_start);
         if let Some(error) = stream_error {
             if attempt < params.max_retries {
-                params.interruptible(sleep_retry(None, &mut backoff)).await?;
+                params
+                    .interruptible(sleep_retry_productive(delivered, None, &mut backoff))
+                    .await?;
                 continue;
             }
             return Err(error);
@@ -1009,12 +1160,15 @@ async fn download_single(
         if let Some(expected) = effective_size {
             if total != expected {
                 if attempt < params.max_retries {
-                    params.interruptible(sleep_retry(None, &mut backoff)).await?;
+                    params
+                        .interruptible(sleep_retry_productive(delivered, None, &mut backoff))
+                        .await?;
                     continue;
                 }
                 return Err(format!("size mismatch: expected {expected}, got {total}"));
             }
         }
+        let html_checked = html_sniffer.finish()?;
         let (sha256, verified_algorithm, verified_digest) = if params.checksum.is_some() {
             let (sha256, comparable) = if let Some(hasher) = live_hasher {
                 hasher.finish()
@@ -1041,6 +1195,7 @@ async fn download_single(
             sha256,
             verified_algorithm,
             verified_digest,
+            html_checked,
         });
     }
     Err("single-stream retries exhausted".into())
@@ -1072,7 +1227,12 @@ async fn hash_file(path: &Path, expected: Option<&str>) -> Result<(u64, String, 
     Ok((bytes, sha256, comparable))
 }
 
-async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -> Result<DownloadResult, String> {
+async fn download(
+    client: Client,
+    pool: &session::ClientPool,
+    mut params: DownloadParams,
+    shared: &Shared,
+) -> Result<DownloadResult, String> {
     if let Some(value) = params.checksum.as_deref() {
         checksum::split(value)?;
     }
@@ -1101,6 +1261,7 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
     {
         return Err("custom Host headers are not allowed".into());
     }
+    let request_headers = Arc::new(headers(&params.headers)?);
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)
             .await
@@ -1129,8 +1290,27 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
     };
     let mut link = hosts::Link::new(shared.hosts.clone(), scope_of(&url));
     let mut opened = params.interruptible(link.first()).await?;
+
+    const BATCH_SINGLE_STREAM_MAX_BYTES: u64 = 32 * 1024 * 1024;
+    const BATCH_SMALL_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let queued_files = params.origin_queue_files.unwrap_or(0);
+    let upfront_files = link.active_transfers().saturating_add(1).max(queued_files);
+    let upfront_single_https = url.scheme() == "https"
+        && params.size.is_some_and(|s| {
+            s <= params.min_segment_size
+                || (upfront_files >= 3 && s <= BATCH_SMALL_FILE_MAX_BYTES)
+                || (upfront_files >= 2
+                    && s <= BATCH_SINGLE_STREAM_MAX_BYTES
+                    && params.max_segments / upfront_files <= 1)
+        });
+    let probe_client = if upfront_single_https {
+        pool.get_h2(params.proxy.as_deref()).unwrap_or_else(|_| client.clone())
+    } else {
+        client.clone()
+    };
+
     let probe_started = Instant::now();
-    let mut probe = probe(&client, &params).await?;
+    let mut probe = probe(&probe_client, &params, &request_headers).await?;
     // The payload's own host, after any redirect: that is whose limits apply.
     let payload_scope = scope_of(probe.stream.as_ref().map_or(&url, |response| response.url()));
     if !link.covers(&payload_scope) {
@@ -1166,6 +1346,7 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
                         segments: 0,
                         verified_algorithm: algo,
                         verified_digest: Some(comparable),
+                        html_checked: false,
                     });
                 }
             } else {
@@ -1176,12 +1357,13 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
                     segments: 0,
                     verified_algorithm: None,
                     verified_digest: None,
+                    html_checked: false,
                 });
             }
         }
     }
     let Some(size) = probe.size else {
-        let single = download_single(&client, &params, &destination, probe_stream).await?;
+        let single = download_single(&probe_client, &params, &request_headers, &destination, probe_stream).await?;
         let actual = fs::metadata(&destination).await.map_err(|e| e.to_string())?.len();
         return Ok(DownloadResult {
             path: destination.display().to_string(),
@@ -1190,15 +1372,16 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
             segments: 1,
             verified_algorithm: single.verified_algorithm,
             verified_digest: single.verified_digest,
+            html_checked: single.html_checked,
         });
     };
-    const BATCH_SINGLE_STREAM_MAX_BYTES: u64 = 32 * 1024 * 1024;
-    const BATCH_SMALL_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
     let active_transfers = link.active_transfers();
-    let batch_saturated = (active_transfers >= 3 && size <= BATCH_SMALL_FILE_MAX_BYTES)
-        || (active_transfers >= 2
+    let effective_files = active_transfers.max(queued_files).max(1);
+    let queued_bytes = params.origin_queue_bytes.unwrap_or(0);
+    let batch_saturated = (effective_files >= 3 && size <= BATCH_SMALL_FILE_MAX_BYTES)
+        || (effective_files >= 2
             && size <= BATCH_SINGLE_STREAM_MAX_BYTES
-            && params.max_segments / active_transfers <= 1);
+            && (params.max_segments / effective_files <= 1 || queued_bytes > size.saturating_mul(2)));
     let use_ranges = probe.ranges && size > params.min_segment_size && !batch_saturated;
     if batch_saturated && probe.ranges && size > params.min_segment_size {
         range_policy::decision(
@@ -1206,13 +1389,15 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
             "range_batch_single_stream",
             serde_json::json!({
                 "active_transfers": active_transfers,
+                "origin_queue_files": queued_files,
+                "origin_queue_bytes": queued_bytes,
                 "size": size,
                 "max_segments": params.max_segments,
             }),
         );
     }
     if !use_ranges {
-        let single = download_single(&client, &params, &destination, probe_stream).await?;
+        let single = download_single(&probe_client, &params, &request_headers, &destination, probe_stream).await?;
         if single.bytes != size {
             return Err(format!("size mismatch: expected {size}, got {}", single.bytes));
         }
@@ -1223,27 +1408,21 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
             segments: 1,
             verified_algorithm: single.verified_algorithm,
             verified_digest: single.verified_digest,
+            html_checked: single.html_checked,
         });
     }
     let cap = link.cap();
-    let dest_file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&part_path)
-        .map_err(|e| format!("failed to open destination {}: {e}", part_path.display()))?;
-    #[cfg(windows)]
-    if size >= SPARSE_MIN_SIZE {
-        set_sparse(&dest_file, true)?;
-    }
+    let (dest_file, unbuffered, allocated_size) =
+        writer::open_part_file(&part_path, size, params.transfer_id())?;
     let journal_path = part_path.with_extension("part.ranges.json");
     let identity = probe.validator.as_ref().filter(|v| !v.starts_with("W/"))
         .or(params.checksum.as_ref()).map(|v| format!("{size}:{v}")).unwrap_or_default();
     let journal = checkpoint::Journal::open(journal_path.clone(), &dest_file, size, identity);
+    let preexisting_journal = journal.completed() > 0;
     let remaining = size.saturating_sub(journal.completed());
     let worthwhile = remaining.div_ceil(MIN_INITIAL_RANGE).max(1) as usize;
-    let fair = if active_transfers >= 2 && size <= BATCH_SINGLE_STREAM_MAX_BYTES {
-        (params.max_segments / active_transfers).max(1)
+    let fair = if effective_files >= 2 && size <= BATCH_SINGLE_STREAM_MAX_BYTES {
+        (params.max_segments / effective_files).max(1)
     } else {
         params.max_segments.max(1)
     };
@@ -1273,22 +1452,51 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
     } else { opening };
     let pending = journal.pending(width);
     dest_file
-        .set_len(size)
-        .map_err(|e| format!("failed to set destination file length to {size}: {e}"))?;
+        .set_len(allocated_size)
+        .map_err(|e| format!("failed to set destination file length to {allocated_size}: {e}"))?;
     let hold = writer::Hold::new();
     let (writer_tx, writer_rx) = writer::Sink::new(hold.clone());
     let writer_transfer_id = params.transfer_id.clone();
     let writer_hold = hold.clone();
-    let writer_thread = std::thread::spawn(move || -> Result<(), String> {
-        writer::run_disk_writer(dest_file, journal, writer_rx, writer_hold, size, writer_transfer_id)
+    let writer_part_path = part_path.clone();
+    let writer_thread = std::thread::spawn(move || -> Result<bool, String> {
+        writer::run_disk_writer(
+            dest_file,
+            writer_part_path,
+            unbuffered,
+            allocated_size,
+            journal,
+            writer_rx,
+            writer_hold,
+            size,
+            writer_transfer_id,
+        )
     });
 
-    let ranges::Outcome { segments: total_segments, fallback: unexpected_200, error: range_error } =
-        ranges::Run {
-            client: &client, params: &params, pending, validator: probe.validator,
-            initial: probe_stream, sink: writer_tx, hold: &hold, admission: admission.as_ref(),
-            policy, static_width: count, link, opened,
-        }.execute().await;
+    let ranges::Outcome {
+        segments: total_segments,
+        fallback: unexpected_200,
+        error: range_error,
+        html_checked,
+    } = ranges::Run {
+        client: &client,
+        params: &params,
+        request_headers: request_headers.clone(),
+        total_size: size,
+        fresh_start: !preexisting_journal,
+        pending,
+        validator: probe.validator,
+        initial: probe_stream,
+        sink: writer_tx,
+        hold: &hold,
+        admission: admission.as_ref(),
+        policy,
+        static_width: count,
+        link,
+        opened,
+    }
+    .execute()
+    .await;
     let writer_result = tokio::task::spawn_blocking(move || {
         writer_thread
             .join()
@@ -1311,10 +1519,8 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
                 }
             }
         }
-        let single = download_single(&client, &params, &destination, None).await?;
+        let single = download_single(&client, &params, &request_headers, &destination, None).await?;
         let actual = fs::metadata(&destination).await.map_err(|e| e.to_string())?.len();
-        let temporary = destination.with_extension("transfer-parts");
-        fs::remove_dir_all(&temporary).await.ok();
         return Ok(DownloadResult {
             path: destination.display().to_string(),
             bytes: actual.max(single.bytes),
@@ -1322,16 +1528,15 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
             segments: 1,
             verified_algorithm: single.verified_algorithm,
             verified_digest: single.verified_digest,
+            html_checked: single.html_checked,
         });
     }
 
     if let Some(err) = range_error {
         return Err(err);
     }
-    writer_result?;
+    let journal_written = writer_result?;
     params.check_control()?;
-    let temporary = destination.with_extension("transfer-parts");
-    fs::remove_dir_all(&temporary).await.ok();
     let (bytes, digest, verified_algorithm, verified_digest) = if params.checksum.is_some() {
         let algo = params.checksum.as_deref().and_then(|v| checksum::split(v).ok()).map(|(a, _)| a.name().to_string());
         let (bytes, sha256, comparable) = hash_file(&part_path, params.checksum.as_deref()).await?;
@@ -1357,9 +1562,11 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
         (bytes, String::new(), None, None)
     };
     checkpoint::replace(&part_path, &destination)?;
-    if let Err(error) = fs::remove_file(&journal_path).await {
-        if error.kind() != io::ErrorKind::NotFound {
-            eprintln!("[CHECKPOINT_CLEANUP] {error}");
+    if journal_written || preexisting_journal {
+        if let Err(error) = fs::remove_file(&journal_path).await {
+            if error.kind() != io::ErrorKind::NotFound {
+                eprintln!("[CHECKPOINT_CLEANUP] {error}");
+            }
         }
     }
     Ok(DownloadResult {
@@ -1369,6 +1576,7 @@ async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -
         segments: total_segments,
         verified_algorithm,
         verified_digest,
+        html_checked,
     })
 }
 
@@ -1408,7 +1616,7 @@ async fn dispatch(
         }
     };
     params.control = control;
-    let outcome = download(client, params, &shared).await;
+    let outcome = download(client, &pool, params, &shared).await;
     match outcome {
         Ok(result) => RpcResponse {
             jsonrpc: "2.0",
@@ -1471,9 +1679,24 @@ async fn tunnel_request(
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    let worker_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
+    runtime.block_on(async_main());
+}
+
+async fn async_main() {
     let pool = Arc::new(session::ClientPool::default());
+    // Pre-warm the default direct HTTP/1.1 client so TLS roots and connector
+    // state are ready before the first download RPC arrives.
+    let _ = pool.get(None);
     let registry = Arc::new(session::Registry::default());
     let mut running = tokio::task::JoinSet::new();
     let shared = Arc::new(Shared::default());
@@ -1547,9 +1770,7 @@ async fn main() {
                     if let Some(id) = transfer_id.as_deref() {
                         registry.forget(id);
                     }
-                    session::emit(
-                        &serde_json::to_value(response).expect("serialize response"),
-                    );
+                    session::emit_serializable(&response);
                 });
             }
             "set_bandwidth" => {

@@ -16,7 +16,10 @@ pub fn decision(transfer: Option<&str>, event: &str, details: Value) {
 }
 
 pub struct Policy {
-    setup: f64,
+    /// Cold probe setup time (includes DNS + TCP + TLS + first HTTP RTT).
+    cold_setup: f64,
+    /// Warm range request TTFB on pooled connections (used for mid-transfer split/factoring math).
+    warm_setup: f64,
     limit: usize,
     pub ceiling: usize,
     pub flow_rate: f64,
@@ -28,14 +31,16 @@ pub struct Policy {
 
 impl Policy {
     pub fn new(remaining: u64, setup: Duration, max_width: usize, limited: bool) -> Self {
-        let setup = setup.as_secs_f64().clamp(0.020, 2.0);
+        let cold_setup = setup.as_secs_f64().clamp(0.002, 2.0);
+        let planning_setup = cold_setup.clamp(0.020, 2.0);
         let limit = if limited {
             1
         } else {
-            planner::initial_ceiling(remaining, setup, max_width)
+            planner::initial_ceiling(remaining, planning_setup, max_width)
         };
         Self {
-            setup,
+            cold_setup,
+            warm_setup: cold_setup,
             limit,
             ceiling: limit.min(2),
             flow_rate: 8.0 * MIB as f64,
@@ -46,8 +51,26 @@ impl Policy {
         }
     }
 
+    /// Cold setup latency observed on the initial probe.
+    pub fn cold_setup(&self) -> f64 {
+        self.cold_setup
+    }
+
+    /// Warm setup latency used for mid-transfer split/factoring decisions.
     pub fn setup(&self) -> f64 {
-        self.setup
+        self.warm_setup
+    }
+
+    /// Seed or update the warm setup latency from a pooled 206 TTFB measurement.
+    pub fn observe_warm_rtt(&mut self, secs: f64) {
+        if secs.is_finite() && secs > 0.0 {
+            let clamped = secs.clamp(0.001, 2.0);
+            self.warm_setup = if (self.warm_setup - self.cold_setup).abs() < 1e-9 {
+                clamped
+            } else {
+                0.35 * clamped + 0.65 * self.warm_setup
+            };
+        }
     }
 
     pub fn reset_window(&mut self) {
@@ -104,7 +127,7 @@ impl Policy {
         }
         if width == self.ceiling && width < self.limit && self.reference.is_none() {
             let savings = remaining as f64 / rate * (1.0 - width as f64 / self.limit as f64);
-            if savings > WINDOW.as_secs_f64() + self.setup && remaining >= 8 * MIB {
+            if savings > WINDOW.as_secs_f64() + self.warm_setup && remaining >= 8 * MIB {
                 self.reference = Some((width, rate));
                 self.ceiling = self.limit;
                 return Some(("upshift_trial", rate));
@@ -116,7 +139,7 @@ impl Policy {
                 if rate <= 1.08 * baseline
                     && self
                         .challenge
-                        .worth_trial(remaining, rate, 1.4 * baseline, self.setup)
+                        .worth_trial(remaining, rate, 1.4 * baseline, self.warm_setup)
                 {
                     self.ceiling = preferred;
                     self.challenge = Challenge::Measuring { reference: rate };

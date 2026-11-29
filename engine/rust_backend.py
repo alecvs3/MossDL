@@ -125,7 +125,9 @@ class RustTransferBackend:
 
     def download(self, item: ResolvedItem, root: str | Path, progress: Callable[[int], None] | None = None,
                  control=None, max_segments: int | None = None, route_profile: dict | None = None,
-                 *, planner_priority: int = 0) -> Path:
+                 *, planner_priority: int = 0,
+                 origin_queue_files: int | None = None,
+                 origin_queue_bytes: int | None = None) -> Path:
         if control and control.cancel.is_set():
             raise RuntimeError("canceled before Rust transfer started")
         transform = dict(item.postprocess or {})
@@ -197,9 +199,12 @@ class RustTransferBackend:
                 "planner_origin_limit": self.planner_origin_limit,
                 "planner_priority": max(0, min(255, int(planner_priority))),
                 "planner_route": (route_profile or {}).get("id"),
+                "origin_queue_files": origin_queue_files,
+                "origin_queue_bytes": origin_queue_bytes,
             },
         }
         corrected_total_logged = False
+        last_reported_bytes = -1
         transfer_id, inbox = rust_session.session().start_download(payload["params"])
 
         def _note_total(total: int) -> None:
@@ -217,14 +222,22 @@ class RustTransferBackend:
                     corrected_total_logged = True
                 item.size = total
 
+        def _track_progress(count: int) -> None:
+            nonlocal last_reported_bytes
+            last_reported_bytes = count
+            if progress is not None:
+                progress(count)
+
+        register_wakeup = getattr(control, "register_wakeup", None) if control is not None else None
         try:
             response = rust_session.wait_for_result(
                 inbox,
-                progress=progress,
+                progress=_track_progress if progress is not None else None,
                 on_total=_note_total,
                 should_pause=lambda: bool(control and control.pause.is_set()),
                 should_cancel=lambda: bool(control and control.cancel.is_set()),
                 request_stop=lambda cancel: rust_session.session().stop(transfer_id, cancel=cancel),
+                register_wakeup=register_wakeup,
             )
         finally:
             rust_session.session().finish(transfer_id)
@@ -290,14 +303,18 @@ class RustTransferBackend:
         )
         verified_digest = str(result.get("verified_digest") or "").strip().lower()
         verified_algo = str(result.get("verified_algorithm") or "").strip().lower()
-        if verified_digest and verified_algo:
+        html_checked = bool(result.get("html_checked"))
+        if (verified_digest and verified_algo) or html_checked:
             item.metadata = dict(item.metadata or {})
-            item.metadata["_rust_verified_checksum"] = {
-                "path": str(path),
-                "size": actual_bytes,
-                "algorithm": verified_algo,
-                "digest": verified_digest,
-            }
-        if progress:
+            if verified_digest and verified_algo:
+                item.metadata["_rust_verified_checksum"] = {
+                    "path": str(path),
+                    "size": actual_bytes,
+                    "algorithm": verified_algo,
+                    "digest": verified_digest,
+                }
+            if html_checked:
+                item.metadata["_rust_html_checked"] = True
+        if progress and last_reported_bytes != actual_bytes:
             progress(actual_bytes)
         return path

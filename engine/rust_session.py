@@ -29,17 +29,28 @@ from .telemetry import telemetry_bus
 
 # Sent to a waiting transfer when the process dies with its request in flight.
 _PROCESS_LOST = object()
+# Sent to wake wait_for_result immediately when pause/cancel is signaled.
+_CONTROL_WAKEUP = object()
+
+_CORE_PATH_CACHE: tuple[str, Path | None] | None = None
 
 
 def find_transfer_core() -> Path | None:
-    configured = os.environ.get("TRANSFER_CORE_PATH")
+    global _CORE_PATH_CACHE
+    configured = os.environ.get("TRANSFER_CORE_PATH") or ""
+    cached = _CORE_PATH_CACHE
+    if cached is not None and cached[0] == configured and cached[1] is not None and cached[1].is_file():
+        return cached[1]
     candidates = [Path(configured)] if configured else []
     name = "transfer-core.exe" if os.name == "nt" else "transfer-core"
     root = Path(__file__).resolve().parents[1]
     for base in (root, Path.cwd()):
         candidates.append(base / "src-tauri" / "target" / "release" / name)
         candidates.append(base / "src-tauri" / "target" / "debug" / name)
-    return next((path for path in candidates if path and path.is_file()), None)
+    found = next((path for path in candidates if path and path.is_file()), None)
+    if found is not None:
+        _CORE_PATH_CACHE = (configured, found)
+    return found
 
 
 class CoreUnavailable(RuntimeError):
@@ -63,6 +74,15 @@ class CoreSession:
 
     def available(self) -> bool:
         return find_transfer_core() is not None
+
+    def prewarm(self) -> bool:
+        """Start the transfer-core subprocess ahead of the first download."""
+        with self._lock:
+            try:
+                self._start_locked()
+                return True
+            except CoreUnavailable:
+                return False
 
     def _start_locked(self) -> subprocess.Popen[str]:
         process = self._process
@@ -322,6 +342,7 @@ def wait_for_result(
     should_pause: Callable[[], bool],
     should_cancel: Callable[[], bool],
     request_stop: Callable[[bool], None],
+    register_wakeup: Callable[[Callable[[], None]], Callable[[], None]] | None = None,
 ) -> dict[str, Any]:
     """Consume a transfer's messages until it reports an outcome.
 
@@ -330,27 +351,40 @@ def wait_for_result(
     killed part way through a write.
     """
     requested_stop = None
-    while True:
-        cancel = should_cancel()
-        if (cancel and requested_stop is not True) or (requested_stop is None and should_pause()):
-            request_stop(cancel)
-            requested_stop = cancel
-        try:
-            message = inbox.get(timeout=0.1)
-        except queue.Empty:
-            continue
-        if message is _PROCESS_LOST:
-            raise CoreUnavailable("Rust transfer-core stopped before answering")
-        if message.get("method") == "progress":
-            params = message.get("params") or {}
-            total = params.get("total")
-            if total is not None and on_total is not None:
-                on_total(int(total))
-            recorded = params.get("bytes")
-            if recorded is not None and progress is not None:
-                progress(int(recorded))
-            continue
-        return message
+    unregister = None
+    if register_wakeup is not None:
+        unregister = register_wakeup(lambda: inbox.put(_CONTROL_WAKEUP))
+    wait_timeout = 2.0 if unregister is not None else 0.1
+    try:
+        while True:
+            cancel = should_cancel()
+            if (cancel and requested_stop is not True) or (requested_stop is None and should_pause()):
+                request_stop(cancel)
+                requested_stop = cancel
+            try:
+                message = inbox.get(timeout=wait_timeout)
+            except queue.Empty:
+                continue
+            if message is _CONTROL_WAKEUP:
+                continue
+            if message is _PROCESS_LOST:
+                raise CoreUnavailable("Rust transfer-core stopped before answering")
+            if message.get("method") == "progress":
+                params = message.get("params") or {}
+                total = params.get("total")
+                if total is not None and on_total is not None:
+                    on_total(int(total))
+                recorded = params.get("bytes")
+                if recorded is not None and progress is not None:
+                    progress(int(recorded))
+                continue
+            return message
+    finally:
+        if unregister is not None:
+            try:
+                unregister()
+            except Exception:
+                pass
 
 
 __all__ = [

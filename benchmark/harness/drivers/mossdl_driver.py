@@ -90,6 +90,8 @@ def run_core(job: dict, resume: bool) -> bool:
 
 
 def run_engine(job: dict, data_dir: Path, resume: bool) -> bool:
+    import threading
+    from engine import rust_session
     from engine.service import EngineService
 
     service = EngineService(data_dir)
@@ -101,14 +103,34 @@ def run_engine(job: dict, data_dir: Path, resume: bool) -> bool:
             changes["general"] = {"maxConcurrent": job["max_concurrent"]}
         if changes:
             service.dispatch("ui_settings_update", {"settings": changes})
+        # Pre-warm transfer-core before the timed window, matching the shipped app
+        # where the persistent Rust helper is already running before tasks start.
+        try:
+            rust_session.session().request("tunnel_status", {}, 10)
+        except Exception as exc:
+            emit("note", message=f"engine core warm-up failed: {type(exc).__name__}: {exc}"[:300])
         if not resume:
             wait_for_go()
         ids: dict[str, str] = {}
+        done_lock = threading.Lock()
+        done_event = threading.Event()
+        terminal_states: dict[str, tuple[str, str | None]] = {}
+
+        def _on_terminal(task_id: str, state: str, error: str | None) -> None:
+            with done_lock:
+                terminal_states[task_id] = (state, error)
+                done_event.set()
+
+        service.add_terminal_listener(_on_terminal)
         if resume:
             for task in service.store.list():
                 ids[task.id] = task.display_name or task.id
                 if task.state not in TERMINAL:
                     service.dispatch("resume_task", {"id": task.id})
+                else:
+                    with done_lock:
+                        terminal_states[task.id] = (task.state, task.error)
+                        done_event.set()
         else:
             for spec in job["files"]:
                 task = service.dispatch("add_task", {"url": spec["url"], "destination": job["dest"],
@@ -118,17 +140,31 @@ def run_engine(job: dict, data_dir: Path, resume: bool) -> bool:
         emit("submitted", tasks=len(ids))
         pending, ok = set(ids), True
         while pending:
-            time.sleep(0.1)
-            for task_id in list(pending):
-                task = service.store.get(task_id)
-                if task is None or task.state not in TERMINAL:
-                    continue
+            with done_lock:
+                ready = [(tid, terminal_states.pop(tid)) for tid in list(pending) if tid in terminal_states]
+                if not terminal_states:
+                    done_event.clear()
+            for task_id, (state, error) in ready:
                 pending.discard(task_id)
-                if task.state == "completed":
+                if state == "completed":
                     emit("file_done", name=ids[task_id], detail="engine")
                 else:
                     ok = False
-                    emit("file_error", name=ids[task_id], message=f"{task.state}: {task.error}"[:500])
+                    emit("file_error", name=ids[task_id], message=f"{state}: {error}"[:500])
+            if not pending:
+                break
+            if not done_event.wait(0.25):
+                # Safety fallback poll in case a task transitioned outside the listener.
+                for task_id in list(pending):
+                    task = service.store.get(task_id)
+                    if task is None or task.state not in TERMINAL:
+                        continue
+                    pending.discard(task_id)
+                    if task.state == "completed":
+                        emit("file_done", name=ids[task_id], detail="engine")
+                    else:
+                        ok = False
+                        emit("file_error", name=ids[task_id], message=f"{task.state}: {task.error}"[:500])
         return ok
     finally:
         service.close()

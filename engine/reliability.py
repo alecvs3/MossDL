@@ -306,7 +306,8 @@ def verify_file(path: str | Path, *, expected_size: int | None = None,
                 expected_checksum: str | None = None, algorithm: str = "sha256",
                 content_type: str | None = None, etag: str | None = None,
                 last_modified: str | None = None,
-                observed_checksum: str | None = None) -> DownloadIntegrityReport:
+                observed_checksum: str | None = None,
+                html_checked: bool = False) -> DownloadIntegrityReport:
     target = Path(path)
     if not target.is_file():
         return DownloadIntegrityReport(str(target), "corrupt", expected_size=expected_size,
@@ -324,10 +325,12 @@ def verify_file(path: str | Path, *, expected_size: int | None = None,
             observed = digest.hexdigest()
     # A surprising number of providers return a branded error page with a
     # successful HTTP status and no useful Content-Type.  Do a conservative
-    # signature check, but allow intentionally requested HTML documents.
+    # signature check, but allow intentionally requested HTML documents — and
+    # skip reopening the completed file when transfer-core already inspected
+    # the byte-0 prefix in memory (avoids an extra AV scan open/close).
     html_target = target.suffix.lower() in {".html", ".htm", ".xhtml"}
     looks_like_html = False
-    if not html_target and not (content_type or "").lower().startswith("text/"):
+    if not html_checked and not html_target and not (content_type or "").lower().startswith("text/"):
         try:
             with target.open("rb") as source:
                 prefix = source.read(512).lstrip().lower()

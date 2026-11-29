@@ -10,10 +10,10 @@ use super::{
     session::TransferControl,
     writer, DownloadParams,
 };
-use reqwest::{Client, Response};
+use reqwest::{header::HeaderMap, Client, Response};
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::task::JoinSet;
@@ -27,17 +27,31 @@ pub const DROPPED: &str = "RANGE_DROPPED ";
 const MAX_SEGMENTS: usize = 512;
 /// Times an orphaned range is retried once no connection is left to adopt it.
 const LONELY_RETRIES: u8 = 1;
+/// Cold probe latency cutoff below which Bi-Directional Factoring beats a
+/// single equal wave. Above this (e.g., 200 ms WAN), a single equal wave avoids
+/// extra RTT waves unless a periodic fault cap is detected.
+const FACTORING_MAX_COLD_RTT_S: f64 = 0.080;
+/// Minimum file size for Bi-Directional Factoring (smaller segmented files like
+/// 32 MiB finish cleanly in a single equal wave of 8 x 4 MiB segments).
+const FACTORING_MIN_SIZE: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Metrics {
     pub streaming: Arc<AtomicUsize>,
     pub received: AtomicU64,
     pub discarded: AtomicU64,
+    /// Set once byte 0 has been inspected in memory for an HTML error page.
+    pub html_checked: AtomicBool,
+    /// Latest warm 206 TTFB observed by a secondary range worker (nanoseconds).
+    pub warm_ttfb_ns: AtomicU64,
 }
 
 pub struct Run<'a> {
     pub client: &'a Client,
     pub params: &'a DownloadParams,
+    pub request_headers: Arc<HeaderMap>,
+    pub total_size: u64,
+    pub fresh_start: bool,
     pub pending: Vec<(u64, u64)>,
     pub validator: Option<String>,
     pub initial: Option<Response>,
@@ -55,6 +69,7 @@ pub struct Outcome {
     pub segments: usize,
     pub fallback: bool,
     pub error: Option<String>,
+    pub html_checked: bool,
 }
 
 struct Worker {
@@ -63,6 +78,11 @@ struct Worker {
     track: Track,
     /// Retired for being slow, not because its permit was withdrawn.
     shed: Option<f64>,
+    /// If `Some(target)`, this worker is a non-destructive endgame tail hedge
+    /// racing the same byte range as incumbent slot `target`.
+    hedge_of: Option<usize>,
+    /// If `Some(hedge)`, this incumbent currently has a racing tail hedge at slot `hedge`.
+    hedged_by: Option<usize>,
 }
 
 impl Run<'_> {
@@ -70,6 +90,9 @@ impl Run<'_> {
         let Self {
             client,
             params,
+            request_headers,
+            total_size,
+            fresh_start,
             pending,
             validator,
             mut initial,
@@ -89,13 +112,49 @@ impl Run<'_> {
         let scheduler = Arc::new(RangeScheduler::new(&[], planner::MIB));
         let validator = validator.map(Arc::new);
         let metrics = Arc::new(Metrics::default());
-        let mut pending = VecDeque::from(pending);
+
+        // Seed policy warm RTT from host history if available.
+        if let Some(warm) = link.warm_rtt() {
+            policy.observe_warm_rtt(warm);
+        }
+
+        // Bi-Directional Factoring v3: on fresh multi-range starts with low RTT
+        // (or a known periodic-drop host), Worker 0 streams forward from byte 0
+        // on the probe response while Workers 1..k-1 pull decaying self-terminating
+        // chunks backward from the end of the file.
+        let factoring_mode = !adaptive
+            && fresh_start
+            && static_width > 1
+            && total_size > 0
+            && remaining == total_size
+            && initial.is_some()
+            && ((total_size >= FACTORING_MIN_SIZE && policy.cold_setup() < FACTORING_MAX_COLD_RTT_S)
+                || link.fault_chunk_cap().is_some());
+        let mut pending = if factoring_mode {
+            decision(
+                transfer,
+                "range_factoring_enabled",
+                json!({
+                    "size": total_size,
+                    "width": static_width,
+                    "cold_setup_s": policy.cold_setup(),
+                    "fault_chunk_cap": link.fault_chunk_cap(),
+                }),
+            );
+            VecDeque::from(vec![(0, total_size - 1)])
+        } else {
+            VecDeque::from(pending)
+        };
+        let mut forward_slot: Option<usize> = None;
+        let mut single_stream_takeover = false;
+
         let mut jobs = JoinSet::new();
         let mut active = BTreeMap::<usize, Worker>::new();
         let mut outcome = Outcome {
             segments: 0,
             fallback: false,
             error: None,
+            html_checked: false,
         };
         let mut refusal = None;
         let mut last_target = None;
@@ -115,6 +174,7 @@ impl Run<'_> {
         let mut endgame_hedges: u8 = 0;
         let mut lonely = 0;
         let ticking = adaptive || shadow || static_width > 1;
+        let mut last_warm_ns = 0u64;
 
         if pending.front().map(|range| range.0) != Some(0) && initial.take().is_some() {
             decision(
@@ -131,6 +191,11 @@ impl Run<'_> {
                 }
                 outcome.error = Some(reason);
             }
+            let warm_ns = metrics.warm_ttfb_ns.load(Ordering::Relaxed);
+            if warm_ns != 0 && warm_ns != last_warm_ns {
+                last_warm_ns = warm_ns;
+                policy.observe_warm_rtt(warm_ns as f64 / 1e9);
+            }
             let received = metrics.received.load(Ordering::Relaxed);
             let left = remaining.saturating_sub(received);
             let replay = admission.map(|budget| {
@@ -142,7 +207,13 @@ impl Run<'_> {
             if !adaptive && allowance.grow(now) {
                 decision(transfer, "range_width_recovering", json!({"width": allowance.width}));
             }
-            let width = if adaptive { target } else { allowance.width };
+            let width = if single_stream_takeover {
+                1
+            } else if adaptive {
+                target
+            } else {
+                allowance.width
+            };
             if (adaptive || shadow) && last_target != Some(target) {
                 target_observed_at = Instant::now();
                 decision(
@@ -162,7 +233,7 @@ impl Run<'_> {
                 for worker in active.values() {
                     worker.retire.pause();
                 }
-            } else {
+            } else if !single_stream_takeover {
                 let retiring = active
                     .values()
                     .filter(|worker| worker.retire.check().is_err())
@@ -201,6 +272,29 @@ impl Run<'_> {
                     if range.is_none() && allow_adoption {
                         range = scheduler.adopt();
                     }
+                    // Bi-Directional Factoring pull from the back of Worker 0's forward slot.
+                    if range.is_none()
+                        && factoring_mode
+                        && outcome.segments < MAX_SEGMENTS
+                        && hold.room() >= writer::BATCH as u64
+                    {
+                        if let Some(fwd) = forward_slot {
+                            let fwd_rem = scheduler.remaining(fwd);
+                            let per_worker = pace::typical(
+                                active.values().filter_map(|w| w.track.fast_rate()),
+                            )
+                            .unwrap_or(0.0);
+                            let (chunk_size, min_chunk) = planner::factoring_chunk_size(
+                                fwd_rem,
+                                total_size,
+                                width,
+                                per_worker,
+                                policy.setup(),
+                                link.fault_chunk_cap(),
+                            );
+                            range = scheduler.pull_back_chunk(fwd, chunk_size, min_chunk);
+                        }
+                    }
                     let may_split = if adaptive {
                         allow_steal && refusal.is_none() && outcome.segments < 64
                     } else {
@@ -210,14 +304,22 @@ impl Run<'_> {
                         range = if adaptive {
                             scheduler.try_priced_split(policy.flow_rate, policy.flow_rate, policy.setup())
                         } else {
-                            pace::typical(active.values().filter_map(|worker| worker.track.rate())).and_then(|rate| {
-                                let setup = policy.setup();
-                                scheduler.split_slowest(
-                                    |index| active.get(&index)?.track.planning_rate(now, setup, rate),
-                                    rate,
-                                    setup,
-                                )
-                            })
+                            pace::typical(active.values().filter_map(|worker| worker.track.fast_rate()))
+                                .and_then(|rate| {
+                                    let setup = policy.setup();
+                                    scheduler.split_slowest(
+                                        |index| {
+                                            active.get(&index).and_then(|w| {
+                                                w.track
+                                                    .fast_rate()
+                                                    .map(|r| r.max(1.0))
+                                                    .or_else(|| w.track.planning_rate(now, setup, rate))
+                                            })
+                                        },
+                                        rate,
+                                        setup,
+                                    )
+                                })
                         }
                         .map(|(start, end, gain)| {
                             decision(
@@ -244,6 +346,9 @@ impl Run<'_> {
                     last_skip = None;
                     let trackers = scheduler.add_slot(first, last);
                     let index = trackers.index;
+                    if factoring_mode && index == 0 && first == 0 {
+                        forward_slot = Some(0);
+                    }
                     let retire = Arc::new(TransferControl::default());
                     let mut track = Track::new(now);
                     if let Some((count, old_rate)) = sheds.remove(&last) {
@@ -258,20 +363,36 @@ impl Run<'_> {
                             extra,
                             track,
                             shed: None,
+                            hedge_of: None,
+                            hedged_by: None,
                         },
                     );
                     policy.reset_window();
                     let client = client.clone();
                     let params = params.clone();
+                    let req_headers = request_headers.clone();
                     let sink = sink.clone();
                     let validator = validator.clone();
                     let metrics = metrics.clone();
                     let prefetched = if first == 0 { initial.take() } else { None };
                     let range_scheduler = scheduler.clone();
+                    let worker_link = link.clone();
                     jobs.spawn(async move {
                         let result = download_range(
-                            client, params, first, sink, trackers, range_scheduler, validator,
-                            metrics, retire, prefetched, connection, pace,
+                            client,
+                            params,
+                            req_headers,
+                            first,
+                            sink,
+                            trackers,
+                            range_scheduler,
+                            validator,
+                            metrics,
+                            retire,
+                            prefetched,
+                            connection,
+                            worker_link,
+                            pace,
                         )
                         .await;
                         drop(lease);
@@ -294,6 +415,11 @@ impl Run<'_> {
                     for worker in active.values_mut() {
                         worker.track.sample(now);
                     }
+                    let warm_ns = metrics.warm_ttfb_ns.load(Ordering::Relaxed);
+                    if warm_ns != 0 && warm_ns != last_warm_ns {
+                        last_warm_ns = warm_ns;
+                        policy.observe_warm_rtt(warm_ns as f64 / 1e9);
+                    }
                     let received = metrics.received.load(Ordering::Relaxed);
                     let left = remaining.saturating_sub(received);
                     let stalls = hold.stalls().0;
@@ -305,7 +431,7 @@ impl Run<'_> {
                     }
                     previous_stalls = stalls;
                     meter.observe(now, received, active.values_mut().map(|worker| &mut worker.track));
-                    if !adaptive && outcome.error.is_none() {
+                    if !adaptive && !single_stream_takeover && outcome.error.is_none() {
                         let withheld = if params.limited() {
                             Some("speed_cap")
                         } else if allowance.cooling(now) {
@@ -314,9 +440,90 @@ impl Run<'_> {
                             meter.withheld(now)
                         };
                         shed_slowest(transfer, &mut active, &scheduler, &mut meter, &metrics, withheld, &mut shed_skip);
-                        if active.len() == 1 && pending.is_empty() && scheduler.orphaned_bytes() == 0 && endgame_hedges < 2 {
-                            if hedge_endgame(transfer, &mut active, &scheduler, &mut meter, policy.setup(), withheld, &mut shed_skip) {
-                                endgame_hedges += 1;
+                        // Non-destructive endgame tail hedge: race a duplicate socket
+                        // on a lone straggler (< 4 MiB) without killing the incumbent.
+                        if active.len() == 1
+                            && pending.is_empty()
+                            && scheduler.orphaned_bytes() == 0
+                            && endgame_hedges < 2
+                            && outcome.segments < MAX_SEGMENTS
+                        {
+                            if let Some((incumbent_idx, cur, end, old_rate)) = check_endgame_hedge(
+                                transfer,
+                                &active,
+                                &scheduler,
+                                &meter,
+                                policy.setup(),
+                                withheld,
+                                &mut shed_skip,
+                            ) {
+                                if let Some(connection) = link.open(false) {
+                                    let trackers = scheduler.add_slot(cur, end);
+                                    let hedge_idx = trackers.index;
+                                    let retire = Arc::new(TransferControl::default());
+                                    let mut track = Track::new(now);
+                                    track.replaces = Some(old_rate);
+                                    if let Some(inc) = active.get_mut(&incumbent_idx) {
+                                        inc.hedged_by = Some(hedge_idx);
+                                        track.sheds = inc.track.sheds + 1;
+                                    }
+                                    let pace = track.pace.clone();
+                                    active.insert(
+                                        hedge_idx,
+                                        Worker {
+                                            retire: retire.clone(),
+                                            extra: true,
+                                            track,
+                                            shed: None,
+                                            hedge_of: Some(incumbent_idx),
+                                            hedged_by: None,
+                                        },
+                                    );
+                                    meter.sheds += 1;
+                                    endgame_hedges += 1;
+                                    outcome.segments += 1;
+                                    decision(
+                                        transfer,
+                                        "range_tail_hedge",
+                                        json!({
+                                            "mode": "duplicate_race",
+                                            "incumbent": incumbent_idx,
+                                            "hedge": hedge_idx,
+                                            "start": cur,
+                                            "end": end,
+                                            "bytes_per_second": old_rate,
+                                            "setup_s": policy.setup(),
+                                        }),
+                                    );
+                                    let client = client.clone();
+                                    let params = params.clone();
+                                    let req_headers = request_headers.clone();
+                                    let sink = sink.clone();
+                                    let validator = validator.clone();
+                                    let metrics = metrics.clone();
+                                    let range_scheduler = scheduler.clone();
+                                    let worker_link = link.clone();
+                                    jobs.spawn(async move {
+                                        let result = download_range(
+                                            client,
+                                            params,
+                                            req_headers,
+                                            cur,
+                                            sink,
+                                            trackers,
+                                            range_scheduler,
+                                            validator,
+                                            metrics,
+                                            retire,
+                                            None,
+                                            connection,
+                                            worker_link,
+                                            pace,
+                                        )
+                                        .await;
+                                        (hedge_idx, result)
+                                    });
+                                }
                             }
                         }
                     }
@@ -341,11 +548,54 @@ impl Run<'_> {
                     let worker = active.remove(&index);
                     let now = Instant::now();
                     policy.reset_window();
+                    if forward_slot == Some(index) {
+                        forward_slot = None;
+                    }
+                    let hedge_of = worker.as_ref().and_then(|w| w.hedge_of);
+                    let hedged_by = worker.as_ref().and_then(|w| w.hedged_by);
                     match result {
                         Ok(_) => {
                             scheduler.finish(index);
+                            // If part of a duplicate endgame race, cancel the slower partner.
+                            if let Some(incumbent_idx) = hedge_of {
+                                scheduler.finish(incumbent_idx);
+                                if let Some(inc) = active.get_mut(&incumbent_idx) {
+                                    inc.hedged_by = None;
+                                    inc.retire.pause();
+                                }
+                            }
+                            if let Some(hedge_idx) = hedged_by {
+                                scheduler.finish(hedge_idx);
+                                if let Some(hedge) = active.get_mut(&hedge_idx) {
+                                    hedge.hedge_of = None;
+                                    hedge.retire.pause();
+                                }
+                            }
                             allow_adoption = true;
                             allow_steal = true;
+                        }
+                        Err(error) if single_stream_takeover && index != 0 => {
+                            // Sibling workers retired after Worker 0 took over the full file.
+                            scheduler.finish(index);
+                            let _ = error;
+                        }
+                        Err(_) if hedge_of.is_some() => {
+                            // Duplicate hedge failed or lost the race: leave incumbent undisturbed.
+                            scheduler.finish(index);
+                            if let Some(inc_idx) = hedge_of {
+                                if let Some(inc) = active.get_mut(&inc_idx) {
+                                    inc.hedged_by = None;
+                                }
+                            }
+                        }
+                        Err(_) if hedged_by.is_some() && active.contains_key(&hedged_by.unwrap()) => {
+                            // Incumbent stopped while its duplicate hedge is still racing the same range.
+                            scheduler.finish(index);
+                            if let Some(hedge_idx) = hedged_by {
+                                if let Some(hedge) = active.get_mut(&hedge_idx) {
+                                    hedge.hedge_of = None;
+                                }
+                            }
                         }
                         Err(error) if error == RETIRED => {
                             let worker = worker.as_ref();
@@ -359,6 +609,31 @@ impl Run<'_> {
                             decision(transfer, "range_retired", json!({"slot": index}));
                         }
                         Err(error) if error == "UNEXPECTED_200" => {
+                            // Zero-restart takeover: if Worker 0 is still streaming cleanly from byte 0,
+                            // extend its bound to total_size - 1 and retire every secondary worker!
+                            if !single_stream_takeover
+                                && fresh_start
+                                && total_size > 0
+                                && index != 0
+                                && active.contains_key(&0)
+                                && scheduler.extend_slot_to(0, total_size - 1)
+                            {
+                                single_stream_takeover = true;
+                                forward_slot = None;
+                                pending.clear();
+                                scheduler.finish(index);
+                                for (&idx, w) in active.iter() {
+                                    if idx != 0 {
+                                        w.retire.pause();
+                                    }
+                                }
+                                decision(
+                                    transfer,
+                                    "range_unexpected_200_takeover",
+                                    json!({"slot": 0, "total_size": total_size}),
+                                );
+                                continue;
+                            }
                             outcome.fallback = true;
                             jobs.abort_all();
                             while let Some(result) = jobs.join_next().await {
@@ -413,7 +688,10 @@ impl Run<'_> {
                 }
             }
         }
-        if !outcome.fallback
+        outcome.html_checked = metrics.html_checked.load(Ordering::Acquire);
+        if single_stream_takeover && outcome.error.is_none() {
+            outcome.segments = 1;
+        } else if !outcome.fallback
             && outcome.error.is_none()
             && (scheduler.orphaned_bytes() > 0 || !pending.is_empty())
         {
@@ -448,7 +726,7 @@ fn shed_slowest(
     let receiving = metrics.streaming.load(Ordering::Acquire);
     let slowest = active
         .iter()
-        .filter(|(_, worker)| worker.retire.check().is_ok())
+        .filter(|(_, worker)| worker.retire.check().is_ok() && worker.hedge_of.is_none())
         .filter_map(|(&index, worker)| {
             let rate = meter.too_slow(&worker.track, scheduler.remaining(index), receiving)?;
             Some((index, rate))
@@ -480,50 +758,37 @@ fn shed_slowest(
     }
 }
 
-/// Endgame tail hedge: replace a lone straggler holding an unsplittable tail (`< 2 MiB`)
-/// when its ETA exceeds `3x` peer ETA and no disk/cap/cooldown constraint explains it.
-fn hedge_endgame(
+/// Decide whether a lone straggler holding an unsplittable tail (`< 4 MiB`)
+/// warrants a non-destructive duplicate endgame tail hedge.
+fn check_endgame_hedge(
     transfer: Option<&str>,
-    active: &mut BTreeMap<usize, Worker>,
+    active: &BTreeMap<usize, Worker>,
     scheduler: &RangeScheduler,
-    meter: &mut Meter,
+    meter: &Meter,
     setup: f64,
     withheld: Option<&'static str>,
     last_skip: &mut Option<&'static str>,
-) -> bool {
-    let Some((&index, worker)) = active.iter().next() else {
-        return false;
-    };
-    if worker.retire.check().is_err() {
-        return false;
+) -> Option<(usize, u64, u64, f64)> {
+    let (&index, worker) = active.iter().next()?;
+    if worker.retire.check().is_err() || worker.hedged_by.is_some() || worker.hedge_of.is_some() {
+        return None;
     }
-    let rem = scheduler.remaining(index);
-    let Some(rate) = meter.tail_hedge(&worker.track, rem, setup) else {
-        return false;
-    };
+    let (cur, end) = scheduler.slot_bounds(index)?;
+    let rem = end - cur + 1;
+    let rate = meter.tail_hedge(&worker.track, rem, setup)?;
     if let Some(reason) = withheld {
         if *last_skip != Some(reason) {
-            decision(transfer, "range_tail_hedge_withheld", json!({"slot": index, "reason": reason}));
+            decision(
+                transfer,
+                "range_tail_hedge_withheld",
+                json!({"slot": index, "reason": reason}),
+            );
             *last_skip = Some(reason);
         }
-        return false;
+        return None;
     }
     *last_skip = None;
-    if let Some(worker) = active.get_mut(&index) {
-        meter.sheds += 1;
-        worker.shed = Some(rate);
-        worker.retire.pause();
-        decision(
-            transfer,
-            "range_tail_hedge",
-            json!({
-                "slot": index, "bytes_per_second": rate, "remaining": rem,
-                "setup_s": setup, "shed_count": worker.track.sheds + 1,
-            }),
-        );
-        return true;
-    }
-    false
+    Some((index, cur, end, rate))
 }
 
 fn log_skip(transfer: Option<&str>, last: &mut Option<&'static str>, reason: &'static str) {

@@ -35,9 +35,10 @@ impl Journal {
                         cursor = end;
                         ok
                     });
+                    let aligned_size = size.div_ceil(4096) * 4096;
                     if old.schema == 1 && old.identity == identity && old.size == size
                         && old.created_ns == created_ns && valid
-                        && file.metadata().map(|m| m.len() == size).unwrap_or(false) {
+                        && file.metadata().map(|m| m.len() == size || m.len() == aligned_size).unwrap_or(false) {
                         old.path = path;
                         return old;
                     }
@@ -101,10 +102,22 @@ pub fn replace(source: &Path, destination: &Path) -> Result<(), String> {
         extern "system" { fn MoveFileExW(a: *const u16, b: *const u16, flags: u32) -> i32; }
         let a: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
         let b: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
-        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0x1 | 0x8) } == 0 {
-            return Err(std::io::Error::last_os_error().to_string());
+        // Drop MOVEFILE_WRITE_THROUGH (0x8): data durability is already ensured by
+        // FlushFileBuffers/sync_data() before rename; write-through forced a second
+        // full NTFS journal flush on every file rename. Retry briefly on AV sharing locks.
+        for attempt in 0..6u32 {
+            if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0x1) } != 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            let raw = err.raw_os_error().unwrap_or(0);
+            if (raw == 5 || raw == 32) && attempt < 5 {
+                std::thread::sleep(Duration::from_millis(25 * (attempt as u64 + 1)));
+                continue;
+            }
+            return Err(err.to_string());
         }
-        Ok(())
+        Err("MoveFileExW retries exhausted".into())
     }
     #[cfg(not(windows))]
     { fs::rename(source, destination).map_err(|e| e.to_string()) }
@@ -153,6 +166,11 @@ impl FlushBudget {
         let by_size = self.pending >= self.sync_bytes;
         let by_time = now.duration_since(self.last) >= SYNC_EVERY;
         if !by_size && !by_time { return false; }
+        // Before any throughput sample exists (rate == 0.0 during the opening
+        // second), do not treat room_lasts as INFINITY and fire mid-transfer
+        // flushes that stall fast transfers; wait for either a measured rate
+        // or the periodic SYNC_EVERY deadline.
+        if rate <= 0.0 && !by_time { return false; }
         let predicted = self.pending as f64 * self.secs_per_byte;
         let room_lasts = if rate > 0.0 { room as f64 / rate } else { f64::INFINITY };
         predicted <= HEADROOM * room_lasts

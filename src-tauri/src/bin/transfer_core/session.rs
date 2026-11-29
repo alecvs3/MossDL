@@ -69,9 +69,14 @@ fn stdout_lock() -> &'static Mutex<()> {
 }
 
 pub fn emit(payload: &serde_json::Value) {
+    emit_serializable(payload);
+}
+
+pub fn emit_serializable<T: serde::Serialize + ?Sized>(payload: &T) {
     let _guard = stdout_lock().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut out = io::stdout().lock();
-    let _ = writeln!(out, "{payload}");
+    let _ = serde_json::to_writer(&mut out, payload);
+    let _ = out.write_all(b"\n");
     let _ = out.flush();
 }
 
@@ -79,9 +84,13 @@ pub fn emit(payload: &serde_json::Value) {
 ///
 /// reqwest fixes a proxy per client, so transfers sharing a route share a
 /// connection pool and transfers on different routes stay properly separated.
+/// Multi-range clients stay HTTP/1.1-only so parallel byte ranges each get
+/// their own TCP congestion window; small single-stream HTTPS files can share
+/// an HTTP/2 ALPN client to multiplex over one TLS handshake.
 #[derive(Default)]
 pub struct ClientPool {
     clients: Mutex<HashMap<Option<String>, Client>>,
+    h2_clients: Mutex<HashMap<Option<String>, Client>>,
 }
 
 impl ClientPool {
@@ -102,9 +111,31 @@ impl ClientPool {
             .insert(key, client.clone());
         Ok(client)
     }
+
+    pub fn get_h2(&self, proxy: Option<&str>) -> Result<Client, String> {
+        let key = proxy.map(str::to_string);
+        if let Some(client) = self
+            .h2_clients
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+        {
+            return Ok(client.clone());
+        }
+        let client = build_client_inner(proxy, true)?;
+        self.h2_clients
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, client.clone());
+        Ok(client)
+    }
 }
 
 pub fn build_client(proxy: Option<&str>) -> Result<Client, String> {
+    build_client_inner(proxy, false)
+}
+
+fn build_client_inner(proxy: Option<&str>, allow_h2: bool) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent("transfer-manager-rust-core/0.1")
         .tcp_nodelay(true)
@@ -113,6 +144,14 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client, String> {
         .tcp_keepalive(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60));
+    if allow_h2 {
+        builder = builder
+            .http2_adaptive_window(true)
+            .http2_initial_stream_window_size(Some(4 * 1024 * 1024))
+            .http2_initial_connection_window_size(Some(16 * 1024 * 1024));
+    } else {
+        builder = builder.http1_only();
+    }
     if let Some(endpoint) = proxy.map(str::trim).filter(|value| !value.is_empty()) {
         // no_proxy is deliberately not honoured: the route profile is an
         // explicit user choice, so leaking around it would defeat the point.
@@ -120,7 +159,8 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client, String> {
             .map_err(|error| format!("route proxy {endpoint} is unusable: {error}"))?;
         builder = builder.proxy(proxy);
     } else {
-        // Direct routes use Happy Eyeballs TCP racing + winning-IP caching.
+        // Direct routes use family-interleaving cached DNS + hyper's native
+        // Happy Eyeballs connect racing (keeps the winning socket).
         // Proxied / WireGuard SOCKS routes keep DNS resolution on the proxy side.
         builder = builder.dns_resolver(Arc::new(super::dns::HappyEyeballsResolver::default()));
     }

@@ -25,6 +25,22 @@ def _filename(url: str, headers: Message | None = None) -> str:
     return name or "download"
 
 
+_DIRECT_FILE_EXTENSIONS = (
+    ".bin", ".iso", ".img", ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".zst",
+    ".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".mp3", ".flac", ".wav", ".ogg", ".m4a",
+    ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".apk", ".appimage", ".pdf", ".epub",
+    ".whl", ".jar", ".war", ".dat", ".pak", ".vpk", ".nsp", ".xci", ".cia", ".nsp",
+    ".001", ".002", ".003", ".004", ".005", ".r00", ".r01", ".z01", ".z02",
+)
+
+
+def _has_direct_file_extension(path: str) -> bool:
+    name = os.path.basename((path or "").rstrip("/")).lower()
+    if not name or "." not in name:
+        return False
+    return name.endswith(_DIRECT_FILE_EXTENSIONS)
+
+
 class GenericProvider:
     id = "generic"
 
@@ -48,6 +64,18 @@ class GenericProvider:
         if isinstance(cookies, str):
             cookies = {part.split("=", 1)[0].strip(): part.split("=", 1)[1].strip()
                        for part in cookies.split(";") if "=" in part}
+        # When transfer-core will handle the transfer directly and the URL
+        # already carries a concrete non-HTML file extension, skip the unpooled
+        # urllib HEAD round-trip: transfer-core's opening `Range: bytes=0-` GET
+        # learns size, redirects, Content-Type, and streams segment 0 in 1 RTT.
+        if (
+            secrets.get("allow_direct_fast_path")
+            and parsed.scheme.lower() in {"http", "https"}
+            and _has_direct_file_extension(parsed.path)
+        ):
+            name = _filename(url)
+            return [ResolvedItem(cls.id, url, name, size=None, direct_url=url, headers=headers, cookies=cookies,
+                                 metadata={"direct_fast_path": True})]
         request = urllib.request.Request(url, method="HEAD", headers=headers)
         response = None
         try:

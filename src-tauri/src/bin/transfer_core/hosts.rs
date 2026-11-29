@@ -44,7 +44,20 @@ struct Host {
     refused_at: Option<Instant>,
     /// Learned optimal width when overload downshift improved/preserved goodput.
     optimal_width: Option<(usize, Instant)>,
+    /// Recent mid-stream byte counts before a TCP reset/EOF drop on this host.
+    /// Used to detect periodic drop intervals (e.g., proxy/CDN per-request caps).
+    drop_lengths: VecDeque<u64>,
+    drop_at: Option<Instant>,
+    /// EWMA of warm range TTFB (seconds) on pooled connections to this host.
+    warm_rtt_s: Option<(f64, Instant)>,
 }
+
+/// Recent drop samples retained per host for periodic-drop detection.
+const DROP_WINDOW: usize = 8;
+/// Minimum delivered bytes before a mid-stream drop counts toward periodic-drop detection.
+const DROP_SAMPLE_MIN_BYTES: u64 = 512 * 1024;
+/// Minimum fault-learned chunk cap (aligned to 4 KiB).
+const MIN_FAULT_CHUNK_CAP: u64 = 256 * 1024;
 
 impl Host {
     /// Room for one more connection under the cap, if there is one.
@@ -68,6 +81,45 @@ impl Host {
         }
         self.optimal_width.map(|(w, _)| w)
     }
+
+    fn fault_chunk_cap(&mut self, now: Instant) -> Option<u64> {
+        if self.drop_at.is_some_and(|at| now.duration_since(at) >= DECAY) {
+            self.drop_lengths.clear();
+            self.drop_at = None;
+        }
+        if self.drop_lengths.len() < 2 {
+            return None;
+        }
+        let n = self.drop_lengths.len() as f64;
+        let mean = self.drop_lengths.iter().map(|&d| d as f64).sum::<f64>() / n;
+        if mean <= 0.0 {
+            return None;
+        }
+        let var = self
+            .drop_lengths
+            .iter()
+            .map(|&d| {
+                let diff = d as f64 - mean;
+                diff * diff
+            })
+            .sum::<f64>()
+            / n;
+        let cv = var.sqrt() / mean;
+        if cv >= 0.35 {
+            return None;
+        }
+        let min_d = *self.drop_lengths.iter().min()?;
+        let margin = (64 * 1024).max(min_d / 50);
+        let cap = (min_d.saturating_sub(margin) / 4096) * 4096;
+        (cap >= MIN_FAULT_CHUNK_CAP).then_some(cap)
+    }
+
+    fn warm_rtt(&mut self, now: Instant) -> Option<f64> {
+        if self.warm_rtt_s.is_some_and(|(_, at)| now.duration_since(at) >= DECAY) {
+            self.warm_rtt_s = None;
+        }
+        self.warm_rtt_s.map(|(rtt, _)| rtt)
+    }
 }
 
 /// One transfer's view of the host its bytes come from.
@@ -87,7 +139,12 @@ impl Link {
         let host = state.entry(self.scope.clone()).or_default();
         let result = act(host);
         let idle = host.live == 0 && host.streaming == 0 && host.waiting == 0 && host.transfers == 0;
-        if idle && host.refusals.is_empty() && host.optimal_width.is_none() {
+        if idle
+            && host.refusals.is_empty()
+            && host.optimal_width.is_none()
+            && host.drop_lengths.is_empty()
+            && host.warm_rtt_s.is_none()
+        {
             state.remove(&self.scope);
         }
         result
@@ -104,6 +161,53 @@ impl Link {
     /// Previously learned optimal width for this `(origin, route)`, if still fresh.
     pub fn optimal_width(&self) -> Option<usize> {
         self.with(|host| host.optimal_width(Instant::now()))
+    }
+
+    /// Record how many bytes a connection delivered before dropping mid-stream.
+    /// When a host drops periodically (low CV), `fault_chunk_cap()` returns a
+    /// chunk size just below the drop ceiling so future requests finish cleanly.
+    pub fn record_drop_length(&self, bytes: u64) {
+        if bytes < DROP_SAMPLE_MIN_BYTES {
+            return;
+        }
+        let now = Instant::now();
+        self.with(|host| {
+            if host.drop_at.is_some_and(|at| now.duration_since(at) >= DECAY) {
+                host.drop_lengths.clear();
+            }
+            host.drop_lengths.push_back(bytes);
+            if host.drop_lengths.len() > DROP_WINDOW {
+                host.drop_lengths.pop_front();
+            }
+            host.drop_at = Some(now);
+        });
+    }
+
+    /// Learned safe chunk cap when this host exhibits periodic mid-stream drops.
+    pub fn fault_chunk_cap(&self) -> Option<u64> {
+        self.with(|host| host.fault_chunk_cap(Instant::now()))
+    }
+
+    /// Record a warm range TTFB sample (on a keep-alive / pooled connection).
+    pub fn record_warm_rtt(&self, secs: f64) {
+        if !secs.is_finite() || secs <= 0.0 {
+            return;
+        }
+        let clamped = secs.clamp(0.001, 2.0);
+        let now = Instant::now();
+        self.with(|host| {
+            let prev = host.warm_rtt(now);
+            let next = match prev {
+                Some(old) => 0.35 * clamped + 0.65 * old,
+                None => clamped,
+            };
+            host.warm_rtt_s = Some((next, now));
+        });
+    }
+
+    /// EWMA of warm range TTFB (seconds) for this host, if observed recently.
+    pub fn warm_rtt(&self) -> Option<f64> {
+        self.with(|host| host.warm_rtt(Instant::now()))
     }
 
     /// Register an active transfer on this host/route scope until dropped.
@@ -365,6 +469,41 @@ mod tests {
         assert_eq!(a.optimal_width(), Some(2));
         let long_ago = Instant::now() + DECAY;
         a.with(|host| assert_eq!(host.optimal_width(long_ago), None));
+        assert!(hosts.state.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn periodic_drops_teach_a_safe_fault_chunk_cap() {
+        let hosts = Arc::new(Hosts::default());
+        let a = link(&hosts, "https://flaky.example/file.bin");
+        let mib = 1024 * 1024;
+        assert_eq!(a.fault_chunk_cap(), None);
+        a.record_drop_length(10 * mib);
+        assert_eq!(a.fault_chunk_cap(), None, "one drop is not yet a pattern");
+        a.record_drop_length(10 * mib + 64 * 1024);
+        let cap = a.fault_chunk_cap().expect("two consistent drops should teach a cap");
+        assert!(cap < 10 * mib && cap >= 9 * mib, "unexpected cap: {cap}");
+        assert_eq!(cap % 4096, 0, "cap must be 4 KiB aligned");
+
+        // Wildly erratic drops (high CV) should not trigger a false cap.
+        let b = link(&hosts, "https://random.example/file.bin");
+        b.record_drop_length(mib);
+        b.record_drop_length(50 * mib);
+        assert_eq!(b.fault_chunk_cap(), None);
+    }
+
+    #[test]
+    fn warm_rtt_updates_via_ewma_and_decays() {
+        let hosts = Arc::new(Hosts::default());
+        let a = link(&hosts, "https://warm.example/file.bin");
+        assert_eq!(a.warm_rtt(), None);
+        a.record_warm_rtt(0.010);
+        assert!((a.warm_rtt().unwrap() - 0.010).abs() < 1e-6);
+        a.record_warm_rtt(0.030);
+        // 0.35 * 0.030 + 0.65 * 0.010 = 0.017
+        assert!((a.warm_rtt().unwrap() - 0.017).abs() < 1e-6);
+        let long_ago = Instant::now() + DECAY;
+        a.with(|host| assert_eq!(host.warm_rtt(long_ago), None));
         assert!(hosts.state.lock().unwrap().is_empty());
     }
 }

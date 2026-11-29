@@ -163,6 +163,42 @@ pub fn split_at(
     (gain > setup.max(0.025)).then_some((offset, gain))
 }
 
+/// Factoring v3 chunk sizing for bi-directional range scheduling.
+///
+/// Returns `(chunk_size, min_chunk)` aligned to 4 KiB:
+/// - Pulls `remaining / (2 * width)` decaying chunks so waves shrink toward the end
+///   of the file while Worker 0 streams forward from byte 0.
+/// - Enforces the wave break-even floor `mu * L_warm / (0.35 * 0.12)` so extra
+///   waves are never issued when HTTP request RTT outweighs load-balance gain.
+/// - Respects `fault_cap` (learned from periodic mid-stream TCP drops) so each
+///   chunk completes cleanly beneath the server/proxy drop threshold.
+pub fn factoring_chunk_size(
+    remaining: u64,
+    total_size: u64,
+    width: usize,
+    per_worker_rate: f64,
+    warm_rtt_s: f64,
+    fault_cap: Option<u64>,
+) -> (u64, u64) {
+    const PAGE: u64 = 4096;
+    const BASE_FLOOR: u64 = 512 * 1024;
+    let w = width.max(1) as u64;
+    let mut c_min = BASE_FLOOR.max(total_size / (32 * w));
+    if per_worker_rate.is_finite() && per_worker_rate > 0.0 && warm_rtt_s.is_finite() && warm_rtt_s > 0.0 {
+        let wave_stop = (per_worker_rate * warm_rtt_s / (0.35 * 0.12)) as u64;
+        c_min = c_min.max(wave_stop);
+    }
+    let raw = remaining / (2 * w);
+    let mut chunk = raw.max(c_min);
+    if let Some(cap) = fault_cap {
+        let cap = (cap / PAGE).max(1) * PAGE;
+        c_min = c_min.min(cap).max(BASE_FLOOR.min(cap));
+        chunk = chunk.min(cap).max(c_min);
+    }
+    let align = |v: u64| (v / PAGE).max(1) * PAGE;
+    (align(chunk), align(c_min))
+}
+
 #[derive(Debug, Default)]
 pub enum Challenge {
     #[default]
@@ -246,5 +282,21 @@ mod tests {
             Some((5 * MIB, 3.0))
         );
         assert_eq!(split_at(0, 2 * MIB - 1, MIB, rate, rate, 2.0), None);
+    }
+
+    #[test]
+    fn factoring_v3_respects_decay_wave_floor_and_fault_cap() {
+        let gig = 1024 * MIB;
+        // Fresh 1 GiB on low-RTT LAN: first pull is 1 GiB / 16 = 64 MiB, floor = 4 MiB.
+        let (chunk, floor) = factoring_chunk_size(gig, gig, 8, 16.0 * MIB as f64, 0.002, None);
+        assert_eq!(chunk, 64 * MIB);
+        assert_eq!(floor, 4 * MIB);
+        // Periodic fault cap (9.5 MiB) strictly caps chunk size.
+        let cap = 9 * MIB + 512 * 1024;
+        let (capped, _) = factoring_chunk_size(gig, gig, 8, 16.0 * MIB as f64, 0.002, Some(cap));
+        assert_eq!(capped, cap);
+        // High RTT raises wave break-even floor so tiny chunks are not issued.
+        let (_, hi_floor) = factoring_chunk_size(256 * MIB, 256 * MIB, 8, 4.0 * MIB as f64, 0.200, None);
+        assert!(hi_floor >= 16 * MIB, "expected high-RTT wave floor >= 16 MiB, got {hi_floor}");
     }
 }

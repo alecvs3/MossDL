@@ -1,24 +1,35 @@
 //! The path from a range worker to the disk writer.
 //!
-//! Workers gather what they receive into `BATCH`-sized buffers and hand whole
-//! batches over, so the writer does one positional write and one journal
-//! update per 256 KiB instead of per socket read. What is in flight is bounded
-//! in bytes, not messages: one download may hold up to `DOWNLOAD_HOLD_MAX`
-//! waiting for the disk, and all downloads in the process together at most
-//! `HOLD_MAX`, so six active files cannot queue six budgets' worth of memory.
-//! A worker that has to wait for room records it as a disk hold, which later
-//! tells a slow disk apart from a slow link.
+//! Workers gather what they receive into `BATCH`-sized 4 KiB-aligned buffers
+//! and hand whole batches over, so the writer does one positional write and
+//! one journal update per MiB instead of per socket read. On Windows, large
+//! segmented files (`>= NO_BUFFERING_MIN_SIZE`) use `FILE_FLAG_NO_BUFFERING`
+//! + `FSCTL_SET_SPARSE` to bypass the Windows Cache Manager dirty-page
+//! throttle (2.2-2.5 GiB/s sustained write and ~2 ms crash-safe finish).
+//! What is in flight is bounded in bytes, not messages: one download may hold
+//! up to `DOWNLOAD_HOLD_MAX` waiting for the disk, and all downloads in the
+//! process together at most `HOLD_MAX`.
+use std::alloc::{self, Layout};
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
+use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
-/// One worker's buffer size, and so the unit of handoff to the writer.
-pub const BATCH: usize = 256 * 1024;
-/// Maximum bytes coalesced into one positional write pass (MDM WRITE_MAX).
+/// Alignment required for Windows `FILE_FLAG_NO_BUFFERING` direct NVMe I/O.
+pub const PAGE_ALIGN: usize = 4096;
+/// One worker's buffer size, and so the unit of handoff to the writer (1 MiB).
+pub const BATCH: usize = 1024 * 1024;
+/// Maximum bytes coalesced into one positional write pass.
 pub const WRITE_MAX: usize = 4 * 1024 * 1024;
+/// Minimum segmented file size to enable Windows `FILE_FLAG_NO_BUFFERING`.
+pub const NO_BUFFERING_MIN_SIZE: u64 = 32 * 1024 * 1024;
 /// Recycled `BATCH`-sized buffers retained per download to avoid allocator churn.
 const SPARE_MAX: usize = 32;
+/// Minimum elapsed transfer time before taking a mid-transfer checkpoint flush.
+const MIN_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
 /// A partly filled batch is handed over at least this often, so progress and
 /// the journal never lag a slow connection by more than this.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(1);
@@ -33,24 +44,150 @@ pub const DISK_HELD: Duration = Duration::from_millis(50);
 /// Hold room is counted in KiB permits so a 256 MiB budget fits a semaphore.
 const UNIT: u64 = 1024;
 
+/// 4 KiB-aligned owned byte buffer suitable for `FILE_FLAG_NO_BUFFERING` writes.
+pub struct AlignedBuf {
+    ptr: *mut u8,
+    len: usize,
+    cap: usize,
+}
+
+unsafe impl Send for AlignedBuf {}
+unsafe impl Sync for AlignedBuf {}
+
+impl Default for AlignedBuf {
+    fn default() -> Self {
+        Self {
+            ptr: NonNull::<u8>::dangling().as_ptr(),
+            len: 0,
+            cap: 0,
+        }
+    }
+}
+
+impl AlignedBuf {
+    pub fn with_capacity(min_cap: usize) -> Self {
+        if min_cap == 0 {
+            return Self::default();
+        }
+        let cap = min_cap.div_ceil(PAGE_ALIGN) * PAGE_ALIGN;
+        let layout = Layout::from_size_align(cap, PAGE_ALIGN).expect("valid page layout");
+        let ptr = unsafe { alloc::alloc(layout) };
+        if ptr.is_null() {
+            alloc::handle_alloc_error(layout);
+        }
+        Self { ptr, len: 0, cap }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.cap
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub fn as_ptr(&self) -> *const u8 {
+        self.ptr
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub fn reserve(&mut self, additional: usize) {
+        let needed = self.len.checked_add(additional).expect("AlignedBuf overflow");
+        if needed <= self.cap {
+            return;
+        }
+        let new_cap = needed.max(self.cap.saturating_mul(2)).div_ceil(PAGE_ALIGN) * PAGE_ALIGN;
+        let new_layout = Layout::from_size_align(new_cap, PAGE_ALIGN).expect("valid page layout");
+        let new_ptr = if self.cap == 0 {
+            unsafe { alloc::alloc(new_layout) }
+        } else {
+            let old_layout = Layout::from_size_align(self.cap, PAGE_ALIGN).expect("valid page layout");
+            unsafe { alloc::realloc(self.ptr, old_layout, new_cap) }
+        };
+        if new_ptr.is_null() {
+            alloc::handle_alloc_error(new_layout);
+        }
+        self.ptr = new_ptr;
+        self.cap = new_cap;
+    }
+
+    #[inline]
+    pub fn extend_from_slice(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        self.reserve(data.len());
+        unsafe {
+            ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(self.len), data.len());
+        }
+        self.len += data.len();
+    }
+}
+
+impl Deref for AlignedBuf {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        if self.len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+}
+
+impl DerefMut for AlignedBuf {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [u8] {
+        if self.len == 0 {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+        }
+    }
+}
+
+impl Drop for AlignedBuf {
+    fn drop(&mut self) {
+        if self.cap > 0 {
+            let layout = Layout::from_size_align(self.cap, PAGE_ALIGN).expect("valid page layout");
+            unsafe { alloc::dealloc(self.ptr, layout) };
+        }
+    }
+}
+
 fn process_room() -> Arc<Semaphore> {
     static ROOM: OnceLock<Arc<Semaphore>> = OnceLock::new();
     ROOM.get_or_init(|| Arc::new(Semaphore::new((HOLD_MAX / UNIT) as usize))).clone()
 }
 
-/// Bounded per-download pool of recycled `BATCH`-capacity buffers.
+/// Bounded per-download pool of recycled 4 KiB-aligned `BATCH`-capacity buffers.
 #[derive(Default)]
 struct SparePool {
-    buffers: Mutex<Vec<Vec<u8>>>,
+    buffers: Mutex<Vec<AlignedBuf>>,
 }
 
 impl SparePool {
-    fn take(&self) -> Vec<u8> {
+    fn take(&self) -> AlignedBuf {
         let mut pool = self.buffers.lock().unwrap_or_else(|p| p.into_inner());
-        pool.pop().unwrap_or_else(|| Vec::with_capacity(BATCH))
+        pool.pop().unwrap_or_else(|| AlignedBuf::with_capacity(BATCH))
     }
 
-    fn give(&self, mut buf: Vec<u8>) {
+    fn give(&self, mut buf: AlignedBuf) {
         // Only recycle standard BATCH-sized buffers so an oversized test/chunk
         // buffer never bloats the spare pool.
         if buf.capacity() < BATCH || buf.capacity() > BATCH * 2 {
@@ -66,7 +203,7 @@ impl SparePool {
 
 pub struct WriteChunk {
     pub offset: u64,
-    pub data: Vec<u8>,
+    pub data: AlignedBuf,
     pool: Arc<SparePool>,
     /// Hold room this chunk occupies (its download's share and the process
     /// total); released once it has been written.
@@ -129,7 +266,6 @@ impl Hold {
         own.min(shared) * UNIT
     }
 
-
     /// `(waits, total milliseconds)` spent waiting on the disk.
     pub fn stalls(&self) -> (u64, u64) {
         (self.waits.load(Ordering::Relaxed), self.waited_ms.load(Ordering::Relaxed))
@@ -150,7 +286,7 @@ impl Sink {
         (Self { tx, hold, pool: Arc::new(SparePool::default()) }, rx)
     }
 
-    async fn submit(&self, offset: u64, data: Vec<u8>) -> Result<(), String> {
+    async fn submit(&self, offset: u64, data: AlignedBuf) -> Result<(), String> {
         let hold = self.hold.reserve(data.len()).await?;
         self.tx
             .send(WriteChunk { offset, data, pool: self.pool.clone(), _hold: hold })
@@ -160,14 +296,14 @@ impl Sink {
 
 /// One worker's contiguous, not yet handed-over bytes.
 pub struct Batch {
-    buf: Vec<u8>,
+    buf: AlignedBuf,
     start: u64,
     opened: Instant,
 }
 
 impl Batch {
     pub fn new(start: u64) -> Self {
-        Self { buf: Vec::with_capacity(BATCH), start, opened: Instant::now() }
+        Self { buf: AlignedBuf::with_capacity(BATCH), start, opened: Instant::now() }
     }
 
     /// Append bytes that follow the batch's current end; returns the appended
@@ -208,45 +344,160 @@ impl Batch {
     }
 }
 
+/// Open a `.part` file for segmented writing, using `FILE_FLAG_NO_BUFFERING`
+/// on Windows when `size >= NO_BUFFERING_MIN_SIZE`. Falls back transparently to
+/// buffered I/O with structured telemetry if unbuffered open/preallocation fails.
+pub fn open_part_file(
+    part_path: &Path,
+    size: u64,
+    transfer_id: Option<&str>,
+) -> Result<(std::fs::File, bool, u64), String> {
+    #[cfg(windows)]
+    if size >= NO_BUFFERING_MIN_SIZE {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+        let aligned_len = size.div_ceil(PAGE_ALIGN as u64) * PAGE_ALIGN as u64;
+        let attempt = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(FILE_FLAG_NO_BUFFERING)
+            .open(part_path);
+        match attempt {
+            Ok(file) => {
+                if let Err(err) = super::set_sparse(&file, true) {
+                    super::range_policy::decision(
+                        transfer_id,
+                        "writer_no_buffering_fallback",
+                        serde_json::json!({"stage": "set_sparse", "reason": err}),
+                    );
+                } else {
+                    return Ok((file, true, aligned_len));
+                }
+            }
+            Err(err) => {
+                super::range_policy::decision(
+                    transfer_id,
+                    "writer_no_buffering_fallback",
+                    serde_json::json!({"stage": "open", "reason": err.to_string()}),
+                );
+            }
+        }
+    }
+    let _ = transfer_id;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(part_path)
+        .map_err(|e| format!("failed to open destination {}: {e}", part_path.display()))?;
+    #[cfg(windows)]
+    if size >= super::SPARSE_MIN_SIZE {
+        super::set_sparse(&file, true)?;
+    }
+    Ok((file, false, size))
+}
+
+/// Write a slice to an unbuffered handle: any 4 KiB-aligned interior is written
+/// directly via `FILE_FLAG_NO_BUFFERING` (zero-copy when already page-aligned),
+/// while any non-4K head/tail fragments are retained in `unaligned` for buffered
+/// write-back at close/checkpoint.
+fn write_unbuffered_or_stage(
+    dest_file: &std::fs::File,
+    offset: u64,
+    data: &[u8],
+    stage_buf: &mut AlignedBuf,
+    unaligned: &mut Vec<(u64, Vec<u8>)>,
+) -> Result<(), String> {
+    let align = PAGE_ALIGN as u64;
+    let end = offset + data.len() as u64;
+    let aligned_start = offset.div_ceil(align) * align;
+    let aligned_end = (end / align) * align;
+    if aligned_end <= aligned_start {
+        unaligned.push((offset, data.to_vec()));
+        return Ok(());
+    }
+    if aligned_start > offset {
+        let head_len = (aligned_start - offset) as usize;
+        unaligned.push((offset, data[..head_len].to_vec()));
+    }
+    let mid_start = (aligned_start - offset) as usize;
+    let mid_end = (aligned_end - offset) as usize;
+    let mid = &data[mid_start..mid_end];
+    if (mid.as_ptr() as usize) % PAGE_ALIGN == 0 {
+        super::write_at_offset(dest_file, aligned_start, mid)?;
+    } else {
+        stage_buf.clear();
+        stage_buf.extend_from_slice(mid);
+        super::write_at_offset(dest_file, aligned_start, stage_buf)?;
+    }
+    if end > aligned_end {
+        unaligned.push((aligned_end, data[mid_end..].to_vec()));
+    }
+    Ok(())
+}
+
+fn flush_unaligned_buffered(
+    part_path: &Path,
+    unaligned: &[(u64, Vec<u8>)],
+    truncate_to: Option<u64>,
+) -> Result<(), String> {
+    if unaligned.is_empty() && truncate_to.is_none() {
+        return Ok(());
+    }
+    let buffered = std::fs::OpenOptions::new()
+        .write(true)
+        .open(part_path)
+        .map_err(|e| format!("failed to reopen {} for tail write: {e}", part_path.display()))?;
+    for (offset, bytes) in unaligned {
+        super::write_at_offset(&buffered, *offset, bytes)?;
+    }
+    if let Some(exact_len) = truncate_to {
+        buffered
+            .set_len(exact_len)
+            .map_err(|e| format!("failed to set final file length to {exact_len}: {e}"))?;
+    }
+    buffered.sync_data().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+struct LazyFlusher {
+    tx: std::sync::mpsc::Sender<super::checkpoint::Journal>,
+    done_rx: std::sync::mpsc::Receiver<Result<Duration, String>>,
+    handle: std::thread::JoinHandle<()>,
+}
+
 /// The disk writer: drains batches into the part file at their offsets,
-/// journals them, reports progress, and hands checkpoints to a flusher thread
-/// so FlushFileBuffers never stops it from draining the hold.
+/// journals them, reports progress, and lazily spawns a flusher thread only
+/// when a mid-transfer checkpoint actually becomes due.
 ///
-/// Crash safety: a checkpoint is a journal snapshot taken after its bytes were
-/// written, saved only after the data file is flushed (`Journal::save`), so a
-/// saved journal never claims bytes that are not on disk.
+/// Returns `Ok(journal_written)` so the caller knows whether a journal file
+/// exists on disk and needs cleanup.
 pub fn run_disk_writer(
     dest_file: std::fs::File,
+    part_path: PathBuf,
+    unbuffered: bool,
+    allocated_size: u64,
     mut journal: super::checkpoint::Journal,
     mut rx: mpsc::UnboundedReceiver<WriteChunk>,
     hold: Arc<Hold>,
     total_size: u64,
     transfer_id: Option<String>,
-) -> Result<(), String> {
-    let flush_file = dest_file
-        .try_clone()
-        .map_err(|e| format!("failed to share the part file with the flusher: {e}"))?;
-    let (flush_tx, flush_rx) = std::sync::mpsc::channel::<super::checkpoint::Journal>();
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<Duration, String>>();
-    let flusher = std::thread::spawn(move || {
-        for snapshot in flush_rx {
-            let started = Instant::now();
-            let result = snapshot.save(&flush_file).map(|_| started.elapsed());
-            if done_tx.send(result).is_err() {
-                break;
-            }
-        }
-    });
-    let mut budget = super::checkpoint::FlushBudget::new(total_size, Instant::now());
+) -> Result<bool, String> {
+    let started_at = Instant::now();
+    let mut flusher: Option<LazyFlusher> = None;
+    let mut journal_written = false;
+    let mut budget = super::checkpoint::FlushBudget::new(total_size, started_at);
     // Bytes the running checkpoint covers; one checkpoint at a time.
     let mut in_flight: Option<u64> = None;
     let mut rate = 0.0;
-    let mut rate_mark = (Instant::now(), journal.completed());
-    let mut last_report = Instant::now();
+    let mut rate_mark = (started_at, journal.completed());
+    let mut last_report = started_at;
     let report = |written: u64| {
         super::emit_progress(transfer_id.as_deref(), written.min(total_size), Some(total_size));
     };
-    let mut coalesce_buf: Vec<u8> = Vec::with_capacity(WRITE_MAX);
+    let mut coalesce_buf = AlignedBuf::default();
+    let mut unaligned: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut drained: Vec<WriteChunk> = Vec::with_capacity(32);
     report(journal.completed());
     while let Some(first) = rx.blocking_recv() {
@@ -280,13 +531,40 @@ pub fn run_disk_writer(
                 end_idx += 1;
             }
             if end_idx == idx + 1 {
-                super::write_at_offset(&dest_file, run_offset, &drained[idx].data)?;
+                if unbuffered {
+                    write_unbuffered_or_stage(
+                        &dest_file,
+                        run_offset,
+                        &drained[idx].data,
+                        &mut coalesce_buf,
+                        &mut unaligned,
+                    )?;
+                } else {
+                    super::write_at_offset(&dest_file, run_offset, &drained[idx].data)?;
+                }
             } else {
                 coalesce_buf.clear();
                 for chunk in &drained[idx..end_idx] {
                     coalesce_buf.extend_from_slice(&chunk.data);
                 }
-                super::write_at_offset(&dest_file, run_offset, &coalesce_buf)?;
+                if unbuffered {
+                    // `coalesce_buf` is already 4 KiB-aligned; check offset/length alignment.
+                    let align = PAGE_ALIGN as u64;
+                    if run_offset % align == 0 && (coalesce_buf.len() as u64) % align == 0 {
+                        super::write_at_offset(&dest_file, run_offset, &coalesce_buf)?;
+                    } else {
+                        let tmp = coalesce_buf.to_vec();
+                        write_unbuffered_or_stage(
+                            &dest_file,
+                            run_offset,
+                            &tmp,
+                            &mut coalesce_buf,
+                            &mut unaligned,
+                        )?;
+                    }
+                } else {
+                    super::write_at_offset(&dest_file, run_offset, &coalesce_buf)?;
+                }
             }
             let run_len = run_end - run_offset;
             journal.record(run_offset, run_len)?;
@@ -295,10 +573,12 @@ pub fn run_disk_writer(
         }
         // Dropping drained chunks releases Hold room and returns buffers to SparePool.
         drained.clear();
-        if let Ok(result) = done_rx.try_recv() {
-            let took = result?;
-            if let Some(covered) = in_flight.take() {
-                budget.finished(covered, took);
+        if let Some(f) = flusher.as_ref() {
+            if let Ok(result) = f.done_rx.try_recv() {
+                let took = result?;
+                if let Some(covered) = in_flight.take() {
+                    budget.finished(covered, took);
+                }
             }
         }
         let now = Instant::now();
@@ -308,11 +588,40 @@ pub fn run_disk_writer(
             rate = written.saturating_sub(rate_mark.1) as f64 / span.as_secs_f64();
             rate_mark = (now, written);
         }
-        if in_flight.is_none() && budget.due(now, hold.room(), rate) {
-            in_flight = Some(budget.started(now));
-            flush_tx
-                .send(journal.clone())
-                .map_err(|_| "checkpoint flusher stopped unexpectedly".to_string())?;
+        // Take crash-safe mid-transfer checkpoints once MIN_CHECKPOINT_INTERVAL
+        // has elapsed and no unaligned tail bytes are staged in RAM (so every
+        // journaled byte is truthfully on disk). Uses a separate OS file handle
+        // so Windows synchronous-I/O handle locks never serialize writer and flusher.
+        if unaligned.is_empty()
+            && in_flight.is_none()
+            && now.duration_since(started_at) >= MIN_CHECKPOINT_INTERVAL
+            && budget.due(now, hold.room(), rate)
+        {
+            if flusher.is_none() {
+                let flush_file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&part_path)
+                    .or_else(|_| dest_file.try_clone())
+                    .map_err(|e| format!("failed to open checkpoint handle: {e}"))?;
+                let (flush_tx, flush_rx) = std::sync::mpsc::channel::<super::checkpoint::Journal>();
+                let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<Duration, String>>();
+                let handle = std::thread::spawn(move || {
+                    for snapshot in flush_rx {
+                        let started = Instant::now();
+                        let result = snapshot.save(&flush_file).map(|_| started.elapsed());
+                        if done_tx.send(result).is_err() {
+                            break;
+                        }
+                    }
+                });
+                flusher = Some(LazyFlusher { tx: flush_tx, done_rx, handle });
+            }
+            if let Some(f) = flusher.as_ref() {
+                in_flight = Some(budget.started(now));
+                journal_written = true;
+                f.tx.send(journal.clone())
+                    .map_err(|_| "checkpoint flusher stopped unexpectedly".to_string())?;
+            }
         }
         if last_report.elapsed() >= Duration::from_millis(250) {
             report(written);
@@ -320,10 +629,12 @@ pub fn run_disk_writer(
         }
     }
     // The final save must not race a checkpoint still writing the journal.
-    drop(flush_tx);
-    flusher.join().map_err(|_| "checkpoint flusher panicked".to_string())?;
-    for result in done_rx.try_iter() {
-        result?;
+    if let Some(f) = flusher {
+        drop(f.tx);
+        f.handle.join().map_err(|_| "checkpoint flusher panicked".to_string())?;
+        for result in f.done_rx.try_iter() {
+            result?;
+        }
     }
     report(journal.completed());
     if journal.completed() == total_size {
@@ -334,9 +645,27 @@ pub fn run_disk_writer(
         // Complete transfer: sync the part file's data directly before atomic
         // rename, skipping a redundant ranges.json write/sync/delete cycle.
         dest_file.sync_data().map_err(|e| e.to_string())?;
-        return Ok(());
+        drop(dest_file);
+        if unbuffered {
+            let need_truncate = (allocated_size != total_size).then_some(total_size);
+            flush_unaligned_buffered(&part_path, &unaligned, need_truncate)?;
+        }
+        return Ok(journal_written);
     }
-    journal.save(&dest_file)?;
+    // Incomplete/paused transfer: flush any staged unaligned tail via buffered
+    // handle before persisting the resume journal so every journaled byte is durable.
+    if unbuffered && !unaligned.is_empty() {
+        dest_file.sync_data().map_err(|e| e.to_string())?;
+        drop(dest_file);
+        flush_unaligned_buffered(&part_path, &unaligned, (allocated_size != total_size).then_some(total_size))?;
+        let reopened = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&part_path)
+            .map_err(|e| e.to_string())?;
+        journal.save(&reopened)?;
+    } else {
+        journal.save(&dest_file)?;
+    }
     Err("incomplete durable range coverage".into())
 }
 
@@ -347,6 +676,17 @@ mod tests {
     /// A hold on a private process budget, so parallel tests don't share one.
     fn isolated(shared_bytes: u64) -> Arc<Hold> {
         Hold::within(Arc::new(Semaphore::new((shared_bytes / UNIT) as usize)), shared_bytes)
+    }
+
+    #[test]
+    fn aligned_buf_is_page_aligned_and_grows_cleanly() {
+        let mut buf = AlignedBuf::with_capacity(100);
+        assert_eq!(buf.capacity() % PAGE_ALIGN, 0);
+        assert_eq!(buf.as_ptr() as usize % PAGE_ALIGN, 0);
+        buf.extend_from_slice(&[7u8; 5000]);
+        assert_eq!(buf.len(), 5000);
+        assert_eq!(buf.as_ptr() as usize % PAGE_ALIGN, 0);
+        assert!(buf.iter().all(|&b| b == 7));
     }
 
     #[tokio::test]

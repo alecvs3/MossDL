@@ -175,7 +175,10 @@ class EngineTelemetryBus:
                 self._log_file.parent.mkdir(parents=True, exist_ok=True)
             except Exception:
                 pass
-        atexit.register(self.flush)
+        atexit.register(self._flush_on_exit)
+
+    def _flush_on_exit(self) -> None:
+        self.flush(close=True)
 
     def set_log_file(self, log_file: Union[str, Path]) -> None:
         """Update the persistent log file destination."""
@@ -323,8 +326,10 @@ class EngineTelemetryBus:
         return str(target_path)
 
     def _write_to_disk_locked(self, event: LogEvent) -> None:
-        """Enqueue a JSONL log event for the persistent background disk writer."""
+        """Enqueue a structured log event for the persistent background disk writer."""
         if not self._log_file:
+            return
+        if event.level == "DEBUG" and os.environ.get("MOSSDL_DEBUG_TELEMETRY") != "1":
             return
         if not self._writer_started:
             self._writer_started = True
@@ -334,8 +339,7 @@ class EngineTelemetryBus:
                 daemon=True,
             ).start()
         try:
-            line = json.dumps(event.to_dict(), separators=(",", ":")) + "\n"
-            self._disk_queue.put_nowait((self._log_file, line))
+            self._disk_queue.put_nowait((self._log_file, event))
         except Exception:
             pass
 
@@ -353,7 +357,7 @@ class EngineTelemetryBus:
     def _disk_writer_loop(self) -> None:
         while True:
             try:
-                item = self._disk_queue.get(timeout=0.25)
+                item = self._disk_queue.get(timeout=0.05)
             except queue.Empty:
                 self._close_writer_handle()
                 continue
@@ -368,8 +372,13 @@ class EngineTelemetryBus:
                 if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[0], threading.Event):
                     flushes.append(entry)
                     continue
-                target_path, line = entry
+                target_path, payload = entry
                 try:
+                    line = (
+                        payload
+                        if isinstance(payload, str)
+                        else json.dumps(payload.to_dict(), separators=(",", ":")) + "\n"
+                    )
                     if self._writer_path != target_path or self._writer_fh is None:
                         self._close_writer_handle()
                         target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -386,9 +395,16 @@ class EngineTelemetryBus:
                     self._writer_bytes += len(line.encode("utf-8"))
                 except Exception:
                     self._close_writer_handle()
-            self._close_writer_handle()
-            for done, _ in flushes:
-                done.set()
+            if flushes:
+                if any(should_close for _, should_close in flushes):
+                    self._close_writer_handle()
+                elif self._writer_fh is not None:
+                    try:
+                        self._writer_fh.flush()
+                    except Exception:
+                        self._close_writer_handle()
+                for done, _ in flushes:
+                    done.set()
 
     def _rotate_path(self, target_path: Path) -> None:
         """Rotate existing disk files (e.g. engine.jsonl -> engine.jsonl.1)."""

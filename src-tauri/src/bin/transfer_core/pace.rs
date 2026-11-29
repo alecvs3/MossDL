@@ -40,6 +40,8 @@ impl Pace {
 pub struct Track {
     pub pace: Arc<Pace>,
     samples: VecDeque<(Instant, u64)>,
+    last_sample: Option<(Instant, u64)>,
+    ewma_rate: Option<f64>,
     started: Instant,
     /// The rate of the connection this one replaced.
     pub replaces: Option<f64>,
@@ -49,7 +51,15 @@ pub struct Track {
 
 impl Track {
     pub fn new(now: Instant) -> Self {
-        Self { pace: Arc::default(), samples: VecDeque::new(), started: now, replaces: None, sheds: 0 }
+        Self {
+            pace: Arc::default(),
+            samples: VecDeque::new(),
+            last_sample: None,
+            ewma_rate: None,
+            started: now,
+            replaces: None,
+            sheds: 0,
+        }
     }
 
     /// Samples start at the first byte, so waiting for a reply is not slowness.
@@ -58,6 +68,19 @@ impl Track {
         if bytes == 0 {
             return;
         }
+        if let Some((prev_t, prev_b)) = self.last_sample {
+            let dt = now.duration_since(prev_t).as_secs_f64();
+            if dt >= 0.01 {
+                let inst = bytes.saturating_sub(prev_b) as f64 / dt;
+                // Adaptive EWMA with tau = 250 ms reacts quickly to stalls/drops.
+                let alpha = 1.0 - (-dt / 0.25).exp();
+                self.ewma_rate = Some(match self.ewma_rate {
+                    Some(prev) => alpha * inst + (1.0 - alpha) * prev,
+                    None => inst,
+                });
+            }
+        }
+        self.last_sample = Some((now, bytes));
         self.samples.push_back((now, bytes));
         while self.samples.len() > 2 && now.duration_since(self.samples[1].0) >= GRACE {
             self.samples.pop_front();
@@ -78,6 +101,11 @@ impl Track {
             return None;
         }
         Some((self.samples.back()?.1 - self.samples.front()?.1) as f64 / span.as_secs_f64())
+    }
+
+    /// Fast exponentially-weighted rate (tau = 250 ms) for responsive scheduling.
+    pub fn fast_rate(&self) -> Option<f64> {
+        self.ewma_rate.filter(|r| r.is_finite() && *r > 0.0).or_else(|| self.rate())
     }
 
     /// The rate to plan with: a worker that has long had no byte is stuck, not
@@ -176,10 +204,10 @@ impl Meter {
     }
 
     /// Endgame tail hedge: when a lone straggler holds the final unsplittable
-    /// tail (`< 2 MiB`) and its ETA exceeds both `1.5 s` and `3x` the expected
-    /// peer finish time `setup + left / best_one`, replace it on a fresh socket.
+    /// tail (`< 4 MiB`) and its ETA exceeds both `1.5 s` and `3x` the expected
+    /// peer finish time `setup + left / best_one`, race/replace it on a fresh socket.
     pub fn tail_hedge(&self, track: &Track, left: u64, setup: f64) -> Option<f64> {
-        const TAIL_MAX_BYTES: u64 = 2 * 1024 * 1024;
+        const TAIL_MAX_BYTES: u64 = 4 * 1024 * 1024;
         const TAIL_MIN_ETA_S: f64 = 1.5;
         const TAIL_RATIO: f64 = 3.0;
         if left == 0 || left >= TAIL_MAX_BYTES || self.best_one <= 0.0 || track.sheds >= PER_RANGE {
