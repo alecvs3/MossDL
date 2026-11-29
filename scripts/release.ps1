@@ -21,7 +21,7 @@ $out = "dist/release/$version"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 if (-not $SkipGate) {
-  python scripts/check_all.py --profile fast
+  python scripts/check_all.py --profile ci
   if ($LASTEXITCODE -ne 0) { throw "Quality gate failed; not building a release." }
 }
 

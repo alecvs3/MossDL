@@ -1010,7 +1010,12 @@ class TaskStore:
             cur = self.db.execute(
                 "INSERT INTO diagnostic_logs(task_id,level,stage,message,details_json,created_at) VALUES (?,?,?,?,?,?)",
                 (task_id, level, stage, message[:1000], json.dumps(details or {}), time.time()))
-            self.db.commit()
+            pending = getattr(self, "_uncommitted_diagnostics", 0) + 1
+            if level.lower() in {"warn", "warning", "error", "fatal"} or pending >= 32:
+                self.db.commit()
+                self._uncommitted_diagnostics = 0
+            else:
+                self._uncommitted_diagnostics = pending
             return int(cur.lastrowid)
 
     def list_diagnostics(self, task_id: str, limit: int = 500) -> list[dict[str, Any]]:
@@ -1265,6 +1270,21 @@ class TaskStore:
         with self._lock:
             rows = self.db.execute(
                 "SELECT * FROM tasks WHERE folder_path = ?", (folder_path,)
+            ).fetchall()
+        return [self._row_to_task(r) for r in rows if r]
+
+    def list_non_terminal(self) -> list["DownloadTask"]:
+        """Return non-terminal tasks plus completed siblings of active multipart packages."""
+        with self._lock:
+            rows = self.db.execute(
+                """SELECT * FROM tasks
+                   WHERE state NOT IN ('completed', 'canceled')
+                      OR (package_key IS NOT NULL AND package_key != '' AND package_key IN (
+                          SELECT DISTINCT package_key FROM tasks
+                          WHERE state NOT IN ('completed', 'canceled')
+                            AND package_key IS NOT NULL AND package_key != ''
+                      ))
+                   ORDER BY created_at"""
             ).fetchall()
         return [self._row_to_task(r) for r in rows if r]
 

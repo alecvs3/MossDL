@@ -21,7 +21,8 @@ ROOT = _ROOT
 class CyberdropImportTests(unittest.TestCase):
     def test_inventory_is_static_and_covers_the_reference_overlap(self):
         specs = build_specs(ROOT / "plugins", ROOT / "clone_reference" / "cyberdrop-dl")
-        self.assertGreaterEqual(len(specs), 70)
+        # 7 hosts whose provider classes were lost were removed in 0.1.2.
+        self.assertGreaterEqual(len(specs), 66)
         by_id = {spec.provider_id: spec for spec in specs}
         self.assertIn("mediafire", by_id)
         self.assertIn("mega", by_id)
@@ -46,12 +47,12 @@ class CyberdropImportTests(unittest.TestCase):
             second = generate_staging(ROOT / "plugins", ROOT / "clone_reference" / "cyberdrop-dl", staging)
             self.assertEqual(first["summary"], second["summary"])
             self.assertEqual(first_bytes, (staging / "migration-report.json").read_bytes())
-            self.assertEqual(first["summary"]["providers"], 72)
+            self.assertEqual(first["summary"]["providers"], 66)
             self.assertEqual(first["summary"]["local_only_audits"], 1)
             self.assertTrue((staging / "mediafire" / "fixtures" / "reference.json").is_file())
             tested = test_staging(staging)
             self.assertEqual(tested["summary"]["failed"], 0)
-            self.assertGreaterEqual(tested["summary"]["passed"], 70)
+            self.assertGreaterEqual(tested["summary"]["passed"], 66)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)

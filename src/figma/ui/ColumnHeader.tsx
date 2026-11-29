@@ -52,7 +52,7 @@ export function ColumnHeader({
   /** Content for a locked leading column's header cell, e.g. a select-all checkbox. */
   leading?: Partial<Record<string, React.ReactNode>>;
 }) {
-  const { defs, state, columns, setState, preview, reset, fitColumn, fitAll } = layout;
+  const { defs, state, renderedState, columns, setState, preview, reset, fitColumn, fitAll } = layout;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [resizingId, setResizingId] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -71,9 +71,8 @@ export function ColumnHeader({
     const startX = event.clientX;
     // The shell can be zoomed, so pointer pixels and layout pixels differ.
     const rendered = cell?.getBoundingClientRect().width ?? 0;
-    const layoutWidth = cell?.offsetWidth || rendered || columnSize(def, state);
-    const scale = rendered > 0 && layoutWidth > 0 ? rendered / layoutWidth : 1;
-    const startSize = columnSize(def, state);
+    const startSize = cell?.offsetWidth || rendered || columnSize(def, renderedState);
+    const scale = rendered > 0 && startSize > 0 ? rendered / startSize : 1;
     const base = state;
     let latest = base;
     let frame: number | null = null;
@@ -81,7 +80,7 @@ export function ColumnHeader({
 
     const paint = () => {
       frame = null;
-      latest = setColumnSize(defs, base, def.id, startSize + (latestX - startX) / (scale || 1));
+      latest = latestX === startX ? base : setColumnSize(defs, base, def.id, startSize + (latestX - startX) / scale);
       preview(latest);
     };
     const onMove = (move: PointerEvent) => {
@@ -108,7 +107,7 @@ export function ColumnHeader({
 
   const resizeByKey = (event: React.KeyboardEvent, def: ColumnDef) => {
     const step = event.shiftKey ? KEY_STEP_LARGE : KEY_STEP;
-    const current = columnSize(def, state);
+    const current = event.currentTarget.parentElement?.offsetWidth || columnSize(def, renderedState);
     const target =
       event.key === "ArrowLeft" ? current - step
       : event.key === "ArrowRight" ? current + step
@@ -175,11 +174,12 @@ export function ColumnHeader({
           const sortable = Boolean(def.sortKey && onSort);
           const active = sortable && sortKey === def.sortKey;
           const resizable = canResize(def);
-          const size = columnSize(def, state);
+          const size = columnSize(def, renderedState);
           return (
             <div
               key={def.id}
               data-header-cell={def.id}
+              data-pin-end={def.pinEnd || undefined}
               className={`dl-col-head${dragId === def.id ? " dragging" : ""}${dropBefore === def.id ? " drop-target" : ""}${resizingId === def.id ? " resizing" : ""}`}
               draggable={canReorder(def)}
               onDragStart={(event) => {

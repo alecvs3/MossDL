@@ -20,13 +20,15 @@ class _ConcurrentRustBackend:
         self.active = 0
         self.peak = 0
         self.segment_budgets: list[int | None] = []
+        self.priorities: list[int] = []
         self.last_segments = 1
 
-    def download(self, item, destination, _progress, _control, route_profile=None):
+    def download(self, item, destination, _progress, _control, route_profile=None, *, planner_priority=0):
         with self.lock:
             self.active += 1
             self.peak = max(self.peak, self.active)
             self.segment_budgets.append((item.metadata or {}).get("max_segments"))
+            self.priorities.append(planner_priority)
         try:
             self.barrier.wait()
             return Path(destination) / item.display_name
@@ -56,6 +58,7 @@ class MainEngineDataNodesAdmissionTests(unittest.IsolatedAsyncioTestCase):
                     provider="datanodes",
                     package_key="datanodes.to:game",
                     package_part_number=number,
+                    priority=number,
                 )
                 item = ResolvedItem(
                     provider="datanodes",
@@ -81,6 +84,7 @@ class MainEngineDataNodesAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(service.rust_backend.peak, 4)
         self.assertEqual(sorted(service.rust_backend.segment_budgets), [1, 1, 1, 1])
+        self.assertEqual(sorted(service.rust_backend.priorities), [1, 2, 3, 4])
         self.assertTrue(all(item.metadata["segment_budget_reason"] == "multipart_file_parallelism"
                             for item in items))
         self.assertEqual(service.resources.provider_slot_widths["datanodes"], 4)

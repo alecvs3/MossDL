@@ -312,7 +312,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
             ),
             actions: (
               <div
-                className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 transition-opacity"
+                className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
                 onClick={(e) => e.stopPropagation()}
               >
                 <button
@@ -464,7 +464,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                     ),
                     actions: (
                       <div
-                        className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 transition-opacity"
+                        className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {d.status === "error" || d.status === "cancelled" ? (

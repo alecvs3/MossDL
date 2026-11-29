@@ -7,7 +7,7 @@
 // horizontal scrolling moves both together.
 import React from "react";
 import type { ColumnDef } from "../../lib/columnLayout";
-import { tableVars, type ColumnLayout } from "./useColumnLayout";
+import type { ColumnLayout } from "./useColumnLayout";
 
 const justify = (def: ColumnDef) =>
   def.align === "right" ? "flex-end" : def.align === "center" ? "center" : "flex-start";
@@ -23,9 +23,10 @@ export function TableScroll({ layout, header, children, className = "", style, .
   return (
     <div
       {...rest}
-      ref={layout.containerRef}
+      ref={layout.attachContainer}
       className={`dt-scroll ${className}`}
-      style={{ ...tableVars(layout.template, layout.minWidth), ...style } as React.CSSProperties}
+      data-overflows={layout.overflows || undefined}
+      style={{ ...layout.variables, ...style } as React.CSSProperties}
     >
       <div className="dt-content">
         {header}
@@ -52,6 +53,7 @@ export function ColumnCells({
         <div
           key={def.id}
           data-col={def.id}
+          data-pin-end={def.pinEnd || undefined}
           role="gridcell"
           className={`download-cell col-${def.id}`}
           style={{ justifyContent: justify(def), textAlign: def.align ?? "left" }}

@@ -17,6 +17,7 @@ from typing import Any
 from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError
 from .models import ResolvedItem
 from .plugin_catalog import ManifestError, load_manifest
+from .plugin_worker import FROZEN_WORKER_FLAG
 from .provider_sdk import (
     ProviderContractError,
     ProviderOperationRequest,
@@ -29,6 +30,20 @@ from .shortlinks import fetch_and_extract, looks_like_html_item
 logger = logging.getLogger("engine.plugins")
 
 
+def plugin_worker_command(plugin_dir: Path | str) -> list[str]:
+    """Command line that starts one isolated provider worker.
+
+    Source runs use the interpreter's module mode. A frozen (PyInstaller)
+    engine has no ``-m``: ``sys.executable`` is the engine itself, so it gets
+    the dedicated worker flag that ``engine_entrypoint`` dispatches on before
+    normal engine startup. Without it the executable boots a second engine and
+    every provider call fails with ``unknown engine method``.
+    """
+    if getattr(sys, "frozen", False):
+        return [sys.executable, FROZEN_WORKER_FLAG, "--plugin-dir", str(plugin_dir)]
+    return [sys.executable, "-m", "engine.plugin_worker", "--plugin-dir", str(plugin_dir)]
+
+
 class PluginProcess:
     """Persistent isolated JSON-RPC worker for one validated plugin."""
 
@@ -39,14 +54,19 @@ class PluginProcess:
         self.plugin_dir = plugin_dir.resolve()
         self.provider_id = self.plugin_dir.name
         self.timeout = timeout
+        self.process: subprocess.Popen[str] | None = None
+        self._spawn()
+        self._lock = threading.RLock()
+
+    def _spawn(self) -> None:
+        """Start the worker; shared by the initial launch and every restart."""
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "engine.plugin_worker", "--plugin-dir", str(plugin_dir)],
+            plugin_worker_command(self.plugin_dir),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent),
         )
         self._start_stderr_drain()
         self._id = 0
-        self._lock = threading.RLock()
 
     def _start_stderr_drain(self) -> None:
         if self.process and self.process.stderr:
@@ -92,18 +112,20 @@ class PluginProcess:
 
     def _ensure_process(self) -> None:
         if self.process is None or self.process.poll() is not None or not self.process.stdin or not self.process.stdout:
-            try:
-                if self.process:
+            if self.process:
+                exit_code = self.process.poll()
+                logger.warning("[PLUGIN_WORKER %s] restarting worker (exit code %s)", self.provider_id, exit_code)
+                try:
                     self.process.kill()
-            except Exception:
-                pass
-            self.process = subprocess.Popen(
-                [sys.executable, "-m", "engine.plugin_worker", "--plugin-dir", str(self.plugin_dir)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent),
-            )
-            self._start_stderr_drain()
-            self._id = 0
+                except OSError as exc:
+                    logger.debug("[PLUGIN_WORKER %s] stale worker kill failed: %s", self.provider_id, exc)
+                for stream in (self.process.stdin, self.process.stdout):
+                    if stream:
+                        try:
+                            stream.close()
+                        except OSError as exc:
+                            logger.debug("[PLUGIN_WORKER %s] stale pipe close failed: %s", self.provider_id, exc)
+            self._spawn()
 
     def call(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
         eff_timeout = timeout if timeout is not None else self.timeout
@@ -298,16 +320,27 @@ class PluginRegistry:
         self.health: dict[str, dict[str, Any]] = {}
         for base in roots:
             if not base.is_dir():
+                logger.info("[PLUGIN_DISCOVERY] provider root skipped: not a directory: %s", base)
                 continue
             for directory in sorted(base.iterdir()):
-                if not directory.is_dir() or directory.name in self.plugin_dirs:
+                if not directory.is_dir():
+                    continue
+                if not (directory / "manifest.jsonc").is_file():
+                    logger.debug("[PLUGIN_DISCOVERY] %s skipped: no manifest.jsonc", directory)
+                    continue
+                if directory.name in self.plugin_dirs:
+                    logger.debug("[PLUGIN_DISCOVERY] %s shadowed by %s", directory, self.plugin_dirs[directory.name])
                     continue
                 try:
                     self.manifests[directory.name] = load_manifest(directory)
                     self.plugin_dirs[directory.name] = directory
                     self.order.append(directory.name)
-                except (ManifestError, OSError):
+                except (ManifestError, OSError) as exc:
+                    logger.warning("[PLUGIN_DISCOVERY] provider rejected: %s: %s", directory, exc)
                     continue
+        if not self.order:
+            logger.error("[PLUGIN_DISCOVERY] no providers installed; searched roots: %s",
+                         [str(base) for base in roots])
         for provider_id in self.order:
             persisted = next((row for row in (health_store.list_plugin_health() if health_store else [])
                               if row["plugin_id"] == provider_id), None)
@@ -590,6 +623,9 @@ class PluginRegistry:
     def resolve(self, url: str, secrets: dict[str, str] | None = None,
                 timeout: float | None = None) -> list[ResolvedItem]:
         provider_id = self.provider_for(url)
+        if provider_id == "generic":
+            from .providers.generic import GenericProvider
+            return GenericProvider.resolve(url, secrets or {})
         result = self._call(provider_id, "resolve", {"url": url, "secrets": secrets or {}}, timeout=timeout)
         return [ResolvedItem(**item) for item in result]
 
@@ -643,6 +679,20 @@ class PluginRegistry:
 
     def shortlink_extract(self, url: str, secrets: dict[str, str] | None = None) -> list[ResolvedItem]:
         if "shortlink" not in self.plugin_dirs or not self.health["shortlink"].get("enabled", True):
+            return []
+        clean_path = urllib.parse.urlsplit(url).path.lower().split("?", 1)[0].split("#", 1)[0]
+        if any(clean_path.endswith(ext) for ext in (
+            ".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2", ".iso", ".bin", ".exe", ".dmg",
+            ".mp4", ".mkv", ".mp3", ".flac", ".apk", ".msi", ".001", ".002", ".003", ".004", ".005",
+            ".r00", ".r01", ".z01", ".z02",
+        )):
+            return []
+        from .shortlinks import is_catalogued, load_catalog
+        catalog = getattr(self, "_shortlink_catalog", None)
+        if catalog is None:
+            catalog = load_catalog()
+            self._shortlink_catalog = catalog
+        if not is_catalogued(url, catalog):
             return []
         result = self._call("shortlink", "extract_links", {"url": url, "secrets": secrets or {}})
         return [ResolvedItem(**value) for value in result]

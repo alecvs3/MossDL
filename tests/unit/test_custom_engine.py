@@ -58,7 +58,7 @@ class _RangeHandler(BaseHTTPRequestHandler):
                 type(self).range_peak = max(type(self).range_peak, type(self).range_active)
         try:
             barrier = type(self).overlap_barrier
-            if ranged and barrier is not None:
+            if ranged and value != "bytes=0-0" and barrier is not None:
                 try:
                     barrier.wait(timeout=10.0)
                 except threading.BrokenBarrierError:

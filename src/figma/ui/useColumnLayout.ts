@@ -6,6 +6,7 @@ import {
   autoFitAll,
   autoFitColumn,
   canResize,
+  columnSize,
   defaultState,
   fitToWidth,
   gridTemplate,
@@ -26,12 +27,12 @@ const FIT_PADDING = 18;
 export interface ColumnLayout {
   defs: ColumnDef[];
   state: ColumnState;
+  renderedState: ColumnState;
   /** Visible columns in display order, computed once per layout change. */
   columns: ColumnDef[];
-  template: string;
-  minWidth: number;
-  /** The table's scroll container; it carries the grid template for every row. */
-  containerRef: React.RefObject<HTMLDivElement | null>;
+  variables: Record<string, string>;
+  overflows: boolean;
+  attachContainer: React.RefCallback<HTMLDivElement>;
   isDefault: boolean;
   setState: React.Dispatch<React.SetStateAction<ColumnState>>;
   /**
@@ -45,9 +46,34 @@ export interface ColumnLayout {
   fitAll: () => void;
 }
 
-/** CSS custom properties that size the header and every row of a table. */
-export function tableVars(template: string, minWidth: number): Record<string, string> {
-  return { "--dt-cols": template, "--dt-min": `${minWidth}px` };
+interface TableViewport {
+  width: number;
+  rowInset: number;
+  gap: number;
+  paddingStart: number;
+  paddingEnd: number;
+}
+
+function resolveLayout(defs: ColumnDef[], preferred: ColumnState, viewport: TableViewport | null) {
+  const columns = visibleColumns(defs, preferred);
+  const gaps = Math.max(0, columns.length - 1);
+  const available = viewport ? viewport.width - viewport.rowInset - gaps * viewport.gap : Infinity;
+  const renderedState = fitToWidth(defs, preferred, available);
+  const tracksWidth = minTableWidth(defs, renderedState);
+  const pin = columns.find((def) => def.pinEnd);
+  return {
+    columns,
+    renderedState,
+    overflows: tracksWidth > available,
+    variables: {
+      "--dt-cols": gridTemplate(defs, renderedState),
+      "--dt-tracks-width": `${tracksWidth}px`,
+      "--dt-gaps": String(gaps),
+      "--dt-pin-width": `${pin ? columnSize(pin, renderedState) : 0}px`,
+      "--dt-scroll-pad-start": `${viewport?.paddingStart ?? 0}px`,
+      "--dt-scroll-pad-end": `${viewport?.paddingEnd ?? 0}px`,
+    },
+  };
 }
 
 /**
@@ -67,30 +93,47 @@ function measureColumn(container: HTMLElement | null, id: string): number | null
 
 export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLayout {
   const [state, setState] = useState<ColumnState>(() => loadColumnState(storageKey, defs));
+  const [viewport, setViewport] = useState<TableViewport | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const fittedRef = useRef(false);
 
   useEffect(() => saveColumnState(storageKey, state), [storageKey, state]);
 
-  // First paint: shrink oversized defaults so everything fits. Once only, so a
-  // layout the user arranged is never rewritten.
-  useEffect(() => {
-    if (fittedRef.current) return;
-    const width = containerRef.current?.clientWidth ?? 0;
-    if (!width) return;
-    fittedRef.current = true;
-    setState((current) => fitToWidth(defs, current, width));
-  }, [defs]);
+  const attachContainer = useCallback((el: HTMLDivElement | null) => {
+    containerRef.current = el;
+    if (!el) return;
+    const measure = (width?: number) => {
+      const style = getComputedStyle(el);
+      const px = (name: string) => parseFloat(style.getPropertyValue(name)) || 0;
+      const paddingStart = px("padding-inline-start");
+      const paddingEnd = px("padding-inline-end");
+      const contentWidth = width ?? el.clientWidth - paddingStart - paddingEnd;
+      if (contentWidth <= 0) return;
+      setViewport({
+        width: contentWidth,
+        rowInset: px("--dt-row-pad-start") + px("--dt-row-pad-end") + 2 * px("--dt-row-border"),
+        gap: px("--dt-gap"),
+        paddingStart,
+        paddingEnd,
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width));
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      containerRef.current = null;
+    };
+  }, []);
 
-  const template = useMemo(() => gridTemplate(defs, state), [defs, state]);
-  const minWidth = useMemo(() => minTableWidth(defs, state), [defs, state]);
+  const rendered = useMemo(() => resolveLayout(defs, state, viewport), [defs, state, viewport]);
 
   const preview = useCallback((next: ColumnState | null) => {
     const el = containerRef.current;
     if (!el) return;
-    const vars = next ? tableVars(gridTemplate(defs, next), minTableWidth(defs, next)) : tableVars(template, minWidth);
-    for (const [key, value] of Object.entries(vars)) el.style.setProperty(key, value);
-  }, [defs, template, minWidth]);
+    const layout = next ? resolveLayout(defs, next, viewport) : rendered;
+    for (const [key, value] of Object.entries(layout.variables)) el.style.setProperty(key, value);
+    el.toggleAttribute("data-overflows", layout.overflows);
+  }, [defs, rendered, viewport]);
 
   const fitColumn = useCallback((id: string) => {
     const measured = measureColumn(containerRef.current, id);
@@ -108,17 +151,14 @@ export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLa
   }, [defs]);
 
   const reset = useCallback(() => {
-    fittedRef.current = false;
     setState(defaultState(defs));
   }, [defs]);
 
   return {
     defs,
     state,
-    columns: useMemo(() => visibleColumns(defs, state), [defs, state]),
-    template,
-    minWidth,
-    containerRef,
+    ...rendered,
+    attachContainer,
     isDefault: useMemo(() => isDefaultState(defs, state), [defs, state]),
     setState,
     preview,

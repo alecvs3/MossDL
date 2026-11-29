@@ -2,11 +2,32 @@ import os
 import sys
 from pathlib import Path
 
-from engine.telemetry import install_telemetry_hooks, telemetry_bus
-from engine.service import serve
+from engine.plugin_worker import FROZEN_WORKER_FLAG
 
 
-if __name__ == "__main__":
+def run_provider_worker(argv: list[str]) -> int | None:
+    """Run the frozen executable as an isolated provider worker.
+
+    The packaged engine has no ``python -m engine.plugin_worker``, so
+    ``engine.plugins.plugin_worker_command`` relaunches this executable with
+    ``FROZEN_WORKER_FLAG``. This must dispatch before normal startup: otherwise
+    the worker boots a second engine and answers provider RPC with
+    ``unknown engine method``. Returns ``None`` when argv is not a worker launch.
+    """
+    if len(argv) < 2 or argv[1] != FROZEN_WORKER_FLAG:
+        return None
+    from engine.plugin_worker import main as worker_main
+    return worker_main()
+
+
+def main() -> None:
+    worker_exit = run_provider_worker(sys.argv)
+    if worker_exit is not None:
+        raise SystemExit(worker_exit)
+
+    from engine.service import serve
+    from engine.telemetry import install_telemetry_hooks, telemetry_bus
+
     install_telemetry_hooks()
     is_native = len(sys.argv) > 1 and (
         sys.argv[1] == "--native"
@@ -41,8 +62,8 @@ if __name__ == "__main__":
                         "download", "plugin"}
         or sys.argv[1].startswith("--") and sys.argv[1] != "--native"
     ):
-        from engine.cli import main
-        raise SystemExit(main(sys.argv[1:]))
+        from engine.cli import main as cli_main
+        raise SystemExit(cli_main(sys.argv[1:]))
 
     if is_native:
         from engine.browser_bridge import serve_native
@@ -51,3 +72,5 @@ if __name__ == "__main__":
         serve(target_data_dir)
 
 
+if __name__ == "__main__":
+    main()

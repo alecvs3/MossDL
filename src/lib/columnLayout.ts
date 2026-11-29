@@ -31,6 +31,8 @@ export interface ColumnDef {
   align?: ColumnAlign;
   /** Affordance columns: never resized, moved or hidden. */
   locked?: boolean;
+  /** Keeps the trailing action column at the viewport edge when scrolling. */
+  pinEnd?: boolean;
   enableResizing?: boolean;
   enableHiding?: boolean;
   sortKey?: string;
@@ -115,7 +117,8 @@ export function normalizeState(defs: ColumnDef[], saved?: Partial<ColumnState> |
     // A column added since the save keeps its default visibility.
     if (def.hiddenByDefault && !seen.has(def.id) && !hidden.includes(def.id)) hidden.push(def.id);
   }
-  return { order, sizing, hidden };
+  const pinnedEnd = defs.find((def) => def.pinEnd)?.id;
+  return { order: pinnedEnd ? [...order.filter((id) => id !== pinnedEnd), pinnedEnd] : order, sizing, hidden };
 }
 
 export function visibleColumns(defs: ColumnDef[], state: ColumnState): ColumnDef[] {
@@ -127,10 +130,14 @@ export function visibleColumns(defs: ColumnDef[], state: ColumnState): ColumnDef
 
 /** CSS grid template for the header and every row, so they always line up. */
 export function gridTemplate(defs: ColumnDef[], state: ColumnState): string {
-  return visibleColumns(defs, state)
-    .map((def) =>
-      isFlexing(def, state) ? `minmax(${def.minSize ?? DEFAULT_MIN_SIZE}px, 1fr)` : `${columnSize(def, state)}px`
-    )
+  const columns = visibleColumns(defs, state);
+  const hasFlexibleColumn = columns.some((def) => isFlexing(def, state));
+  return columns
+    .map((def) => {
+      if (isFlexing(def, state)) return `minmax(${def.minSize ?? DEFAULT_MIN_SIZE}px, 1fr)`;
+      const width = `${columnSize(def, state)}px`;
+      return def.pinEnd && !hasFlexibleColumn ? `minmax(${width}, 1fr)` : width;
+    })
     .join(" ");
 }
 
@@ -164,17 +171,18 @@ export function toggleColumn(defs: ColumnDef[], state: ColumnState, id: string):
   return next;
 }
 
-/** Moves `id` so it lands before `beforeId` (or last when null). */
+/** Moves `id` before `beforeId`, or to the end of the scrollable columns when null. */
 export function moveColumn(defs: ColumnDef[], state: ColumnState, id: string, beforeId: string | null): ColumnState {
   const def = defs.find((item) => item.id === id);
   if (!def || !canReorder(def)) return state;
-  const target = beforeId ? defs.find((item) => item.id === beforeId) : null;
-  if (beforeId && (!target || !canReorder(target))) return state;
+  const targetId = beforeId ?? defs.find((item) => item.pinEnd)?.id;
+  const target = defs.find((item) => item.id === targetId);
+  if (targetId && (!target || (!canReorder(target) && !target.pinEnd))) return state;
   const next = clone(state);
   const from = next.order.indexOf(id);
   if (from === -1) return state;
   next.order.splice(from, 1);
-  const at = beforeId ? next.order.indexOf(beforeId) : next.order.length;
+  const at = targetId ? next.order.indexOf(targetId) : next.order.length;
   next.order.splice(at === -1 ? next.order.length : at, 0, id);
   return next;
 }
@@ -193,27 +201,24 @@ export function isDefaultState(defs: ColumnDef[], state: ColumnState): boolean {
   const base = defaultState(defs);
   if ([...state.hidden].sort().join() !== [...base.hidden].sort().join()) return false;
   if (state.order.join() !== base.order.join()) return false;
-  return defs.every((def) => columnSize(def, state) === columnSize(def, base));
+  return Object.keys(state.sizing).length === 0;
 }
 
-/** Shrinks oversized defaults so a narrow window shows every column. */
+/** Fits default tracks to the viewport without altering the user's preferred sizes. */
 export function fitToWidth(defs: ColumnDef[], state: ColumnState, available: number): ColumnState {
-  const columns = visibleColumns(defs, state);
-  const fixed = columns.filter((def) => !isFlexing(def, state));
-  const flexMin = columns
-    .filter((def) => isFlexing(def, state))
-    .reduce((total, def) => total + (def.minSize ?? DEFAULT_MIN_SIZE), 0);
-  const fixedTotal = fixed.reduce((total, def) => total + columnSize(def, state), 0);
-  const slack = available - fixedTotal - flexMin;
-  if (slack >= 0 || !fixed.length) return state;
-
-  const shrinkable = fixed.reduce((total, def) => total + (columnSize(def, state) - (def.minSize ?? DEFAULT_MIN_SIZE)), 0);
+  const slack = available - minTableWidth(defs, state);
+  if (slack >= 0) return state;
+  const defaults = visibleColumns(defs, state).filter((def) =>
+    canResize(def) && !isFlexing(def, state) && !Object.hasOwn(state.sizing, def.id)
+  );
+  const shrinkable = defaults.reduce((total, def) => total + columnSize(def) - (def.minSize ?? DEFAULT_MIN_SIZE), 0);
   if (shrinkable <= 0) return state;
   const factor = Math.max(0, 1 + slack / shrinkable);
-  let next = state;
-  for (const def of fixed) {
+  const next = clone(state);
+  for (const def of defaults) {
     const min = def.minSize ?? DEFAULT_MIN_SIZE;
-    next = setColumnSize(defs, next, def.id, min + (columnSize(def, state) - min) * factor);
+    // Leave any rounding remainder to the flexible track.
+    next.sizing[def.id] = Math.floor(min + (columnSize(def) - min) * factor);
   }
   return next;
 }

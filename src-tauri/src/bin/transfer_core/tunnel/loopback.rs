@@ -82,7 +82,12 @@ fn serve_http(sockets: &mut SocketSet<'static>, conns: &mut [HttpConn]) {
         let socket = sockets.get_mut::<tcp::Socket>(conn.handle);
         if !socket.is_open() {
             socket.listen(80).expect("listen");
+            // A client may hang up mid-body (a range worker stopping at its
+            // segment end). Whatever was left belongs to that connection and
+            // must not prefix the next one's response.
             conn.request.clear();
+            conn.header.clear();
+            conn.remaining = 0;
             continue;
         }
         while socket.can_recv() && conn.header.is_empty() && conn.remaining == 0 {

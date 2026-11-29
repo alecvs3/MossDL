@@ -39,14 +39,37 @@ def _peer_binary() -> Path | None:
 @unittest.skipIf(find_transfer_core() is None or _peer_binary() is None,
                  "transfer-core and wg-test-peer are not built")
 class WireGuardTunnelTests(unittest.TestCase):
+    def _cleanup_peer(self) -> None:
+        try:
+            if self.peer.stdin:
+                self.peer.stdin.close()
+        except OSError:
+            pass
+        try:
+            if self.peer.stdout:
+                self.peer.stdout.close()
+        except OSError:
+            pass
+        try:
+            self.peer.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.peer.kill()
+            self.peer.wait(timeout=5)
+
+    def _read_peer_conf(self, timeout: float = 15.0) -> str:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            line = pool.submit(self.peer.stdout.readline).result(timeout=timeout)
+        if not line:
+            raise RuntimeError("wg-test-peer exited without emitting config")
+        return json.loads(line)["conf"]
+
     def setUp(self):
         self.peer = subprocess.Popen([str(_peer_binary())], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        self.addCleanup(self.peer.wait, 5)
-        self.addCleanup(self.peer.stdin.close)
-        self.addCleanup(self.peer.stdout.close)
-        self.conf = json.loads(self.peer.stdout.readline())["conf"]
-        data_dir = TemporaryDirectory()
+        self.addCleanup(self._cleanup_peer)
+        self.conf = self._read_peer_conf(timeout=15.0)
+        data_dir = TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(data_dir.cleanup)
         self.service = EngineService(data_dir.name)
         self.service.secrets = SecretManager(InMemorySecretBackend())

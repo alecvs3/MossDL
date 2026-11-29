@@ -1,114 +1,349 @@
+"""Master verification runner with tiered profiles, git-diff routing, and hang protection."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts._proc import Heartbeat, run_managed  # noqa: E402
+
+LOGS_DIR = ROOT / ".test-artifacts" / "logs" / "quality-gate"
+
+
+@dataclass(frozen=True)
+class CheckSpec:
+    name: str
+    command: list[str]
+    timeout: int
+    extra_env: dict[str, str] | None = None
+    cwd: Path | None = None
 
 
 def _redact(value: str) -> str:
-    import re
-    value = re.sub(r"(?i)(authorization|cookie|token|password|secret|signature)\s*[:=]\s*[^\s,;]+", r"\1=<redacted>", value)
+    value = re.sub(
+        r"(?i)(authorization|cookie|token|password|secret|signature)\s*[:=]\s*[^\s,;]+",
+        r"\1=<redacted>",
+        value,
+    )
     return re.sub(r"https?://[^\s'\"]+", "<url-redacted>", value)
 
 
-def _run(name: str, command: list[str], timeout: int, temp_dir: Path) -> dict[str, Any]:
-    started = time.monotonic()
+def _git_changed_files(base: str | None = None) -> list[str]:
+    """Return workspace-relative POSIX paths for modified, staged, and untracked files."""
+    files: set[str] = set()
+    cmds = [
+        ["git", "diff", "--name-only", base] if base else ["git", "diff", "--name-only", "HEAD"],
+        ["git", "ls-files", "--others", "--exclude-standard"],
+    ]
+    for cmd in cmds:
+        try:
+            proc = subprocess.run(
+                cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+            )
+            if proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    cleaned = line.strip().replace("\\", "/")
+                    if cleaned:
+                        files.add(cleaned)
+        except Exception:
+            continue
+    return sorted(files)
+
+
+def _rust_test_command() -> list[str]:
+    if shutil.which("cargo-nextest"):
+        return [
+            "cargo", "nextest", "run",
+            "--manifest-path", "src-tauri/Cargo.toml",
+            "--lib", "--bins",
+        ]
+    return [
+        "cargo", "test",
+        "--manifest-path", "src-tauri/Cargo.toml",
+        "--lib", "--bins",
+    ]
+
+
+def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
+    python = sys.executable
+    npm = "npm.cmd" if os.name == "nt" else "npm"
+    py_jobs = str(min(6, os.cpu_count() or 4))
+    profile = "fast" if args.changed else args.profile
+
+    has_ext_deps = (ROOT / "browser_extension" / "node_modules").is_dir()
+    has_cyberdrop_ref = (ROOT / "clone_reference" / "cyberdrop-dl").is_dir()
+    py_timeout = 180 if profile == "fast" else (360 if profile == "ci" else 480)
+
+    root_hygiene = CheckSpec(
+        "root-hygiene",
+        [
+            python, "-c",
+            "from pathlib import Path; import sys; "
+            "root_tests = list(Path('.').glob('test_*.py')); "
+            "(print(f'Root hygiene error: loose test files in root: {root_tests}'), sys.exit(1)) "
+            "if root_tests else print('Root is clean')",
+        ],
+        timeout=30,
+    )
+    contract_scanner = CheckSpec("contract-scanner", [python, "scripts/contract_scanner.py"], timeout=60)
+    duplication = CheckSpec("duplication-check", [npm, "run", "bloat:dups"], timeout=120)
+    dead_py = CheckSpec(
+        "dead-code-python",
+        [python, "-m", "vulture", "engine/", ".vulture_whitelist", "--min-confidence", "90"],
+        timeout=90,
+    )
+    dead_fe = CheckSpec("dead-code-frontend", [npm, "run", "bloat:dead"], timeout=120)
+    fe_typecheck = CheckSpec("frontend-typecheck", [npm, "run", "typecheck"], timeout=90)
+    fe_tests = CheckSpec("frontend-tests", ["node", "scripts/run_frontend_tests.mjs"], timeout=90)
+    fe_build = CheckSpec("frontend-build", [npm, "run", "build"], timeout=150)
+    ext_tests = CheckSpec(
+        "extension-tests",
+        ["node", "scripts/test.mjs"],
+        timeout=90,
+        cwd=ROOT / "browser_extension",
+    )
+    rust_check = CheckSpec(
+        "rust-check",
+        ["cargo", "check", "--manifest-path", "src-tauri/Cargo.toml", "--lib", "--bins"],
+        timeout=180,
+    )
+    rust_tests = CheckSpec(
+        "rust-tests",
+        _rust_test_command(),
+        timeout=240,
+        extra_env={"RUST_TEST_THREADS": "4"},
+    )
+    py_tests = CheckSpec(
+        "python-tests",
+        [
+            python, "scripts/run_all_tests.py",
+            "--profile", profile,
+            "-j", py_jobs,
+            "--heartbeat", "0",
+        ],
+        timeout=py_timeout,
+    )
+    provider_health = CheckSpec(
+        "provider-health",
+        [python, "scripts/import_cyberdrop_plugins.py", "check"] + (["--live"] if args.live else []),
+        timeout=120,
+    )
+
+    if args.changed:
+        changed = _git_changed_files(args.base)
+        if not changed:
+            print("No git diff detected; running fast profile.", flush=True)
+        else:
+            print(f"Routing checks for {len(changed)} changed file(s)...", flush=True)
+            selected: list[CheckSpec] = [root_hygiene]
+            touched_py = any(p.startswith(("engine/", "tests/")) and p.endswith(".py") for p in changed)
+            touched_fe = any(p.startswith("src/") or (p.startswith("tests/") and p.endswith((".ts", ".mjs"))) for p in changed)
+            touched_rust = any(p.startswith("src-tauri/") for p in changed)
+            touched_ext = any(p.startswith("browser_extension/") for p in changed)
+            touched_shared = any(p in {"package.json", "tsconfig.json"} or p.startswith("scripts/") for p in changed)
+
+            if touched_shared:
+                touched_py = touched_fe = touched_rust = True
+
+            if touched_py:
+                changed_test_mods = [
+                    p for p in changed
+                    if p.startswith("tests/") and Path(p).name.startswith("test_") and p.endswith(".py")
+                    and (ROOT / p).is_file()
+                ]
+                touched_engine = any(p.startswith("engine/") for p in changed)
+                selected.append(contract_scanner)
+                if changed_test_mods and not touched_engine and not touched_shared:
+                    selected.append(CheckSpec(
+                        "python-tests",
+                        [python, "scripts/run_all_tests.py", "-j", py_jobs, "--heartbeat", "0", "--modules", *changed_test_mods],
+                        timeout=180,
+                    ))
+                else:
+                    selected.append(py_tests)
+            if touched_fe:
+                selected.extend([fe_typecheck, fe_tests])
+            if touched_ext and has_ext_deps:
+                selected.append(ext_tests)
+            if touched_rust:
+                selected.append(rust_tests)
+            if len(selected) > 1:
+                return selected
+
+    if profile == "fast":
+        checks = [root_hygiene, contract_scanner, fe_typecheck, fe_tests, py_tests, rust_check]
+        if has_ext_deps:
+            checks.append(ext_tests)
+        return checks
+
+    checks = [
+        root_hygiene,
+        duplication,
+        dead_py,
+        contract_scanner,
+        dead_fe,
+        py_tests,
+        fe_tests,
+        fe_build,
+        rust_tests,
+    ]
+    if has_ext_deps:
+        checks.append(ext_tests)
+    # Avoid duplicating test_cyberdrop_import.py when the reference repo is present (unless --live).
+    if args.live or not has_cyberdrop_ref:
+        checks.append(provider_health)
+    if args.live:
+        checks.append(CheckSpec(
+            "adblock-live",
+            [python, "-m", "unittest", "tests.live.test_adblock_live"],
+            timeout=120,
+        ))
+    return checks
+
+
+def _run_check(spec: CheckSpec, timeout_override: int | None, temp_dir: Path, heartbeat: Heartbeat) -> dict[str, Any]:
+    timeout = timeout_override if timeout_override is not None else spec.timeout
     temp_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    env.update({"TEMP": str(temp_dir), "TMP": str(temp_dir), "TMPDIR": str(temp_dir), "PYTHONIOENCODING": "utf-8"})
+    env.update({
+        "TEMP": str(temp_dir),
+        "TMP": str(temp_dir),
+        "TMPDIR": str(temp_dir),
+        "PYTHONIOENCODING": "utf-8",
+    })
+    if spec.extra_env:
+        env.update(spec.extra_env)
+
+    heartbeat.start_job(spec.name)
     try:
-        result = subprocess.run(
-            command, cwd=ROOT, env=env, text=True, encoding="utf-8", errors="replace",
-            capture_output=True, timeout=timeout
+        res = run_managed(
+            spec.command,
+            cwd=spec.cwd or ROOT,
+            env=env,
+            timeout=timeout,
+            log_path=LOGS_DIR / f"{spec.name}.log",
         )
-        stdout = result.stdout or ""
-        stderr = result.stderr or ""
-        output = _redact((stdout + "\n" + stderr).strip())
-        return {"name": name, "status": "passed" if result.returncode == 0 else "failed",
-                "returncode": result.returncode, "seconds": round(time.monotonic() - started, 2),
-                "output_tail": output[-2000:]}
-    except subprocess.TimeoutExpired:
-        return {"name": name, "status": "failed", "error": "timeout",
-                "seconds": round(time.monotonic() - started, 2)}
-    except OSError as exc:
-        return {"name": name, "status": "environment_error", "error": type(exc).__name__,
-                "seconds": round(time.monotonic() - started, 2)}
+    finally:
+        heartbeat.finish_job(spec.name)
+
+    output = _redact(res.output)
+    if res.timed_out:
+        return {
+            "name": spec.name,
+            "status": "failed",
+            "error": f"timeout after {timeout}s",
+            "seconds": res.seconds,
+            "output_tail": output[-2000:],
+        }
+    if res.error:
+        return {
+            "name": spec.name,
+            "status": "environment_error",
+            "error": res.error,
+            "seconds": res.seconds,
+        }
+    return {
+        "name": spec.name,
+        "status": "passed" if res.returncode == 0 else "failed",
+        "returncode": res.returncode,
+        "seconds": res.seconds,
+        "output_tail": output[-2000:],
+    }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run the complete offline Transfer Manager quality gate")
-    parser.add_argument("--live", action="store_true", help="run configured provider URLs as well")
-    parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 2),
-                        help="concurrent checks (default: min(4, cpu count); pass 1 for serial)")
-    parser.add_argument("--profile", choices=("fast", "full"), default="full",
-                        help="test runner profile (default: full; pass fast for quick check)")
-    parser.add_argument("--timeout", type=int, default=900)
+    parser = argparse.ArgumentParser(description="Run the MossDL verification & quality gate")
+    parser.add_argument("--live", action="store_true", help="run configured live provider checks as well")
+    parser.add_argument(
+        "-j", "--jobs", type=int, default=min(4, os.cpu_count() or 2),
+        help="concurrent checks (default: min(4, cpu count); pass 1 for serial)",
+    )
+    parser.add_argument(
+        "--profile", choices=("fast", "ci", "full"), default="full",
+        help="fast: quick local sanity; ci: PR/pre-merge gate; full: complete suite including e2e",
+    )
+    parser.add_argument("--changed", action="store_true", help="route only gates affected by git diff")
+    parser.add_argument("--base", help="git base ref for --changed (default: HEAD)")
+    parser.add_argument("--only", help="comma-separated list of gate names to run")
+    parser.add_argument("--skip", help="comma-separated list of gate names to skip")
+    parser.add_argument("--list", action="store_true", help="list selected gates and exit")
+    parser.add_argument("--timeout", type=int, default=None, help="override per-gate timeout in seconds")
+    parser.add_argument("--heartbeat", type=float, default=20.0, help="progress heartbeat interval in seconds (0=off)")
     args = parser.parse_args()
-    python = sys.executable
-    npm = "npm.cmd" if os.name == "nt" else "npm"
-    jobs = str(min(8, os.cpu_count() or 4))
-    checks = [
-        ("root-hygiene", [python, "-c", "from pathlib import Path; import sys; root_tests = list(Path('.').glob('test_*.py')); (print(f'Root hygiene error: loose test files in root: {root_tests}'), sys.exit(1)) if root_tests else print('Root is clean')"]),
-        ("duplication-check", [npm, "run", "bloat:dups"]),
-        ("dead-code-python", [python, "-m", "vulture", "engine/", ".vulture_whitelist", "--min-confidence", "90"]),
-        ("contract-scanner", [python, "scripts/contract_scanner.py"]),
-        ("dead-code-frontend", [npm, "run", "bloat:dead"]),
-        ("python-tests", [python, "scripts/run_all_tests.py", "--profile", args.profile, "-j", jobs]),
-        # Phase 25 gate: detection recall/false positives, routing reasons, secrecy, OCR shadow, lifecycle, fairness.
-        ("challenge-foundation", [python, "-m", "unittest", "tests.integration.test_challenge_foundation_matrix"]),
-        ("provider-health", [python, "scripts/import_cyberdrop_plugins.py", "check"] + (["--live"] if args.live else [])),
-        ("tree-picker", [npm, "run", "test:tree"]),
-        ("clipboard-intake", [npm, "run", "test:intake"]),
-        ("captcha-ui", [npm, "run", "test:captcha"]),
-        ("multipart-ui", [npm, "run", "test:multipart"]),
-        ("ui-projection", [npm, "run", "test:projection"]),
-        ("column-layout", [npm, "run", "test:columnlayout"]),
-        ("explore-model", [npm, "run", "test:explore"]),
-        ("update-banner", ["node", "tests/update_banner.test.mjs"]),
-        ("proxy-parse", [npm, "run", "test:proxies"]),
-        ("frontend-build", [npm, "run", "build"]),
-        ("rust-check", ["cargo", "check", "--manifest-path", "src-tauri/Cargo.toml"]),
-        *([("adblock-live", [python, "-m", "unittest", "tests.live.test_adblock_live"])] if args.live else []),
-        # The core's own tests, the WireGuard tunnel's loopback end to end included.
-        ("rust-tests", ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--bin", "transfer-core"]),
-    ]
+
+    checks = _build_checks(args)
+    if args.only:
+        wanted = {name.strip() for name in args.only.split(",") if name.strip()}
+        checks = [spec for spec in checks if spec.name in wanted]
+    if args.skip:
+        skipped = {name.strip() for name in args.skip.split(",") if name.strip()}
+        checks = [spec for spec in checks if spec.name not in skipped]
+
+    if args.list:
+        for spec in checks:
+            print(f"{spec.name:20s} timeout={args.timeout or spec.timeout}s  cmd={' '.join(spec.command)}")
+        return 0
+
+    if not checks:
+        print("No checks selected.", flush=True)
+        return 1
+
     workers = max(1, min(args.jobs, len(checks)))
-    print(f"=== Running {len(checks)} checks with {workers} worker(s) ===", flush=True)
+    mode = "changed" if args.changed else args.profile
+    print(f"=== Running {len(checks)} check(s) [{mode}] with {workers} worker(s) ===", flush=True)
     run_started = time.monotonic()
     results_by_name: dict[str, dict[str, Any]] = {}
-    with tempfile.TemporaryDirectory(prefix="transfer-quality-gate-") as temp_root_str:
+
+    with tempfile.TemporaryDirectory(prefix="transfer-quality-gate-", ignore_cleanup_errors=True) as temp_root_str:
         temp_root = Path(temp_root_str)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(_run, name, command, args.timeout, temp_root / name): name
-                for name, command in checks
-            }
-            for future in as_completed(futures):
-                name = futures[future]
-                try:
-                    result = future.result()
-                except Exception as exc:
-                    result = {"name": name, "status": "failed", "seconds": 0.0,
-                              "error": f"runner error: {type(exc).__name__}: {exc}"}
-                results_by_name[name] = result
-                marker = "PASSED" if result["status"] == "passed" else "FAILED"
-                print(f"{marker}: {name} ({result['seconds']}s)", flush=True)
-    results = [results_by_name[name] for name, _command in checks]
-    report = {"schema": 1, "root": str(ROOT), "results": results,
-              "summary": {"checks": len(results),
-                          "passed": sum(item["status"] == "passed" for item in results),
-                          "failed": sum(item["status"] != "passed" for item in results),
-                          "seconds": round(time.monotonic() - run_started, 2)}}
+        with Heartbeat(interval=args.heartbeat, label="quality-gate") as heartbeat:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {
+                    pool.submit(_run_check, spec, args.timeout, temp_root / spec.name, heartbeat): spec.name
+                    for spec in checks
+                }
+                for future in as_completed(futures):
+                    name = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception as exc:
+                        result = {
+                            "name": name,
+                            "status": "failed",
+                            "seconds": 0.0,
+                            "error": f"runner error: {type(exc).__name__}: {exc}",
+                        }
+                    results_by_name[name] = result
+                    marker = "PASSED" if result["status"] == "passed" else "FAILED"
+                    print(f"{marker}: {name} ({result['seconds']}s)", flush=True)
+
+    results = [results_by_name[spec.name] for spec in checks]
+    report = {
+        "schema": 1,
+        "mode": mode,
+        "root": str(ROOT),
+        "results": results,
+        "summary": {
+            "checks": len(results),
+            "passed": sum(item["status"] == "passed" for item in results),
+            "failed": sum(item["status"] != "passed" for item in results),
+            "seconds": round(time.monotonic() - run_started, 2),
+        },
+    }
     output = ROOT / ".test-artifacts" / "quality-gate.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

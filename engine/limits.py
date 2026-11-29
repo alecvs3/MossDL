@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import math
 import random
@@ -10,6 +11,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
+
+from .errors import DownloadCanceled, DownloadPaused, NeedsUser
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +43,24 @@ def normalize_bandwidth_rate(value: object, *, unit: str = "bytes_per_second") -
     return int(decimal)
 
 
+def is_local_outcome(error: BaseException) -> bool:
+    """True when a transfer ended for a reason the host had no part in.
+
+    Pausing, cancelling, waiting on the user, losing the local sidecar and a
+    full disk say nothing about what the host will accept, so they must not
+    shrink its concurrency or start a cooldown.
+    """
+    from .rust_session import CoreUnavailable
+    if isinstance(error, (asyncio.CancelledError, GeneratorExit, DownloadPaused,
+                          DownloadCanceled, NeedsUser, CoreUnavailable)):
+        return True
+    return isinstance(error, OSError) and error.errno == errno.ENOSPC
+
+
+class AdmissionAborted(RuntimeError):
+    """The caller stopped waiting before a transfer slot became free."""
+
+
 class AdaptivePermit:
     def __init__(self, controller: "AdaptiveTransferController", key: str) -> None:
         self.controller, self.key, self.started = controller, key, time.monotonic()
@@ -52,12 +73,32 @@ class AdaptivePermit:
             self.controller.finish(self, success, status_code=status_code, retry_after=retry_after,
                                    elapsed=time.monotonic() - self.started)
 
+    def abandon(self) -> None:
+        """Give the slot back without scoring the host: it never failed us."""
+        if not self._released:
+            self._released = True
+            self.controller.release(self)
+
+    def settle(self, error: BaseException | None) -> None:
+        """Release with the outcome `error` implies for the host."""
+        if error is None:
+            self.finish(True)
+        elif is_local_outcome(error):
+            self.abandon()
+        else:
+            self.finish(False, status_code=getattr(error, "status_code", None),
+                        retry_after=getattr(error, "retry_after", None))
+
     def __enter__(self) -> "AdaptivePermit":
         return self
 
     def __exit__(self, exc_type, _value, _traceback) -> None:
         self.finish(exc_type is None, status_code=getattr(_value, "status_code", None),
                     retry_after=getattr(_value, "retry_after", None))
+
+
+# Quiet time after which a reduced concurrency is raised by one again.
+RECOVERY_SECONDS = 20.0
 
 
 class AdaptiveTransferController:
@@ -85,6 +126,7 @@ class AdaptiveTransferController:
                 "cooldown_until": 0.0,
                 "next_start": 0.0,
                 "ewma_latency": 0.0,
+                "changed_at": time.monotonic(),
             })
             if ceiling is not None:
                 state["ceiling"] = max(1, int(ceiling))
@@ -97,7 +139,8 @@ class AdaptiveTransferController:
 
     def acquire(self, key: str, *, ceiling: int | None = None,
                 requests_per_second: float | None = None,
-                initial_concurrency: int | None = None) -> AdaptivePermit:
+                initial_concurrency: int | None = None,
+                abort: threading.Event | None = None) -> AdaptivePermit:
         self.configure(
             key,
             ceiling=ceiling,
@@ -107,7 +150,10 @@ class AdaptiveTransferController:
         with self._condition:
             state = self._states[key]
             while True:
+                if abort is not None and abort.is_set():
+                    raise AdmissionAborted(f"stopped waiting for a transfer slot: {key}")
                 now = time.monotonic()
+                self._recover(state, now)
                 slot_ready = int(state["in_flight"]) < int(state["concurrency"]) and self._global_in_flight < self.global_concurrency
                 start_ready = max(float(state["cooldown_until"]), float(state["next_start"])) <= now
                 if slot_ready and start_ready:
@@ -122,6 +168,35 @@ class AdaptiveTransferController:
                 waits.append(max(0.0, float(state["cooldown_until"]) - now))
                 waits.append(max(0.0, float(state["next_start"]) - now))
                 self._condition.wait(timeout=min(max(waits), 2.0))
+
+    @staticmethod
+    def _recover(state: dict[str, float | int], now: float) -> None:
+        """Win back one slot per quiet interval while work is waiting.
+
+        Counting completed items alone left a package of multi-gigabyte parts
+        at half width for the rest of the download after a single failure.
+        """
+        if (int(state["concurrency"]) < int(state["ceiling"])
+                and int(state["in_flight"]) >= int(state["concurrency"])
+                and now >= float(state["cooldown_until"])
+                and now - float(state["changed_at"]) >= RECOVERY_SECONDS):
+            state["concurrency"] = int(state["concurrency"]) + 1
+            state["changed_at"] = now
+
+    def wake(self) -> None:
+        """Let waiters notice that they were asked to stop."""
+        with self._condition:
+            self._condition.notify_all()
+
+    def release(self, permit: AdaptivePermit) -> None:
+        """Free a permit's slot and leave the host's record untouched."""
+        with self._condition:
+            state = self._states.get(permit.key)
+            if not state:
+                return
+            state["in_flight"] = max(0, int(state["in_flight"]) - 1)
+            self._global_in_flight = max(0, self._global_in_flight - 1)
+            self._condition.notify_all()
 
     def finish(self, permit: AdaptivePermit, success: bool, *, status_code: int | None = None,
                retry_after: float | None = None, elapsed: float = 0.0) -> None:
@@ -144,6 +219,7 @@ class AdaptiveTransferController:
                 state["failures"] = int(state["failures"]) + 1
                 state["successes"] = 0
                 state["concurrency"] = max(1, math.ceil(int(state["concurrency"]) / 2))
+                state["changed_at"] = time.monotonic()
                 retry = float(retry_after or 0)
                 if retry <= 0:
                     retry = min(60.0, 2.0 ** min(int(state["failures"]) - 1, 5))
@@ -358,14 +434,18 @@ class AdaptiveHostWindow:
 
     async def release(
         self,
-        success: bool,
+        success: bool | None,
         *,
         status_code: int | None = None,
         retry_after: float | None = None,
         throttle: bool = False,
     ) -> None:
+        """Return a slot. `None` means the host had no part in the outcome."""
         async with self._condition:
             self.in_flight = max(0, self.in_flight - 1)
+            if success is None:
+                self._condition.notify_all()
+                return
             if success:
                 self.successes += 1
                 if self.successes >= max(2, self.window * 2):
@@ -409,6 +489,16 @@ def item_admission_limit(static_limit: int, verified_ceiling: int | None,
     if breaker_limit is not None:
         limit = min(limit, max(1, int(breaker_limit)))
     return limit
+
+
+def _return_unclaimed_permit(waiting: "asyncio.Future[AdaptivePermit]") -> None:
+    if waiting.cancelled():
+        return
+    error = waiting.exception()
+    if error is None:
+        waiting.result().abandon()
+    elif not isinstance(error, AdmissionAborted):
+        logger.warning("transfer admission failed after its task was cancelled: %s", error)
 
 
 @dataclass(slots=True)
@@ -558,8 +648,7 @@ class ResourceManager:
                     asyncio.Semaphore(max(1, self.policy.per_account_transfers)),
                 )
         key = f"{provider}:{account_ref or '-'}:{target_host or 'unknown'}"
-        permit = await asyncio.to_thread(
-            self.adaptive.acquire,
+        permit = await self._acquire_permit(
             key,
             ceiling=limit,
             # Resolver/API pacing belongs to PluginRegistry.acquire(). Reusing
@@ -574,26 +663,37 @@ class ResourceManager:
         provider_acquired = False
         account_acquired = False
         try:
-            try:
-                await provider_slot.acquire()
-                provider_acquired = True
-                if account_slot is not None:
-                    await account_slot.acquire()
-                    account_acquired = True
-            except BaseException as exc:
-                permit.finish(False, status_code=getattr(exc, "status_code", None),
-                              retry_after=getattr(exc, "retry_after", None))
-                raise
-            try:
-                yield
-                permit.finish(True)
-            except BaseException as exc:
-                permit.finish(False, status_code=getattr(exc, "status_code", None),
-                              retry_after=getattr(exc, "retry_after", None))
-                raise
-            finally:
-                if account_acquired and account_slot is not None:
-                    account_slot.release()
+            await provider_slot.acquire()
+            provider_acquired = True
+            if account_slot is not None:
+                await account_slot.acquire()
+                account_acquired = True
+            yield
+            permit.settle(None)
+        except BaseException as exc:
+            permit.settle(exc)
+            raise
         finally:
+            if account_acquired and account_slot is not None:
+                account_slot.release()
             if provider_acquired:
                 provider_slot.release()
+
+    async def _acquire_permit(self, key: str, **options) -> AdaptivePermit:
+        """Wait for an adaptive permit; cancelling the wait cannot strand one.
+
+        The wait runs on a thread that outlives its cancelled awaiter, so a
+        permit granted after the cancellation has to be handed straight back.
+        """
+        abort = threading.Event()
+        waiting = asyncio.ensure_future(
+            asyncio.to_thread(self.adaptive.acquire, key, abort=abort, **options))
+        try:
+            # asyncio.wait leaves the thread running when this task is cancelled.
+            await asyncio.wait([waiting])
+        except asyncio.CancelledError:
+            abort.set()
+            self.adaptive.wake()
+            waiting.add_done_callback(_return_unclaimed_permit)
+            raise
+        return waiting.result()

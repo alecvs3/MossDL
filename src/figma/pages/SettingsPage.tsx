@@ -9,6 +9,7 @@ import {
   openPath,
 } from "../../api";
 import { Icon, ic } from "../icons";
+import { EXTENSION_STORES } from "../extensionLinks";
 import { Toggle, SettingRow, SectionLabel } from "../ui/SettingsControls";
 import { AdblockSettings } from "./AdblockSettings";
 import { UpdateSettings } from "./UpdateSettings";
@@ -264,14 +265,14 @@ export function SettingsPage({
                 <button
                   type="button"
                   className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5"
-                  onClick={() => void openPath("https://chromewebstore.google.com/detail/mossdl-capture/dknlgnaknfaoflbmobdknjfjdagieccm")}
+                  onClick={() => void openPath(EXTENSION_STORES.chrome.url)}
                 >
                   Chrome Store <Icon d={ic.externalLink} size={11} />
                 </button>
                 <button
                   type="button"
                   className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5"
-                  onClick={() => void openPath("https://addons.mozilla.org/firefox/addon/mossdl-capture/")}
+                  onClick={() => void openPath(EXTENSION_STORES.firefox.url)}
                 >
                   Firefox AMO <Icon d={ic.externalLink} size={11} />
                 </button>

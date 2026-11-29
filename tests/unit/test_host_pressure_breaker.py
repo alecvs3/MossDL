@@ -305,7 +305,7 @@ class ResizableSemaphoreTests(unittest.TestCase):
             async def waiter():
                 async with sem:
                     acquired.set()
-                    await release_gate.wait()
+                    await asyncio.wait_for(release_gate.wait(), 5.0)
 
             task = asyncio.create_task(waiter())
             await asyncio.sleep(0.05)
@@ -355,7 +355,7 @@ class SchedulerDedupeTests(unittest.TestCase):
             async def job():
                 runs.append(1)
                 started.set()
-                await release.wait()
+                await asyncio.wait_for(release.wait(), 5.0)
 
             first = asyncio.create_task(
                 scheduler.submit("archive:pkg", job, dedupe_key="archive:pkg:key")

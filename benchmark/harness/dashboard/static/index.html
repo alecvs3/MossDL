@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MossDL Benchmark Suite</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/panels.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <aside class="nav">
+    <div class="brand">MossDL<span>Benchmark Suite</span></div>
+    <nav aria-label="Pages">
+      <a href="#live">Live</a>
+      <a href="#run">Run</a>
+      <a href="#results">Results</a>
+      <a href="#isolation">Isolation</a>
+    </nav>
+    <div id="nav-status" class="nav-status" role="status"></div>
+  </aside>
+  <main>
+    <section id="page-live" hidden></section>
+    <section id="page-run" hidden></section>
+    <section id="page-results" hidden></section>
+    <section id="page-isolation" hidden></section>
+  </main>
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="toasts" aria-live="polite"></div>
+  <noscript>This page needs JavaScript. Nothing is loaded from the internet.</noscript>
+</body>
+</html>

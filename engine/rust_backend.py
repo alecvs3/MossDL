@@ -10,7 +10,6 @@ from .reliability import TransportSignal, TransportSignalError, verify_file
 from .telemetry import telemetry_bus
 from . import rust_session
 from .rust_session import find_transfer_core
-from . import route_http
 from .route_http import proxy_url_for
 from .transfer_contracts import BackendCapabilities, TransferResult, result_from_path
 
@@ -45,15 +44,37 @@ def signal_from_core_error(message: str) -> TransportSignal | None:
 
 
 
+# Files up to this size stay on one connection. Far below the Python fallback's
+# floor (SchedulerPolicy.min_segment_size): the core's first request is already
+# the payload, so a second connection pays for itself on much smaller files.
+RANGE_THRESHOLD = 2 * 1024 * 1024
+
+
 class RustTransferBackend:
-    def __init__(self, max_segments: int = 16, min_segment_size: int = 8 * 1024 * 1024, max_retries: int = 4,
-                 bandwidth_rate: int = 0) -> None:
+    def __init__(self, max_segments: int = 8, min_segment_size: int = RANGE_THRESHOLD, max_retries: int = 4,
+                 bandwidth_rate: int = 0, *, planner_mode: str = "static",
+                 planner_global_limit: int = 16, planner_origin_limit: int = 8) -> None:
         self.max_segments = max_segments
         self.min_segment_size = min_segment_size
         self.max_retries = max_retries
-        self.bandwidth_rate = max(0, int(bandwidth_rate))
+        self._bandwidth_rate = max(0, int(bandwidth_rate))
+        self.planner_mode = planner_mode
+        self.planner_global_limit = planner_global_limit
+        self.planner_origin_limit = planner_origin_limit
         # Ranges used by the most recent transfer, as reported by transfer-core.
         self.last_segments = 1
+
+    @property
+    def bandwidth_rate(self) -> int:
+        return self._bandwidth_rate
+
+    @bandwidth_rate.setter
+    def bandwidth_rate(self, rate: int) -> None:
+        """Cap every transfer together, including those already running."""
+        rate = max(0, int(rate))
+        changed, self._bandwidth_rate = rate != self._bandwidth_rate, rate
+        if changed:
+            rust_session.session().set_bandwidth(rate)
 
     def available(self) -> bool:
         return find_transfer_core() is not None
@@ -103,7 +124,8 @@ class RustTransferBackend:
         return result_from_path(path, "rust", resumed=resumed, integrity=report)
 
     def download(self, item: ResolvedItem, root: str | Path, progress: Callable[[int], None] | None = None,
-                 control=None, max_segments: int | None = None, route_profile: dict | None = None) -> Path:
+                 control=None, max_segments: int | None = None, route_profile: dict | None = None,
+                 *, planner_priority: int = 0) -> Path:
         if control and control.cancel.is_set():
             raise RuntimeError("canceled before Rust transfer started")
         transform = dict(item.postprocess or {})
@@ -143,35 +165,15 @@ class RustTransferBackend:
 
         request_headers = self._request_headers(item)
 
-        # If item.size is None, probe Content-Length upfront via HEAD/Range preflight
+        # No Python-side size preflight: the core's first request is an open
+        # `Range: bytes=0-` GET that learns size and range support and then
+        # streams segment 0, so a separate probe here only added a TLS handshake
+        # and a round trip before the first payload byte.
         resolved_size = item.size
-        if resolved_size is None and item.direct_url:
-            try:
-                import urllib.request
-                req = urllib.request.Request(item.direct_url, headers={**request_headers, "Range": "bytes=0-0"})
-                # The task's own route: this preflight is part of the transfer.
-                with route_http.urlopen(req, timeout=5, proxy=proxy_url_for(route_profile)) as resp:
-                    from .challenge_classifier import observe_received_response
-                    observe_received_response(
-                        source="rust_backend.range_preflight", status=getattr(resp, "status", 200),
-                        headers=dict(resp.headers), final_url=resp.geturl() or item.direct_url,
-                    )
-                    cr = resp.headers.get("Content-Range") or ""
-                    if "/" in cr:
-                        total_part = cr.rsplit("/", 1)[-1]
-                        if total_part.isdigit():
-                            resolved_size = int(total_part)
-                    if resolved_size is None:
-                        cl = resp.headers.get("Content-Length")
-                        if cl and cl.isdigit():
-                            resolved_size = int(cl)
-            except Exception as exc:
-                # The core probes again itself; record why this one gave nothing.
-                telemetry_bus.record(
-                    level="DEBUG", subsystem="engine:rust_backend",
-                    message=f"[RANGE_PREFLIGHT] no size from preflight: {type(exc).__name__}: {exc}",
-                    context={"url": item.direct_url}, tier="engine",
-                )
+        requested_width = max(1, int(max_segments or self.max_segments))
+        provider_width = (item.metadata or {}).get("max_segments")
+        if provider_width is not None:
+            requested_width = min(requested_width, max(1, int(provider_width)))
 
         payload = {
             "jsonrpc": "2.0",
@@ -184,12 +186,17 @@ class RustTransferBackend:
                 "headers": request_headers,
                 "size": resolved_size,
                 "checksum": item.checksum,
-                "max_segments": (item.metadata or {}).get("max_segments") or max_segments or self.max_segments,
+                "max_segments": requested_width,
                 "min_segment_size": self.min_segment_size,
                 "max_retries": self.max_retries,
                 "bandwidth_bytes_per_second": self.bandwidth_rate,
                 "proxy": self.route_proxy(route_profile),
                 "transform": transform or None,
+                "planner_mode": self.planner_mode,
+                "planner_global_limit": self.planner_global_limit,
+                "planner_origin_limit": self.planner_origin_limit,
+                "planner_priority": max(0, min(255, int(planner_priority))),
+                "planner_route": (route_profile or {}).get("id"),
             },
         }
         corrected_total_logged = False
@@ -281,6 +288,16 @@ class RustTransferBackend:
                      "requested_max_segments": payload["params"].get("max_segments")},
             tier="engine",
         )
+        verified_digest = str(result.get("verified_digest") or "").strip().lower()
+        verified_algo = str(result.get("verified_algorithm") or "").strip().lower()
+        if verified_digest and verified_algo:
+            item.metadata = dict(item.metadata or {})
+            item.metadata["_rust_verified_checksum"] = {
+                "path": str(path),
+                "size": actual_bytes,
+                "algorithm": verified_algo,
+                "digest": verified_digest,
+            }
         if progress:
             progress(actual_bytes)
         return path

@@ -173,7 +173,16 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
                 {item.savedTo}
               </span>
             ),
-            finished: item.status === "failed" && onRetry ? (
+            finished: (
+              <span
+                className="truncate"
+                style={{ fontSize: "9.5px", color: "var(--ink-35)" }}
+                title={item.finishedAt ? new Date(item.finishedAt * 1000).toLocaleString() : ""}
+              >
+                {fmtWhen(item.finishedAt)}
+              </span>
+            ),
+            actions: item.status === "failed" && onRetry ? (
               <button
                 type="button"
                 className="history-action"
@@ -185,14 +194,7 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
               >
                 Retry
               </button>
-            ) : (
-              <span
-                style={{ fontSize: "9.5px", color: "var(--ink-35)", whiteSpace: "nowrap" }}
-                title={item.finishedAt ? new Date(item.finishedAt * 1000).toLocaleString() : ""}
-              >
-                {fmtWhen(item.finishedAt)}
-              </span>
-            ),
+            ) : null,
           }}
         />
       </div>

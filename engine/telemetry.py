@@ -7,10 +7,12 @@ Ensures zero-leak recursive secret scrubbing on all logged context and URLs.
 
 from __future__ import annotations
 
+import atexit
 import collections
 import json
 import logging
 import os
+import queue
 import re
 import sys
 import threading
@@ -162,21 +164,36 @@ class EngineTelemetryBus:
         self._backup_count = backup_count
         self._log_file: Optional[Path] = Path(log_file) if log_file else None
         self._listeners: List[Callable[[LogEvent], None]] = []
+        self._disk_queue: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._writer_started = False
+        self._writer_fh: Any = None
+        self._writer_path: Optional[Path] = None
+        self._writer_bytes = 0
 
         if self._log_file:
             try:
                 self._log_file.parent.mkdir(parents=True, exist_ok=True)
             except Exception:
                 pass
+        atexit.register(self.flush)
 
     def set_log_file(self, log_file: Union[str, Path]) -> None:
         """Update the persistent log file destination."""
+        self.flush(close=True)
         with self._lock:
             self._log_file = Path(log_file)
             try:
                 self._log_file.parent.mkdir(parents=True, exist_ok=True)
             except Exception:
                 pass
+
+    def flush(self, timeout: float = 2.0, close: bool = False) -> None:
+        """Wait for all queued disk telemetry records to be written and flushed."""
+        if not self._writer_started:
+            return
+        done = threading.Event()
+        self._disk_queue.put((done, close))
+        done.wait(timeout=timeout)
 
     def add_listener(self, listener: Callable[[LogEvent], None]) -> None:
         """Register a callback invoked on each new log event."""
@@ -235,6 +252,9 @@ class EngineTelemetryBus:
 
             # Fire listeners safely
             listeners = list(self._listeners)
+
+        if level_normalized in {"ERROR", "FATAL"} and self._log_file is not None:
+            self.flush()
 
         for callback in listeners:
             try:
@@ -303,32 +323,84 @@ class EngineTelemetryBus:
         return str(target_path)
 
     def _write_to_disk_locked(self, event: LogEvent) -> None:
-        """Append log event as JSONL to disk with size-based rotation."""
+        """Enqueue a JSONL log event for the persistent background disk writer."""
         if not self._log_file:
             return
-
+        if not self._writer_started:
+            self._writer_started = True
+            threading.Thread(
+                target=self._disk_writer_loop,
+                name="telemetry-disk-writer",
+                daemon=True,
+            ).start()
         try:
-            # Check rotation
-            if self._log_file.exists() and self._log_file.stat().st_size >= self._max_bytes:
-                self._rotate_files_locked()
-
-            with open(self._log_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(event.to_dict(), separators=(",", ":")) + "\n")
+            line = json.dumps(event.to_dict(), separators=(",", ":")) + "\n"
+            self._disk_queue.put_nowait((self._log_file, line))
         except Exception:
-            # Never let disk write failure crash the application
             pass
 
-    def _rotate_files_locked(self) -> None:
+    def _close_writer_handle(self) -> None:
+        if self._writer_fh is not None:
+            try:
+                self._writer_fh.flush()
+                self._writer_fh.close()
+            except Exception:
+                pass
+            self._writer_fh = None
+            self._writer_path = None
+            self._writer_bytes = 0
+
+    def _disk_writer_loop(self) -> None:
+        while True:
+            try:
+                item = self._disk_queue.get(timeout=0.25)
+            except queue.Empty:
+                self._close_writer_handle()
+                continue
+            batch: list[Any] = [item]
+            while len(batch) < 256:
+                try:
+                    batch.append(self._disk_queue.get_nowait())
+                except queue.Empty:
+                    break
+            flushes: list[tuple[threading.Event, bool]] = []
+            for entry in batch:
+                if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[0], threading.Event):
+                    flushes.append(entry)
+                    continue
+                target_path, line = entry
+                try:
+                    if self._writer_path != target_path or self._writer_fh is None:
+                        self._close_writer_handle()
+                        target_path.parent.mkdir(parents=True, exist_ok=True)
+                        self._writer_bytes = target_path.stat().st_size if target_path.exists() else 0
+                        self._writer_fh = open(target_path, "a", encoding="utf-8", buffering=65536)
+                        self._writer_path = target_path
+                    if self._writer_bytes >= self._max_bytes:
+                        self._close_writer_handle()
+                        self._rotate_path(target_path)
+                        self._writer_fh = open(target_path, "a", encoding="utf-8", buffering=65536)
+                        self._writer_path = target_path
+                        self._writer_bytes = 0
+                    self._writer_fh.write(line)
+                    self._writer_bytes += len(line.encode("utf-8"))
+                except Exception:
+                    self._close_writer_handle()
+            self._close_writer_handle()
+            for done, _ in flushes:
+                done.set()
+
+    def _rotate_path(self, target_path: Path) -> None:
         """Rotate existing disk files (e.g. engine.jsonl -> engine.jsonl.1)."""
         try:
             for i in range(self._backup_count - 1, 0, -1):
-                sfn = self._log_file.with_name(f"{self._log_file.name}.{i}")
-                dfn = self._log_file.with_name(f"{self._log_file.name}.{i + 1}")
+                sfn = target_path.with_name(f"{target_path.name}.{i}")
+                dfn = target_path.with_name(f"{target_path.name}.{i + 1}")
                 if sfn.exists():
                     sfn.rename(dfn)
-            if self._log_file.exists():
-                dfn = self._log_file.with_name(f"{self._log_file.name}.1")
-                self._log_file.rename(dfn)
+            if target_path.exists():
+                dfn = target_path.with_name(f"{target_path.name}.1")
+                target_path.rename(dfn)
         except Exception:
             pass
 

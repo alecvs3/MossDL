@@ -306,7 +306,8 @@ class TestAsyncWaiting(unittest.TestCase):
         for t in threads:
             t.start()
         for t in threads:
-            t.join()
+            t.join(timeout=10.0)
+            self.assertFalse(t.is_alive(), "scheduler worker thread hung")
         elapsed = time.monotonic() - started
         try:
             self.assertEqual(len(results), 3)
@@ -338,7 +339,8 @@ class TestHostGateAndNoBlockingLoop(unittest.TestCase):
         for t in threads:
             t.start()
         for t in threads:
-            t.join()
+            t.join(timeout=10.0)
+            self.assertFalse(t.is_alive(), "host_gate worker thread hung")
         self.assertEqual(max_concurrent, 1)
 
     def test_scheduler_module_has_no_blocking_sleep(self):

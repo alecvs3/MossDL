@@ -24,15 +24,18 @@ pub const CANCELED_MESSAGE: &str = "transfer canceled by request";
 #[derive(Debug, Default)]
 pub struct TransferControl {
     state: AtomicU8,
+    changed: tokio::sync::Notify,
 }
 
 impl TransferControl {
     pub fn pause(&self) {
-        self.state.store(PAUSING, Ordering::Relaxed);
+        let _ = self.state.compare_exchange(0, PAUSING, Ordering::AcqRel, Ordering::Acquire);
+        self.changed.notify_waiters();
     }
 
     pub fn cancel(&self) {
-        self.state.store(CANCELING, Ordering::Relaxed);
+        self.state.store(CANCELING, Ordering::Release);
+        self.changed.notify_waiters();
     }
 
     /// `Err` once the engine has asked this transfer to stop.
@@ -42,11 +45,20 @@ impl TransferControl {
     /// file stays consistent, so a paused transfer resumes instead of
     /// restarting.
     pub fn check(&self) -> Result<(), String> {
-        match self.state.load(Ordering::Relaxed) {
+        match self.state.load(Ordering::Acquire) {
             PAUSING => Err(PAUSED_MESSAGE.to_string()),
             CANCELING => Err(CANCELED_MESSAGE.to_string()),
             _ => Ok(()),
         }
+    }
+
+    pub async fn stopped(&self) -> String {
+        let changed = self.changed.notified();
+        if let Err(reason) = self.check() {
+            return reason;
+        }
+        changed.await;
+        self.check().expect_err("stop notification follows state change")
     }
 }
 
@@ -97,6 +109,7 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client, String> {
         .user_agent("transfer-manager-rust-core/0.1")
         .tcp_nodelay(true)
         .pool_max_idle_per_host(64)
+        .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60));
@@ -106,6 +119,10 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client, String> {
         let proxy = reqwest::Proxy::all(endpoint)
             .map_err(|error| format!("route proxy {endpoint} is unusable: {error}"))?;
         builder = builder.proxy(proxy);
+    } else {
+        // Direct routes use Happy Eyeballs TCP racing + winning-IP caching.
+        // Proxied / WireGuard SOCKS routes keep DNS resolution on the proxy side.
+        builder = builder.dns_resolver(Arc::new(super::dns::HappyEyeballsResolver::default()));
     }
     builder.build().map_err(|error| error.to_string())
 }

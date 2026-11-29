@@ -28,7 +28,7 @@ const defs: ColumnDef[] = [
   { id: "speed", title: "Speed", size: 100, minSize: 70, maxSize: 220, sortKey: "speed" },
   { id: "size", title: "Size", size: 70, minSize: 52, maxSize: 180, sortKey: "size" },
   { id: "host", title: "Host", size: 110, minSize: 70, hiddenByDefault: true },
-  { id: "actions", title: "", size: 64, minSize: 64, maxSize: 64, locked: true },
+  { id: "actions", title: "", size: 64, minSize: 64, maxSize: 64, locked: true, pinEnd: true },
 ];
 
 const base = defaultState(defs);
@@ -59,7 +59,7 @@ const pinned = setColumnSize(defs, base, "name", 500);
 assert.equal(pinned.sizing.name, 500);
 assert.equal(isFlexing(defs[1], base), true, "it absorbs the slack until it is dragged");
 assert.equal(isFlexing(defs[1], pinned), false, "after dragging it keeps the width it was given");
-assert.equal(gridTemplate(defs, pinned), "36px 500px 104px 100px 70px 64px");
+assert.equal(gridTemplate(defs, pinned), "36px 500px 104px 100px 70px minmax(64px, 1fr)");
 assert.equal(minTableWidth(defs, pinned) > minTableWidth(defs, base), true,
   "a pinned wide column makes the table scroll instead of squeezing the rest");
 assert.deepEqual(setColumnSize(defs, base, "status", Number.NaN), base, "a bad value is ignored");
@@ -90,9 +90,9 @@ assert.equal(visibleColumns(defs, stripped).filter((def) => !def.locked).length 
 assert.equal(moveColumn(defs, base, "size", "status").order.join(","),
   "select,name,size,status,speed,host,actions");
 assert.equal(moveColumn(defs, base, "status", null).order.join(","),
-  "select,name,speed,size,host,actions,status", "a null target moves the column last");
+  "select,name,speed,size,host,status,actions", "a null target moves the column to the end of the scrollable columns");
 assert.deepEqual(moveColumn(defs, base, "select", "name"), base, "locked columns never move");
-assert.deepEqual(moveColumn(defs, base, "status", "actions"), base, "columns never move past a locked column");
+assert.deepEqual(moveColumn(defs, base, "status", "actions"), moveColumn(defs, base, "status", null));
 
 // ── auto-fit ──────────────────────────────────────────────────────────────
 assert.equal(autoFitColumn(defs, base, "size", 120).sizing.size, 120);
@@ -103,6 +103,7 @@ const saved = { order: ["name", "status", "gone", "select"], sizing: { status: 2
 const normalized = normalizeState(defs, saved);
 assert.equal(normalized.order.includes("gone"), false, "columns that no longer exist are dropped");
 assert.equal(normalized.order.length, defs.length, "columns added since the save reappear");
+assert.equal(normalizeState(defs, { order: ["select", "name", "actions", "status"] }).order.at(-1), "actions");
 assert.equal(normalized.sizing.status, 200, "saved sizes are kept");
 assert.equal(normalized.sizing.gone, undefined);
 assert.deepEqual(normalized.hidden, ["host"], "a newly added optional column keeps its default");
@@ -113,16 +114,23 @@ const withoutSpeed = { order: ["select", "name", "status", "size", "actions"], s
 assert.equal(normalizeState(defs, withoutSpeed).order.join(","), "select,name,status,speed,size,host,actions",
   "a column added later slots in beside its neighbour");
 
-// ── first-run fit ─────────────────────────────────────────────────────────
+// ── adaptive fit ──────────────────────────────────────────────────────────
 assert.deepEqual(fitToWidth(defs, base, 1400), base, "a wide table keeps its default sizes");
-const squeezed = fitToWidth(defs, base, 480);
-assert.equal(minTableWidth(defs, squeezed) <= minTableWidth(defs, base), true, "a narrow table shrinks to fit");
+const squeezed = fitToWidth(defs, base, 535);
+assert.ok(minTableWidth(defs, squeezed) <= 535, "a narrow table fits when minimum widths allow it");
+assert.deepEqual(base.sizing, {}, "fitting defaults does not change saved preferences");
+const manual = setColumnSize(defs, base, "status", 200);
+const narrow = fitToWidth(defs, manual, 420);
+assert.equal(columnSize(defs[2], narrow), 200, "manually sized tracks keep their width");
+assert.equal(columnSize(defs[6], narrow), 64, "row actions keep their full width");
+assert.ok(minTableWidth(defs, narrow) > 420, "the remaining columns can scroll when they cannot fit");
 for (const def of defs) {
   if (!canResize(def)) continue;
   assert.equal(columnSize(def, squeezed) >= (def.minSize ?? 0), true, `${def.id} never shrinks past its minimum`);
 }
 
 assert.equal(isDefaultState(defs, base), true);
+assert.equal(isDefaultState(defs, setColumnSize(defs, base, "name", 200)), false);
 assert.equal(isDefaultState(defs, setColumnSize(defs, base, "status", 140)), false);
 
 console.log("Column layout tests passed");

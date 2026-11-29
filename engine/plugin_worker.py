@@ -13,6 +13,11 @@ from .plugin_catalog import load_manifest
 from .provider_sdk import ProviderContractError, declared_operations, validate_operation_envelope
 from .recipe_runtime import RecipeRuntime
 
+# argv[1] that tells the frozen engine executable to run as a provider worker.
+# Source runs use ``python -m engine.plugin_worker`` instead; see
+# ``engine.plugins.plugin_worker_command``.
+FROZEN_WORKER_FLAG = "--plugin-worker"
+
 
 def _load_hook(plugin_dir: Path, name: str):
     sys.path.insert(0, str(plugin_dir))

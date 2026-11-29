@@ -26,6 +26,14 @@ impl Algorithm {
             _ => None,
         }
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+            Self::Sha1 => "sha1",
+            Self::Md5 => "md5",
+        }
+    }
 }
 
 /// Split an `algorithm:hex` checksum into its parts.

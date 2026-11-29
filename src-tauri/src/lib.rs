@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 use std::time::SystemTime;
-use tauri::{menu::{Menu, MenuItem}, tray::TrayIconBuilder, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{menu::{Menu, MenuItem}, path::BaseDirectory, tray::TrayIconBuilder, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
 mod updates;
@@ -108,6 +108,57 @@ fn resolve_helper_binary(
     }
 }
 
+/// Number of provider folders (subdirectories holding a `manifest.jsonc`).
+fn provider_count(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().join("manifest.jsonc").is_file())
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// Locate the provider folder the engine receives through `TRANSFER_PLUGIN_DIRS`.
+///
+/// `bundle.resources` lists `../plugins`, which the bundler installs as
+/// `_up_/plugins`; Tauri's resource resolver applies the same mapping, so the
+/// installed path is never hard-coded here. Debug builds prefer the checkout's
+/// `plugins` because `tauri dev` leaves a stale resource copy in `target`. The
+/// flat and nested layouts remain for older bundles. Every rejected candidate is
+/// logged, and an empty result is reported, because an engine without providers
+/// fails every URL with "no installed provider recognizes this URL".
+fn resolve_plugin_dir(
+    app: &tauri::AppHandle,
+    resource_dir: Option<&PathBuf>,
+    workspace: &Path,
+) -> Option<PathBuf> {
+    let mut candidates: Vec<(&str, PathBuf)> = Vec::new();
+    if cfg!(debug_assertions) {
+        candidates.push(("workspace source", workspace.join("plugins")));
+    }
+    match app.path().resolve("../plugins", BaseDirectory::Resource) {
+        Ok(path) => candidates.push(("bundled resource", path)),
+        Err(error) => eprintln!("[Engine] Providers: bundled resource path unresolvable: {error}"),
+    }
+    if let Some(dir) = resource_dir {
+        candidates.push(("flat resource", dir.join("plugins")));
+        candidates.push(("nested resource", dir.join("resources").join("plugins")));
+    }
+    for (label, path) in candidates {
+        let count = provider_count(&path);
+        if count > 0 {
+            eprintln!("[Engine] Providers: using {label} {} ({count} providers)", path.display());
+            return Some(path);
+        }
+        let reason = if path.is_dir() { "no provider manifests" } else { "missing" };
+        eprintln!("[Engine] Providers: rejected {label} {}: {reason}", path.display());
+    }
+    eprintln!("[Engine] [FATAL] No bundled providers found; the engine will not recognize any URL");
+    None
+}
+
 fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
@@ -119,13 +170,7 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
         .or_else(|| resource_dir.clone().filter(|p| p.is_dir()))
         .or_else(|| exe_dir.clone().filter(|p| p.is_dir()))
         .unwrap_or_else(|| data_dir.clone());
-    let plugin_dir = resource_dir.as_ref().and_then(|dir| {
-        let direct = dir.join("plugins");
-        if direct.exists() { Some(direct) } else {
-            let nested = dir.join("resources").join("plugins");
-            nested.exists().then_some(nested)
-        }
-    });
+    let plugin_dir = resolve_plugin_dir(app, resource_dir.as_ref(), &workspace);
     let sidecar_name = if cfg!(target_os = "windows") {
         "transfer-engine.exe"
     } else {

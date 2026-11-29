@@ -52,3 +52,6 @@ scripts/*.pdb
 
 # Independent private website repository (not a submodule)
 /website/
+
+# Benchmark trial output (publish curated results deliberately, not by accident)
+benchmark/results/

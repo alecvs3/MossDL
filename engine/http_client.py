@@ -30,6 +30,7 @@ except ImportError:
     _HAVE_CURL_CFFI = False
 
 from . import route_http
+from .stream_executor import StreamExecutor
 from .telemetry import telemetry_bus
 from .challenge_classifier import (
     ChallengeVerdict,
@@ -188,6 +189,7 @@ def _get_session(impersonate: str, session_key: str = _SHARED_SESSION_KEY) -> An
                 session = curl_requests.Session(impersonate=impersonate)
             except Exception:
                 session = curl_requests.Session()
+            session._executor = StreamExecutor()
             _SESSION_POOL[pool_key] = session
         _SESSION_POOL.move_to_end(pool_key)
         _evict_keyed_sessions_locked()

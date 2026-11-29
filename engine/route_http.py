@@ -114,16 +114,30 @@ def _socks_handler(proxy: str) -> urllib.request.BaseHandler:
                            password=urllib.parse.unquote(parts.password) if parts.password else None)
 
 
+_opener_cache: dict[str | None, urllib.request.OpenerDirector] = {}
+_opener_lock = threading.Lock()
+
+
 def opener(*handlers: urllib.request.BaseHandler, proxy: Any = ACTIVE) -> urllib.request.OpenerDirector:
     """A urllib opener bound to the route (the active one unless `proxy` is given)."""
     url = _resolve(proxy)
+    if not handlers:
+        with _opener_lock:
+            cached = _opener_cache.get(url)
+            if cached is not None:
+                return cached
     if not url:
         # An empty ProxyHandler also ignores HTTP(S)_PROXY from the environment:
         # the route the user picked is the only route.
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
-    if url.startswith("socks"):
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _socks_handler(url), *handlers)
-    return urllib.request.build_opener(urllib.request.ProxyHandler({"http": url, "https": url}), *handlers)
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
+    elif url.startswith("socks"):
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), _socks_handler(url), *handlers)
+    else:
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({"http": url, "https": url}), *handlers)
+    if not handlers:
+        with _opener_lock:
+            _opener_cache[url] = built
+    return built
 
 
 def urlopen(request: urllib.request.Request | str, timeout: float, *, proxy: Any = ACTIVE):

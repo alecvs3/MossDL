@@ -13,12 +13,20 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, Notify, Semaphore};
 
-/// Receive window per connection: 1 MiB carries ~16 MB/s at 60 ms RTT, and a
-/// segmented download opens many connections, so memory stays bounded.
-const RX_BUFFER: usize = 1024 * 1024;
+/// Receive window scaling per tunnel: up to 4 MiB per socket (~66 MiB/s at
+/// 60 ms RTT) while staying within a bounded 32 MiB total RX route budget.
+const RX_BUDGET: usize = 32 * 1024 * 1024;
+const RX_MIN: usize = 1024 * 1024;
+const RX_MAX: usize = 4 * 1024 * 1024;
 const TX_BUFFER: usize = 256 * 1024;
 /// Bytes a client may have queued toward the tunnel before its reader waits.
-pub const CLIENT_CREDIT: usize = 1024 * 1024;
+pub const CLIENT_CREDIT: usize = 4 * 1024 * 1024;
+
+fn rx_buffer_for(active_conns: usize) -> usize {
+    let step = 256 * 1024;
+    let raw = (RX_BUDGET / active_conns.max(1)).clamp(RX_MIN, RX_MAX);
+    (raw / step) * step
+}
 const DNS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const DNS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -165,8 +173,9 @@ impl Stack {
     }
 
     fn open(&mut self, ip: IpAddress, port: u16, reply: oneshot::Sender<Result<Link, String>>) {
+        let rx_size = rx_buffer_for(self.conns.len() + 1);
         let mut socket = tcp::Socket::new(
-            tcp::SocketBuffer::new(vec![0; RX_BUFFER]),
+            tcp::SocketBuffer::new(vec![0; rx_size]),
             tcp::SocketBuffer::new(vec![0; TX_BUFFER]),
         );
         socket.set_congestion_control(CongestionControl::Cubic);
@@ -361,5 +370,18 @@ pub async fn run(mut stack: Stack, mut peer: Peer, mut cmds: mpsc::Receiver<Cmd>
     stack.shutdown();
     for packet in stack.take_outbound() {
         peer.send_packet(&packet).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rx_window_scales_within_route_budget() {
+        assert_eq!(rx_buffer_for(1), 4 * 1024 * 1024);
+        assert_eq!(rx_buffer_for(8), 4 * 1024 * 1024);
+        assert_eq!(rx_buffer_for(16), 2 * 1024 * 1024);
+        assert_eq!(rx_buffer_for(64), 1024 * 1024);
     }
 }

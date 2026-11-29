@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import logging
 from collections import deque
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ class FairAsyncScheduler:
 
     def __init__(self, workers: int) -> None:
         self.workers = max(1, workers)
-        self._groups: dict[str, list[_Job]] = {}
+        self._groups: dict[str, list[tuple[int, int, _Job]]] = {}
         self._rotation: deque[str] = deque()
         self._sequence = 0
         self._condition = asyncio.Condition()
@@ -87,8 +88,7 @@ class FairAsyncScheduler:
             self._sequence += 1
             job = _Job(priority, self._sequence, work, completion, dedupe_key=dedupe_key)
             queue = self._groups.setdefault(group, [])
-            queue.append(job)
-            queue.sort(key=lambda entry: (entry.priority, entry.sequence))
+            heapq.heappush(queue, (job.priority, job.sequence, job))
             if group not in self._rotation:
                 self._rotation.append(group)
             if dedupe_key:
@@ -111,7 +111,7 @@ class FairAsyncScheduler:
     async def close(self) -> None:
         async with self._condition:
             self._closed = True
-            pending = [job for queue in self._groups.values() for job in queue]
+            pending = [entry[2] for queue in self._groups.values() for entry in queue]
             self._groups.clear()
             self._rotation.clear()
             self._queued_keys.clear()
@@ -133,7 +133,7 @@ class FairAsyncScheduler:
                 return None
             group = self._rotation.popleft()
             queue = self._groups[group]
-            job = queue.pop(0)
+            job = heapq.heappop(queue)[2]
             if queue:
                 self._rotation.append(group)
             else:

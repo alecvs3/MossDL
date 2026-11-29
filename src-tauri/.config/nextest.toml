@@ -1,0 +1,11 @@
+[profile.default]
+# Warn at 30s and terminate hung tests at 120s (uses Windows Job Objects on Win32).
+slow-timeout = { period = "30s", terminate-after = 4 }
+leak-timeout = "5s"
+status-level = "pass"
+final-status-level = "flaky"
+
+[profile.ci]
+slow-timeout = { period = "30s", terminate-after = 4 }
+leak-timeout = "5s"
+fail-fast = false

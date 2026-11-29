@@ -4,30 +4,62 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{self, BufRead};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Semaphore;
 #[path = "transfer_core/adblock.rs"]
 mod adblock;
 #[path = "transfer_core/checkpoint.rs"]
 mod checkpoint;
 #[path = "transfer_core/checksum.rs"]
 mod checksum;
+#[path = "transfer_core/dns.rs"]
+mod dns;
+#[path = "transfer_core/hosts.rs"]
+mod hosts;
+#[path = "transfer_core/limiter.rs"]
+mod limiter;
 #[path = "transfer_core/mega.rs"]
 mod mega;
+#[path = "transfer_core/pace.rs"]
+mod pace;
+#[path = "transfer_core/planner.rs"]
+mod planner;
+#[path = "transfer_core/range_budget.rs"]
+mod range_budget;
+#[path = "transfer_core/range_policy.rs"]
+mod range_policy;
+#[path = "transfer_core/ranges.rs"]
+mod ranges;
+#[path = "transfer_core/refusals.rs"]
+mod refusals;
+#[path = "transfer_core/retry.rs"]
+mod retry;
 #[path = "transfer_core/scheduler.rs"]
 mod scheduler;
 #[path = "transfer_core/session.rs"]
 mod session;
 #[path = "transfer_core/tunnel/mod.rs"]
 mod tunnel;
+#[path = "transfer_core/writer.rs"]
+mod writer;
 
-struct WriteChunk {
-    offset: u64,
-    data: bytes::Bytes,
+use limiter::RateLimiter;
+use retry::{parse_retry_after, sleep_retry, Backoff};
+
+/// Smallest first range worth its own connection.
+const MIN_INITIAL_RANGE: u64 = 1024 * 1024;
+/// Payload progress that clears a worker's earlier connection failures.
+const RETRY_PROGRESS: u64 = 64 * 1024;
+
+/// What every transfer in the process shares.
+#[derive(Default)]
+struct Shared {
+    budget: Arc<range_budget::Budget>,
+    hosts: Arc<hosts::Hosts>,
+    limiter: Arc<RateLimiter>,
 }
 
 fn emit_progress(transfer_id: Option<&str>, bytes: u64, total: Option<u64>) {
@@ -86,7 +118,7 @@ impl TransformSpec {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 struct DownloadParams {
     url: String,
     root: String,
@@ -103,6 +135,13 @@ struct DownloadParams {
     checksum: Option<String>,
     #[serde(default)]
     bandwidth_bytes_per_second: u64,
+    #[serde(default)]
+    planner_mode: planner::Mode,
+    planner_global_limit: Option<usize>,
+    planner_origin_limit: Option<usize>,
+    #[serde(default)]
+    planner_priority: u8,
+    planner_route: Option<String>,
     /// Proxy URL for the task's route profile: `http://`, `socks5://` or
     /// `socks5h://`. Absent for direct routes and for OS-level routes
     /// (system VPN, WireGuard) where the kernel already moves the packets.
@@ -132,31 +171,24 @@ impl DownloadParams {
     fn transfer_id(&self) -> Option<&str> {
         self.transfer_id.as_deref()
     }
-}
 
-#[derive(Debug)]
-struct RateLimiter {
-    rate: u64,
-    next: tokio::sync::Mutex<Instant>,
-}
-
-impl RateLimiter {
-    fn new(rate: u64) -> Self {
-        Self { rate, next: tokio::sync::Mutex::new(Instant::now()) }
+    /// A speed cap is in force right now.
+    fn limited(&self) -> bool {
+        self.limiter.as_ref().is_some_and(|limiter| limiter.active())
     }
 
-    async fn acquire(&self, bytes: usize) {
-        if self.rate == 0 || bytes == 0 {
-            return;
+    async fn stopped(&self) -> String {
+        match &self.control {
+            Some(control) => control.stopped().await,
+            None => std::future::pending().await,
         }
-        let delay = Duration::from_secs_f64(bytes as f64 / self.rate as f64);
-        let mut next = self.next.lock().await;
-        let now = Instant::now();
-        let start = (*next).max(now);
-        *next = start + delay;
-        drop(next);
-        if start > now {
-            tokio::time::sleep(start - now).await;
+    }
+
+    async fn interruptible<T>(&self, operation: impl std::future::Future<Output = T>) -> Result<T, String> {
+        tokio::select! {
+            biased;
+            stop = self.stopped() => Err(stop),
+            result = operation => Ok(result),
         }
     }
 }
@@ -167,6 +199,10 @@ struct DownloadResult {
     bytes: u64,
     sha256: String,
     segments: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_algorithm: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_digest: Option<String>,
 }
 
 fn default_segments() -> usize {
@@ -184,6 +220,9 @@ struct Probe {
     size: Option<u64>,
     ranges: bool,
     validator: Option<String>,
+    /// The probe's own response, body unread, starting at byte 0. It becomes
+    /// the first worker's stream so the probe costs no extra request.
+    stream: Option<reqwest::Response>,
 }
 
 fn safe_destination(root: &str, relative: &str) -> Result<PathBuf, String> {
@@ -235,77 +274,64 @@ fn headers(values: &HashMap<String, String>) -> Result<HeaderMap, String> {
     Ok(output)
 }
 
+/// One open-ended `Range: bytes=0-` GET that is both the probe and the start
+/// of the payload. A 206 proves range support and carries the authoritative
+/// size in Content-Range (MEGA-style storage nodes publish rounded sizes
+/// elsewhere); a 200 means the host ignores ranges. Either way the response is
+/// handed on unread, so no HEAD or `bytes=0-0` round trip precedes the data.
 async fn probe(client: &Client, params: &DownloadParams) -> Result<Probe, String> {
     let request_headers = headers(&params.headers)?;
-    let mut head_probe = None;
-    let response = client
-        .head(&params.url)
-        .headers(request_headers.clone())
-        .send()
-        .await;
-    if let Ok(response) = response {
-        if response.status().is_success() {
-            let size = response
-                .content_length()
-                .filter(|size| *size > 0)
-                .or(params.size);
-            let ranges = response
-                .headers()
-                .get(reqwest::header::ACCEPT_RANGES)
-                .and_then(|v| v.to_str().ok())
-                .map(|v| v.eq_ignore_ascii_case("bytes"))
-                .unwrap_or(false);
-            let validator = response
-                .headers()
-                .get(reqwest::header::ETAG)
-                .or_else(|| response.headers().get(reqwest::header::LAST_MODIFIED))
-                .and_then(|v| v.to_str().ok())
-                .map(|v| v.to_string());
-            let result = Probe { size, ranges, validator };
-            // A successful HEAD can still advertise a rounded or stale size or omit Accept-Ranges.
-            // Range-capable storage nodes (e.g. MEGA) define the authoritative object size
-            // in Content-Range, so verify one byte before planning segments.
-            head_probe = Some(result);
-        }
-    }
     // The probe gets the same transport retries as the transfer itself: one
     // refused connection on a busy host must not fail a file before it starts.
     let mut backoff = Backoff::default();
     let mut attempt = 0;
     let response = loop {
         params.check_control()?;
-        let sent = client
+        let request = client
             .get(&params.url)
             .headers(request_headers.clone())
-            .header(reqwest::header::RANGE, "bytes=0-0")
-            .send()
-            .await;
+            .header(reqwest::header::RANGE, "bytes=0-")
+            .send();
+        let sent = params.interruptible(request).await?;
         match sent {
+            Ok(response)
+                if (response.status() == StatusCode::TOO_MANY_REQUESTS
+                    || response.status() == StatusCode::FORBIDDEN
+                    || response.status().is_server_error())
+                    && attempt < params.max_retries =>
+            {
+                eprintln!("[PROBE_REFUSED] attempt {attempt}: HTTP {}", response.status());
+                attempt += 1;
+                params.interruptible(sleep_retry(Some(&response), &mut backoff)).await?;
+            }
             Ok(response) => break response,
-            Err(_) if head_probe.is_some() => return Ok(head_probe.unwrap()),
             Err(error) if attempt < params.max_retries => {
                 eprintln!("probe attempt {attempt} failed: {}", describe_error(&error));
                 attempt += 1;
-                sleep_retry(None, &mut backoff).await;
+                params.interruptible(sleep_retry(None, &mut backoff)).await?;
             }
             Err(error) => return Err(describe_error(&error)),
         }
     };
+    let status = response.status();
+    if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        // `bytes=0-` is unsatisfiable only for an empty object; Content-Range
+        // then reads `bytes */0`. The caller reports the empty file.
+        let size = content_range_total(response.headers()).or(params.size);
+        return Ok(Probe { size, ranges: false, validator: None, stream: None });
+    }
+    if !status.is_success() {
+        return Err(structured_error(response, params).await);
+    }
     if rejects_html_response(params, response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())) {
         let chunk = response.bytes().await.unwrap_or_default();
         let text = String::from_utf8_lossy(&chunk);
         let msg = extract_html_error_message(&text).unwrap_or_else(|| "provider returned an HTML error page instead of a file".into());
         return Err(msg);
     }
-    let ranges = response.status() == StatusCode::PARTIAL_CONTENT;
-    let size = response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit('/').next())
-        .and_then(|v| v.parse().ok())
-        .or_else(|| head_probe.as_ref().and_then(|probe| probe.size))
-        .or(response.content_length())
+    let ranges = status == StatusCode::PARTIAL_CONTENT;
+    let size = content_range_total(response.headers())
+        .or(response.content_length().filter(|size| *size > 0))
         .or(params.size);
     let validator = response
         .headers()
@@ -313,28 +339,16 @@ async fn probe(client: &Client, params: &DownloadParams) -> Result<Probe, String
         .or_else(|| response.headers().get(reqwest::header::LAST_MODIFIED))
         .and_then(|v| v.to_str().ok())
         .map(|v| v.to_string());
-    Ok(Probe {
-        size,
-        ranges,
-        validator: validator.or_else(|| head_probe.and_then(|probe| probe.validator)),
-    })
+    Ok(Probe { size, ranges, validator, stream: Some(response) })
 }
 
-async fn sleep_retry(
-    response: Option<&reqwest::Response>,
-    backoff: &mut Backoff,
-) {
-    let retry_after = response.and_then(|r| parse_retry_after(r.headers()));
-    let seconds = retry_after.unwrap_or_else(|| backoff.next(1.0, 60.0));
-    tokio::time::sleep(Duration::from_secs_f64(seconds.min(120.0))).await;
-}
-
-fn parse_retry_after(headers: &HeaderMap) -> Option<f64> {
+/// The object size from `Content-Range: bytes a-b/total`, if the host gave one.
+fn content_range_total(headers: &HeaderMap) -> Option<u64> {
     headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value >= 0.0)
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit('/').next())
+        .and_then(|v| v.parse().ok())
 }
 
 /// Structured, retryable transport classification shared with the Python engine.
@@ -377,21 +391,6 @@ async fn structured_error(response: reqwest::Response, params: &DownloadParams) 
     message
 }
 
-/// Decorrelated backoff mirror of `reliability.decorrelated_jitter`.
-#[derive(Default)]
-struct Backoff {
-    previous: f64,
-}
-
-impl Backoff {
-    fn next(&mut self, base: f64, cap: f64) -> f64 {
-        let upper = (self.previous * 3.0).clamp(base, cap);
-        let delay = base + (upper - base) * pseudo_random_unit();
-        self.previous = delay;
-        delay
-    }
-}
-
 /// A transport error with its causes: reqwest's own message ("error sending
 /// request") says nothing about whether the connect was refused, reset or timed out.
 fn describe_error(error: &(dyn std::error::Error + 'static)) -> String {
@@ -405,18 +404,18 @@ fn describe_error(error: &(dyn std::error::Error + 'static)) -> String {
     message
 }
 
-fn pseudo_random_unit() -> f64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.subsec_nanos())
-        .unwrap_or(0);
-    (nanos % 1_000_000) as f64 / 1_000_000.0
-}
+/// Minimum file size before marking an NTFS part file sparse (smaller files
+/// finish zero-fill faster than the extra DeviceIoControl overhead).
+const SPARSE_MIN_SIZE: u64 = 5 * 1024 * 1024;
 
 #[cfg(windows)]
-fn enable_sparse(file: &std::fs::File) -> Result<(), String> {
+fn set_sparse(file: &std::fs::File, sparse: bool) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileSetSparseBuffer {
+        set_sparse: u8,
+    }
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -434,13 +433,14 @@ fn enable_sparse(file: &std::fs::File) -> Result<(), String> {
 
     const FSCTL_SET_SPARSE: u32 = 0x000900C4;
     let handle = file.as_raw_handle();
+    let input = FileSetSparseBuffer { set_sparse: u8::from(sparse) };
     let mut bytes_returned: u32 = 0;
     let ok = unsafe {
         DeviceIoControl(
             handle as *mut std::ffi::c_void,
             FSCTL_SET_SPARSE,
-            std::ptr::null(),
-            0,
+            (&raw const input).cast(),
+            std::mem::size_of::<FileSetSparseBuffer>() as u32,
             std::ptr::null_mut(),
             0,
             &mut bytes_returned,
@@ -449,7 +449,7 @@ fn enable_sparse(file: &std::fs::File) -> Result<(), String> {
     };
     if ok == 0 {
         return Err(format!(
-            "DeviceIoControl(FSCTL_SET_SPARSE) failed: {}",
+            "DeviceIoControl(FSCTL_SET_SPARSE={sparse}) failed: {}",
             std::io::Error::last_os_error()
         ));
     }
@@ -457,7 +457,7 @@ fn enable_sparse(file: &std::fs::File) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn enable_sparse(_file: &std::fs::File) -> Result<(), String> {
+fn set_sparse(_file: &std::fs::File, _sparse: bool) -> Result<(), String> {
     Ok(())
 }
 
@@ -509,46 +509,98 @@ async fn download_range(
     client: Client,
     params: DownloadParams,
     start: u64,
-    end: u64,
-    writer_tx: tokio::sync::mpsc::Sender<WriteChunk>,
-    dynamic_end: Option<Arc<AtomicU64>>,
-    current_tracker: Option<Arc<AtomicU64>>,
+    sink: writer::Sink,
+    trackers: scheduler::Trackers,
+    range_scheduler: Arc<scheduler::RangeScheduler>,
     expected_validator: Option<Arc<String>>,
-    streaming: Arc<AtomicUsize>,
+    metrics: Arc<ranges::Metrics>,
+    retire: Arc<session::TransferControl>,
+    initial: Option<reqwest::Response>,
+    connection: hosts::Connection,
+    pace: Arc<pace::Pace>,
 ) -> Result<u64, String> {
     let request_headers = headers(&params.headers)?;
-    let _expected_total = end - start + 1;
+    let bound = || trackers.end.load(Ordering::Acquire);
+    let stopped = || async {
+        tokio::select! {
+            biased;
+            reason = params.stopped() => reason,
+            _ = retire.stopped() => ranges::RETIRED.to_string(),
+        }
+    };
+    let publish = |owned| trackers.current.store(owned, Ordering::Release);
     // One keystream per worker. Seeking to each chunk's absolute offset means
     // a retry or a stolen range needs no special handling here.
     let mut transform = params.transform.as_ref().map(TransformSpec::cipher).transpose()?;
     let mut current_offset = start;
     let mut backoff = Backoff::default();
-    for attempt in 0..=params.max_retries {
+    // The probe's open `bytes=0-` response, already 206 from byte 0: this
+    // worker's first attempt streams it instead of sending a request.
+    let mut initial = initial.filter(|_| start == 0);
+    let mut retried_200 = false;
+    // A failure is only final for a worker whose siblings cannot take over.
+    let give_up = |error: String| {
+        if metrics.streaming.load(Ordering::Acquire) > 0 {
+            format!("{}{error}", ranges::DROPPED)
+        } else {
+            error
+        }
+    };
+    let mut attempt = 0;
+    let mut progress_mark = start;
+    while attempt <= params.max_retries {
         params.check_control()?;
-        // Check dynamic end boundary (may have been truncated by a thief)
-        let effective_end = dynamic_end
-            .as_ref()
-            .map(|e| e.load(Ordering::Relaxed))
-            .unwrap_or(end);
+        if current_offset - progress_mark >= RETRY_PROGRESS {
+            // It delivered since it last failed: a long range on a flaky link
+            // is not limited to a fixed number of drops over its lifetime.
+            progress_mark = current_offset;
+            attempt = 0;
+            backoff = Backoff::default();
+        }
+        if retire.check().is_err() {
+            return Err(ranges::RETIRED.into());
+        }
+        // Check dynamic end boundary (may have been truncated by a thief or absorbed)
+        if trackers.is_absorbed() {
+            return Ok(current_offset - start);
+        }
+        let effective_end = bound();
         if current_offset > effective_end {
             let written = current_offset - start;
             return Ok(written);
         }
-        let req = client
-            .get(&params.url)
-            .headers(request_headers.clone())
-            .header(
-                reqwest::header::RANGE,
-                format!("bytes={current_offset}-{end}"),
-            );
-        let response = match req.send().await {
-            Ok(response) => response,
-            Err(error) if attempt < params.max_retries => {
-                eprintln!("range attempt {attempt} failed: {}", describe_error(&error));
-                sleep_retry(None, &mut backoff).await;
-                continue;
+        let mut from_probe = false;
+        let response = if let Some(response) = initial.take() {
+            from_probe = true;
+            response
+        } else {
+            let mut req = client
+                .get(&params.url)
+                .headers(request_headers.clone())
+                .header(
+                    reqwest::header::RANGE,
+                    format!("bytes={current_offset}-{effective_end}"),
+                );
+            if let Some(tag) = expected_validator.as_deref().filter(|tag| tag.starts_with('"')) {
+                req = req.header(reqwest::header::IF_RANGE, tag);
             }
-            Err(error) => return Err(describe_error(&error)),
+            let sent = tokio::select! {
+                reason = stopped() => return Err(reason),
+                response = req.send() => response,
+            };
+            match sent {
+                Ok(response) => response,
+                Err(error) if attempt < params.max_retries => {
+                    eprintln!("range attempt {attempt} failed: {}", describe_error(&error));
+                    tokio::select! {
+                        reason = stopped() => return Err(reason),
+                        _ = sleep_retry(None, &mut backoff) => {}
+                    }
+                    attempt += 1;
+                    continue;
+                }
+                Err(error) => return Err(give_up(describe_error(&error))),
+            }
         };
         if response.status() == StatusCode::TOO_MANY_REQUESTS
             || response.status() == StatusCode::FORBIDDEN
@@ -557,23 +609,34 @@ async fn download_range(
             // Refused while sibling connections are streaming: the host is at its
             // connection limit. Give the range back now; a streaming worker adopts
             // it when it finishes, instead of this one sleeping on a slot.
-            if attempt == params.max_retries || streaming.load(Ordering::Acquire) > 0 {
+            if attempt == params.max_retries || metrics.streaming.load(Ordering::Acquire) > 0 {
                 return Err(structured_error(response, &params).await);
             }
-            sleep_retry(Some(&response), &mut backoff).await;
+            tokio::select! {
+                reason = stopped() => return Err(reason),
+                _ = sleep_retry(Some(&response), &mut backoff) => {}
+            }
+            attempt += 1;
             continue;
         }
         if response.status() == StatusCode::OK {
-            if attempt < params.max_retries {
-                sleep_retry(Some(&response), &mut backoff).await;
+            // This node ignored Range although the probe saw 206. Ask once more
+            // straight away (a load-balanced pool may route elsewhere), then
+            // fall back to one stream instead of sleeping through backoff.
+            if !retried_200 && attempt < params.max_retries {
+                retried_200 = true;
+                eprintln!("[RANGE_IGNORED] slot at {current_offset}: HTTP 200 to a range request; retrying once");
+                attempt += 1;
                 continue;
             }
+            eprintln!("[RANGE_IGNORED] slot at {current_offset}: HTTP 200 again; falling back to a single stream");
             return Err("UNEXPECTED_200".into());
         }
         if response.status() != StatusCode::PARTIAL_CONTENT {
             return Err(structured_error(response, &params).await);
         }
-        let _streaming = StreamingGuard::enter(&streaming);
+        let streaming = StreamingGuard::enter(&metrics.streaming);
+        let host_streaming = connection.streaming();
         let content_range = response
             .headers()
             .get(reqwest::header::CONTENT_RANGE)
@@ -586,7 +649,7 @@ async fn download_range(
                         let total_ok = if total_str == "*" {
                             true
                         } else if let Ok(total) = total_str.parse::<u64>() {
-                            total >= end_byte + 1
+                            end_byte < total && params.size.is_none_or(|size| size == total)
                         } else {
                             false
                         };
@@ -613,46 +676,49 @@ async fn download_range(
                 .or_else(|| response.headers().get(reqwest::header::LAST_MODIFIED))
                 .and_then(|v| v.to_str().ok());
             if let Some(actual_val) = actual {
-                let norm_expected = expected.trim().trim_start_matches("W/").trim_matches('"');
-                let norm_actual = actual_val.trim().trim_start_matches("W/").trim_matches('"');
-                if !norm_expected.is_empty() && !norm_actual.is_empty() && norm_actual != norm_expected {
+                if expected.as_str() != actual_val {
                     return Err("validator changed".into());
                 }
             }
         }
         let mut stream = response.bytes_stream();
         let mut stream_error = None;
+        let mut whole_body = false;
+        // Received bytes gather here and reach the writer a batch at a time.
+        // The scheduler's tracker follows what the writer owns, so an adopter
+        // never skips bytes still sitting in this buffer.
+        let mut batch = writer::Batch::new(current_offset);
+        let stall = Duration::from_secs(15);
+        let mut stall_at = tokio::time::Instant::now() + stall;
         loop {
-            let next_chunk = match tokio::time::timeout(
-                Duration::from_millis(15000),
-                stream.next(),
-            )
-            .await
-            {
-                Ok(Some(chunk_res)) => chunk_res,
-                Ok(None) => break,
-                Err(_) => {
-                    let expected_stop = dynamic_end
-                        .as_ref()
-                        .map(|e| e.load(Ordering::Relaxed))
-                        .unwrap_or(end)
-                        + 1;
-                    if current_offset >= expected_stop {
-                        break;
+            if current_offset > bound() {
+                break;
+            }
+            let flush_at = batch.deadline().unwrap_or(stall_at).min(stall_at);
+            let next_chunk = tokio::select! {
+                biased;
+                reason = stopped() => {
+                    connection.hung_up();
+                    publish(batch.submit(&sink).await?);
+                    return Err(reason);
+                }
+                _ = tokio::time::sleep_until(flush_at) => {
+                    if flush_at < stall_at {
+                        publish(batch.submit(&sink).await?);
+                        continue;
                     }
                     stream_error = Some("chunk read timed out after 15s".into());
                     break;
                 }
+                chunk = stream.next() => match chunk {
+                    Some(value) => value,
+                    None => {
+                        whole_body = true;
+                        break;
+                    }
+                }
             };
-            // Check dynamic end before processing chunk — a thief may have
-            // truncated our range while we were streaming.
-            let effective_end = dynamic_end
-                .as_ref()
-                .map(|e| e.load(Ordering::Relaxed))
-                .unwrap_or(end);
-            if current_offset > effective_end {
-                break; // Our range was stolen; stop gracefully
-            }
+            stall_at = tokio::time::Instant::now() + stall;
 
             let chunk = match next_chunk {
                 Ok(c) => c,
@@ -661,81 +727,105 @@ async fn download_range(
                     break;
                 }
             };
-            params.check_control()?;
             if let Some(limiter) = params.limiter.as_ref() {
-                limiter.acquire(chunk.len()).await;
+                tokio::select! {
+                    reason = stopped() => {
+                        publish(batch.submit(&sink).await?);
+                        return Err(reason);
+                    }
+                    _ = limiter.acquire(chunk.len()) => {}
+                }
             }
-            let mut chunk_data = chunk;
-            let chunk_len = chunk_data.len() as u64;
-
-            // Truncate chunk if it extends past the dynamic end boundary
-            let bytes_allowed = if effective_end >= current_offset {
-                effective_end - current_offset + 1
-            } else {
-                0
-            };
-            if chunk_len > bytes_allowed {
-                chunk_data = chunk_data.slice(..bytes_allowed as usize);
+            if from_probe {
+                while current_offset.saturating_add(chunk.len() as u64) > bound().saturating_add(1) {
+                    if let Some((abs_start, abs_end)) = range_scheduler.absorb_next(trackers.index) {
+                        range_policy::decision(
+                            params.transfer_id(),
+                            "range_probe_absorbed",
+                            serde_json::json!({"slot": trackers.index, "start": abs_start, "end": abs_end}),
+                        );
+                    } else {
+                        break;
+                    }
+                }
             }
-            if chunk_data.is_empty() {
-                break;
+            let actual_len = trackers.reserve(current_offset, chunk.len() as u64);
+            metrics.discarded.fetch_add(chunk.len() as u64 - actual_len, Ordering::Relaxed);
+            if actual_len == 0 {
+                if trackers.is_absorbed() || current_offset > bound() { break; }
+                continue;
             }
-
-            let actual_len = chunk_data.len() as u64;
+            let region = batch.push(&chunk[..actual_len as usize]);
             if let Some(cipher) = transform.as_mut() {
-                let mut plain = chunk_data.to_vec();
+                // Decrypt in place in the batch: no per-chunk copy.
                 cipher.seek(current_offset);
-                cipher.apply(&mut plain);
-                chunk_data = bytes::Bytes::from(plain);
+                cipher.apply(region);
             }
-            writer_tx
-                .send(WriteChunk {
-                    offset: current_offset,
-                    data: chunk_data,
-                })
-                .await
-                .map_err(|_| "disk writer channel closed unexpectedly".to_string())?;
             current_offset += actual_len;
-
-            // Update current tracker so the scheduler can see our progress
-            if let Some(tracker) = current_tracker.as_ref() {
-                tracker.store(current_offset, Ordering::Relaxed);
+            metrics.received.fetch_add(actual_len, Ordering::Relaxed);
+            pace.add(actual_len);
+            if batch.due() {
+                publish(batch.submit(&sink).await?);
             }
         }
         drop(stream);
+        if !whole_body {
+            connection.hung_up();
+        }
+        // No longer receiving: `give_up` must see only this worker's siblings.
+        drop(streaming);
+        drop(host_streaming);
+        // Whatever arrived before the stream ended (or broke) is written
+        // before deciding to retry, so a retry resumes after it.
+        publish(batch.submit(&sink).await?);
         if let Some(error) = stream_error {
             if attempt < params.max_retries {
-                sleep_retry(None, &mut backoff).await;
+                tokio::select! {
+                    reason = stopped() => return Err(reason),
+                    _ = sleep_retry(None, &mut backoff) => {}
+                }
+                attempt += 1;
                 continue;
             }
-            return Err(error);
+            return Err(give_up(error));
+        }
+        if trackers.is_absorbed() {
+            return Ok(current_offset - start);
         }
         // Verify: we may have stopped early due to dynamic end truncation
-        let effective_end = dynamic_end
-            .as_ref()
-            .map(|e| e.load(Ordering::Relaxed))
-            .unwrap_or(end);
-        let expected_stop = effective_end + 1;
+        let expected_stop = bound() + 1;
         if current_offset < expected_stop {
             if attempt < params.max_retries {
-                sleep_retry(None, &mut backoff).await;
+                tokio::select! {
+                    reason = stopped() => return Err(reason),
+                    _ = sleep_retry(None, &mut backoff) => {}
+                }
+                attempt += 1;
                 continue;
             }
-            return Err(format!(
+            return Err(give_up(format!(
                 "range length mismatch: expected up to offset {expected_stop}, got {}",
                 current_offset
-            ));
+            )));
         }
         return Ok(current_offset - start);
     }
     Err("range retries exhausted".into())
 }
 
+struct SingleOutcome {
+    bytes: u64,
+    sha256: String,
+    verified_algorithm: Option<String>,
+    verified_digest: Option<String>,
+}
+
 async fn download_single(
     client: &Client,
     params: &DownloadParams,
     destination: &Path,
-) -> Result<u64, String> {
+    initial: Option<reqwest::Response>,
+) -> Result<SingleOutcome, String> {
     let part = destination.with_file_name(format!(
         "{}.part",
         destination
@@ -746,21 +836,32 @@ async fn download_single(
     let request_headers = headers(&params.headers)?;
     let mut transform = params.transform.as_ref().map(TransformSpec::cipher).transpose()?;
     let mut backoff = Backoff::default();
+    // The probe's response streams from byte 0, so it is only usable when
+    // there is no partial file to resume.
+    let mut initial = initial;
     for attempt in 0..=params.max_retries {
         params.check_control()?;
         let offset = fs::metadata(&part).await.map(|v| v.len()).unwrap_or(0);
-        let mut request = client.get(&params.url).headers(request_headers.clone());
-        if offset > 0 {
-            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        let prefetched = initial.take();
+        if prefetched.is_some() && offset > 0 {
+            eprintln!("[PROBE_STREAM_DISCARDED] resuming single stream at {offset}; probe started at 0");
         }
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(error) if attempt < params.max_retries => {
-                eprintln!("stream attempt {attempt} failed: {}", describe_error(&error));
-                sleep_retry(None, &mut backoff).await;
-                continue;
+        let response = if let Some(response) = prefetched.filter(|_| offset == 0) {
+            response
+        } else {
+            let mut request = client.get(&params.url).headers(request_headers.clone());
+            if offset > 0 {
+                request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
             }
-            Err(error) => return Err(describe_error(&error)),
+            match params.interruptible(request.send()).await? {
+                Ok(response) => response,
+                Err(error) if attempt < params.max_retries => {
+                    eprintln!("stream attempt {attempt} failed: {}", describe_error(&error));
+                    params.interruptible(sleep_retry(None, &mut backoff)).await?;
+                    continue;
+                }
+                Err(error) => return Err(describe_error(&error)),
+            }
         };
         if response.status() == StatusCode::TOO_MANY_REQUESTS
             || response.status() == StatusCode::FORBIDDEN
@@ -769,7 +870,7 @@ async fn download_single(
             if attempt == params.max_retries {
                 return Err(structured_error(response, params).await);
             }
-            sleep_retry(Some(&response), &mut backoff).await;
+            params.interruptible(sleep_retry(Some(&response), &mut backoff)).await?;
             continue;
         }
         if !response.status().is_success() && response.status() != StatusCode::PARTIAL_CONTENT {
@@ -792,7 +893,7 @@ async fn download_single(
                 return Err("invalid Content-Range for resumed download".into());
             }
         }
-        let mut file = if resumed {
+        let raw_file = if resumed {
             OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -802,6 +903,7 @@ async fn download_single(
         } else {
             File::create(&part).await.map_err(|e| e.to_string())?
         };
+        let mut file = tokio::io::BufWriter::with_capacity(writer::BATCH, raw_file);
         let effective_size = params.size.or_else(|| {
             if resumed {
                 response.content_length().map(|rem| offset + rem)
@@ -810,15 +912,25 @@ async fn download_single(
             }
         });
         let mut total = if resumed { offset } else { 0 };
+        let expected_algo = match params.checksum.as_deref() {
+            Some(value) => Some(checksum::split(value)?.0),
+            None => None,
+        };
+        // Hash fresh sequential streams in flight so verified transfers never
+        // re-read the file from disk after writing.
+        let mut live_hasher = if !resumed && expected_algo.is_some() {
+            Some(checksum::MultiHasher::new(expected_algo))
+        } else {
+            None
+        };
         let mut stream = response.bytes_stream();
         let mut stream_error = None;
         let mut last_report = Instant::now();
         loop {
-            let next_chunk = match tokio::time::timeout(
+            let next_chunk = match params.interruptible(tokio::time::timeout(
                 Duration::from_millis(15000),
                 stream.next(),
-            )
-            .await
+            )).await?
             {
                 Ok(Some(chunk_res)) => chunk_res,
                 Ok(None) => {
@@ -848,14 +960,20 @@ async fn download_single(
                     }
                     params.check_control()?;
                     if let Some(limiter) = params.limiter.as_ref() {
-                        limiter.acquire(chunk.len()).await;
+                        params.interruptible(limiter.acquire(chunk.len())).await?;
                     }
                     if let Some(cipher) = transform.as_mut() {
                         let mut plain = chunk.to_vec();
                         cipher.seek(total);
                         cipher.apply(&mut plain);
+                        if let Some(hasher) = live_hasher.as_mut() {
+                            hasher.update(&plain);
+                        }
                         file.write_all(&plain).await.map_err(|e| e.to_string())?;
                     } else {
+                        if let Some(hasher) = live_hasher.as_mut() {
+                            hasher.update(&chunk);
+                        }
                         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
                     }
                     total += chunk.len() as u64;
@@ -883,7 +1001,7 @@ async fn download_single(
         drop(file); // EOF-02: explicitly close file descriptor immediately
         if let Some(error) = stream_error {
             if attempt < params.max_retries {
-                sleep_retry(None, &mut backoff).await;
+                params.interruptible(sleep_retry(None, &mut backoff)).await?;
                 continue;
             }
             return Err(error);
@@ -891,17 +1009,23 @@ async fn download_single(
         if let Some(expected) = effective_size {
             if total != expected {
                 if attempt < params.max_retries {
-                    sleep_retry(None, &mut backoff).await;
+                    params.interruptible(sleep_retry(None, &mut backoff)).await?;
                     continue;
                 }
                 return Err(format!("size mismatch: expected {expected}, got {total}"));
             }
         }
-        if params.checksum.is_some() {
-            let (_, _, comparable) = hash_file(&part, params.checksum.as_deref()).await?;
+        let (sha256, verified_algorithm, verified_digest) = if params.checksum.is_some() {
+            let (sha256, comparable) = if let Some(hasher) = live_hasher {
+                hasher.finish()
+            } else {
+                let (_, sha256, comparable) = hash_file(&part, params.checksum.as_deref()).await?;
+                (sha256, comparable)
+            };
             if !checksum::matches(params.checksum.as_deref(), &comparable) {
                 return Err("download checksum mismatch".into());
             }
+            (sha256, expected_algo.map(|a| a.name().to_string()), Some(comparable))
         } else {
             let actual = fs::metadata(&part).await.map_err(|e| e.to_string())?.len();
             if let Some(expected) = effective_size {
@@ -909,9 +1033,15 @@ async fn download_single(
                     return Err(format!("size mismatch: expected {expected}, got {actual}"));
                 }
             }
-        }
+            (String::new(), None, None)
+        };
         checkpoint::replace(&part, destination)?;
-        return Ok(total);
+        return Ok(SingleOutcome {
+            bytes: total,
+            sha256,
+            verified_algorithm,
+            verified_digest,
+        });
     }
     Err("single-stream retries exhausted".into())
 }
@@ -942,7 +1072,7 @@ async fn hash_file(path: &Path, expected: Option<&str>) -> Result<(u64, String, 
     Ok((bytes, sha256, comparable))
 }
 
-async fn download(client: Client, params: DownloadParams) -> Result<DownloadResult, String> {
+async fn download(client: Client, mut params: DownloadParams, shared: &Shared) -> Result<DownloadResult, String> {
     if let Some(value) = params.checksum.as_deref() {
         checksum::split(value)?;
     }
@@ -976,11 +1106,41 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
             .await
             .map_err(|e| e.to_string())?;
     }
-    let mut params = params;
-    if params.bandwidth_bytes_per_second > 0 {
-        params.limiter = Some(Arc::new(RateLimiter::new(params.bandwidth_bytes_per_second)));
+    shared.limiter.set_rate(params.bandwidth_bytes_per_second);
+    params.limiter = Some(shared.limiter.clone());
+    let url = reqwest::Url::parse(&params.url).map_err(|_| "invalid transfer URL")?;
+    let admission = (params.planner_mode != planner::Mode::Static).then(|| {
+        let scope = range_budget::Scope::new(&url, params.planner_route.clone(), params.proxy.clone());
+        shared.budget.register(
+            scope, params.planner_mode,
+            params.planner_global_limit.unwrap_or(range_budget::GLOBAL_LIMIT),
+            params.planner_origin_limit.unwrap_or(range_budget::ORIGIN_LIMIT),
+            params.planner_priority,
+        )
+    });
+    let _primary = match &admission {
+        Some(job) if params.planner_mode == planner::Mode::Adaptive => {
+            Some(params.interruptible(job.primary()).await?)
+        }
+        _ => None,
+    };
+    let scope_of = |url: &reqwest::Url| {
+        range_budget::Scope::new(url, params.planner_route.clone(), params.proxy.clone())
+    };
+    let mut link = hosts::Link::new(shared.hosts.clone(), scope_of(&url));
+    let mut opened = params.interruptible(link.first()).await?;
+    let probe_started = Instant::now();
+    let mut probe = probe(&client, &params).await?;
+    // The payload's own host, after any redirect: that is whose limits apply.
+    let payload_scope = scope_of(probe.stream.as_ref().map_or(&url, |response| response.url()));
+    if !link.covers(&payload_scope) {
+        link = hosts::Link::new(shared.hosts.clone(), payload_scope);
+        opened = link.open(true).ok_or("host connection unavailable")?;
     }
-    let probe = probe(&client, &params).await?;
+    let _transfer_guard = link.enter_transfer();
+    let setup = probe_started.elapsed();
+    let redirected = probe.stream.as_ref().is_some_and(|r| r.url().origin() != url.origin());
+    let probe_stream = probe.stream.take();
     // The transport probe is authoritative. Provider page metadata is often a
     // rounded display value (for example 2 GiB for a 2,000 MiB object).
     params.size = probe.size.or(params.size);
@@ -996,6 +1156,7 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
     {
         if Some(existing_size) == probe.size {
             if params.checksum.is_some() {
+                let algo = params.checksum.as_deref().and_then(|v| checksum::split(v).ok()).map(|(a, _)| a.name().to_string());
                 let (bytes, sha256, comparable) = hash_file(&destination, params.checksum.as_deref()).await?;
                 if checksum::matches(params.checksum.as_deref(), &comparable) {
                     return Ok(DownloadResult {
@@ -1003,6 +1164,8 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
                         bytes,
                         sha256,
                         segments: 0,
+                        verified_algorithm: algo,
+                        verified_digest: Some(comparable),
                     });
                 }
             } else {
@@ -1011,53 +1174,58 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
                     bytes: existing_size,
                     sha256: String::new(),
                     segments: 0,
+                    verified_algorithm: None,
+                    verified_digest: None,
                 });
             }
         }
     }
     let Some(size) = probe.size else {
-        let bytes = download_single(&client, &params, &destination).await?;
-        let (actual, digest) = if params.checksum.is_some() {
-            let (actual, sha256, comparable) = hash_file(&destination, params.checksum.as_deref()).await?;
-            if !checksum::matches(params.checksum.as_deref(), &comparable) {
-                return Err("download checksum mismatch".into());
-            }
-            (actual, sha256)
-        } else {
-            let actual = fs::metadata(&destination).await.map_err(|e| e.to_string())?.len();
-            (actual, String::new())
-        };
+        let single = download_single(&client, &params, &destination, probe_stream).await?;
+        let actual = fs::metadata(&destination).await.map_err(|e| e.to_string())?.len();
         return Ok(DownloadResult {
             path: destination.display().to_string(),
-            bytes: actual.max(bytes),
-            sha256: digest,
+            bytes: actual.max(single.bytes),
+            sha256: single.sha256,
             segments: 1,
+            verified_algorithm: single.verified_algorithm,
+            verified_digest: single.verified_digest,
         });
     };
-    let use_ranges = probe.ranges && size > params.min_segment_size;
+    const BATCH_SINGLE_STREAM_MAX_BYTES: u64 = 32 * 1024 * 1024;
+    const BATCH_SMALL_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let active_transfers = link.active_transfers();
+    let batch_saturated = (active_transfers >= 3 && size <= BATCH_SMALL_FILE_MAX_BYTES)
+        || (active_transfers >= 2
+            && size <= BATCH_SINGLE_STREAM_MAX_BYTES
+            && params.max_segments / active_transfers <= 1);
+    let use_ranges = probe.ranges && size > params.min_segment_size && !batch_saturated;
+    if batch_saturated && probe.ranges && size > params.min_segment_size {
+        range_policy::decision(
+            params.transfer_id(),
+            "range_batch_single_stream",
+            serde_json::json!({
+                "active_transfers": active_transfers,
+                "size": size,
+                "max_segments": params.max_segments,
+            }),
+        );
+    }
     if !use_ranges {
-        let bytes = download_single(&client, &params, &destination).await?;
-        if bytes != size {
-            return Err(format!("size mismatch: expected {size}, got {bytes}"));
+        let single = download_single(&client, &params, &destination, probe_stream).await?;
+        if single.bytes != size {
+            return Err(format!("size mismatch: expected {size}, got {}", single.bytes));
         }
-        let (actual, digest) = if params.checksum.is_some() {
-            let (actual, sha256, comparable) = hash_file(&destination, params.checksum.as_deref()).await?;
-            if !checksum::matches(params.checksum.as_deref(), &comparable) {
-                return Err("download checksum mismatch".into());
-            }
-            (actual, sha256)
-        } else {
-            let actual = fs::metadata(&destination).await.map_err(|e| e.to_string())?.len();
-            (actual, String::new())
-        };
         return Ok(DownloadResult {
             path: destination.display().to_string(),
-            bytes: actual,
-            sha256: digest,
+            bytes: single.bytes,
+            sha256: single.sha256,
             segments: 1,
+            verified_algorithm: single.verified_algorithm,
+            verified_digest: single.verified_digest,
         });
     }
-    let count = params.max_segments.max(1).min(size as usize);
+    let cap = link.cap();
     let dest_file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -1065,153 +1233,62 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
         .open(&part_path)
         .map_err(|e| format!("failed to open destination {}: {e}", part_path.display()))?;
     #[cfg(windows)]
-    enable_sparse(&dest_file)?;
+    if size >= SPARSE_MIN_SIZE {
+        set_sparse(&dest_file, true)?;
+    }
     let journal_path = part_path.with_extension("part.ranges.json");
     let identity = probe.validator.as_ref().filter(|v| !v.starts_with("W/"))
         .or(params.checksum.as_ref()).map(|v| format!("{size}:{v}")).unwrap_or_default();
-    let mut journal = checkpoint::Journal::open(journal_path.clone(), &dest_file, size, identity);
-    let ranges = journal.pending(count);
-    let resumed_bytes = journal.completed();
+    let journal = checkpoint::Journal::open(journal_path.clone(), &dest_file, size, identity);
+    let remaining = size.saturating_sub(journal.completed());
+    let worthwhile = remaining.div_ceil(MIN_INITIAL_RANGE).max(1) as usize;
+    let fair = if active_transfers >= 2 && size <= BATCH_SINGLE_STREAM_MAX_BYTES {
+        (params.max_segments / active_transfers).max(1)
+    } else {
+        params.max_segments.max(1)
+    };
+    let count = params.max_segments.max(1).min(worthwhile).min(fair);
+    let learned_width = link.optimal_width();
+    let opening = count
+        .min(cap.unwrap_or(count))
+        .min(learned_width.unwrap_or(count));
+    if opening < count {
+        range_policy::decision(params.transfer_id(), "range_host_cap_applied", serde_json::json!({
+            "cap": cap, "learned_width": learned_width, "requested": count, "opening": opening
+        }));
+    }
+    let trusted_identity = probe.validator.as_ref().is_some_and(|tag| tag.starts_with('"'))
+        || params.checksum.is_some();
+    let limited = params.limited() || redirected || !trusted_identity;
+    let policy = range_policy::Policy::new(remaining, setup, count, limited);
+    let width = if params.planner_mode == planner::Mode::Adaptive {
+        if limited {
+            range_policy::decision(params.transfer_id(), "range_exploration_disabled", serde_json::json!({
+                "rate_limited": params.limited(), "redirect": redirected, "missing_identity": !trusted_identity
+            }));
+        }
+        admission.as_ref().map_or(1, |job| {
+            job.observe(remaining, policy.ceiling, policy.flow_rate, policy.shared_rate).0
+        })
+    } else { opening };
+    let pending = journal.pending(width);
     dest_file
         .set_len(size)
         .map_err(|e| format!("failed to set destination file length to {size}: {e}"))?;
-    let (writer_tx, mut writer_rx) = tokio::sync::mpsc::channel::<WriteChunk>(2048);
-    let total_size = size;
+    let hold = writer::Hold::new();
+    let (writer_tx, writer_rx) = writer::Sink::new(hold.clone());
     let writer_transfer_id = params.transfer_id.clone();
+    let writer_hold = hold.clone();
     let writer_thread = std::thread::spawn(move || -> Result<(), String> {
-        let mut total_written = resumed_bytes;
-        let mut last_report = Instant::now();
-        let mut last_checkpoint = Instant::now();
-        emit_progress(writer_transfer_id.as_deref(), total_written, Some(total_size));
-        while let Some(chunk) = writer_rx.blocking_recv() {
-            write_at_offset(&dest_file, chunk.offset, &chunk.data)?;
-            journal.record(chunk.offset, chunk.data.len() as u64)?;
-            total_written = journal.completed();
-            if checkpoint::checkpoint_due(last_checkpoint) {
-                journal.save(&dest_file)?;
-                last_checkpoint = Instant::now();
-            }
-            let reported = if total_size > 0 { total_written.min(total_size) } else { total_written };
-            if last_report.elapsed() >= Duration::from_millis(250) {
-                emit_progress(writer_transfer_id.as_deref(), reported, Some(total_size));
-                last_report = Instant::now();
-            }
-        }
-        let reported = if total_size > 0 { total_written.min(total_size) } else { total_written };
-        emit_progress(writer_transfer_id.as_deref(), reported, Some(total_size));
-        journal.save(&dest_file)?;
-        if journal.completed() != total_size {
-            return Err("incomplete durable range coverage".into());
-        }
-        Ok(())
+        writer::run_disk_writer(dest_file, journal, writer_rx, writer_hold, size, writer_transfer_id)
     });
 
-    // Build range plan and RangeScheduler for dynamic work-stealing
-
-    let scheduler = Arc::new(scheduler::RangeScheduler::new(
-        &ranges,
-        8 * 1024 * 1024, // 8 MB minimum steal threshold
-    ));
-    let expected_validator = probe.validator.map(Arc::new);
-
-    let semaphore = std::sync::Arc::new(Semaphore::new(count));
-    let mut jobs = tokio::task::JoinSet::new();
-    let mut total_segments = count;
-    // Workers currently receiving body bytes (see download_range).
-    let streaming = Arc::new(AtomicUsize::new(0));
-
-    // Every worker, initial or stolen/adopted, owns a scheduler slot and
-    // reports which one when it ends, so a refused connection's bytes can be
-    // handed to a worker that is still allowed in.
-    let spawn_worker = |jobs: &mut tokio::task::JoinSet<(usize, Result<u64, String>)>,
-                        trackers: scheduler::Trackers,
-                        start: u64,
-                        end: u64,
-                        tx: tokio::sync::mpsc::Sender<WriteChunk>,
-                        permit: Option<tokio::sync::OwnedSemaphorePermit>| {
-        let client_clone = client.clone();
-        let params_clone = params.clone();
-        let val_clone = expected_validator.clone();
-        let streaming_clone = streaming.clone();
-        jobs.spawn(async move {
-            let result = download_range(
-                client_clone,
-                params_clone,
-                start,
-                end,
-                tx,
-                Some(trackers.end),
-                Some(trackers.current),
-                val_clone,
-                streaming_clone,
-            )
-            .await;
-            drop(permit);
-            (trackers.index, result)
-        });
-    };
-
-    for (slot_index, &(seg_start, seg_end)) in ranges.iter().enumerate() {
-        let permit = semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|e| e.to_string())?;
-        let trackers = scheduler.trackers(slot_index).ok_or("range scheduler lost a slot")?;
-        spawn_worker(&mut jobs, trackers, seg_start, seg_end, writer_tx.clone(), Some(permit));
-    }
-
-    // Don't drop writer_tx yet — we may spawn steal tasks that need it
-    let steal_tx = writer_tx.clone();
-    drop(writer_tx);
-
-    let mut range_error = None;
-    let mut unexpected_200 = false;
-    let mut throttle_error: Option<String> = None;
-
-    // Process completed workers: adopt refused ranges first, then steal.
-    while let Some(result) = jobs.join_next().await {
-        match result {
-            Ok((_, Ok(_))) => {
-                if unexpected_200 {
-                    continue;
-                }
-                // After a refusal the host has told us its limit: only take
-                // over orphaned bytes, never open an extra connection.
-                let next = scheduler
-                    .adopt()
-                    .or_else(|| if throttle_error.is_none() { scheduler.try_steal() } else { None });
-                if let Some((next_start, next_end)) = next {
-                    total_segments += 1;
-                    let trackers = scheduler.add_slot(next_start, next_end);
-                    spawn_worker(&mut jobs, trackers, next_start, next_end, steal_tx.clone(), None);
-                }
-            }
-            Ok((index, Err(e))) => {
-                if e == "UNEXPECTED_200" {
-                    unexpected_200 = true;
-                    jobs.abort_all();
-                    break;
-                }
-                if is_retryable_transport_error(&e) {
-                    // Refused or failing connection: its bytes go to a survivor.
-                    eprintln!("[RANGE_ABANDONED] slot {index}: {e}; its remaining bytes will be adopted");
-                    scheduler.abandon(index);
-                    if throttle_error.is_none() {
-                        throttle_error = Some(e);
-                    }
-                } else if range_error.is_none() {
-                    range_error = Some(e);
-                }
-            }
-            Err(e) => {
-                if range_error.is_none() {
-                    range_error = Some(e.to_string());
-                }
-            }
-        }
-    }
-    drop(steal_tx);
+    let ranges::Outcome { segments: total_segments, fallback: unexpected_200, error: range_error } =
+        ranges::Run {
+            client: &client, params: &params, pending, validator: probe.validator,
+            initial: probe_stream, sink: writer_tx, hold: &hold, admission: admission.as_ref(),
+            policy, static_width: count, link, opened,
+        }.execute().await;
     let writer_result = tokio::task::spawn_blocking(move || {
         writer_thread
             .join()
@@ -1219,56 +1296,44 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
     })
     .await
     .map_err(|e| e.to_string())??;
+    let (stalls, stalled_ms) = hold.stalls();
+    if stalls > 0 {
+        eprintln!("[DISK_HELD] {stalls} waits for the disk, {stalled_ms} ms in total; the hold was full");
+    }
 
     if unexpected_200 {
-        while jobs.join_next().await.is_some() {}
         // Discard the preallocated segmented partial before the single-stream
         // fallback, which manages its own ".part" resume state.
-        fs::remove_file(&part_path).await.ok();
-        let bytes = download_single(&client, &params, &destination).await?;
-        let (actual, digest) = if params.checksum.is_some() {
-            let (actual, sha256, comparable) = hash_file(&destination, params.checksum.as_deref()).await?;
-            if !checksum::matches(params.checksum.as_deref(), &comparable) {
-                return Err("download checksum mismatch".into());
+        for stale in [&journal_path, &part_path] {
+            if let Err(error) = fs::remove_file(stale).await {
+                if error.kind() != io::ErrorKind::NotFound {
+                    return Err(format!("could not remove segmented fallback state: {error}"));
+                }
             }
-            (actual, sha256)
-        } else {
-            let actual = fs::metadata(&destination).await.map_err(|e| e.to_string())?.len();
-            (actual, String::new())
-        };
+        }
+        let single = download_single(&client, &params, &destination, None).await?;
+        let actual = fs::metadata(&destination).await.map_err(|e| e.to_string())?.len();
         let temporary = destination.with_extension("transfer-parts");
         fs::remove_dir_all(&temporary).await.ok();
         return Ok(DownloadResult {
             path: destination.display().to_string(),
-            bytes: actual.max(bytes),
-            sha256: digest,
+            bytes: actual.max(single.bytes),
+            sha256: single.sha256,
             segments: 1,
+            verified_algorithm: single.verified_algorithm,
+            verified_digest: single.verified_digest,
         });
     }
 
-    if let Some(err) = throttle_error {
-        let orphaned = scheduler.orphaned_bytes();
-        if orphaned > 0 {
-            return Err(err);
-        }
-        eprintln!("[RANGE_THROTTLE_ABSORBED] {err}; refused ranges were finished by the remaining connections");
-    }
     if let Some(err) = range_error {
         return Err(err);
     }
     writer_result?;
+    params.check_control()?;
     let temporary = destination.with_extension("transfer-parts");
     fs::remove_dir_all(&temporary).await.ok();
-    // Atomically promote the fully-written segmented partial to the final path.
-    //
-    // Idempotent and non-destructive. Removing the destination BEFORE checking
-    // that the source exists destroys a finished file whenever the partial is
-    // already gone -- a retry after a promote that in fact succeeded, or another
-    // process sharing this destination directory. That path deleted a complete
-    // 2 GB volume and then failed with "cannot find the file specified".
-    // Either branch falls through to the size/checksum verification below, so an
-    // already-promoted file is still proven correct rather than assumed.
-    let (bytes, digest) = if params.checksum.is_some() {
+    let (bytes, digest, verified_algorithm, verified_digest) = if params.checksum.is_some() {
+        let algo = params.checksum.as_deref().and_then(|v| checksum::split(v).ok()).map(|(a, _)| a.name().to_string());
         let (bytes, sha256, comparable) = hash_file(&part_path, params.checksum.as_deref()).await?;
         if bytes != size {
             return Err(format!(
@@ -1278,7 +1343,7 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
         if !checksum::matches(params.checksum.as_deref(), &comparable) {
             return Err("download checksum mismatch".into());
         }
-        (bytes, sha256)
+        (bytes, sha256, algo, Some(comparable))
     } else {
         let bytes = fs::metadata(&part_path)
             .await
@@ -1289,17 +1354,21 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
                 "downloaded size mismatch: expected {size}, got {bytes}"
             ));
         }
-        (bytes, String::new())
+        (bytes, String::new(), None, None)
     };
     checkpoint::replace(&part_path, &destination)?;
     if let Err(error) = fs::remove_file(&journal_path).await {
-        eprintln!("[CHECKPOINT_CLEANUP] {error}");
+        if error.kind() != io::ErrorKind::NotFound {
+            eprintln!("[CHECKPOINT_CLEANUP] {error}");
+        }
     }
     Ok(DownloadResult {
         path: destination.display().to_string(),
         bytes,
         sha256: digest,
         segments: total_segments,
+        verified_algorithm,
+        verified_digest,
     })
 }
 
@@ -1307,7 +1376,8 @@ async fn download(client: Client, params: DownloadParams) -> Result<DownloadResu
 async fn dispatch(
     request: RpcRequest,
     pool: Arc<session::ClientPool>,
-    registry: Arc<session::Registry>,
+    control: Option<Arc<session::TransferControl>>,
+    shared: Arc<Shared>,
 ) -> RpcResponse<DownloadResult> {
     let mut params = match serde_json::from_value::<DownloadParams>(request.params) {
         Ok(params) => params,
@@ -1337,14 +1407,8 @@ async fn dispatch(
             }
         }
     };
-    let transfer_id = params.transfer_id.clone();
-    if let Some(id) = transfer_id.as_deref() {
-        params.control = Some(registry.register(id));
-    }
-    let outcome = download(client, params).await;
-    if let Some(id) = transfer_id.as_deref() {
-        registry.forget(id);
-    }
+    params.control = control;
+    let outcome = download(client, params, &shared).await;
     match outcome {
         Ok(result) => RpcResponse {
             jsonrpc: "2.0",
@@ -1412,6 +1476,7 @@ async fn main() {
     let pool = Arc::new(session::ClientPool::default());
     let registry = Arc::new(session::Registry::default());
     let mut running = tokio::task::JoinSet::new();
+    let shared = Arc::new(Shared::default());
     let tunnels = Arc::new(tunnel::Tunnels::default());
     let blocker = Arc::new(adblock::Blocker::default());
 
@@ -1432,7 +1497,19 @@ async fn main() {
         }
     });
 
-    while let Some(line) = line_rx.recv().await {
+    loop {
+        let line = tokio::select! {
+            line = line_rx.recv() => match line {
+                Some(line) => line,
+                None => break,
+            },
+            joined = running.join_next(), if !running.is_empty() => {
+                if let Some(Err(error)) = joined {
+                    eprintln!("[CORE_TASK_JOIN_FAILED] {error}");
+                }
+                continue;
+            }
+        };
         let line = line.trim().to_string();
         if line.is_empty() {
             continue;
@@ -1449,14 +1526,40 @@ async fn main() {
             }
         };
         match request.method.as_str() {
+            "range_plan_replay" => {
+                let result = serde_json::from_value::<planner::Snapshot>(request.params)
+                    .map_err(|error| error.to_string())
+                    .and_then(|snapshot| snapshot.replay().map_err(str::to_owned));
+                session::emit(&match result {
+                    Ok(widths) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": {"widths": widths}}),
+                    Err(message) => error_response(request.id, "INVALID_PARAMS", &message),
+                });
+            }
             "download" => {
                 let pool = pool.clone();
                 let registry = registry.clone();
+                let shared = shared.clone();
+                let transfer_id = request.params.get("transfer_id")
+                    .and_then(serde_json::Value::as_str).map(str::to_owned);
+                let control = transfer_id.as_deref().map(|id| registry.register(id));
                 running.spawn(async move {
-                    let response = dispatch(request, pool, registry).await;
+                    let response = dispatch(request, pool, control, shared).await;
+                    if let Some(id) = transfer_id.as_deref() {
+                        registry.forget(id);
+                    }
                     session::emit(
                         &serde_json::to_value(response).expect("serialize response"),
                     );
+                });
+            }
+            "set_bandwidth" => {
+                let rate = request.params.get("bytes_per_second").and_then(serde_json::Value::as_u64);
+                session::emit(&match rate {
+                    Some(rate) => {
+                        shared.limiter.set_rate(rate);
+                        serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": {"bytes_per_second": rate}})
+                    }
+                    None => error_response(request.id, "INVALID_PARAMS", "bytes_per_second must be a whole number"),
                 });
             }
             // Stopping is answered immediately; the transfer itself unwinds at
@@ -1510,5 +1613,9 @@ async fn main() {
     }
 
     // stdin closed: let anything still in flight finish and report.
-    while running.join_next().await.is_some() {}
+    while let Some(result) = running.join_next().await {
+        if let Err(error) = result {
+            eprintln!("[CORE_TASK_JOIN_FAILED] {error}");
+        }
+    }
 }

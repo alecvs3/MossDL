@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -15,7 +16,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from .errors import DownloadCanceled, DownloadPaused, NeedsUser
-from .limits import CircuitOpenError, ResourceManager
+from .limits import CircuitOpenError, ResourceManager, is_local_outcome
 from .models import ResolvedItem
 from .segment_stealer import DynamicSegmentCoordinator, SegmentState
 from .range_planner import RangeCapability, RangePlanner
@@ -440,7 +441,8 @@ class CustomAsyncBackend:
                     try:
                         await self.resources.active_segments.acquire()
                     except BaseException:
-                        await host.release(False)
+                        # Never reached the host: nothing to hold against it.
+                        await host.release(None)
                         raise
                     success = False
                     circuit = None
@@ -520,7 +522,9 @@ class CustomAsyncBackend:
                         last_backoff = decorrelated_jitter(last_backoff, base_seconds=1.0, max_seconds=30.0)
                         sleep_for = last_backoff
                     finally:
-                        await host.release(success)
+                        leaving = sys.exc_info()[1]
+                        local = leaving is not None and is_local_outcome(leaving)
+                        await host.release(None if local else success)
                         self.resources.active_segments.release()
                     if sleep_for is not None:
                         # Admission permits are already released, so a throttled

@@ -332,10 +332,6 @@ export function DownloadsPage({
   const totalSpeed = active.reduce((a, d) => a + d.speed, 0);
   const filtered = viewDownloads.filter((d) => d.name.toLowerCase().includes(search.toLowerCase()));
 
-  // Grid column template — shared between header and every row
-  // The action column must grow to fit Solve + Pause + Delete.  A fixed 40px
-  // track lets the Solve button overflow on top of the other row actions.
-
   const sortItems = (items: DownloadWithHistory[]) => {
     if (!sortKey) return items;
     return [...items].sort((a, b) => {

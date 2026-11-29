@@ -133,7 +133,7 @@ class OperationalObservabilityTests(unittest.TestCase):
 
         try:
             cmd = [sys.executable, str(script_path), "--output", str(out_json), "--format", "json"]
-            proc = subprocess.run(cmd, capture_output=True, text=True)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             self.assertEqual(proc.returncode, 0, f"CLI failed: {proc.stderr}")
 
             self.assertTrue(out_json.exists())

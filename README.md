@@ -6,7 +6,9 @@
 
 <h1>MossDL</h1>
 
-<p><strong>A download manager that finds the file behind the page, and fetches it on the connection you choose.</strong></p>
+<p><strong>All-in-one download manager for the whole download process.</strong></p>
+
+<p>A download manager that finds the file behind the page, and fetches it on the connection you choose.</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download for Windows</strong></a> ·
@@ -140,7 +142,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 The extension talks only to the MossDL app on your computer, over the browser's native messaging. It does not contact any other server.
 
-Until it is listed in the stores, install it from the app: **Settings → Browser extension**, or from source with `npm run browser:install`.
+Install from the [Chrome Web Store](https://chromewebstore.google.com/detail/mossdl-capture/dknlgnaknfaoflbmobdknjfjdagieccm) (Chrome and Edge), [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/mossdl-capture/), directly in the app under **Settings → Browser extension**, or from source with `npm run browser:install`.
 
 ## Privacy
 
@@ -176,7 +178,7 @@ MossDL isn't the right tool for everything.
 
 ### Benchmarks
 
-A like-for-like benchmark against JDownloader 2, Internet Download Manager, Free Download Manager, AB Download Manager and Motrix is being prepared. The method is in [docs/benchmarks/METHODOLOGY.md](docs/benchmarks/METHODOLOGY.md); results will be published with their raw data, not before.
+MossDL 0.1.2 was compared with Internet Download Manager, Free Download Manager, JDownloader 2, AB Download Manager, Motrix, Mister Download Manager, XDM and aria2 on one Windows PC against a local server. See the [results and per-round data](https://mossdl.com/compare/) and the [harness method](benchmark/METHODOLOGY.md). MossDL was fastest on the batch of 100 files; other clients were faster on some of the other workloads.
 
 ## Building from source
 

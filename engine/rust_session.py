@@ -159,8 +159,28 @@ class CoreSession:
             for line in iter(process.stderr.readline, ""):
                 if line.strip():
                     self._stderr_tail.append(line.rstrip())
+                if line.startswith('{"details":'):
+                    self._record_range_event(line)
         except (OSError, ValueError):
             pass
+
+    @staticmethod
+    def _record_range_event(line: str) -> None:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            telemetry_bus.record(
+                level="DEBUG", subsystem="engine:concurrency",
+                message="[RANGE_TELEMETRY_REJECTED] Invalid core telemetry frame",
+            )
+            return
+        name = event.get("event")
+        details = event.get("details")
+        if isinstance(name, str) and name.startswith("range_") and isinstance(details, dict):
+            telemetry_bus.record(
+                level="DEBUG", subsystem="engine:concurrency", message=name,
+                context={"transfer_id": event.get("transfer_id"), **details},
+            )
 
     def _abandon_pending(self, process: subprocess.Popen[str]) -> None:
         """Wake every waiting transfer once the process can no longer answer."""
@@ -256,6 +276,26 @@ class CoreSession:
             except Exception:
                 pass
 
+    def set_bandwidth(self, rate: int) -> None:
+        """Apply a new total speed cap to a running core; a new one gets it per download."""
+        with self._lock:
+            process = self._process
+            if process is None or process.poll() is not None:
+                return
+            try:
+                self._send_locked(process, {
+                    "jsonrpc": "2.0",
+                    "id": next(self._ids),
+                    "method": "set_bandwidth",
+                    "params": {"bytes_per_second": rate},
+                })
+            except (CoreUnavailable, OSError, ValueError) as exc:
+                telemetry_bus.record(
+                    level="WARN", subsystem="engine:concurrency",
+                    message="[SPEED_CAP_NOT_APPLIED] Running transfers keep the previous cap",
+                    context={"bytes_per_second": rate, "reason": str(exc)},
+                )
+
     def finish(self, transfer_id: str) -> None:
         self._transfers.pop(transfer_id, None)
 
@@ -289,14 +329,15 @@ def wait_for_result(
     outcome, so the transfer always ends by reporting rather than by being
     killed part way through a write.
     """
-    asked_to_stop = False
+    requested_stop = None
     while True:
+        cancel = should_cancel()
+        if (cancel and requested_stop is not True) or (requested_stop is None and should_pause()):
+            request_stop(cancel)
+            requested_stop = cancel
         try:
             message = inbox.get(timeout=0.1)
         except queue.Empty:
-            if not asked_to_stop and (should_cancel() or should_pause()):
-                request_stop(should_cancel())
-                asked_to_stop = True
             continue
         if message is _PROCESS_LOST:
             raise CoreUnavailable("Rust transfer-core stopped before answering")

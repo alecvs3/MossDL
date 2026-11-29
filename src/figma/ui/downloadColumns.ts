@@ -18,7 +18,7 @@ export const DOWNLOAD_COLUMNS: ColumnDef[] = [
   { id: "type", title: "Type", size: 48, minSize: 40, maxSize: 120, align: "center", hiddenByDefault: true },
   { id: "added", title: "Added", size: 110, minSize: 70, maxSize: 220, hiddenByDefault: true, description: "When the download was added" },
   { id: "folder", title: "Saved to", size: 200, minSize: 110, maxSize: 600, hiddenByDefault: true, description: "Destination folder" },
-  { id: "actions", title: "", size: 64, minSize: 64, maxSize: 64, align: "right", locked: true, description: "Row actions" },
+  { id: "actions", title: "", size: 64, minSize: 64, maxSize: 64, align: "right", locked: true, pinEnd: true, description: "Row actions" },
 ];
 
 export const EXPLORE_COLUMNS_KEY = "nexload.columns.explore.v2";
@@ -32,7 +32,7 @@ export const EXPLORE_COLUMNS: ColumnDef[] = [
   { id: "match", title: "Match", size: 96, minSize: 70, maxSize: 160, sortKey: "match", description: "How likely this is the download you want" },
   { id: "added", title: "Added", size: 78, minSize: 60, maxSize: 140, align: "right", sortKey: "added", description: "When it was found" },
   { id: "url", title: "Address", size: 240, minSize: 120, maxSize: 700, hiddenByDefault: true, description: "Full link" },
-  { id: "actions", title: "", size: 56, minSize: 56, maxSize: 56, align: "right", locked: true, description: "Row actions" },
+  { id: "actions", title: "", size: 56, minSize: 56, maxSize: 56, align: "right", locked: true, pinEnd: true, description: "Row actions" },
 ];
 
 export const LOCATION_COLUMNS_KEY = "nexload.columns.vpn-locations.v2";
@@ -44,7 +44,7 @@ export const LOCATION_COLUMNS: ColumnDef[] = [
   { id: "ip", title: "Exit IP", size: 124, minSize: 90, maxSize: 220, description: "Public address seen through this route" },
   { id: "latency", title: "Latency", size: 76, minSize: 60, maxSize: 140, align: "right", sortKey: "latency" },
   { id: "checked", title: "Checked", size: 88, minSize: 64, maxSize: 160, align: "right", hiddenByDefault: true },
-  { id: "actions", title: "", size: 36, minSize: 36, maxSize: 36, align: "right", locked: true, description: "Row actions" },
+  { id: "actions", title: "", size: 36, minSize: 36, maxSize: 36, align: "right", locked: true, pinEnd: true, description: "Row actions" },
 ];
 
 export const PROXY_COLUMNS_KEY = "nexload.columns.proxies.v1";
@@ -58,7 +58,7 @@ export const PROXY_COLUMNS: ColumnDef[] = [
   { id: "ip", title: "Exit IP", size: 130, minSize: 90, maxSize: 220 },
   { id: "checked", title: "Checked", size: 88, minSize: 64, maxSize: 160, align: "right" },
   { id: "enabled", title: "On", size: 46, minSize: 46, maxSize: 46, align: "center", locked: true, description: "Use this proxy" },
-  { id: "actions", title: "", size: 34, minSize: 34, maxSize: 34, align: "right", locked: true, description: "Row actions" },
+  { id: "actions", title: "", size: 34, minSize: 34, maxSize: 34, align: "right", locked: true, pinEnd: true, description: "Row actions" },
 ];
 
 export const HISTORY_COLUMNS_KEY = "nexload.columns.history.v3";
@@ -73,4 +73,5 @@ export const HISTORY_COLUMNS: ColumnDef[] = [
   { id: "host", title: "Host", size: 130, minSize: 70, maxSize: 260 },
   { id: "folder", title: "Saved to", size: 200, minSize: 110, maxSize: 600, hiddenByDefault: true },
   { id: "finished", title: "Finished", size: 84, minSize: 64, maxSize: 200, align: "right" },
+  { id: "actions", title: "", size: 52, minSize: 52, maxSize: 52, align: "right", locked: true, pinEnd: true, description: "Row actions" },
 ];

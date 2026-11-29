@@ -23,7 +23,8 @@ class ProviderFailureTests(unittest.TestCase):
         self.assertEqual(result.retry_after, 12)
 
     def test_failure_transition_is_redacted_restart_safe_and_terminal_guarded(self):
-        task = DownloadTask("https://fixture.example/file", self.temp.name, id="failure-task")
+        # Not queued: the running scheduler would otherwise start it mid-test.
+        task = DownloadTask("https://fixture.example/file", self.temp.name, id="failure-task", state="paused")
         self.service.store.save(task)
         result = self.service.dispatch("provider_failure", {
             "task_id": task.id, "provider_id": "fixture", "category": "captcha",

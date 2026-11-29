@@ -1056,7 +1056,7 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
   border-radius: 8px;
   background: rgba(255,255,255,0.028);
   border: 1px solid rgba(255,255,255,0.055);
-  overflow: hidden;
+  overflow: clip;
   transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
   cursor: default;
   animation: rowIn 0.18s ease-out;
@@ -1074,24 +1074,71 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
    type and the header take the same inset and a 1px border (transparent on
    the header), which keeps each column edge on the same pixel. */
 .dt-scroll {
+  --dt-gap: 8px;
+  --dt-row-pad-start: 14px;
+  --dt-row-pad-end: 10px;
+  --dt-row-border: 1px;
+  --dt-pin-end: calc(var(--dt-row-pad-end) + var(--dt-row-border));
   position: relative;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow: auto;
   outline: none;
 }
-.dt-content { min-width: var(--dt-min, 0); }
+.dt-content {
+  min-width: calc(
+    var(--dt-tracks-width) + var(--dt-gaps) * var(--dt-gap) +
+    var(--dt-row-pad-start) + var(--dt-row-pad-end) + 2 * var(--dt-row-border)
+  );
+}
 .dt-scroll .dl-col-header,
 .dt-scroll .dl-row,
 .dt-scroll .dl-row-small,
 .dt-scroll .dt-row {
   display: grid;
   grid-template-columns: var(--dt-cols);
-  column-gap: 8px;
-  padding-left: 14px;
-  padding-right: 10px;
-  border-left-width: 1px;
-  border-right-width: 1px;
+  column-gap: var(--dt-gap);
+  padding-inline: var(--dt-row-pad-start) var(--dt-row-pad-end);
+  border-inline-width: var(--dt-row-border);
+}
+.dt-scroll .dl-col-header {
+  margin-inline: calc(-1 * var(--dt-scroll-pad-start)) calc(-1 * var(--dt-scroll-pad-end));
+  padding-inline: calc(var(--dt-row-pad-start) + var(--dt-scroll-pad-start))
+    calc(var(--dt-row-pad-end) + var(--dt-scroll-pad-end));
+}
+.dt-scroll [data-pin-end] {
+  justify-self: end;
+  width: var(--dt-pin-width);
+}
+.dt-scroll[data-overflows] {
+  scroll-padding-inline-end: calc(var(--dt-pin-width) + var(--dt-pin-end));
+}
+.dt-scroll[data-overflows] [data-pin-end] {
+  position: sticky;
+  inset-inline-end: var(--dt-pin-end);
+  align-self: stretch;
+  z-index: 1;
+  background-color: inherit;
+}
+/* Cover scrolled cells with the row's color on top of an opaque table surface. */
+.dt-scroll[data-overflows] [data-pin-end]::before,
+.dt-scroll[data-overflows] [data-pin-end]::after {
+  content: "";
+  display: block;
+  position: absolute;
+  inset-block: 0;
+  inset-inline: calc(var(--dt-gap) / -2) calc(-1 * var(--dt-pin-end));
+  pointer-events: none;
+}
+.dt-scroll[data-overflows] [data-pin-end]::before {
+  background: var(--app-bg);
+  z-index: -2;
+}
+.dt-scroll[data-overflows] [data-pin-end]::after {
+  width: auto;
+  background-color: inherit;
+  z-index: -1;
 }
 .dt-row {
   align-items: center;
@@ -1249,6 +1296,10 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   border-radius: 0;
   background: rgba(255,255,255,0.06);
   width: 100%;
+  pointer-events: none;
+}
+.dt-scroll[data-overflows] .dl-row-progress {
+  z-index: 2;
 }
 .dl-row-progress-fill {
   height: 100%;
@@ -1267,7 +1318,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   border-radius: 6px;
   background: rgba(255,255,255,0.022);
   border: 1px solid rgba(255,255,255,0.045);
-  overflow: hidden;
+  overflow: clip;
   cursor: default;
   animation: rowIn 0.18s ease-out;
   transition: background 0.12s;
@@ -1624,7 +1675,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
 .hist-card:hover { background: var(--surface-05); border-color: var(--line-10); }
 .hist-card.selected { background: var(--accent-soft); border-color: var(--accent-line); }
 .hist-card.expanded { background: var(--surface-04); border-color: var(--line-12); }
-.hist-card.nested { margin: 2px 6px 2px 18px; background: var(--surface-02); }
+.hist-card.nested { margin: 2px 0; border-inline: 0; background: var(--surface-02); }
 .hist-card.package > .dt-row { font-weight: 600; }
 .hist-card .dt-row { border-radius: 7px; }
 /* The card border stands in for the row border, so columns stay on the header's pixels. */

@@ -35,7 +35,8 @@ class ProviderCompatibilityTests(unittest.TestCase):
         self.assertEqual(errors, {}, json.dumps(errors, indent=2))
 
     def test_every_overlap_has_local_resolve_and_reference_crawler(self):
-        self.assertGreaterEqual(len(self.overlaps), 70)
+        # 7 hosts whose provider classes were lost were removed in 0.1.2.
+        self.assertGreaterEqual(len(self.overlaps), 66)
         for record in self.overlaps:
             with self.subTest(provider=record.provider_id):
                 self.assertIn("resolve", record.local_operations)

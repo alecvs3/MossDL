@@ -33,7 +33,7 @@
 .xp-row { min-height: 30px; height: 30px; cursor: default; border-radius: 5px; }
 .xp-row .download-cell { align-self: stretch; }
 /* Header and rows share one inset, like every table. */
-.xp-table .dl-col-header, .dt-scroll .xp-row { padding-left: 6px; }
+.dt-scroll.xp-table { --dt-row-pad-start: 6px; }
 .xp-row:hover { background: var(--surface-05); }
 .xp-row.selected, .xp-row.selected:hover { background: var(--accent-soft); }
 .xp-row.focused { border-color: var(--accent-line); }

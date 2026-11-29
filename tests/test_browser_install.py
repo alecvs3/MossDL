@@ -17,7 +17,7 @@ from scripts.build_browser_extension import (
 
 class BrowserInstallTests(unittest.TestCase):
     def _run_cli(self, *arguments):
-        return subprocess.run([sys.executable, "-m", "engine.cli", *arguments], capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-m", "engine.cli", *arguments], capture_output=True, text=True, timeout=30)
 
     def test_install_is_deterministic_idempotent_and_scoped(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -77,7 +77,7 @@ class BrowserInstallTests(unittest.TestCase):
             self.assertEqual(status.returncode, 0, status.stderr)
             self.assertTrue(json.loads(status.stdout)["installed"])
             entrypoint = subprocess.run([sys.executable, "engine_entrypoint.py", "browser-status",
-                                         "--registration-root", str(registration)], capture_output=True, text=True)
+                                         "--registration-root", str(registration)], capture_output=True, text=True, timeout=30)
             self.assertEqual(entrypoint.returncode, 0, entrypoint.stderr)
             self.assertTrue(json.loads(entrypoint.stdout)["installed"])
             uninstalled = self._run_cli(*common, "browser-uninstall", "--registration-root", str(registration))

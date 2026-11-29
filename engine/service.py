@@ -31,7 +31,7 @@ from .archive_joiner import ArchiveOrchestrator, BinaryPartJoiner, MultiPartDete
 from .shortlink_resolver import RecursiveShortlinkResolver
 from .flaresolverr_client import FlareSolverrClient
 from .custom_downloader import CustomAsyncBackend
-from .limits import ResourceManager, SchedulerPolicy, normalize_bandwidth_rate
+from .limits import ResourceManager, SchedulerPolicy, is_local_outcome, normalize_bandwidth_rate
 from .concurrency_auditor import concurrency_auditor
 from .storage_concurrency import StorageHostConcurrencyManager
 from .rust_backend import RustTransferBackend
@@ -364,6 +364,7 @@ class EngineService:
             request_timeout_seconds=int(network.get("timeoutSeconds", 30)),
             bandwidth_bytes_per_second=max(0, configured_rate),
         ))
+        self.resources.policy.provider_limits["generic"] = self.resources.policy.max_active_tasks
         self.plugins.set_resource_manager(self.resources)
         for provider_id, manifest in self.plugins.manifests.items():
             limits = manifest.get("limits", {}) or {}
@@ -372,10 +373,21 @@ class EngineService:
                 concurrency=limits.get("max_concurrent_items"),
                 requests_per_second=limits.get("requests_per_second"),
             )
+        planner_mode = os.environ.get("TRANSFER_RANGE_PLANNER", "shadow").lower().strip()
+        if planner_mode not in {"static", "shadow", "adaptive"}:
+            telemetry_bus.record(
+                level="WARN", subsystem="engine:concurrency",
+                message="[RANGE_PLANNER_MODE_REJECTED] Unknown range planner mode",
+                context={"fallback": "shadow"},
+            )
+            planner_mode = "shadow"
         self.rust_backend = RustTransferBackend(
             max_segments=self.resources.policy.max_segments_per_file,
-            min_segment_size=self.resources.policy.min_segment_size,
             max_retries=self.resources.policy.max_retries,
+            bandwidth_rate=self.resources.policy.bandwidth_bytes_per_second,
+            planner_mode=planner_mode,
+            planner_global_limit=self.resources.policy.max_active_segments,
+            planner_origin_limit=self.resources.policy.per_host_transfers,
         )
         self.custom_backend = CustomAsyncBackend(self.resources)
         self.backend_selector = BackendSelector()
@@ -590,6 +602,7 @@ class EngineService:
             message="EngineService teardown completed",
             context={"data_dir": str(self.data_dir)},
         )
+        telemetry_bus.flush(close=True)
 
 
     def _loop_runner(self) -> None:
@@ -884,6 +897,7 @@ class EngineService:
     def _apply_runtime_settings(self, settings: dict[str, dict[str, Any]], changed: list[str]) -> None:
         general, network = settings["general"], settings["network"]
         self.resources.policy.max_active_tasks = int(general.get("maxConcurrent", _DEFAULT_MAX_CONCURRENT))
+        self.resources.policy.provider_limits["generic"] = self.resources.policy.max_active_tasks
         self.resources.policy.max_retries = int(general.get("retryCount", 3)) if general.get("retryFailed", True) else 0
         self.resources.policy.max_segments_per_file = int(network.get("connectionsPerFile", 8))
         self.resources.policy.request_timeout_seconds = int(network.get("timeoutSeconds", 30))
@@ -5054,7 +5068,7 @@ class EngineService:
                             context={"error": str(exc)},
                         )
                 auto_start = bool(self._ui_settings()["general"].get("autoStart", True))
-                tasks = self.store.list()
+                tasks = self.store.list_non_terminal()
                 if not self._engine_paused and auto_start:
                     # PIPE-01 & PIPE-04: Sentinel Part 1 Probe & Staggered Jitter Admission
                     pkg_map = self._multipart_package_map(tasks)
@@ -5842,7 +5856,26 @@ class EngineService:
                     sess_log._stall_start_time = None
                 if is_last_item:
                     self._transition(task, "verifying", "TaskVerifying", f"Verifying item {item_index + 1} integrity")
-                checksum_algorithm, _, expected_checksum = item.checksum.partition(":") if item.checksum else ("sha256", "", None)
+                if item.checksum and ":" in item.checksum:
+                    checksum_algorithm, _, expected_checksum = item.checksum.partition(":")
+                    checksum_algorithm = checksum_algorithm.strip().lower() or "sha256"
+                    expected_checksum = expected_checksum.strip()
+                elif item.checksum:
+                    checksum_algorithm, expected_checksum = "sha256", item.checksum.strip()
+                else:
+                    checksum_algorithm, expected_checksum = "sha256", None
+                rust_verified = (item.metadata or {}).pop("_rust_verified_checksum", None)
+                observed_checksum = None
+                if (
+                    isinstance(rust_verified, dict)
+                    and expected_checksum
+                    and str(rust_verified.get("algorithm") or "").lower() == checksum_algorithm
+                    and str(rust_verified.get("path") or "") == str(downloaded_path)
+                    and downloaded_path is not None
+                    and downloaded_path.is_file()
+                    and downloaded_path.stat().st_size == int(rust_verified.get("size") or -1)
+                ):
+                    observed_checksum = str(rust_verified.get("digest") or "").strip() or None
                 self._transition_stage(task, "verifying_integrity" if is_last_item else "downloading", {
                     "source": "integrity",
                     "algorithm": checksum_algorithm or "sha256",
@@ -5863,6 +5896,7 @@ class EngineService:
                     content_type=(item.metadata or {}).get("content_type"),
                     etag=(item.metadata or {}).get("etag"),
                     last_modified=(item.metadata or {}).get("last_modified"),
+                    observed_checksum=observed_checksum,
                 )
                 if integrity.state in {"corrupt", "provider_rejected"}:
                     raise RuntimeError(integrity.reason or "download integrity validation failed")
@@ -7156,17 +7190,22 @@ class EngineService:
                                       task_id: str | None = None):
         """Apply the same provider/account/host admission to opaque backends."""
         provider = str(getattr(item, "provider", "") or "").lower()
-        requested_width = self.resources.policy.provider_limits.get(
-            provider, self.resources.policy.per_provider_transfers)
+        default_width = (
+            self.resources.policy.max_active_tasks
+            if provider == "generic"
+            else self.resources.policy.per_provider_transfers
+        )
+        requested_width = self.resources.policy.provider_limits.get(provider, default_width)
         host = await self.resources.prepare_segment_window(
             item.direct_url or item.source_url,
             requested_width,
         )
         await host.acquire()
-        success = False
+        success: bool | None = False
         try:
             async with self.resources.item_slot(item):
-                await self.resources.acquire_request(item.direct_url or item.source_url)
+                if provider != "generic":
+                    await self.resources.acquire_request(item.direct_url or item.source_url)
                 target_host = (urlsplit(item.direct_url or item.source_url).hostname or "unknown").lower()
                 adaptive_key = (
                     f"{provider}:{(item.metadata or {}).get('account_ref') or '-'}:{target_host}"
@@ -7194,6 +7233,10 @@ class EngineService:
                 result = await asyncio.to_thread(download, item, destination, progress, control)
                 success = True
                 return result
+        except BaseException as exc:
+            # A pause, cancel or lost sidecar must not narrow the host window.
+            success = None if is_local_outcome(exc) else False
+            raise
         finally:
             await host.release(success)
 
@@ -7278,7 +7321,9 @@ class EngineService:
         if backend_name == "rust":
             # The route profile is bound here rather than threaded through
             # _download_external_item, which stays a generic admission wrapper.
-            transfer = functools.partial(self.rust_backend.download, route_profile=route_profile)
+            transfer = functools.partial(
+                self.rust_backend.download, route_profile=route_profile, planner_priority=task.priority,
+            )
             outcome = await self._download_external_item(
                 transfer, item, destination, progress, control, task.id)
             # Report the ranges the core actually used. The session log's

@@ -136,7 +136,7 @@ class SecurityScanTests(unittest.TestCase):
 
         # Safe corpus must exit 0
         cmd_safe = [sys.executable, str(scanner_script), "--root", str(self.free_path), "--format", "json"]
-        proc_safe = subprocess.run(cmd_safe, capture_output=True, text=True)
+        proc_safe = subprocess.run(cmd_safe, capture_output=True, text=True, timeout=30)
         self.assertEqual(proc_safe.returncode, 0, f"Expected exit 0 for safe corpus, got: {proc_safe.stderr}")
         report_safe = json.loads(proc_safe.stdout)
         self.assertEqual(report_safe["status"], "passed")
@@ -144,7 +144,7 @@ class SecurityScanTests(unittest.TestCase):
 
         # Secret-bearing corpus must exit 1
         cmd_bearing = [sys.executable, str(scanner_script), "--root", str(self.bearing_path), "--format", "json"]
-        proc_bearing = subprocess.run(cmd_bearing, capture_output=True, text=True)
+        proc_bearing = subprocess.run(cmd_bearing, capture_output=True, text=True, timeout=30)
         self.assertEqual(proc_bearing.returncode, 1, "Expected exit 1 for secret-bearing corpus")
         report_bearing = json.loads(proc_bearing.stdout)
         self.assertEqual(report_bearing["status"], "failed")

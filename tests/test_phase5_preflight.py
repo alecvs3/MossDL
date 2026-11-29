@@ -24,7 +24,7 @@ class Phase5PreflightTests(unittest.TestCase):
 
     def test_preflight_cli_exit_codes(self):
         script_path = Path(__file__).parents[1] / "scripts" / "phase5_preflight.py"
-        res = subprocess.run([sys.executable, str(script_path), "--json"], capture_output=True, text=True)
+        res = subprocess.run([sys.executable, str(script_path), "--json"], capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, f"Expected 0 exit, stderr: {res.stderr}")
         data = json.loads(res.stdout)
         self.assertEqual(data["preflight"], "passed")
