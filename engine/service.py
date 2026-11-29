@@ -7432,13 +7432,14 @@ class EngineService:
             )
             # The route profile is bound here rather than threaded through
             # _download_external_item, which stays a generic admission wrapper.
-            transfer = functools.partial(
-                self.rust_backend.download,
-                route_profile=route_profile,
-                planner_priority=task.priority,
-                origin_queue_files=origin_files,
-                origin_queue_bytes=origin_bytes,
-            )
+            rust_kwargs: dict[str, Any] = {
+                "route_profile": route_profile,
+                "planner_priority": task.priority,
+            }
+            if isinstance(self.rust_backend, RustTransferBackend):
+                rust_kwargs["origin_queue_files"] = origin_files
+                rust_kwargs["origin_queue_bytes"] = origin_bytes
+            transfer = functools.partial(self.rust_backend.download, **rust_kwargs)
             outcome = await self._download_external_item(
                 transfer, item, destination, progress, control, task.id)
             # Report the ranges the core actually used. The session log's
