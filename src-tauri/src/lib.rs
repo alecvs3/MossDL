@@ -966,6 +966,9 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&show, &quit])
                 .map_err(|e| format!("could not create tray menu: {e}"))?;
             TrayIconBuilder::new()
+                // Without an explicit icon Windows reserves an empty slot in the tray.
+                .icon(tauri::include_image!("icons/32x32.png"))
+                .tooltip("MossDL")
                 .menu(&menu)
                 .on_menu_event(|app, event| {
                     if event.id.as_ref() == "quit" {
