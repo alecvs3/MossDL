@@ -35,9 +35,9 @@ function hostSummary(hosts: string[]): string {
   return named.length > 1 ? `${named[0]} +${named.length - 1}` : named[0];
 }
 
-export function PluginsTab() {
+export function PluginsTab({ initialQuery = "" }: { initialQuery?: string }) {
   const providers = useContext(ProviderPresentationContext);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]["id"]>("all");
   // The engine's answer to a toggle, shown until the next snapshot carries it.
   const [answered, setAnswered] = useState<Record<string, boolean>>({});

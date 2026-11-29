@@ -52,7 +52,7 @@ function CommandRow({
     : [];
 
   return (
-    <div className="shortcut-row">
+    <div data-setting={command.label} className="shortcut-row">
       <div className="min-w-0">
         <p className="shortcut-label">{command.label}</p>
         {command.description && <p className="shortcut-sub">{command.description}</p>}

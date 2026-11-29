@@ -1,5 +1,5 @@
-import React, { useState, useCallback, useEffect } from "react";
-import type { AppSettings, SettingsTab } from "../types";
+import React, { useState, useCallback, useContext, useEffect, useMemo } from "react";
+import type { AppSettings, Page, SettingsTab } from "../types";
 import type { RouteProfile, CaptchaChallenge, ProviderAccount } from "../../api";
 import {
   listAccounts,
@@ -8,9 +8,10 @@ import {
   getGoogleOAuthUrl,
   openPath,
 } from "../../api";
-import { Icon, ic } from "../icons";
+import { Icon, ic, ProviderPresentationContext } from "../icons";
 import { EXTENSION_STORES } from "../extensionLinks";
 import { Toggle, SettingRow, SectionLabel } from "../ui/SettingsControls";
+import { toast } from "../ui/Toasts";
 import { AdblockSettings } from "./AdblockSettings";
 import { UpdateSettings } from "./UpdateSettings";
 import { ShortcutsSettings } from "./ShortcutsSettings";
@@ -18,6 +19,12 @@ import { parseHotkeyMap, type HotkeyMap } from "../../lib/hotkeys";
 
 import { THEMES } from "../themes";
 import { PluginsTab } from "./settings/PluginsTab";
+import { SettingsResults, SettingsSearchBox } from "./settings/SettingsSearch";
+import { allEntries, searchSettings, type SettingEntry, type SettingsView } from "./settings/settingsIndex";
+
+/** Choices plus the saved value, so a value set elsewhere never shows as another one. */
+const choices = (values: string[], current: string) =>
+  !current || values.includes(String(current)) ? values : [...values, String(current)].sort((a, b) => Number(a) - Number(b));
 
 export function SettingsPage({
   settings,
@@ -28,6 +35,7 @@ export function SettingsPage({
   onSaveSecret,
   onCaptchaSolve,
   onCaptchaSkip,
+  onNavigate,
 }: {
   settings: AppSettings;
   onSettingChange?: (tab: SettingsTab, key: string, value: string | boolean) => void;
@@ -37,9 +45,28 @@ export function SettingsPage({
   onSaveSecret?: (name: string, value: string) => Promise<void>;
   onCaptchaSolve?: (id: string, solution: Record<string, unknown>, generation?: number) => Promise<void>;
   onCaptchaSkip?: (id: string, generation?: number) => Promise<void>;
+  onNavigate?: (page: Page) => void;
 }) {
   // "plugins" is a view, not a settings section: nothing in it is a setting.
-  const [tab, setTab] = useState<SettingsTab | "plugins">("general");
+  const [tab, setTab] = useState<SettingsView>("general");
+  const [query, setQuery] = useState("");
+  const [pluginQuery, setPluginQuery] = useState("");
+  // The row a search result opened; a new object each time, so reopening it flashes again.
+  const [found, setFound] = useState<SettingEntry | null>(null);
+  const plugins = useContext(ProviderPresentationContext);
+  const entries = useMemo(() => allEntries(plugins), [plugins]);
+
+  useEffect(() => {
+    if (!found) return;
+    const row = (name?: string) => name ? document.querySelector<HTMLElement>(`[data-setting="${CSS.escape(name)}"]`) : null;
+    const el = row(found.anchor) ?? row(found.label) ?? row(found.under);
+    if (!el) return;
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("setting-found");
+    const done = () => el.classList.remove("setting-found");
+    el.addEventListener("animationend", done, { once: true });
+    return () => { el.removeEventListener("animationend", done); done(); };
+  }, [found]);
   const [captchaConfirm, setCaptchaConfirm] = useState(false);
   const [connectingTo, setConnectingTo] = useState<string | null>(null);
   const [captchaKey, setCaptchaKey] = useState("");
@@ -58,13 +85,15 @@ export function SettingsPage({
   const [accountError, setAccountError] = useState<string | null>(null);
   const [accountSuccess, setAccountSuccess] = useState<string | null>(null);
 
+  const openLink = (url: string) => void openPath(url).catch((error: unknown) => toast(`Couldn't open: ${String(error)}`, { tone: "danger" }));
+
   const refreshAccounts = useCallback(async () => {
     setLoadingAccounts(true);
     try {
       const data = await listAccounts();
       setAccountsList(data);
-    } catch {
-      // Ignored
+    } catch (error) {
+      setAccountError(`Couldn't load accounts: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       setLoadingAccounts(false);
     }
@@ -143,7 +172,7 @@ export function SettingsPage({
     [onSettingChange, tab]
   );
 
-  const tabs: { id: SettingsTab | "plugins"; icon: string; label: string }[] = [
+  const tabs: { id: SettingsView; icon: string; label: string }[] = [
     { id: "general", icon: ic.settings, label: "General" },
     { id: "network", icon: ic.network, label: "Network" },
     { id: "appearance", icon: ic.eye, label: "Appearance" },
@@ -154,6 +183,20 @@ export function SettingsPage({
     { id: "accounts", icon: ic.userCheck, label: "Accounts" },
     { id: "plugins", icon: ic.layers, label: "Plugins" },
   ];
+
+  const results = searchSettings(entries, query, (id) => tabs.find((t) => t.id === id)?.label ?? id);
+  const showTab = (id: SettingsView) => {
+    setQuery("");
+    setPluginQuery("");
+    setFound(null);
+    setTab(id);
+  };
+  const openResult = (entry: SettingEntry) => {
+    if (entry.page) { onNavigate?.(entry.page); return; }
+    showTab(entry.tab);
+    setPluginQuery(entry.plugin ?? "");
+    setFound({ ...entry });
+  };
 
   const switchLocation = (id: string) => {
     if (id === settings.activeLocation || connectingTo) return;
@@ -188,7 +231,7 @@ export function SettingsPage({
     <div className="flex h-full min-h-0">
       {/* subnav */}
       <div
-        className="w-32 shrink-0 overflow-y-auto pt-1 px-2 space-y-0.5"
+        className="w-44 shrink-0 overflow-y-auto pt-1 px-2 space-y-0.5"
         style={{ borderRight: "1px solid var(--line-06)" }}
       >
         <p
@@ -196,15 +239,16 @@ export function SettingsPage({
             fontSize: "12.5px",
             fontWeight: 700,
             color: "var(--ink-90)",
-            padding: "10px 6px 12px",
+            padding: "10px 6px 8px",
           }}
         >
           Settings
         </p>
+        <SettingsSearchBox query={query} onChange={setQuery} onOpenFirst={() => { if (results[0]) openResult(results[0]); }} />
         {tabs.map((t) => (
           <button
             key={t.id}
-            onClick={() => setTab(t.id)}
+            onClick={() => showTab(t.id)}
             className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md transition-all text-left"
             style={{
               background: tab === t.id ? "var(--accent-soft)" : "transparent",
@@ -228,7 +272,19 @@ export function SettingsPage({
 
       {/* content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-6">
-        {tab === "plugins" && <PluginsTab />}
+        {query.trim() && (
+          <SettingsResults
+            query={query}
+            results={results}
+            tabs={tabs}
+            settings={settings}
+            onOpen={openResult}
+            onToggle={(section, key, value) => onSettingChange?.(section, String(key), value)}
+          />
+        )}
+        {/* Kept mounted while searching, so half-typed forms survive it. */}
+        <div className={query.trim() ? "hidden" : undefined}>
+        {tab === "plugins" && <PluginsTab key={pluginQuery} initialQuery={pluginQuery} />}
 
         {/* ── GENERAL ─────────────────────────────────────────── */}
         {tab === "general" && (
@@ -265,14 +321,14 @@ export function SettingsPage({
                 <button
                   type="button"
                   className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5"
-                  onClick={() => void openPath(EXTENSION_STORES.chrome.url)}
+                  onClick={() => openLink(EXTENSION_STORES.chrome.url)}
                 >
                   Chrome Store <Icon d={ic.externalLink} size={11} />
                 </button>
                 <button
                   type="button"
                   className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5"
-                  onClick={() => void openPath(EXTENSION_STORES.firefox.url)}
+                  onClick={() => openLink(EXTENSION_STORES.firefox.url)}
                 >
                   Firefox AMO <Icon d={ic.externalLink} size={11} />
                 </button>
@@ -311,6 +367,9 @@ export function SettingsPage({
             <SettingRow label="Clear history on exit" sub="Remove completed items on close">
               <Toggle on={settings.clearOnExit} onToggle={() => tog("clearOnExit")} />
             </SettingRow>
+            <SettingRow label="Confirm before clearing" sub="Ask before removing finished downloads from the list">
+              <Toggle on={settings.confirmClear ?? true} onToggle={() => set("confirmClear", !(settings.confirmClear ?? true))} />
+            </SettingRow>
             <UpdateSettings />
             <SectionLabel title="Downloads" />
             <SettingRow label="Max concurrent downloads" sub="Downloads running simultaneously">
@@ -319,7 +378,7 @@ export function SettingsPage({
                 value={settings.maxConcurrent}
                 onChange={(e) => set("maxConcurrent", e.target.value)}
               >
-                {["1", "2", "3", "4", "5", "8", "10"].map((n) => (
+                {choices(["1", "2", "3", "4", "5", "8", "10"], settings.maxConcurrent).map((n) => (
                   <option key={n}>{n}</option>
                 ))}
               </select>
@@ -334,7 +393,7 @@ export function SettingsPage({
                   value={settings.retryCount}
                   onChange={(e) => set("retryCount", e.target.value)}
                 >
-                  {["1", "2", "3", "5", "10"].map((n) => (
+                  {choices(["1", "2", "3", "5", "10"], settings.retryCount).map((n) => (
                     <option key={n}>{n}</option>
                   ))}
                 </select>
@@ -387,7 +446,7 @@ export function SettingsPage({
                 value={settings.connectionsPerFile}
                 onChange={(e) => set("connectionsPerFile", e.target.value)}
               >
-                {["1", "2", "4", "8", "16", "32"].map((n) => (
+                {choices(["1", "2", "4", "8", "16", "32"], settings.connectionsPerFile).map((n) => (
                   <option key={n}>{n}</option>
                 ))}
               </select>
@@ -398,8 +457,8 @@ export function SettingsPage({
                 value={settings.timeoutSeconds}
                 onChange={(e) => set("timeoutSeconds", e.target.value)}
               >
-                {["10", "30", "60", "120"].map((n) => (
-                  <option key={n}>{n}s</option>
+                {choices(["10", "30", "60", "120"], settings.timeoutSeconds).map((n) => (
+                  <option key={n} value={n}>{n}s</option>
                 ))}
               </select>
             </SettingRow>
@@ -429,6 +488,7 @@ export function SettingsPage({
                   <button
                     key={theme.id}
                     type="button"
+                    data-setting={`theme:${theme.id}`}
                     onClick={() => {
                       set("themeName", theme.id);
                       set("colorAccent", theme.accent);
@@ -507,7 +567,7 @@ export function SettingsPage({
                 onToggle={() => tog("autoFullscreenScale")}
               />
             </SettingRow>
-            <SectionLabel title="Theme" />
+            <SectionLabel title="Color" />
             <SettingRow label="Color mode">
               <select
                 className="win-select"
@@ -964,8 +1024,9 @@ export function SettingsPage({
                       fontFamily: "'JetBrains Mono',monospace",
                     }}
                   >
-                    {activeLoc.ping}
-                    <span style={{ fontSize: "9px", fontWeight: 400 }}>ms</span>
+                    {/* Not measured by the engine yet: no number rather than a made-up 0. */}
+                    {activeLoc.ping > 0 ? activeLoc.ping : "—"}
+                    {activeLoc.ping > 0 && <span style={{ fontSize: "9px", fontWeight: 400 }}>ms</span>}
                   </p>
                 </div>
                 <div>
@@ -1153,7 +1214,7 @@ export function SettingsPage({
           <div className="space-y-6">
             <div className="flex items-center justify-between">
               <div>
-                <p style={{ fontSize: "12px", fontWeight: 700, color: "var(--ink-90)" }}>
+                <p data-setting="Provider & Hoster Accounts" style={{ fontSize: "12px", fontWeight: 700, color: "var(--ink-90)" }}>
                   Provider & Hoster Accounts
                 </p>
                 <p style={{ fontSize: "10px", color: "var(--ink-40)", marginTop: "2px" }}>
@@ -1232,7 +1293,7 @@ export function SettingsPage({
                       {googleAuthUrl && (
                         <button
                           type="button"
-                          onClick={() => openPath(googleAuthUrl)}
+                          onClick={() => openLink(googleAuthUrl)}
                           className="text-[10px] text-blue-400 hover:underline flex items-center gap-1"
                         >
                           <Icon d={ic.externalLink} size={11} />
@@ -1324,6 +1385,7 @@ export function SettingsPage({
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

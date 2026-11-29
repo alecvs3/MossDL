@@ -4,13 +4,18 @@ export function Toggle({
   on,
   onToggle,
   disabled = false,
+  label,
 }: {
   on: boolean;
   onToggle: () => void;
   disabled?: boolean;
+  /** Names the switch when no visible row label does. */
+  label?: string;
 }) {
   return (
     <button
+      type="button"
+      aria-label={label}
       onClick={disabled ? undefined : onToggle}
       role="switch"
       aria-checked={on}
@@ -41,6 +46,7 @@ export function SettingRow({
 }) {
   return (
     <div
+      data-setting={label}
       className="flex items-center justify-between py-2.5"
       style={{
         borderBottom: "1px solid var(--line-05)",
@@ -72,6 +78,7 @@ export function SettingRow({
 export function SectionLabel({ title }: { title: string }) {
   return (
     <p
+      data-setting={title}
       style={{
         fontSize: "10.5px",
         fontWeight: 700,

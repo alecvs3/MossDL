@@ -218,6 +218,7 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onSaveSecret={onSaveSecret as any}
           onCaptchaSolve={onCaptchaSolve as any}
           onCaptchaSkip={onCaptchaSkip as any}
+          onNavigate={onPageChange}
         />
       );
 
