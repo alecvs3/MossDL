@@ -3817,8 +3817,9 @@ class EngineService:
                 self.store.save_segment(task.id, item_index, 0, 0, item.size if item else None, False,
                                         "downloading", item_bytes or 0,
                                         (item.metadata or {}).get("validator") if item else None)
-            if not is_complete:
-                self.store.save_progress(task)
+            if not is_complete or last_saved == 0.0:
+                if not is_complete:
+                    self.store.save_progress(task)
                 # Push live progress fields to the frontend via the event outbox.
                 # No revision bump — progress ticks are informational and must not race with state transitions.
                 self.events.emit("TaskUpdated", task.id, {
@@ -7426,7 +7427,9 @@ class EngineService:
         """Move one item's bytes through the named transport."""
         if backend_name == "rust":
             host = (urlsplit(item.direct_url or item.source_url or "").hostname or "").lower()
-            origin_files, origin_bytes = self._origin_queue_counts.get(host, (1, int(item.size or 0)))
+            origin_files, origin_bytes = getattr(self, "_origin_queue_counts", {}).get(
+                host, (1, int(item.size or 0)),
+            )
             # The route profile is bound here rather than threaded through
             # _download_external_item, which stays a generic admission wrapper.
             transfer = functools.partial(

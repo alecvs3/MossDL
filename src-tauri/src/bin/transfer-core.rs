@@ -1537,6 +1537,10 @@ async fn download(
     }
     let journal_written = writer_result?;
     params.check_control()?;
+    let temporary = destination.with_extension("transfer-parts");
+    if temporary.exists() {
+        fs::remove_dir_all(&temporary).await.ok();
+    }
     let (bytes, digest, verified_algorithm, verified_digest) = if params.checksum.is_some() {
         let algo = params.checksum.as_deref().and_then(|v| checksum::split(v).ok()).map(|(a, _)| a.name().to_string());
         let (bytes, sha256, comparable) = hash_file(&part_path, params.checksum.as_deref()).await?;
