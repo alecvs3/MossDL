@@ -222,41 +222,48 @@ export function ExplorePage(props: ExplorePageProps) {
   };
   const searchTotal = useMemo(() => visibleRows(tree, { ...baseView, query: "", shown: undefined }).length, [tree, baseView]);
 
+  const found = view.shown ? rows.filter((r) => view.shown!.has(r.node.id)).length : rows.length;
+
   const visibleFiles = rows.filter((r) => isDownloadable(r.node));
   const allState = visibleFiles.length && visibleFiles.every((r) => selectedIds.has(r.node.id)) ? "on" : visibleFiles.some((r) => selectedIds.has(r.node.id)) ? "mixed" : "off";
   const selectedSize = selection.reduce((sum, f) => sum + (f.size ?? 0), 0);
 
   return (
     <div className="xp-page">
-      <form className="xp-head" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-        <label className="xp-url">
-          <Icon d={ic.globe} size={14} />
-          <input ref={urlRef} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Paste a page, folder, shortlink or several links"
-            aria-label="Page, folder or links to explore" spellCheck={false} />
-          <kbd>Ctrl L</kbd>
-          <button type="button" className="xp-recent-btn" disabled={!recent.length} title="Recently explored" aria-label="Recently explored links"
-            onClick={(e) => {
-              const r = (e.currentTarget.closest(".xp-url") as HTMLElement).getBoundingClientRect();
-              setMenu({ x: r.left, y: r.bottom + 4, label: "Recently explored", items: [
-                { heading: "Recently explored" },
-                ...recent.map((u) => ({ label: u.replace(/^https?:\/\//, ""), icon: ic.history, onSelect: () => exploreUrl(u) })),
-              ] });
-            }}>
-            <Icon d={ic.chevronDown} size={12} />
+      {/* Laid out like File Explorer: address on the left, search on the right,
+          the search sitting on top of the filter column it belongs to. */}
+      <div className={`xp-head${showFilters ? "" : " no-filters"}`}>
+        <form className="xp-address" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <label className="xp-url">
+            <Icon d={ic.globe} size={14} />
+            <input ref={urlRef} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Paste a page, folder, shortlink or several links"
+              aria-label="Page, folder or links to explore" spellCheck={false} />
+            <kbd>Ctrl L</kbd>
+            <button type="button" className="xp-recent-btn" disabled={!recent.length} title="Recently explored" aria-label="Recently explored links"
+              onClick={(e) => {
+                const r = (e.currentTarget.closest(".xp-url") as HTMLElement).getBoundingClientRect();
+                setMenu({ x: r.left, y: r.bottom + 4, label: "Recently explored", items: [
+                  { heading: "Recently explored" },
+                  ...recent.map((u) => ({ label: u.replace(/^https?:\/\//, ""), icon: ic.history, onSelect: () => exploreUrl(u) })),
+                ] });
+              }}>
+              <Icon d={ic.chevronDown} size={12} />
+            </button>
+          </label>
+          <label className="xp-browser" title="Open the page in the background browser first (slower; for pages that need scripts or have countdowns)">
+            <input type="checkbox" checked={useBrowser} onChange={(e) => setUseBrowser(e.target.checked)} /> Use browser
+          </label>
+          <button type="submit" className="btn-accent xp-go" disabled={!url.trim()}>Explore</button>
+        </form>
+        <div className="xp-search">
+          <ExploreSearchBar query={view.query} canEnter={rows.length > 0} inputRef={queryRef}
+            onChange={search} onExplore={exploreUrl} onEnterResults={enterResults} />
+          <button type="button" className={`xp-icon-btn${showFilters ? " on" : ""}`} aria-pressed={showFilters} title="Filters"
+            aria-label="Show filters" onClick={() => setShowFilters((v) => !v)}>
+            <Icon d={ic.sliders} size={14} />
           </button>
-        </label>
-        <label className="xp-browser" title="Open the page in the background browser first (slower; for pages that need scripts or have countdowns)">
-          <input type="checkbox" checked={useBrowser} onChange={(e) => setUseBrowser(e.target.checked)} /> Use browser
-        </label>
-        <button type="submit" className="btn-accent xp-go" disabled={!url.trim()}>Explore</button>
-        <button type="button" className={`xp-icon-btn${showFilters ? " on" : ""}`} aria-pressed={showFilters} title="Filters"
-          aria-label="Show filters" onClick={() => setShowFilters((v) => !v)}>
-          <Icon d={ic.sliders} size={14} />
-        </button>
-      </form>
-
-      <ExploreSearchBar query={view.query} found={rows.filter((r) => !view.shown || view.shown.has(r.node.id)).length} total={searchTotal}
-        inputRef={queryRef} onChange={search} onExplore={exploreUrl} onEnterResults={enterResults} />
+        </div>
+      </div>
 
       <div className={`xp-body${showFilters ? "" : " no-filters"}`}>
         <TableScroll
@@ -356,7 +363,7 @@ export function ExplorePage(props: ExplorePageProps) {
           </>
         ) : (
           <>
-            <span className="xp-status-text">{plural(new Set(tree.map((t) => (t.url ? siteOf(t.url) : t.id))).size, "site")} · {plural(counts.kinds.all, "file")}{fresh.count > 0 && <span className="xp-new-count"> · {fresh.count} new</span>}</span>
+            <span className="xp-status-text">{view.query.trim() && `${found} of ${searchTotal} match · `}{plural(new Set(tree.map((t) => (t.url ? siteOf(t.url) : t.id))).size, "site")} · {plural(counts.kinds.all, "file")}{fresh.count > 0 && <span className="xp-new-count"> · {fresh.count} new</span>}</span>
             <span className="grow" />
             <span className="xp-legend" aria-hidden="true"><kbd>Ctrl A</kbd>select all <kbd>Ctrl D</kbd>deselect <kbd>Enter</kbd>download <kbd>Shift F10</kbd>menu</span>
           </>

@@ -1,7 +1,19 @@
 /* Explore — dense tree + right filter column. Uses the app's tokens only. */
 .xp-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
-.xp-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line-06); }
+/* The head and the body share one split, so the search box lines up with the filters. */
+.xp-page { --xp-side: 248px; container-type: inline-size; }
+.xp-head { display: grid; grid-template-columns: minmax(0, 1fr) var(--xp-side); border-bottom: 1px solid var(--line-06); }
+.xp-address { display: flex; align-items: center; gap: 8px; padding: 10px 12px; min-width: 0; }
+.xp-search { display: flex; align-items: center; gap: 6px; padding: 10px 8px; min-width: 0; border-left: 1px solid var(--line-06); background: var(--surface-02); }
+.xp-head.no-filters .xp-search { border-left-color: transparent; background: none; padding-left: 0; }
+.xp-search .xp-url { gap: 6px; padding: 0 4px 0 10px; min-width: 0; }
+.xp-search .xp-icon-btn { flex-shrink: 0; }
+@container (max-width: 700px) {
+  .xp-head { --xp-side: 190px; }
+  .xp-body { --xp-side: 190px; }
+  .xp-address kbd { display: none; }
+}
 .xp-url {
   flex: 1; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
   border-radius: 5px; border: 1px solid var(--line-09); background: var(--surface-04); color: var(--ink-40);
@@ -22,11 +34,7 @@
 .xp-icon-btn:hover { background: var(--surface-06); color: var(--ink-85); }
 .xp-icon-btn.on { background: var(--surface-08); color: var(--ink-90); }
 
-.xp-search { display: flex; padding: 8px 12px; border-bottom: 1px solid var(--line-06); }
-.xp-search .xp-url { height: 28px; }
-.xp-search-count { flex-shrink: 0; font-size: 11px; color: var(--ink-40); white-space: nowrap; }
-
-.xp-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 208px; grid-template-rows: minmax(0, 1fr); }
+.xp-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--xp-side); grid-template-rows: minmax(0, 1fr); }
 .xp-body.no-filters { grid-template-columns: minmax(0, 1fr); }
 .xp-table { padding: 0 8px 8px; }
 

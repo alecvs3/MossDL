@@ -5,10 +5,10 @@ import { Icon, ic } from "../../icons";
 import { ActionMenu } from "../../ui/ActionMenu";
 import { asUrl, SEARCH_HELP } from "./exploreSearch";
 
-export function ExploreSearchBar({ query, found, total, inputRef, onChange, onExplore, onEnterResults }: {
+export function ExploreSearchBar({ query, canEnter, inputRef, onChange, onExplore, onEnterResults }: {
   query: string;
-  found: number;
-  total: number;
+  /** There are results to move into. */
+  canEnter: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onChange: (query: string) => void;
   onExplore: (url: string) => void;
@@ -36,39 +36,36 @@ export function ExploreSearchBar({ query, found, total, inputRef, onChange, onEx
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (url) { onExplore(url); onChange(""); }
-      else if (found) onEnterResults();
-    } else if (e.key === "ArrowDown" && found) {
+      else if (canEnter) onEnterResults();
+    } else if (e.key === "ArrowDown" && canEnter) {
       e.preventDefault();
       onEnterResults();
     }
   };
 
   return (
-    <div className="xp-search" role="search">
-      <label className="xp-url">
+    <>
+      <label className="xp-url" role="search" title={url ? "Enter to explore this address" : "Search (Ctrl+F)"}>
         <Icon d={ic.search} size={13} />
         <input
           ref={inputRef}
           value={query}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Search names, sites, types, sizes…"
+          placeholder="Search Explore"
           aria-label="Search everything in Explore"
           spellCheck={false}
         />
-        {query ? (
-          <>
-            <span className="xp-search-count" role="status">{url ? "Enter to explore" : `${found} of ${total}`}</span>
-            <button type="button" className="xp-recent-btn" title="Clear search (Esc)" aria-label="Clear search"
-              onClick={() => { onChange(""); inputRef.current?.focus(); }}>
-              <Icon d={ic.close} size={11} />
-            </button>
-          </>
-        ) : <kbd>Ctrl F</kbd>}
+        {query && (
+          <button type="button" className="xp-recent-btn" title="Clear search (Esc)" aria-label="Clear search"
+            onClick={() => { onChange(""); inputRef.current?.focus(); }}>
+            <Icon d={ic.close} size={11} />
+          </button>
+        )}
         <button type="button" className="xp-recent-btn" title="Search filters" aria-label="Search filters" aria-haspopup="menu"
           onClick={(e) => {
             const r = (e.currentTarget.closest(".xp-url") as HTMLElement).getBoundingClientRect();
-            setHelp({ x: r.right - 320, y: r.bottom + 4 });
+            setHelp({ x: r.left, y: r.bottom + 4 });
           }}>
           <Icon d={ic.info} size={12} />
         </button>
@@ -80,6 +77,6 @@ export function ExploreSearchBar({ query, found, total, inputRef, onChange, onEx
             ...SEARCH_HELP.map((h) => ({ label: h.what, onSelect: () => insert(h.insert) })),
           ]} />
       )}
-    </div>
+    </>
   );
 }
