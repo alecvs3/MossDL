@@ -7,6 +7,7 @@ import { AddUrlWindow } from "./components/AddUrlWindow";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { Icon, ic } from "./icons";
 import { useHotkeys } from "./hooks/useHotkeys";
+import { useTrayCommands } from "./hooks/useTrayCommands";
 import { isTypingTarget, parseHotkeyMap } from "../lib/hotkeys";
 import { splitPastedLinks } from "../lib/pageLinks";
 import { setWindowMaterial } from "../api";
@@ -241,6 +242,13 @@ export default function FigmaApp(props: FigmaAppProps) {
   // Every shortcut in the app resolves through one map, so rebinding in
   // Settings takes effect everywhere at once.
   const hotkeyMap = useMemo(() => parseHotkeyMap(localSettings.hotkeys), [localSettings.hotkeys]);
+  useTrayCommands({
+    "add-url": requestAddUrl,
+    "open-folder": () => onOpenFolder?.(defaultSavePath),
+    "go-grabber": () => onPageChange("explore"),
+    "go-history": () => onPageChange("history"),
+    settings: () => onPageChange("settings"),
+  });
   useHotkeys(hotkeyMap, {
     "add-url": requestAddUrl,
     "add-from-clipboard": addFromClipboard,

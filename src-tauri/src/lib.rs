@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 use std::time::SystemTime;
-use tauri::{menu::{Menu, MenuItem}, path::BaseDirectory, tray::TrayIconBuilder, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{path::BaseDirectory, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
+mod tray;
 mod updates;
 
 #[cfg(windows)]
@@ -959,32 +960,7 @@ pub fn run() {
                     .build()
                     .map_err(|e| format!("could not create main window: {e}"))?
             };
-            let show = MenuItem::with_id(app, "show", "Show MossDL", true, None::<&str>)
-                .map_err(|e| format!("could not create tray menu: {e}"))?;
-            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)
-                .map_err(|e| format!("could not create tray menu: {e}"))?;
-            let menu = Menu::with_items(app, &[&show, &quit])
-                .map_err(|e| format!("could not create tray menu: {e}"))?;
-            TrayIconBuilder::new()
-                // Without an explicit icon Windows reserves an empty slot in the tray.
-                .icon(tauri::include_image!("icons/32x32.png"))
-                .tooltip("MossDL")
-                .menu(&menu)
-                .on_menu_event(|app, event| {
-                    if event.id.as_ref() == "quit" {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.destroy();
-                        }
-                    } else if event.id.as_ref() == "show" {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.unminimize();
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
-                    }
-                })
-                .build(app)
-                .map_err(|e| format!("could not create system tray: {e}"))?;
+            tray::create(app).map_err(|e| format!("could not create system tray: {e}"))?;
             window.set_title("MossDL").map_err(|e| format!("could not set main window title: {e}"))?;
             // Windows draws its own material behind the transparent window; the
             // UI then tints it. Failure is never fatal: the app simply stays opaque.
