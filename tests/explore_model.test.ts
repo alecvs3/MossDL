@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { buildTree, siteOf, walk, type ExploreData } from "../src/figma/pages/explore/exploreModel.ts";
+import { compileSearch } from "../src/figma/pages/explore/exploreSearch.ts";
+import { buildTree, siteOf, walk, type ExploreData, type ExploreNode } from "../src/figma/pages/explore/exploreModel.ts";
 import {
-  checkState, facetCounts, initialView, isOpen, selectedFiles, setChecked, visibleRows, type ViewState,
+  applySearch, checkState, facetCounts, initialView, isOpen, selectedFiles, setChecked, visibleRows, type ViewState,
 } from "../src/figma/pages/explore/exploreView.ts";
 
 const el = (id: string, o: Record<string, unknown>) => ({
@@ -58,6 +59,37 @@ assert.ok(detected.children.find((n) => n.label === "movie.mkv")?.best, "top sco
 const videoOnly: ViewState = { ...initialView, kind: "video" };
 const rows = visibleRows(tree, videoOnly).map((r) => r.node.label);
 assert.ok(rows.includes("movie.mkv") && rows.includes("v.mp4") && !rows.includes("song.flac"));
+
+// The search bar looks at everything a row shows, and takes filters.
+const find = (query: string, more: Partial<ViewState> = {}) => {
+  const view = applySearch(tree, { ...initialView, query, ...more });
+  return visibleRows(tree, view).filter((r) => view.shown?.has(r.node.id)).map((r) => r.node.label);
+};
+assert.ok(find("movie mkv").includes("movie.mkv") && !find("movie mkv").includes("song.flac"), "every word must match");
+assert.deepEqual(find("type:audio"), ["song.flac"]);
+assert.deepEqual(find("ext:mkv,flac").sort(), ["movie.mkv", "song.flac"]);
+assert.ok(find("get link").length > 0, "links and buttons are found, not only files");
+assert.ok(!find("type:video -movie").includes("movie.mkv") && find("type:video -movie").includes("v.mp4"));
+assert.ok(find('"a post"').includes("song.flac"), "finding a page by name shows what is on it");
+assert.deepEqual(find("match:>90 type:video host:gofile"), ["movie.mkv"]);
+assert.deepEqual(find("is:selected", { probe: { selected: (n) => n.label === "song.flac" } }), ["song.flac"]);
+assert.equal(find("https://cdn.test/song.flac").includes("song.flac"), true, "a pasted address is text, not a filter");
+assert.equal(find("no-such-thing").length, 0);
+const halfTyped = applySearch(tree, { ...initialView, query: "size:>" });
+assert.equal(halfTyped.shown, undefined, "a half-typed filter does not blank the list");
+const sized = (size: number | null) => ({ id: "s", type: "file", label: "f", url: "u", size, children: [], origin: { kind: "none" } }) as ExploreNode;
+assert.equal(compileSearch("size:>500mb").matches(sized(600 * 1024 ** 2)), true);
+assert.equal(compileSearch("size:>500mb").matches(sized(null)), false, "an unknown size is not a match");
+assert.equal(compileSearch("size:10-50mb").matches(sized(20 * 1024 ** 2)), true);
+assert.equal(compileSearch("size:10-50mb").matches(sized(60 * 1024 ** 2)), false);
+
+// Checking a parent during a search only takes what the search shows.
+{
+  const view = applySearch(tree, { ...initialView, query: "type:audio" });
+  const picked = setChecked(new Set(), [tree[0]], true, view);
+  assert.deepEqual(selectedFiles(tree, picked, view).map((n) => n.label), ["song.flac"]);
+  assert.equal(checkState(tree[0], picked, view), "on");
+}
 
 // Checking a group checks every file under it; parents become tri-state.
 let sel = setChecked(new Set(), [detected], true, initialView);

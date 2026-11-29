@@ -2,6 +2,7 @@
 // groupings, expansion and tri-state checkbox state. Pure functions only.
 import { KINDS } from "../../../lib/fileKinds.ts";
 import { siteOf, walk, type ExploreNode } from "./exploreModel.ts";
+import { compileSearch, type SearchProbe } from "./exploreSearch.ts";
 
 export type GroupBy = "site" | "source" | "kind" | "host";
 export type SizeBucket = "any" | "small" | "medium" | "large";
@@ -18,6 +19,10 @@ export interface ViewState {
   sort: { key: SortKey; dir: 1 | -1 } | null;
   open: Record<string, boolean>;
   removed: Set<string>;
+  /** What the search may ask about a row beyond the tree itself. */
+  probe?: SearchProbe;
+  /** Rows the search and filters let through; derived by applySearch, never stored. */
+  shown?: Set<string>;
 }
 
 export interface Row { node: ExploreNode; depth: number; parent: ExploreNode | null; flat: boolean }
@@ -35,7 +40,10 @@ export const isDownloadable = (n: ExploreNode) => n.type === "file" && Boolean(n
  * collapsed so the promising rows are what you see first.
  */
 export function isOpen(n: ExploreNode, view: ViewState): boolean {
-  if (n.id in view.open) return view.open[n.id];
+  const key = openKey(n, view);
+  if (key in view.open) return view.open[key];
+  // Results are never buried: a search opens everything it finds.
+  if (filtering(view)) return true;
   if (n.busy || n.children.some((c) => c.busy)) return true;
   if (n.low) return false;
   if (n.openByDefault) return true;
@@ -45,25 +53,48 @@ export function isOpen(n: ExploreNode, view: ViewState): boolean {
   return Boolean(n.hot);
 }
 
+/** Collapsing search results is remembered apart from the tree's own state. */
+export const openKey = (n: ExploreNode, view: ViewState) => (filtering(view) ? `search:${n.id}` : n.id);
+export const clearSearchOpen = (open: ViewState["open"]): ViewState["open"] =>
+  Object.fromEntries(Object.entries(open).filter(([key]) => !key.startsWith("search:")));
+
 const hidden = (n: ExploreNode, view: ViewState) => view.removed.has(n.id) || (Boolean(n.low) && !view.showLow);
-const filtering = (view: ViewState) => view.kind !== "all" || view.hosts.length > 0 || Boolean(view.query) || view.size !== "any";
+const faceted = (view: ViewState) => view.kind !== "all" || view.hosts.length > 0 || view.size !== "any";
+export const filtering = (view: ViewState) => faceted(view) || !compileSearch(view.query).empty;
 const MB = 1024 * 1024;
 const SIZE_TEST: Record<SizeBucket, (bytes: number) => boolean> = {
   any: () => true, small: (b) => b < MB, medium: (b) => b >= MB && b <= 100 * MB, large: (b) => b > 100 * MB,
 };
 
-function matches(n: ExploreNode, view: ViewState): boolean {
+function facetsMatch(n: ExploreNode, view: ViewState): boolean {
   if (!isDownloadable(n)) return false;
   if (view.kind !== "all" && n.kind !== view.kind) return false;
   if (view.hosts.length && !view.hosts.includes(n.host ?? "")) return false;
-  if (view.size !== "any" && (n.size == null || !SIZE_TEST[view.size](n.size))) return false;
-  if (view.query && !`${n.label} ${n.url ?? ""}`.toLowerCase().includes(view.query.toLowerCase())) return false;
-  return true;
+  return view.size === "any" || (n.size != null && SIZE_TEST[view.size](n.size));
 }
+
+/**
+ * Works out which rows the search and filters let through. Searching for a page
+ * or folder by name shows what is inside it, so this needs the whole tree.
+ */
+export function applySearch(tree: ExploreNode[], view: ViewState): ViewState {
+  if (!filtering(view)) return { ...view, shown: undefined };
+  const search = compileSearch(view.query);
+  const facets = faceted(view);
+  const shown = new Set<string>();
+  const visit = (n: ExploreNode, insideHit: boolean) => {
+    const hit = search.matches(n, view.probe);
+    const inside = insideHit || (hit && search.textOnly);
+    if ((hit || inside) && (!facets || facetsMatch(n, view))) shown.add(n.id);
+    n.children.forEach((child) => visit(child, inside));
+  };
+  tree.forEach((root) => visit(root, false));
+  return { ...view, shown };
+}
+const passes = (n: ExploreNode, view: ViewState) => !view.shown || view.shown.has(n.id);
 function visible(n: ExploreNode, view: ViewState): boolean {
   if (hidden(n, view)) return false;
-  if (!filtering(view)) return true;
-  return matches(n, view) || n.children.some((c) => visible(c, view));
+  return passes(n, view) || n.children.some((c) => visible(c, view));
 }
 
 const SORT: Record<SortKey, (n: ExploreNode) => string | number> = {
@@ -119,13 +150,14 @@ function bySite(tree: ExploreNode[]): ExploreNode[] {
   });
 }
 
-export function visibleRows(tree: ExploreNode[], view: ViewState): Row[] {
+export function visibleRows(tree: ExploreNode[], given: ViewState): Row[] {
+  const view = given.shown ? given : applySearch(tree, given);
   const rows: Row[] = [];
   const virtual = view.groupBy === "kind" || view.groupBy === "host";
   const visit = (n: ExploreNode, depth: number, parent: ExploreNode | null, flat: boolean) => {
     if (!visible(n, view)) return;
     rows.push({ node: n, depth, parent, flat });
-    if (!(isOpen(n, view) || filtering(view)) || !n.children.length) return;
+    if (!isOpen(n, view) || !n.children.length) return;
     for (const child of sorted(n.children, view)) {
       if (virtual) { if (visible(child, view)) rows.push({ node: child, depth: depth + 1, parent: n, flat: true }); }
       else visit(child, depth + 1, n, false);
@@ -135,10 +167,10 @@ export function visibleRows(tree: ExploreNode[], view: ViewState): Row[] {
   return rows;
 }
 
-/** Downloadable files at or under a node, respecting what is hidden. */
+/** Downloadable files at or under a node, leaving out what is hidden or filtered away. */
 export function filesUnder(n: ExploreNode, view: ViewState): ExploreNode[] {
   const out: ExploreNode[] = [];
-  walk([n], (x) => { if (isDownloadable(x) && !hidden(x, view)) out.push(x); });
+  walk([n], (x) => { if (isDownloadable(x) && !hidden(x, view) && passes(x, view)) out.push(x); });
   return out;
 }
 
@@ -150,11 +182,11 @@ export function checkState(n: ExploreNode, selected: Set<string>, view: ViewStat
   return count === 0 ? "off" : count === files.length ? "on" : "mixed";
 }
 
-/** Checking a parent checks everything beneath it; unchecking clears it all. */
+/** Checking a parent checks everything shown beneath it; unchecking clears it all. */
 export function setChecked(selected: Set<string>, nodes: ExploreNode[], on: boolean, view: ViewState): Set<string> {
   const next = new Set(selected);
   for (const n of nodes) {
-    walk([n], (x) => { if (!hidden(x, view)) { if (on) next.add(x.id); else next.delete(x.id); } });
+    walk([n], (x) => { if (!on) next.delete(x.id); else if (!hidden(x, view) && passes(x, view)) next.add(x.id); });
   }
   return next;
 }

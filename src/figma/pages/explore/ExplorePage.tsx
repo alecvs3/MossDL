@@ -16,13 +16,14 @@ import { toast, toastUndo } from "../../ui/Toasts";
 import { copyText } from "../../ui/copyText";
 import { buildTree, siteOf, walk, type ExploreNode } from "./exploreModel";
 import {
-  checkState, facetCounts, filesUnder, initialView, isDownloadable, isOpen, selectedFiles, setChecked, summarize, visibleRows,
+  applySearch, checkState, clearSearchOpen, facetCounts, filesUnder, filtering, initialView, isDownloadable, isOpen, openKey, selectedFiles, setChecked, summarize, visibleRows,
   type SortKey, type ViewState,
 } from "./exploreView";
 import { exploreMenu, type MenuActions } from "./exploreMenus";
 import { useExploreData } from "./useExploreData";
 import { ExploreRow } from "./ExploreRow";
 import { ExploreFilters } from "./ExploreFilters";
+import { ExploreSearchBar } from "./ExploreSearchBar";
 import { useExploreKeys } from "./useExploreKeys";
 import { useFreshRows } from "./useFreshRows";
 import { useExploreDownload, type DownloadDeps } from "./useExploreDownload";
@@ -52,7 +53,7 @@ export function ExplorePage(props: ExplorePageProps) {
   const { downloads, captureBatches, linkEntries, defaultSavePath } = props;
   const data = useExploreData();
   const columns = useColumnLayout(EXPLORE_COLUMNS_KEY, EXPLORE_COLUMNS);
-  const [view, setView] = useState<ViewState>(initialView);
+  const [baseView, setView] = useState<ViewState>(initialView);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [anchorId, setAnchorId] = useState<string | null>(null);
@@ -68,17 +69,22 @@ export function ExplorePage(props: ExplorePageProps) {
     crawls: data.crawls, resolutions: data.resolutions, resolveErrors: data.resolveErrors, resolving: data.resolving,
     batches: captureBatches, entries: linkEntries,
   }), [data.crawls, data.resolutions, data.resolveErrors, data.resolving, captureBatches, linkEntries]);
-  const rows = useMemo(() => visibleRows(tree, view), [tree, view]);
   const fresh = useFreshRows(tree);
-  const counts = useMemo(() => facetCounts(tree, view), [tree, view]);
-  const selection = useMemo(() => selectedFiles(tree, selectedIds, view), [tree, selectedIds, view]);
-  const byId = useMemo(() => { const m = new Map<string, ExploreNode>(); walk(tree, (n) => m.set(n.id, n)); rows.forEach((r) => m.set(r.node.id, r.node)); return m; }, [tree, rows]);
-
   // "In Downloads" is the engine's task list, not a flag we keep ourselves.
   const queuedUrls = useMemo(() => new Set(downloads.map((d) => d.url)), [downloads]);
   const importedCaptures = useMemo(() => new Set(captureBatches.flatMap((b) => (b.state === "imported" ? [b.batch_id] : []))), [captureBatches]);
   const queued = useCallback((n: ExploreNode) =>
     Boolean(n.url && queuedUrls.has(n.url)) || (n.origin.kind === "capture" && importedCaptures.has(n.origin.batchId)), [queuedUrls, importedCaptures]);
+  const view = useMemo(() => applySearch(tree, {
+    ...baseView,
+    probe: { queued, fresh: (n) => fresh.isNew(n.id), selected: (n) => selectedIds.has(n.id) },
+    // `fresh` is new on every render; its count is what changes the answer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [tree, baseView, queued, selectedIds, fresh.count]);
+  const rows = useMemo(() => visibleRows(tree, view), [tree, view]);
+  const counts = useMemo(() => facetCounts(tree, view), [tree, view]);
+  const selection = useMemo(() => selectedFiles(tree, selectedIds, view), [tree, selectedIds, view]);
+  const byId = useMemo(() => { const m = new Map<string, ExploreNode>(); walk(tree, (n) => m.set(n.id, n)); rows.forEach((r) => m.set(r.node.id, r.node)); return m; }, [tree, rows]);
 
   // A URL handed over from the Add URL window explores immediately.
   useEffect(() => {
@@ -92,9 +98,9 @@ export function ExplorePage(props: ExplorePageProps) {
   const copy = copyText;
 
   const toggleOpen = useCallback((n: ExploreNode, open?: boolean) =>
-    setView((v) => ({ ...v, open: { ...v.open, [n.id]: open ?? !isOpen(n, v) } })), []);
+    setView((v) => ({ ...v, open: { ...v.open, [openKey(n, v)]: open ?? !isOpen(n, v) } })), []);
   const openAll = useCallback((n: ExploreNode, open: boolean) =>
-    setView((v) => { const next = { ...v.open }; walk([n], (x) => { if (x.children.length) next[x.id] = open; }); return { ...v, open: next }; }), []);
+    setView((v) => { const next = { ...v.open }; walk([n], (x) => { if (x.children.length) next[openKey(x, v)] = open; }); return { ...v, open: next }; }), []);
 
   // Drops rows for good: crawls from memory, captures dismissed, pasted links deleted.
   const discard = useCallback((nodes: ExploreNode[]) => {
@@ -200,11 +206,21 @@ export function ExplorePage(props: ExplorePageProps) {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       if (e.key.toLowerCase() === "l") { e.preventDefault(); urlRef.current?.select(); }
-      if (e.key.toLowerCase() === "f") { e.preventDefault(); setShowFilters(true); requestAnimationFrame(() => queryRef.current?.select()); }
+      if (e.key.toLowerCase() === "f") { e.preventDefault(); queryRef.current?.select(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  const search = (query: string) => setView((v) => ({ ...v, query, open: clearSearchOpen(v.open) }));
+  const enterResults = () => {
+    const first = rows.find((r) => view.shown?.has(r.node.id)) ?? rows[0];
+    if (!first) return;
+    setFocusedId(first.node.id);
+    setAnchorId(first.node.id);
+    document.querySelector<HTMLElement>(".xp-table")?.focus();
+  };
+  const searchTotal = useMemo(() => visibleRows(tree, { ...baseView, query: "", shown: undefined }).length, [tree, baseView]);
 
   const visibleFiles = rows.filter((r) => isDownloadable(r.node));
   const allState = visibleFiles.length && visibleFiles.every((r) => selectedIds.has(r.node.id)) ? "on" : visibleFiles.some((r) => selectedIds.has(r.node.id)) ? "mixed" : "off";
@@ -239,6 +255,9 @@ export function ExplorePage(props: ExplorePageProps) {
         </button>
       </form>
 
+      <ExploreSearchBar query={view.query} found={rows.filter((r) => !view.shown || view.shown.has(r.node.id)).length} total={searchTotal}
+        inputRef={queryRef} onChange={search} onExplore={exploreUrl} onEnterResults={enterResults} />
+
       <div className={`xp-body${showFilters ? "" : " no-filters"}`}>
         <TableScroll
           layout={columns}
@@ -272,7 +291,10 @@ export function ExplorePage(props: ExplorePageProps) {
                   <p className="xp-sub">Buttons, mirrors and shortlinks show up as a tree you can follow step by step.</p>
                 </>
               ) : (
-                <p>Nothing matches these filters. <button type="button" className="xp-link" onClick={() => setView((v) => ({ ...v, kind: "all", hosts: [], query: "" }))}>Clear filters</button></p>
+                <p>{view.query ? <>Nothing here matches “{view.query}”. </> : "Nothing matches these filters. "}
+                  <button type="button" className="xp-link" onClick={() => setView((v) => ({ ...v, kind: "all", hosts: [], size: "any", query: "", showLow: true }))}>
+                    {view.query && filtering({ ...view, query: "" }) ? "Clear search and filters" : view.query ? "Clear search" : "Clear filters"}
+                  </button></p>
               )}
             </div>
           )}
@@ -317,7 +339,7 @@ export function ExplorePage(props: ExplorePageProps) {
             );
           })}
         </TableScroll>
-        {showFilters && <ExploreFilters view={view} counts={counts} onChange={(patch) => setView((v) => ({ ...v, ...patch }))} queryRef={queryRef} />}
+        {showFilters && <ExploreFilters view={view} counts={counts} onChange={(patch) => setView((v) => ({ ...v, ...patch }))} />}
       </div>
 
       <div className="xp-status" role="toolbar" aria-label="Selection">

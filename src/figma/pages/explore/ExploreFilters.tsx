@@ -1,4 +1,4 @@
-// Explore's right-hand filter column: name filter, kind, hosts (several at
+// Explore's right-hand filter column: kind, hosts (several at
 // once), size, grouping. Sections collapse; Reset clears every filter.
 import React, { useState } from "react";
 import { Icon, ic } from "../../icons";
@@ -26,41 +26,27 @@ function Section({ id, title, children, action }: { id: string; title: string; c
   );
 }
 
-export function ExploreFilters({ view, counts, onChange, queryRef }: {
+export function ExploreFilters({ view, counts, onChange }: {
   view: ViewState;
   counts: { kinds: Record<string, number>; hosts: Record<string, number> };
   onChange: (patch: Partial<ViewState>) => void;
-  queryRef: React.RefObject<HTMLInputElement | null>;
 }) {
   const [hostQuery, setHostQuery] = useState("");
   const kinds = ["all", ...Object.keys(KINDS).filter((k) => counts.kinds[k])];
   const hosts = Object.entries(counts.hosts)
     .filter(([h]) => !hostQuery || h.includes(hostQuery.toLowerCase()))
     .sort((a, b) => b[1] - a[1]);
-  const changed = view.kind !== "all" || view.hosts.length > 0 || view.query !== "" || view.size !== "any" || view.groupBy !== initialView.groupBy;
+  const changed = view.kind !== "all" || view.hosts.length > 0 || view.size !== "any" || view.groupBy !== initialView.groupBy;
 
   return (
     <aside className="xp-filters" aria-label="Filters">
       <div className="xp-filters-head">
         <span><Icon d={ic.sliders} size={12} /> Filters</span>
         <button type="button" className="xp-fh-clear" disabled={!changed}
-          onClick={() => { onChange({ kind: "all", hosts: [], query: "", size: "any", groupBy: initialView.groupBy }); setHostQuery(""); }}>
+          onClick={() => { onChange({ kind: "all", hosts: [], size: "any", groupBy: initialView.groupBy }); setHostQuery(""); }}>
           Reset
         </button>
       </div>
-      <label className="xp-filter-q">
-        <Icon d={ic.search} size={12} />
-        <input
-          ref={queryRef}
-          value={view.query}
-          onChange={(e) => onChange({ query: e.target.value })}
-          onKeyDown={(e) => { if (e.key === "Escape" && view.query) { e.stopPropagation(); onChange({ query: "" }); } }}
-          placeholder="Filter names"
-          aria-label="Filter by name"
-        />
-        <kbd>Ctrl F</kbd>
-      </label>
-
       <Section id="kind" title="File type">
         {kinds.map((k) => (
           <button key={k} type="button" className={`xp-fi${view.kind === k ? " on" : ""}`} aria-pressed={view.kind === k}
