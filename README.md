@@ -33,7 +33,7 @@
 </div>
 
 > [!NOTE]
-> MossDL is early software (version 0.1). Windows installers are not code-signed yet, so Windows SmartScreen will warn you the first time you run one. See [Install](#install).
+> MossDL is early software (v0.2). Windows installers are not code-signed yet, so Windows SmartScreen will warn you the first time you run one. See [Install](#install) for SHA-256 verification.
 
 ## Why MossDL
 
@@ -77,7 +77,7 @@ It also lets you choose which connection each download uses. A WireGuard locatio
 
 ### Get past the pages in front of the file
 - **Explore.** Paste a link or a whole page. MossDL works out whether it is a file, a file-host folder, a shortened link or a page full of links, and shows everything it found in one sortable tree for you to pick from.
-- **About 80 provider plugins** for file hosts, cloud drives and media sites (MEGA, Google Drive, Dropbox, OneDrive, MediaFire, pixeldrain, Gofile, 1fichier, WeTransfer, Internet Archive and more), plus generic handlers for ordinary web pages and unencrypted HLS/DASH streams.
+- **Over 70 provider plugins** for file hosts, cloud drives and media sites (MEGA, Google Drive, Dropbox, OneDrive, MediaFire, pixeldrain, Gofile, 1fichier, WeTransfer, Internet Archive and more), plus generic handlers for ordinary web pages and unencrypted HLS/DASH streams.
 - **Follows download buttons.** On multi-page hosts, MossDL clicks through mirror pages, "free download" buttons and countdowns in a separate browser it controls, and stops as soon as the server hands over a file. Every skipped button is logged with the reason.
 - **Short links unwrapped** before you download, where possible.
 - **MEGA and Transfer.it** links are decrypted in the transfer core.
@@ -124,7 +124,7 @@ It also lets you choose which connection each download uses. A WireGuard locatio
 3. Optional: install the [browser extension](#browser-extension), and [7-Zip](https://www.7-zip.org/) if you download RAR archives.
 
 > [!IMPORTANT]
-> **The installers are not code-signed yet.** Windows SmartScreen will show "Windows protected your PC". Choose **More info → Run anyway** only if you downloaded the file from this repository's Releases page. Free code signing through the [SignPath Foundation](https://signpath.org) has been applied for; once it is approved, releases will be signed and this note will be removed.
+> **The installers are not code-signed yet.** Windows SmartScreen will show "Windows protected your PC". Choose **More info → Run anyway** only if you downloaded the file from this repository's Releases page and verified its hash against [`SHA256SUMS.txt`](https://github.com/alecvs3/MossDL/releases/latest). Free code signing through the [SignPath Foundation](https://signpath.org) has been applied for; once it is approved, releases will be signed and this note will be removed.
 ### Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org) (application pending). Roles, what gets signed and how: [code signing policy](docs/CODE_SIGNING_POLICY.md). Privacy: [privacy policy](docs/PRIVACY.md).
@@ -178,7 +178,7 @@ MossDL isn't the right tool for everything.
 
 ### Benchmarks
 
-MossDL 0.1.2 was compared with Internet Download Manager, Free Download Manager, JDownloader 2, AB Download Manager, Motrix, Mister Download Manager, XDM and aria2 on one Windows PC against a local server. See the [results and per-round data](https://mossdl.com/compare/) and the [harness method](benchmark/METHODOLOGY.md). MossDL was fastest on the batch of 100 files; other clients were faster on some of the other workloads.
+MossDL was benchmarked against Internet Download Manager, Free Download Manager, JDownloader 2, AB Download Manager, Motrix, Mister Download Manager, XDM and aria2 on Windows against a local server, and `v0.2.0` includes paired head-to-head runs across 7 transfer workloads (all outputs SHA-256 verified). See the [results and per-round data](https://mossdownloader.com/compare/) and the [harness method](benchmark/METHODOLOGY.md).
 
 ## Building from source
 
