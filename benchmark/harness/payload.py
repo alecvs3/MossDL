@@ -18,6 +18,7 @@ import hashlib
 import random
 import struct
 import threading
+import time
 from functools import lru_cache
 
 BLOCK = 1024 * 1024
@@ -84,12 +85,19 @@ def sha256(size: int, seed: int) -> str:
 def file_sha256(path, chunk: int = 4 * BLOCK) -> str:
     """SHA-256 of a file on disk, streamed so large files stay out of RAM."""
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while True:
-            data = handle.read(chunk)
-            if not data:
-                break
-            digest.update(data)
+    for attempt in range(40):
+        try:
+            with open(path, "rb") as handle:
+                while True:
+                    data = handle.read(chunk)
+                    if not data:
+                        break
+                    digest.update(data)
+            return digest.hexdigest()
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
     return digest.hexdigest()
 
 

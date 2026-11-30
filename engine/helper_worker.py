@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .platform import subprocess_creationflags
+
 
 MAX_LINE_BYTES = 16 * 1024
 HEARTBEAT_SECONDS = 0.25
@@ -46,6 +48,7 @@ def run(request: dict[str, Any], executable: Path) -> int:
             command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=env, cwd=str(executable.parent),
+            creationflags=subprocess_creationflags(),
         )
         assert child.stdin and child.stdout and child.stderr
         child.stdin.write(json.dumps(params, separators=(",", ":")).encode() + b"\n")

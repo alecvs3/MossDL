@@ -25,6 +25,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
+from .platform import subprocess_creationflags
 from .telemetry import telemetry_bus
 
 # Sent to a waiting transfer when the process dies with its request in flight.
@@ -99,7 +100,7 @@ class CoreSession:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             bufsize=1,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=subprocess_creationflags(),
         )
         self._process = process
         # Which build runs matters when reading speeds: an unoptimised core once

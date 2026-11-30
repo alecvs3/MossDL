@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 /// A connection is only judged on this much continuous receiving.
 pub const GRACE: Duration = Duration::from_secs(2);
-/// Shed below this fraction of a fair share.
-const RATIO: f64 = 4.0;
+/// Shed below this fraction of a fair share (1 / 3.0 = 33%).
+const RATIO: f64 = 3.0;
 /// Not worth reconnecting for less work than this.
 const WORTH: f64 = 2.0;
 /// Shortest window a rate is taken over.
@@ -203,13 +203,13 @@ impl Meter {
         slow.then_some(rate)
     }
 
-    /// Endgame tail hedge: when a lone straggler holds the final unsplittable
-    /// tail (`< 4 MiB`) and its ETA exceeds both `1.5 s` and `3x` the expected
-    /// peer finish time `setup + left / best_one`, race/replace it on a fresh socket.
+    /// Endgame tail hedge: when a straggler holds an unsplittable tail
+    /// (`< 16 MiB`) and its ETA exceeds both `1.2 s` and `2.2x` the expected
+    /// peer finish time `setup + left / best_one`, race it on a fresh socket.
     pub fn tail_hedge(&self, track: &Track, left: u64, setup: f64) -> Option<f64> {
-        const TAIL_MAX_BYTES: u64 = 4 * 1024 * 1024;
-        const TAIL_MIN_ETA_S: f64 = 1.5;
-        const TAIL_RATIO: f64 = 3.0;
+        const TAIL_MAX_BYTES: u64 = 16 * 1024 * 1024;
+        const TAIL_MIN_ETA_S: f64 = 1.2;
+        const TAIL_RATIO: f64 = 2.2;
         if left == 0 || left >= TAIL_MAX_BYTES || self.best_one <= 0.0 || track.sheds >= PER_RANGE {
             return None;
         }
@@ -307,14 +307,17 @@ mod tests {
     }
 
     #[test]
-    fn endgame_tail_hedge_catches_lone_straggler_below_split_floor() {
+    fn endgame_tail_hedge_catches_straggler_in_wan_blind_spot() {
         let start = Instant::now();
-        let meter = meter(start, 8.0 * MIB as f64, 32.0 * MIB as f64);
+        let meter = meter(start, 16.0 * MIB as f64, 48.0 * MIB as f64);
         let crawling = track(start, 1.0, 100.0 * 1024.0); // 100 KiB/s -> 15 s ETA on 1.5 MiB
         assert!(meter.tail_hedge(&crawling, 1536 * 1024, 0.05).is_some());
+        // WAN blind spot: 8 MiB left at 2 MiB/s (4.0 s ETA) vs 0.4 s setup + 0.5 s = 0.9 s peer.
+        let wan_straggler = track(start, 1.0, 2.0 * MIB as f64);
+        assert!(meter.tail_hedge(&wan_straggler, 8 * MIB, 0.4).is_some());
         let healthy = track(start, 1.0, 4.0 * MIB as f64); // 0.375 s ETA -> leave alone
         assert!(meter.tail_hedge(&healthy, 1536 * 1024, 0.05).is_none());
-        // Ranges >= 2 MiB are handled by normal split/shed, not endgame tail hedge.
-        assert!(meter.tail_hedge(&crawling, 4 * MIB, 0.05).is_none());
+        // Ranges >= 16 MiB are handled by normal split/shed, not endgame tail hedge.
+        assert!(meter.tail_hedge(&crawling, 16 * MIB, 0.05).is_none());
     }
 }

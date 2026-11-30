@@ -13,6 +13,7 @@ from typing import Any, Callable
 from .captcha import CaptchaChallenge, CaptchaSolver, CaptchaType
 from .challenge_artifacts import ANSWER_TEXT
 from .challenge_routing import IMAGE_INPUTS, Health, SolverCapability
+from .platform import subprocess_creationflags
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ class DarknetYoloSolver(CaptchaSolver):
                 stderr=subprocess.PIPE,
                 text=True,
                 timeout=15,
+                creationflags=subprocess_creationflags(),
             )
             return self.parse_darknet_output(proc.stdout)
         except Exception as exc:

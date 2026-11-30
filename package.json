@@ -2,7 +2,7 @@
   "name": "transfer-manager",
   "private": true,
   "description": "All-in-one download manager for the whole download process.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

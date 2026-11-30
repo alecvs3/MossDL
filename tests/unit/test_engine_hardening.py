@@ -218,3 +218,80 @@ class HardeningTests(unittest.TestCase):
             finally:
                 svc.close()
 
+    def test_progressive_media_item_selects_rust_while_segmented_plan_stays_custom(self):
+        """Progressive yt-dlp streams (provider='media' with direct_url and no media_plan) must select rust."""
+        from engine.backend_selection import BackendSelector
+        from engine.transfer_contracts import BackendCapabilities
+
+        backends = {
+            'rust': BackendCapabilities(
+                name='rust', supports_resume=True, supports_ranges=True, supports_dynamic_ranges=True,
+                supports_pause=True, supports_cancel=True, supports_postprocess=True,
+                supports_streaming_transform=False, supports_media_segments=False,
+                supports_refresh=True, supports_integrity=True, supports_operation_scoped_headers=True,
+                available=True,
+            ),
+            'custom': BackendCapabilities(
+                name='custom', supports_resume=True, supports_ranges=True, supports_dynamic_ranges=False,
+                supports_pause=True, supports_cancel=True, supports_postprocess=True,
+                supports_streaming_transform=True, supports_media_segments=True,
+                supports_refresh=True, supports_integrity=True, supports_operation_scoped_headers=True,
+                available=True,
+            ),
+        }
+        progressive = ResolvedItem(
+            provider='media',
+            source_url='https://example.com/watch?v=123',
+            display_name='clip.mp4',
+            direct_url='https://cdn.example.com/clip.mp4',
+            size=50 * 1024 * 1024,
+        )
+        segmented = ResolvedItem(
+            provider='media',
+            source_url='https://example.com/live.m3u8',
+            display_name='live.mp4',
+            direct_url=None,
+            metadata={'media_plan': {'kind': 'hls', 'segments': []}},
+        )
+        selector = BackendSelector()
+        self.assertEqual(selector.select(progressive, None, backends).backend, 'rust')
+        self.assertEqual(selector.select(segmented, None, backends).backend, 'custom')
+
+    def test_ui_snapshot_overlays_live_progress_and_true_cumulative_average(self):
+        """_ui_snapshot must expose live in-memory progress between 2s SQLite saves and true session average."""
+        with TemporaryDirectory() as tmp:
+            svc = EngineService(Path(tmp))
+            try:
+                base_t = 1000.0
+                clock = [base_t]
+                task = DownloadTask(
+                    source_url='https://example.com/video.mkv',
+                    destination=tmp,
+                    display_name='video.mkv',
+                    size=100 * 1024 * 1024,
+                    state='downloading',
+                    backend='rust',
+                    started_at=base_t,
+                )
+                svc.store.save(task)
+                with patch('engine.service.time.time', side_effect=lambda: clock[0]):
+                    clock[0] = base_t + 0.5
+                    svc._progress(task, 10 * 1024 * 1024)
+                    clock[0] = base_t + 1.0
+                    svc._progress(task, 25 * 1024 * 1024)
+                    clock[0] = base_t + 1.5
+                    svc._progress(task, 30 * 1024 * 1024)
+
+                # SQLite only saved the first tick (at +0.5s), while _ui_snapshot must show +1.5s live progress.
+                snap = svc._ui_snapshot()
+                live_row = next(row for row in snap['tasks'] if row['id'] == task.id)
+                self.assertEqual(live_row['completed_bytes'], 30 * 1024 * 1024)
+                # True cumulative average over 1.5s is 30 MiB / 1.5s = 20 MiB/s.
+                self.assertAlmostEqual(
+                    live_row['average_speed_bytes_per_second'],
+                    (30 * 1024 * 1024) / 1.5,
+                    delta=1024.0,
+                )
+            finally:
+                svc.close()
+

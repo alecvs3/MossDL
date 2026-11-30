@@ -16,6 +16,7 @@ from typing import Any
 
 from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError
 from .models import ResolvedItem
+from .platform import subprocess_creationflags
 from .plugin_catalog import ManifestError, load_manifest
 from .plugin_worker import FROZEN_WORKER_FLAG
 from .provider_sdk import (
@@ -64,6 +65,7 @@ class PluginProcess:
             plugin_worker_command(self.plugin_dir),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent),
+            creationflags=subprocess_creationflags(),
         )
         self._start_stderr_drain()
         self._id = 0

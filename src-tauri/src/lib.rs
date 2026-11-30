@@ -21,6 +21,20 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
 
 #[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Prevent Windows from allocating a visible console window when this GUI app
+/// spawns a console-subsystem child process (Python, transfer-engine, etc.).
+fn apply_no_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+#[cfg(windows)]
 static INSTANCE_MUTEX: OnceLock<usize> = OnceLock::new();
 
 #[cfg(windows)]
@@ -264,7 +278,7 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
             command
         }
     };
-    let mut child = command
+    let mut child = apply_no_window(&mut command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -599,7 +613,7 @@ fn browser_lifecycle(app: &tauri::AppHandle, action: &str, registration_root: Op
     if action == "install" {
         command.arg("--host-path").arg(browser_host_path(app)?);
     }
-    let output = command.output().map_err(|error| format!("could not run browser lifecycle helper: {error}"))?;
+    let output = apply_no_window(&mut command).output().map_err(|error| format!("could not run browser lifecycle helper: {error}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -768,9 +782,9 @@ fn check_python_environment(app: tauri::AppHandle) -> Result<Value, String> {
         .unwrap_or(false);
 
     let python_cmd = if cfg!(target_os = "windows") { "python" } else { "python3" };
-    let output = Command::new(python_cmd)
-        .arg("--version")
-        .output();
+    let mut py_check = Command::new(python_cmd);
+    py_check.arg("--version");
+    let output = apply_no_window(&mut py_check).output();
 
     match output {
         Ok(out) if out.status.success() => {
@@ -806,7 +820,7 @@ fn install_python_winget() -> Result<String, String> {
     {
         let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-Command", "Start-Process winget -ArgumentList 'install --id Python.Python.3.12 --exact --source winget --accept-source-agreements --accept-package-agreements' -Verb RunAs"]);
-        cmd.spawn().map_err(|e| format!("could not launch winget installer: {e}"))?;
+        apply_no_window(&mut cmd).spawn().map_err(|e| format!("could not launch winget installer: {e}"))?;
         Ok("Installer launched with administrator privileges".into())
     }
     #[cfg(not(target_os = "windows"))]

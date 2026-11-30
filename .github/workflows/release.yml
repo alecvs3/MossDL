@@ -8,6 +8,7 @@
 #   SIGNPATH_ORGANIZATION_ID    From the SignPath organisation page
 #   TAURI_SIGNING_PRIVATE_KEY   (+ TAURI_SIGNING_PRIVATE_KEY_PASSWORD) update signing key, optional
 #   WINGET_PR_TOKEN             Classic GitHub PAT (public_repo scope) for wingetcreate PRs, optional
+#   VIRUSTOTAL_API_KEY          VirusTotal v3 API key to scan release installers automatically, optional
 # Repository variables:
 #   SIGNPATH_PROJECT_SLUG       set once the SignPath project is approved; signing is skipped without it
 #   SIGNPATH_POLICY_SLUG        default: release-signing
@@ -67,6 +68,7 @@ jobs:
     timeout-minutes: 90
     env:
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       MOSSDL_UPDATER_PUBKEY: ${{ vars.MOSSDL_UPDATER_PUBKEY }}
@@ -169,6 +171,23 @@ jobs:
             }
             python scripts/verify_release.py upload
             if ($LASTEXITCODE -ne 0) { throw "Final release verification failed" }
+          }
+
+      - name: Upload installers to VirusTotal
+        if: env.VIRUSTOTAL_API_KEY != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          foreach ($f in (Get-ChildItem upload/*.exe, upload/*.msi)) {
+            $sha = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $urlRes = curl.exe -sS -H "x-apikey: $env:VIRUSTOTAL_API_KEY" "https://www.virustotal.com/api/v3/files/upload_url" | ConvertFrom-Json
+            if ($urlRes.data) {
+              $up = curl.exe -sS -X POST -H "x-apikey: $env:VIRUSTOTAL_API_KEY" -F "file=@$($f.FullName)" "$($urlRes.data)" | ConvertFrom-Json
+              Write-Host "VirusTotal submitted $($f.Name) (analysis: $($up.data.id)): https://www.virustotal.com/gui/file/$sha"
+              "- **$($f.Name)**: https://www.virustotal.com/gui/file/$sha" >> $env:GITHUB_STEP_SUMMARY
+            } else {
+              Write-Warning "VirusTotal upload_url failed for $($f.Name); skipping."
+            }
           }
 
       - name: Draft the GitHub Release

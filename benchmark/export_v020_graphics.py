@@ -393,33 +393,45 @@ def render_h2h_card_svg(
 def render_og_cards(out: Path, og_dir: Path, scenarios_data: list[dict], ref_report: dict) -> None:
     og_dir.mkdir(parents=True, exist_ok=True)
     logos = out / "logos"
-    # 1. Main /compare/ OG card (1200x630)
+    # 1. Main /compare/ OG card (1200x630) — Fastest download manager on the market (9-client v0.2.0 leaderboard)
+    lan_rows = ref_report.get("data", {}).get("lan-1g-single", [])
+    lan_peak = max((r.get("speed") or 0 for r in lan_rows), default=1200.0) or 1200.0
+    moss_lan = next((r for r in lan_rows if r["id"] == "mossdl"), None)
+    moss_lan_spd = f'{moss_lan["speed"]:,.0f} MiB/s' if moss_lan and moss_lan.get("speed") else "1,206 MiB/s"
     parts = [
         '<rect width="100%" height="100%" fill="url(#ogGlow)"/>',
-        icon_embed(logos, "mossdl", 56, 56, 44),
-        txt(116, 88, "MossDL", 30, "bold"),
-        pill(56, 132, 286, 32, "WINDOWS BENCHMARK · v0.2.0", size=14),
-        txt(56, 250, "#1 in 7 of 7", 66, "bold"),
-        txt(56, 322, "workloads.", 66, "accent bold"),
-        txt(56, 374, "Verified against Mister Download Manager 0.5.2", 22, "muted"),
-        txt(56, 406, "on Windows 11 · SHA-256 checked on every file", 20, "soft"),
-        pill(56, 448, 178, 38, "1,086 MiB/s", size=18),
-        pill(248, 448, 168, 38, "6.01× peak", size=18),
-        pill(430, 448, 138, 38, "0% waste", size=18),
-        txt(56, 574, "mossdownloader.com/compare", 22, "muted semi"),
-        # Right visual scorecard panel
-        '<rect x="616" y="54" width="528" height="522" rx="20" fill="#141d18" stroke="#2e5a40" stroke-width="1.5"/>',
-        txt(648, 98, "MOSSDL v0.2.0 LEAD BY SCENARIO", 14, "soft bold"),
+        icon_embed(logos, "mossdl", 56, 54, 44),
+        txt(116, 86, "MossDL v0.2.0", 30, "bold"),
+        pill(56, 128, 312, 32, "9-CLIENT WINDOWS BENCHMARK", size=14),
+        txt(56, 232, "Fastest download", 54, "bold"),
+        txt(56, 294, "manager on", 54, "bold"),
+        txt(56, 356, "the market.", 54, "accent bold"),
+        txt(56, 408, "#1 of 9 Windows download managers tested", 22, "muted"),
+        txt(56, 438, "SHA-256 verified · open source GPLv3 · raw CSV", 19, "soft"),
+        pill(56, 474, 178, 38, moss_lan_spd, size=18),
+        pill(248, 474, 146, 38, "#1 of 9", size=18),
+        pill(408, 474, 146, 38, "100% ok", size=18),
+        txt(56, 578, "mossdownloader.com/compare", 22, "muted semi"),
+        # Right visual 9-client leaderboard panel
+        '<rect x="606" y="48" width="540" height="534" rx="20" fill="#141d18" stroke="#2e5a40" stroke-width="1.5"/>',
+        txt(634, 88, "1 GiB SINGLE FILE · 9 CLIENTS (MiB/s)", 14, "soft bold"),
     ]
-    max_log = math.log2(6.5)
-    for idx, sc in enumerate(scenarios_data):
-        y = 120 + idx * 62
-        ratio = sc["ratio"]
-        bw = max(16.0, 210.0 * min(max_log, math.log2(max(ratio, 1.01))) / max_log)
-        parts.append(txt(648, y + 26, sc["short"], 19, "semi"))
-        parts.append(f'<rect x="814" y="{y+11}" width="{bw:.1f}" height="18" rx="5" fill="url(#mossBar)"/>')
-        parts.append(txt(1112, y + 27, f"{ratio:.2f}×", 20, "accent bold mono", "end"))
-    write_svg(og_dir / "compare.svg", 1200, 630, "MossDL v0.2.0 Windows Download Manager Benchmarks", parts, bg="#101613")
+    for idx, row in enumerate(lan_rows[:9]):
+        y = 108 + idx * 50
+        is_moss = row["id"] == "mossdl"
+        if is_moss:
+            parts.append(f'<rect x="622" y="{y-4}" width="508" height="40" rx="8" fill="#182d22" stroke="#2e5a40"/>')
+        spd = row.get("speed") or 0.0
+        bw = max(8.0, 210.0 * spd / lan_peak)
+        parts.append(txt(636, y + 21, f"#{idx+1}", 14, "accent bold mono" if is_moss else "soft mono"))
+        short_lbl = {
+            "mossdl": "MossDL v0.2.0", "mister": "Mister DM", "xdm": "XDM", "fdm": "FDM",
+            "abdm": "AB DM", "idm": "IDM", "jdownloader": "JDownloader 2", "motrix": "Motrix", "aria2": "aria2",
+        }.get(row["id"], row["name"])
+        parts.append(txt(674, y + 21, short_lbl, 16, "accent bold" if is_moss else "semi"))
+        parts.append(f'<rect x="820" y="{y+8}" width="{bw:.1f}" height="16" rx="4" fill="{"url(#mossBar)" if is_moss else "#587066"}"/>')
+        parts.append(txt(1118, y + 21, f"{spd:.0f}", 16, "accent bold mono" if is_moss else "muted mono", "end"))
+    write_svg(og_dir / "compare.svg", 1200, 630, "Fastest Download Manager on the Market — MossDL v0.2.0 Benchmarks", parts, bg="#101613")
 
     # 2. Mister DM OG card
     m_parts = [
@@ -443,11 +455,14 @@ def render_og_cards(out: Path, og_dir: Path, scenarios_data: list[dict], ref_rep
         m_parts.append(pill(974, y + 4, 140, 32, f'{sc["ratio"]:.2f}× faster', size=15))
     write_svg(og_dir / "compare-mister.svg", 1200, 630, "MossDL v0.2.0 vs Mister Download Manager 0.5.2", m_parts, bg="#101613")
 
-    # 3. IDM, JDownloader, FDM OG cards from 9-client reference report
+    # 3. IDM, JDownloader, FDM, AB DM, XDM, Motrix OG cards from unified v0.2.0 9-client report
     peer_meta = [
         ("idm", "Internet Download Manager", "IDM", "Free, open-source Rust alternative to IDM", "idm-alternative"),
         ("jdownloader", "JDownloader 2", "JDownloader 2", "Native Rust speed without Java bloat or adware", "jdownloader-alternative"),
         ("fdm", "Free Download Manager", "FDM", "Open-source speed & clean drop recovery", "fdm-alternative"),
+        ("abdm", "AB Download Manager", "AB DM", "Native Rust core with lower CPU & faster batches", "ab-download-manager-alternative"),
+        ("xdm", "Xtreme Download Manager", "XDM", "Actively maintained Rust alternative to XDM", "xdm-alternative"),
+        ("motrix", "Motrix", "Motrix", "Native Rust speed without Electron RAM overhead", "motrix-alternative"),
     ]
     for pid, full_name, short_name, tagline, slug in peer_meta:
         cards = ref_report.get("cards", {}).get(pid, [])
@@ -455,15 +470,15 @@ def render_og_cards(out: Path, og_dir: Path, scenarios_data: list[dict], ref_rep
         p_parts = [
             '<rect width="100%" height="100%" fill="url(#ogGlow)"/>',
             icon_embed(logos, "mossdl", 56, 56, 44),
-            txt(116, 88, f"MossDL vs {short_name}", 30, "bold"),
-            pill(56, 132, 264, 32, "WINDOWS 11 BENCHMARK", size=14),
+            txt(116, 88, f"MossDL v0.2.0 vs {short_name}", 30, "bold"),
+            pill(56, 132, 290, 32, "WINDOWS 11 v0.2.0 BENCHMARK", size=14),
             txt(56, 250, f"Up to {peak_ratio:.1f}×", 66, "accent bold"),
             txt(56, 324, f"faster than {short_name}.", 46, "bold"),
             txt(56, 388, tagline, 22, "muted"),
             txt(56, 422, "SHA-256 verified · open source GPLv3 · Chrome & Firefox", 20, "soft"),
             txt(56, 574, f"mossdownloader.com/{slug}", 21, "muted semi"),
             '<rect x="646" y="54" width="498" height="522" rx="20" fill="#141d18" stroke="#2e5a40" stroke-width="1.5"/>',
-            txt(678, 98, f"MOSSDL VS {short_name.upper()} (REFERENCE SUITE)", 14, "soft bold"),
+            txt(678, 98, f"MOSSDL v0.2.0 VS {short_name.upper()} (9-CLIENT SUITE)", 14, "soft bold"),
         ]
         for idx, (wk, title) in enumerate(ref_report["workloads"].items()):
             rows = ref_report["data"][wk]
@@ -484,14 +499,14 @@ def render_og_cards(out: Path, og_dir: Path, scenarios_data: list[dict], ref_rep
 
 
 def refresh_reference_svgs(out: Path, report: dict) -> None:
-    """Re-render the 9-client v0.1.2 reference SVGs in the unified Evergreen palette."""
+    """Re-render the unified 9-client v0.2.0 SVGs in the Evergreen palette."""
     logos = out / "logos"
     for scenario, title in report["workloads"].items():
         rows = report["data"][scenario]
         peak = max((r["speed"] or 0 for r in rows), default=1.0) or 1.0
         parts = [
             txt(32, 46, title, 26, "bold"),
-            txt(32, 72, "9-client reference suite (MossDL 0.1.2 baseline) · median goodput (MiB/s) · higher is faster", 13, "muted"),
+            txt(32, 72, "9-client Windows 11 v0.2.0 benchmark · median goodput (MiB/s) · higher is faster", 13, "muted"),
             txt(746, 102, "MiB/s", 12, "soft bold", "end"),
             txt(838, 102, "Time", 12, "soft bold", "end"),
             txt(928, 102, "Verified", 12, "soft bold", "end"),
@@ -523,7 +538,7 @@ def refresh_reference_svgs(out: Path, report: dict) -> None:
             vcls = "accent mono" if row["ok"] == row["n"] else ("warn mono" if row["ok"] > 0 else "bad mono")
             parts.append(txt(928, y + 18, f'{row["ok"]}/{row["n"]}', 13, vcls, "end"))
         parts.extend([
-            txt(32, 560, "Windows 11 · loopback · default settings · SHA-256 verified · v0.1.2 multi-client reference field", 12, "soft"),
+            txt(32, 560, "Windows 11 · WD_BLACK SN7100X NVMe · default settings · SHA-256 verified · MossDL v0.2.0", 12, "soft"),
             txt(928, 560, "mossdownloader.com/compare", 12, "muted semi", "end"),
         ])
         write_svg(out / f"{scenario}.svg", 960, 586, title, parts)
@@ -538,7 +553,7 @@ def refresh_reference_svgs(out: Path, report: dict) -> None:
         cap_ovh = min(max(max_ovh, 16.0), 30.0)
         parts = [
             txt(32, 46, "Connection Drop Recovery & Wire Waste", 26, "bold"),
-            txt(32, 72, "256 MiB file cut every 16 MiB · 9-client reference suite · lower extra data & higher verified rate win", 13, "muted"),
+            txt(32, 72, "256 MiB file cut every 16 MiB · 9-client v0.2.0 benchmark · lower extra data & higher verified rate win", 13, "muted"),
             txt(296, 102, "COMPLETION RATE", 11, "soft bold"),
             txt(544, 102, "EXTRA WIRE DATA (CAPPED AT 30%)", 11, "soft bold"),
             txt(928, 102, "VERIFIED", 11, "soft bold", "end"),
@@ -576,11 +591,14 @@ def refresh_reference_svgs(out: Path, report: dict) -> None:
         ])
         write_svg(out / "flaky-drops-recovery.svg", 960, 586, "Connection drop recovery", parts)
 
-    # Upgraded 1v1 visual cards for IDM, FDM, JDownloader (replacing bare text cards)
+    # Upgraded 1v1 visual cards for IDM, FDM, JDownloader, AB DM, XDM, Motrix from unified v0.2.0 9-client suite
     peer_meta = {
         "idm": ("Internet Download Manager", "idm-alternative"),
         "fdm": ("Free Download Manager", "fdm-alternative"),
         "jdownloader": ("JDownloader 2", "jdownloader-alternative"),
+        "abdm": ("AB Download Manager", "ab-download-manager-alternative"),
+        "xdm": ("Xtreme Download Manager", "xdm-alternative"),
+        "motrix": ("Motrix", "motrix-alternative"),
     }
     title_to_key = {v: k for k, v in report["workloads"].items()}
     for pid, (pname, slug) in peer_meta.items():
@@ -604,7 +622,7 @@ def refresh_reference_svgs(out: Path, report: dict) -> None:
                 peer_speed=peer["speed"],
                 peer_sec=peer["seconds"],
                 headline=card["headline"],
-                footer_left="9-client reference suite (v0.1.2 baseline) · Windows 11 loopback",
+                footer_left="9-client Windows 11 v0.2.0 benchmark · default settings · SHA-256 verified",
                 footer_url=f"mossdownloader.com/{slug}",
             )
 

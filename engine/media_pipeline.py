@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from .errors import NeedsUser
 from .models import MediaPlan, MediaSegment
+from .platform import subprocess_creationflags
 from . import route_http
 
 
@@ -103,7 +104,8 @@ class MediaAssembler:
             return None
         output = input_path.with_suffix("." + output_format.lstrip("."))
         subprocess.run([ffmpeg, "-y", "-i", str(input_path), "-c", "copy", str(output)],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=subprocess_creationflags())
         return output
 
 

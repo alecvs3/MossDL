@@ -175,6 +175,8 @@ impl Run<'_> {
         let mut lonely = 0;
         let ticking = adaptive || shadow || static_width > 1;
         let mut last_warm_ns = 0u64;
+        let preexisting_bytes = total_size.saturating_sub(remaining);
+        let mut last_reported = preexisting_bytes;
 
         if pending.front().map(|range| range.0) != Some(0) && initial.take().is_some() {
             decision(
@@ -410,7 +412,22 @@ impl Run<'_> {
             }
             let result = tokio::select! {
                 joined = jobs.join_next() => joined.expect("running range"),
-                _ = tick.tick(), if ticking => {
+                _ = tick.tick() => {
+                    let received = metrics.received.load(Ordering::Relaxed);
+                    // Emit live socket-metered progress on each 250 ms tick (capped below
+                    // `total_size` so completion is only reported once the disk writer flushes).
+                    if total_size > 0 {
+                        let live = preexisting_bytes
+                            .saturating_add(received)
+                            .min(total_size.saturating_sub(1));
+                        if live > last_reported {
+                            last_reported = live;
+                            super::emit_progress(transfer, live, Some(total_size));
+                        }
+                    }
+                    if !ticking {
+                        continue;
+                    }
                     let now = Instant::now();
                     for worker in active.values_mut() {
                         worker.track.sample(now);
@@ -420,7 +437,6 @@ impl Run<'_> {
                         last_warm_ns = warm_ns;
                         policy.observe_warm_rtt(warm_ns as f64 / 1e9);
                     }
-                    let received = metrics.received.load(Ordering::Relaxed);
                     let left = remaining.saturating_sub(received);
                     let stalls = hold.stalls().0;
                     let comparable = metrics.streaming.load(Ordering::Acquire) == active.len()
@@ -440,12 +456,15 @@ impl Run<'_> {
                             meter.withheld(now)
                         };
                         shed_slowest(transfer, &mut active, &scheduler, &mut meter, &metrics, withheld, &mut shed_skip);
-                        // Non-destructive endgame tail hedge: race a duplicate socket
-                        // on a lone straggler (< 4 MiB) without killing the incumbent.
-                        if active.len() == 1
+                        // Non-destructive endgame tail hedge: when idle slots sit unused
+                        // and remaining stragglers cannot be profitably split, race a
+                        // duplicate socket on the slowest unhedged tail (< 16 MiB).
+                        if !active.is_empty()
+                            && active.len() < width
+                            && (active.len() == 1 || last_skip == Some("no_profitable_unreserved_extent"))
                             && pending.is_empty()
                             && scheduler.orphaned_bytes() == 0
-                            && endgame_hedges < 2
+                            && endgame_hedges < 3
                             && outcome.segments < MAX_SEGMENTS
                         {
                             if let Some((incumbent_idx, cur, end, old_rate)) = check_endgame_hedge(
@@ -758,8 +777,9 @@ fn shed_slowest(
     }
 }
 
-/// Decide whether a lone straggler holding an unsplittable tail (`< 4 MiB`)
-/// warrants a non-destructive duplicate endgame tail hedge.
+/// Decide whether any active unhedged straggler holding an unsplittable tail
+/// (`< 16 MiB`) warrants a non-destructive duplicate endgame tail hedge,
+/// selecting the candidate with the longest remaining ETA.
 fn check_endgame_hedge(
     transfer: Option<&str>,
     active: &BTreeMap<usize, Worker>,
@@ -769,13 +789,21 @@ fn check_endgame_hedge(
     withheld: Option<&'static str>,
     last_skip: &mut Option<&'static str>,
 ) -> Option<(usize, u64, u64, f64)> {
-    let (&index, worker) = active.iter().next()?;
-    if worker.retire.check().is_err() || worker.hedged_by.is_some() || worker.hedge_of.is_some() {
-        return None;
-    }
-    let (cur, end) = scheduler.slot_bounds(index)?;
-    let rem = end - cur + 1;
-    let rate = meter.tail_hedge(&worker.track, rem, setup)?;
+    let (index, cur, end, rate) = active
+        .iter()
+        .filter(|(_, worker)| {
+            worker.retire.check().is_ok()
+                && worker.hedged_by.is_none()
+                && worker.hedge_of.is_none()
+        })
+        .filter_map(|(&index, worker)| {
+            let (cur, end) = scheduler.slot_bounds(index)?;
+            let rem = end - cur + 1;
+            let rate = meter.tail_hedge(&worker.track, rem, setup)?;
+            Some((index, cur, end, rate, rem as f64 / rate))
+        })
+        .max_by(|a, b| a.4.total_cmp(&b.4))
+        .map(|(index, cur, end, rate, _)| (index, cur, end, rate))?;
     if let Some(reason) = withheld {
         if *last_skip != Some(reason) {
             decision(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -11,6 +13,13 @@ from uuid import uuid4
 
 
 API_VERSION = "v1"
+
+
+def subprocess_creationflags(extra: int = 0) -> int:
+    """Return Windows creationflags that suppress console windows on child spawns."""
+    if os.name != "nt":
+        return 0
+    return extra | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 @dataclass(slots=True)

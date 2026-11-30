@@ -492,7 +492,6 @@ pub fn run_disk_writer(
     let mut in_flight: Option<u64> = None;
     let mut rate = 0.0;
     let mut rate_mark = (started_at, journal.completed());
-    let mut last_report = started_at;
     let report = |written: u64| {
         super::emit_progress(transfer_id.as_deref(), written.min(total_size), Some(total_size));
     };
@@ -622,10 +621,6 @@ pub fn run_disk_writer(
                 f.tx.send(journal.clone())
                     .map_err(|_| "checkpoint flusher stopped unexpectedly".to_string())?;
             }
-        }
-        if last_report.elapsed() >= Duration::from_millis(250) {
-            report(written);
-            last_report = Instant::now();
         }
     }
     // The final save must not race a checkpoint still writing the journal.

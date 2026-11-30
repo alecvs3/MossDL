@@ -28,6 +28,9 @@
 - The Timeout setting shows and saves the right value, and settings with an unlisted value no longer display a different one.
 - "Don't ask me again" when clearing finished downloads can be turned back on in Settings.
 
-## Signing
+## Signing & Verification
 
-Installers are signed for in-app update verification. Windows Authenticode signing is not configured yet, so SmartScreen may show a warning.
+Installers are signed for in-app update verification. Windows Authenticode signing is not configured yet, so SmartScreen may show a warning. You can verify downloads against `SHA256SUMS.txt` and inspect the VirusTotal reports:
+
+- `MossDL_0.2.0_x64-setup.exe` — SHA-256 `b550b0b30e871af943dbce845b86186927b48274fa61444fec15606e321a5ced` ([VirusTotal](https://www.virustotal.com/gui/file/b550b0b30e871af943dbce845b86186927b48274fa61444fec15606e321a5ced))
+- `MossDL_0.2.0_x64_en-US.msi` — SHA-256 `1e2ab3c1d5487b823592b18a99704579e27594066474bedb279089482d5d6fe1` ([VirusTotal](https://www.virustotal.com/gui/file/1e2ab3c1d5487b823592b18a99704579e27594066474bedb279089482d5d6fe1))

@@ -42,7 +42,10 @@ def _runtime_capabilities(name: str, backend: Any) -> BackendCapabilities:
 def _item_requirements(item: Any) -> dict[str, bool]:
     metadata = getattr(item, "metadata", {}) or {}
     postprocess = bool(getattr(item, "postprocess", {}) or {})
-    media = bool(metadata.get("media_plan")) or str(getattr(item, "provider", "")) == "media"
+    has_direct_url = bool(getattr(item, "direct_url", None))
+    media = bool(metadata.get("media_plan")) or (
+        str(getattr(item, "provider", "")) == "media" and not has_direct_url
+    )
     headers = getattr(item, "headers", {}) or {}
     cookies = getattr(item, "cookies", {}) or {}
     sensitive_headers = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"}

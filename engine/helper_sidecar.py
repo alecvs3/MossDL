@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 
+from .platform import subprocess_creationflags
 from .provider_sdk import catalog_entry_digest
 
 
@@ -196,7 +197,7 @@ class HelperSupervisor:
             project_root = str(Path(__file__).resolve().parents[1])
             process_env = {"PATH": os.environ.get("PATH", ""), "PYTHONUNBUFFERED": "1",
                            "PYTHONPATH": project_root}
-            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+            creationflags = subprocess_creationflags(subprocess.CREATE_NEW_PROCESS_GROUP)
             process = subprocess.Popen(
                 [self.python_executable, "-m", "engine.helper_worker", "--executable", artifact.executable],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -322,7 +323,8 @@ class HelperSupervisor:
         if process.poll() is None:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                               creationflags=subprocess_creationflags())
             else:
                 process.terminate()
                 try:

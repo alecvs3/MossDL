@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import math
 import random
 import re
 
@@ -491,6 +492,7 @@ class EngineService:
         # ephemeral: task persistence and the UI receive only the challenge.
         self._provider_continuations: dict[str, dict[str, Any]] = {}
         self._telemetry_samples: dict[str, deque[tuple[float, int]]] = {}
+        self._telemetry_session: dict[str, tuple[float, int]] = {}
         self._stall_watchdog_state: dict[str, tuple[str, float, float]] = {}
         self._host_cooldown_warned: dict[str, float] = {}
         # Packages whose CAPTCHA the user has already authorised solving. Hosts
@@ -1156,6 +1158,13 @@ class EngineService:
             "auto_open_browser": bool(captcha.get("captchaAutoOpenManual", True))}
         self.captcha.set_config(config)
 
+    def _task_public(self, task: DownloadTask) -> dict[str, Any]:
+        payload = task.to_dict()
+        live = self._live_progress.get(task.id)
+        if live and payload.get("state") in {"downloading", "preflight", "retrying"}:
+            payload.update(live)
+        return payload
+
     def _ui_snapshot(self) -> dict[str, Any]:
         health = {"ok": True, "engine_paused": self._engine_paused,
                   "active_tasks": sum(1 for future in self._futures.values() if not future.done()),
@@ -1163,7 +1172,7 @@ class EngineService:
                   "provider_health": self.health_monitor.snapshots()}
         return {
             "revision": int(self.store.get_setting("ui_settings_revision", 0) or 0),
-            "tasks": [task.to_dict() for task in self.store.list()],
+            "tasks": [self._task_public(task) for task in self.store.list()],
             "linkgrabber": self.store.list_links(),
             "queues": self.store.list_queues(),
             "accounts": [self._account_public(item) for item in self.store.list_accounts()],
@@ -1771,12 +1780,12 @@ class EngineService:
                 "suggested_name": suggested_name,
             }
         if method == "list_tasks":
-            return [task.to_dict() for task in self.store.list()]
+            return [self._task_public(task) for task in self.store.list()]
         if method == "task_status":
             task = self.store.get(params["id"])
             if not task:
                 raise KeyError("task not found")
-            return task.to_dict()
+            return self._task_public(task)
         if method == "task_transitions":
             if not self.store.get(params["id"]):
                 raise KeyError("task not found")
@@ -3645,6 +3654,8 @@ class EngineService:
                 self._stall_watchdog_state.pop(tid, None)
                 self._controls.pop(tid, None)
                 self._telemetry_samples.pop(tid, None)
+                self._telemetry_session.pop(tid, None)
+                self._live_progress.pop(tid, None)
                 self._last_progress_save.pop(tid, None)
                 fut = self._futures.pop(tid, None)
                 if fut and hasattr(fut, "cancel"):
@@ -3755,8 +3766,17 @@ class EngineService:
         if task.size and count > task.size:
             count = task.size
         now = time.time()
+        prev_bytes = task.completed_bytes
+        prev_telemetry_at = task.telemetry_updated_at or 0.0
         task.completed_bytes = count
         task.heartbeat_at = now
+        session = self._telemetry_session.get(task.id)
+        if session is None or count < session[1]:
+            if prev_bytes == 0 and task.started_at and 0.0 < (now - task.started_at) < 30.0:
+                session = (task.started_at, 0)
+            else:
+                session = (now, prev_bytes if prev_bytes <= count else count)
+            self._telemetry_session[task.id] = session
         window = self._telemetry_samples.get(task.id)
         if isinstance(window, tuple):
             t0, b0 = window[0], window[1]
@@ -3766,7 +3786,7 @@ class EngineService:
             window = deque(maxlen=40)
             self._telemetry_samples[task.id] = window
         window.append((now, count))
-        cutoff = now - 1.5
+        cutoff = now - 2.0
         while len(window) > 2 and window[0][0] < cutoff:
             window.popleft()
 
@@ -3779,14 +3799,25 @@ class EngineService:
                 elapsed = now - oldest_time
                 delta_bytes = count - oldest_bytes
                 if elapsed >= 0.20:
-                    current_rate = delta_bytes / elapsed
-                    task.speed_bytes_per_second = max(0.0, current_rate)
-                    prev_avg = task.average_speed_bytes_per_second or 0.0
-                    task.average_speed_bytes_per_second = (prev_avg * 0.8) + (current_rate * 0.2) if prev_avg else current_rate
+                    window_rate = max(0.0, delta_bytes / elapsed)
+                    prev_speed = task.speed_bytes_per_second or 0.0
+                    dt = (now - prev_telemetry_at) if prev_telemetry_at > 0 else elapsed
+                    if prev_speed > 0.0 and 0.0 < dt < 5.0:
+                        alpha = 1.0 - math.exp(-dt / 0.6)
+                        task.speed_bytes_per_second = max(0.0, (prev_speed * (1.0 - alpha)) + (window_rate * alpha))
+                    else:
+                        task.speed_bytes_per_second = window_rate
         elif not task.speed_bytes_per_second:
             task.speed_bytes_per_second = 0.0
-        task.eta_seconds = ((task.size - count) / task.average_speed_bytes_per_second
-                            if task.size and task.average_speed_bytes_per_second > 0 and task.size >= count else None)
+        session_elapsed = now - session[0]
+        session_bytes = count - session[1]
+        if session_elapsed >= 0.20 and session_bytes >= 0:
+            task.average_speed_bytes_per_second = session_bytes / session_elapsed
+        elif not task.average_speed_bytes_per_second:
+            task.average_speed_bytes_per_second = task.speed_bytes_per_second
+        eta_rate = task.speed_bytes_per_second if task.speed_bytes_per_second > 0 else task.average_speed_bytes_per_second
+        task.eta_seconds = ((task.size - count) / eta_rate
+                            if task.size and eta_rate > 0 and task.size >= count else None)
         task.telemetry_updated_at = now
         sess_logger = download_loggers.get(task.id)
         if sess_logger:
@@ -3943,8 +3974,11 @@ class EngineService:
                 lifecycle.history_entry(prev_stage, sync_stage, {}, entered_at, forced, f"state:{state}")]
         task_dict = task.to_dict()
         self.store.save_with_event(task, event_type, {**task_dict, "reason": error}, from_state=previous)
-        if state in {"completed", "failed", "canceled"}:
+        if state in {"completed", "failed", "canceled", "paused", "queued"}:
             self._live_progress.pop(task.id, None)
+            self._telemetry_samples.pop(task.id, None)
+            self._telemetry_session.pop(task.id, None)
+        if state in {"completed", "failed", "canceled"}:
             self.store.record_history(task_dict)
             for listener in list(self._terminal_listeners):
                 try:

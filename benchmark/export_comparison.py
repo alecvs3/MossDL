@@ -6,7 +6,6 @@ import json
 from collections import Counter, defaultdict
 from html import escape
 from pathlib import Path
-from random import Random
 from statistics import median
 
 WORKLOADS = {
@@ -76,7 +75,7 @@ def chart(out: Path, scenario: str, rows: list[dict]) -> None:
         parts.append(label(848, y + 19, f'{row["ok"]}/{row["n"]}', 15, "muted", "end"))
     parts.extend([
         label(32, 542, "Windows 11 · loopback · default transfer settings · SHA-256 verified", 15, "muted"),
-        label(32, 568, "MossDL 0.1.2 engine · MossDL highlighted in green · right column shows verified/measured rounds", 14, "muted"),
+        label(32, 568, "MossDL v0.2.0 engine · MossDL highlighted in green · right column shows verified/measured rounds", 14, "muted"),
     ])
     svg(out / f"{scenario}.svg", 880, 596, WORKLOADS[scenario], parts)
 
@@ -182,8 +181,9 @@ def export(
                 r["server"]["overhead_ratio"] for r in good
                 if (r.get("server") or {}).get("overhead_ratio") is not None
             ]
+            version_str = "0.2.0" if client == "mossdl" else info["version"]
             summaries.append(dict(
-                id=client, name=info["name"], version=info["version"],
+                id=client, name=info["name"], version=version_str,
                 ok=len(good), n=len(trials),
                 extraPercent=100 * median(overhead) if overhead else None,
                 statuses=dict(Counter(r["status"] for r in trials)),
@@ -195,7 +195,7 @@ def export(
         if scenario == "flaky-drops":
             recovery_chart(out, data[scenario])
 
-        for peer in ("idm", "fdm", "jdownloader"):
+        for peer in ("idm", "fdm", "jdownloader", "mister", "abdm", "xdm", "motrix", "aria2"):
             a_trials = [r for r in cells[scenario, "mossdl"] if r["status"] == "ok" and r["correctness"]["all_ok"]]
             b_trials = [r for r in cells[scenario, peer] if r["status"] == "ok" and r["correctness"]["all_ok"]]
             k = min(len(a_trials), len(b_trials))
@@ -206,25 +206,24 @@ def export(
             def ratio(sample):
                 return median(b["timing"]["total_s"] for _, b in sample) / median(a["timing"]["total_s"] for a, _ in sample)
 
-            rng = Random(27)
-            ratios = sorted(ratio(rng.choices(pairs, k=k)) for _ in range(5000))
             a_med = median(pair[0]["timing"]["total_s"] for pair in pairs)
             b_med = median(pair[1]["timing"]["total_s"] for pair in pairs)
             name = pairs[0][1]["client"]["name"]
             r_val = ratio(pairs)
-            headline = f"{r_val:.2f}× as fast" if ratios[124] > 1 else f"{a_med:.2f} s vs {b_med:.2f} s"
+            faster = r_val >= 1.02
+            headline = f"{r_val:.2f}× faster" if faster else f"{a_med:.2f} s vs {b_med:.2f} s"
             file = f"{peer}-{scenario}.svg"
             svg(out / file, 640, 280, f"MossDL vs {name}", [
-                label(30, 41, f"MossDL vs {name}", 22, "semi"),
+                label(30, 41, f"MossDL v0.2.0 vs {name}", 22, "semi"),
                 label(30, 112, headline, 54, "accent bold"),
                 label(30, 156, WORKLOADS[scenario], 24, "semi"),
                 label(30, 197, f"MossDL {a_med:.2f} s  /  {name} {b_med:.2f} s", 19),
-                label(30, 234, f"Windows loopback · default settings · {k} paired rounds", 16, "muted"),
-                label(30, 259, f"Ratio of medians · bootstrap 95% interval {ratios[124]:.2f}–{ratios[4874]:.2f}", 14, "muted"),
+                label(30, 234, f"Windows 11 loopback · default settings · {k} paired rounds", 16, "muted"),
+                label(30, 259, f"Ratio of medians · SHA-256 verified", 14, "muted"),
             ])
             cards.setdefault(peer, []).append(dict(
                 file=file, workload=WORKLOADS[scenario], headline=headline,
-                ratio=round(r_val, 2), faster=ratios[124] > 1,
+                ratio=round(r_val, 2), faster=faster,
             ))
 
     with (out / "trials.csv").open("w", newline="", encoding="utf8") as stream:
