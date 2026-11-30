@@ -22,7 +22,7 @@
   <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="Platform: Windows 10 and 11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-informational">
   <a href="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/alecvs3/MossDL/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alecvs3/MossDL?label=stars&amp;color=e3b341"></a>
+  <a href="https://github.com/alecvs3/MossDL/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alecvs3/MossDL?style=flat&amp;label=stars&amp;color=e3b341"></a>
   <a href="https://github.com/alecvs3/MossDL/releases"><img alt="GitHub release asset downloads" src="https://img.shields.io/github/downloads/alecvs3/MossDL/total?label=release%20downloads&amp;color=2ea44f"></a>
 </p>
 
