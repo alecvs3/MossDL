@@ -146,6 +146,8 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --bin transfer-core --bin archive-worker --bin wg-test-peer
 
       - name: Python test suite & provider health (${{ matrix.os }})
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
         run: python scripts/check_all.py --profile ci --only python-tests,provider-health
 
   python-tests:

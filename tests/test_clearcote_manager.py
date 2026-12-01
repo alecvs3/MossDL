@@ -24,8 +24,10 @@ class ClearcoteManagerFastStatusTests(unittest.TestCase):
     def test_fast_status_uses_chromium_manifest_without_spawning_patchright(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            chrome = root / "chrome.exe"
+            chrome = root / ("chrome.exe" if sys.platform == "win32" else "chrome")
             chrome.write_bytes(b"MZ" + b"\x00" * 4096)
+            if sys.platform != "win32":
+                os.chmod(chrome, 0o755)
             (root / "149.0.7827.114.manifest").write_text("<assembly/>", encoding="utf-8")
 
             with mock.patch.dict(os.environ, {"CLEARCOTE_DIR": str(root)}), \
@@ -53,8 +55,10 @@ class ClearcoteManagerFastStatusTests(unittest.TestCase):
     def test_status_manifest_invalidates_when_binary_changes_and_on_uninstall(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            chrome = root / "chrome.exe"
+            chrome = root / ("chrome.exe" if sys.platform == "win32" else "chrome")
             chrome.write_bytes(b"MZ" + b"\x00" * 1024)
+            if sys.platform != "win32":
+                os.chmod(chrome, 0o755)
             (root / "148.0.1.2.manifest").write_text("<assembly/>", encoding="utf-8")
 
             with mock.patch.dict(os.environ, {"CLEARCOTE_DIR": str(root)}), \

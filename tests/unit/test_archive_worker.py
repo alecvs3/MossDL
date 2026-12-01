@@ -131,7 +131,7 @@ class ArchiveWorkerTests(unittest.TestCase):
     def test_rar_is_supported_and_rejects_invalid_archive(self):
         archive = self.root / "archive.rar"
         archive.write_bytes(b"not a rar")
-        with self.assertRaisesRegex(RuntimeError, "(?i)not a rar|unsupported archive|cannot open the file as archive|needs 7-Zip"):
+        with self.assertRaisesRegex(RuntimeError, "(?i)not a rar|unsupported archive|can ?not open the file as archive|needs 7-Zip"):
             self.backend.probe(archive)
 
 
