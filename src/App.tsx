@@ -324,6 +324,8 @@ export default function App() {
     proxyAddr: String(readSetting(uiSettings, "network", "proxyAddr", "")),
     retryFailed: Boolean(readSetting(uiSettings, "general", "retryFailed", true)),
     retryCount: String(readSetting(uiSettings, "general", "retryCount", "3")),
+    packageSubfolder: Boolean(readSetting(uiSettings, "general", "packageSubfolder", true)),
+    deleteArchivesAfterExtract: Boolean(readSetting(uiSettings, "general", "deleteArchivesAfterExtract", true)),
     acrylic: Boolean(readSetting(uiSettings, "appearance", "acrylic", true)),
     rowSize: (String(readSetting(uiSettings, "appearance", "rowSize", "medium")) as "small" | "medium" | "large"),
     showSpeeds: Boolean(readSetting(uiSettings, "appearance", "showSpeeds", true)),
@@ -373,12 +375,31 @@ export default function App() {
     duplicateStrategy?: "skip" | "overwrite" | "rename" | "prompt",
     displayName?: string,
     autoExtract?: boolean,
-    shouldRefresh = true
+    shouldRefresh = true,
+    archiveOptions?: {
+      packageSubfolder?: boolean;
+      deleteArchivesAfterExtract?: boolean;
+      subfolderApplied?: boolean;
+    }
   ) {
     setBusy(true);
     try {
-      const effectiveDest = resolveDestinationWithPackage(overrideDestination, url, displayName);
-      const task = await addTask(url, effectiveDest, selectedItemIds, duplicateStrategy, displayName, autoExtract);
+      const useSubfolder = archiveOptions?.packageSubfolder ?? (figmaSettings.packageSubfolder ?? true);
+      const deleteAfterExtract = archiveOptions?.deleteArchivesAfterExtract ?? (figmaSettings.deleteArchivesAfterExtract ?? true);
+      const effectiveDest = resolveDestinationWithPackage(overrideDestination, url, displayName, useSubfolder);
+      const task = await addTask(
+        url,
+        effectiveDest,
+        selectedItemIds,
+        duplicateStrategy,
+        displayName,
+        autoExtract,
+        {
+          packageSubfolder: useSubfolder,
+          deleteArchivesAfterExtract: deleteAfterExtract,
+          subfolderApplied: archiveOptions?.subfolderApplied,
+        }
+      );
       await startTask(task);
       setMessage("Transfer added");
       if (shouldRefresh) await refresh();

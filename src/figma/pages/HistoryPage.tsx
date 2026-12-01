@@ -262,6 +262,7 @@ export function HistoryPage({
   onRetry,
   onBulkAction,
   onClear,
+  packageSubfolder = true,
 }: {
   items?: HistoryItem[];
   selectedIds?: string[];
@@ -270,6 +271,7 @@ export function HistoryPage({
   onRetry?: (item: HistoryItem) => void;
   onBulkAction?: (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => void;
   onClear?: () => void;
+  packageSubfolder?: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | HistoryStatus>("all");
   const [search, setSearch] = useState("");
@@ -286,7 +288,10 @@ export function HistoryPage({
     const query = search.trim().toLowerCase();
     return sorted.filter((h) => (filter === "all" || h.status === filter) && (!query || h.name.toLowerCase().includes(query)));
   }, [sorted, filter, search]);
-  const { packages, standalone } = useMemo(() => partitionMultiPartItems(filtered), [filtered]);
+  const { packages, standalone } = useMemo(
+    () => partitionMultiPartItems(filtered, undefined, { groupRelatedFiles: packageSubfolder }),
+    [filtered, packageSubfolder]
+  );
 
   const idsKey = items.map((item) => item.id).join(",");
   useEffect(() => {

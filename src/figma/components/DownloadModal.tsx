@@ -114,6 +114,8 @@ export function DownloadModal({
   treeLoading = false,
   treeError = null,
   autoExtractDefault = true,
+  packageSubfolderDefault = true,
+  deleteArchivesAfterExtractDefault = true,
 }: {
   data: ModalData;
   onCancel: () => void;
@@ -123,6 +125,8 @@ export function DownloadModal({
   treeLoading?: boolean;
   treeError?: string | null;
   autoExtractDefault?: boolean;
+  packageSubfolderDefault?: boolean;
+  deleteArchivesAfterExtractDefault?: boolean;
 }) {
   const [local, setLocal] = useState<ModalData>(data);
   const [selectedTreeIds, setSelectedTreeIds] = useState<string[]>([]);
@@ -144,17 +148,22 @@ export function DownloadModal({
     return null;
   }, [local.resolvedName]);
 
-  const [createSubfolder, setCreateSubfolder] = useState<boolean>(() => Boolean(detectedPackage?.isMultipart));
+  const [createSubfolder, setCreateSubfolder] = useState<boolean>(
+    () => data.createSubfolder ?? (Boolean(detectedPackage?.isMultipart) && packageSubfolderDefault)
+  );
   const [subfolderName, setSubfolderName] = useState<string>(() => detectedPackage?.base || "");
   const [autoExtract, setAutoExtract] = useState<boolean>(data.autoExtract ?? autoExtractDefault);
+  const [deleteArchivesAfterExtract, setDeleteArchivesAfterExtract] = useState<boolean>(
+    data.deleteArchivesAfterExtract ?? deleteArchivesAfterExtractDefault
+  );
 
   // Sync subfolder name when detectedPackage updates
   useEffect(() => {
     if (detectedPackage?.base) {
       setSubfolderName(detectedPackage.base);
-      setCreateSubfolder(true);
+      setCreateSubfolder(data.createSubfolder ?? packageSubfolderDefault);
     }
-  }, [detectedPackage?.base]);
+  }, [detectedPackage?.base, data.createSubfolder, packageSubfolderDefault]);
 
   const treeFiles = useMemo(() => allFileIds(buildPickerTree(treeItems)), [treeItems]);
   useEffect(() => {
@@ -505,6 +514,20 @@ export function DownloadModal({
                   </span>
                 </label>
 
+                {autoExtract && (
+                  <label className="flex items-center gap-2 cursor-pointer pl-5">
+                    <input
+                      type="checkbox"
+                      checked={deleteArchivesAfterExtract}
+                      onChange={(e) => setDeleteArchivesAfterExtract(e.target.checked)}
+                      className="accent-blue-400"
+                    />
+                    <span style={{ fontSize: "11px", color: "var(--ink-80)", fontWeight: 500 }}>
+                      Delete .rar / split part files once extracted
+                    </span>
+                  </label>
+                )}
+
                 {createSubfolder && (
                   <p
                     className="truncate"
@@ -638,6 +661,7 @@ export function DownloadModal({
                 createSubfolder,
                 subfolderName: subfolderName.trim(),
                 autoExtract,
+                deleteArchivesAfterExtract,
                 selectedItemIds: treeItems.length ? selectedTreeIds : undefined,
                 duplicateStrategy:
                   dupChoice === "overwrite"

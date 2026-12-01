@@ -589,7 +589,12 @@ export async function addTask(
   selectedItemIds?: string[],
   duplicateStrategy?: "skip" | "overwrite" | "rename" | "prompt",
   displayName?: string,
-  autoExtract?: boolean
+  autoExtract?: boolean,
+  archiveOptions?: {
+    packageSubfolder?: boolean;
+    deleteArchivesAfterExtract?: boolean;
+    subfolderApplied?: boolean;
+  }
 ): Promise<Task> {
   return engine<Task>("add_task", {
     url,
@@ -598,6 +603,11 @@ export async function addTask(
     ...(duplicateStrategy ? { duplicate_strategy: duplicateStrategy } : {}),
     ...(displayName ? { display_name: displayName } : {}),
     ...(autoExtract !== undefined ? { auto_extract: autoExtract } : {}),
+    ...(archiveOptions?.packageSubfolder !== undefined ? { package_subfolder: archiveOptions.packageSubfolder } : {}),
+    ...(archiveOptions?.deleteArchivesAfterExtract !== undefined
+      ? { delete_archives_after_extract: archiveOptions.deleteArchivesAfterExtract }
+      : {}),
+    ...(archiveOptions?.subfolderApplied !== undefined ? { subfolder_applied: archiveOptions.subfolderApplied } : {}),
   });
 }
 

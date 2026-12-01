@@ -9,7 +9,7 @@ import {
   type ProviderTreeItem,
 } from "../../api";
 import { Icon, ic, ProviderIcon, detectProvider, providerLabel } from "../icons";
-import { fmtBytes } from "../types";
+import { fmtBytes, type ArchiveDownloadOptions } from "../types";
 import { ProviderTreePicker } from "./DownloadModal";
 import { SiteIcon } from "../ui/SiteIcon";
 import { allFileIds, buildPickerTree } from "../../treePicker";
@@ -23,7 +23,8 @@ type AddFn = (
   duplicateStrategy?: "skip" | "overwrite" | "rename" | "prompt",
   displayName?: string,
   autoExtract?: boolean,
-  shouldRefresh?: boolean
+  shouldRefresh?: boolean,
+  archiveOptions?: ArchiveDownloadOptions
 ) => void | Promise<void>;
 
 export type AddUrlWindowProps = {
@@ -34,6 +35,8 @@ export type AddUrlWindowProps = {
   defaultSavePath: string;
   onPickDirectory?: () => Promise<string | null>;
   autoExtractDefault?: boolean;
+  packageSubfolderDefault?: boolean;
+  deleteArchivesAfterExtractDefault?: boolean;
   initialUrl?: string;
   lockedUrl?: boolean;
   captureBatchId?: string;
@@ -106,13 +109,69 @@ function Notice({ tone, children }: { tone: "info" | "warn" | "error"; children:
   );
 }
 
+function ArchiveOptionsPanel({
+  autoExtract,
+  onAutoExtract,
+  packageSubfolder,
+  onPackageSubfolder,
+  deleteArchivesAfterExtract,
+  onDeleteArchivesAfterExtract,
+  extractLabel,
+}: {
+  autoExtract: boolean;
+  onAutoExtract: (value: boolean) => void;
+  packageSubfolder: boolean;
+  onPackageSubfolder: (value: boolean) => void;
+  deleteArchivesAfterExtract: boolean;
+  onDeleteArchivesAfterExtract: (value: boolean) => void;
+  extractLabel: string;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label className="flex items-center gap-2 cursor-pointer" style={{ fontSize: "11px", color: "var(--ink-80)" }}>
+        <input type="checkbox" checked={packageSubfolder} onChange={(event) => onPackageSubfolder(event.target.checked)} className="accent-blue-400" />
+        Keep archive files inside a single package folder only
+      </label>
+      <label className="flex items-center gap-2 cursor-pointer" style={{ fontSize: "11px", color: "var(--ink-80)" }}>
+        <input type="checkbox" checked={autoExtract} onChange={(event) => onAutoExtract(event.target.checked)} className="accent-blue-400" />
+        {extractLabel}
+      </label>
+      {autoExtract && (
+        <label className="flex items-center gap-2 cursor-pointer pl-5" style={{ fontSize: "11px", color: "var(--ink-70)" }}>
+          <input
+            type="checkbox"
+            checked={deleteArchivesAfterExtract}
+            onChange={(event) => onDeleteArchivesAfterExtract(event.target.checked)}
+            className="accent-blue-400"
+          />
+          Delete .rar / split part files once extracted
+        </label>
+      )}
+    </div>
+  );
+}
+
 /** One file host link, direct file, shortlink or unchecked link. */
-function SingleFileView({ analysis, name, onNameChange, autoExtract, onAutoExtract }: {
+function SingleFileView({
+  analysis,
+  name,
+  onNameChange,
+  autoExtract,
+  onAutoExtract,
+  packageSubfolder,
+  onPackageSubfolder,
+  deleteArchivesAfterExtract,
+  onDeleteArchivesAfterExtract,
+}: {
   analysis: IntakeAnalysis;
   name: string;
   onNameChange: (value: string) => void;
   autoExtract: boolean;
   onAutoExtract: (value: boolean) => void;
+  packageSubfolder: boolean;
+  onPackageSubfolder: (value: boolean) => void;
+  deleteArchivesAfterExtract: boolean;
+  onDeleteArchivesAfterExtract: (value: boolean) => void;
 }) {
   const provider = detectProvider(analysis.url, analysis.provider_id);
   const multipart = detectMultiPart(name || analysis.url);
@@ -139,10 +198,15 @@ function SingleFileView({ analysis, name, onNameChange, autoExtract, onAutoExtra
         </div>
       </div>
       {multipart && (
-        <label className="flex items-center gap-2 cursor-pointer" style={{ fontSize: "11px", color: "var(--ink-80)" }}>
-          <input type="checkbox" checked={autoExtract} onChange={(event) => onAutoExtract(event.target.checked)} className="accent-blue-400" />
-          Part {multipart.part} of a multi-part archive. Extract automatically once every part is in.
-        </label>
+        <ArchiveOptionsPanel
+          autoExtract={autoExtract}
+          onAutoExtract={onAutoExtract}
+          packageSubfolder={packageSubfolder}
+          onPackageSubfolder={onPackageSubfolder}
+          deleteArchivesAfterExtract={deleteArchivesAfterExtract}
+          onDeleteArchivesAfterExtract={onDeleteArchivesAfterExtract}
+          extractLabel={`Part ${multipart.part} of a multi-part archive. Extract automatically once every part is in.`}
+        />
       )}
     </div>
   );
@@ -184,7 +248,23 @@ function MirrorPicker({ group, value, onChange }: { group: LinkGroup; value: str
   );
 }
 
-function PageView({ analysis, mode, onMode, selected, onToggleGroup, mirrors, onMirror, otherSelected, onToggleOther, autoExtract, onAutoExtract }: {
+function PageView({
+  analysis,
+  mode,
+  onMode,
+  selected,
+  onToggleGroup,
+  mirrors,
+  onMirror,
+  otherSelected,
+  onToggleOther,
+  autoExtract,
+  onAutoExtract,
+  packageSubfolder,
+  onPackageSubfolder,
+  deleteArchivesAfterExtract,
+  onDeleteArchivesAfterExtract,
+}: {
   analysis: IntakeAnalysis;
   mode: "links" | "page";
   onMode: (mode: "links" | "page") => void;
@@ -196,6 +276,10 @@ function PageView({ analysis, mode, onMode, selected, onToggleGroup, mirrors, on
   onToggleOther: (id: string) => void;
   autoExtract: boolean;
   onAutoExtract: (value: boolean) => void;
+  packageSubfolder: boolean;
+  onPackageSubfolder: (value: boolean) => void;
+  deleteArchivesAfterExtract: boolean;
+  onDeleteArchivesAfterExtract: (value: boolean) => void;
 }) {
   const page = analysis.page!;
   const grouped = useMemo(() => groupPageLinks(page.elements as PageLink[]), [page.elements]);
@@ -296,10 +380,15 @@ function PageView({ analysis, mode, onMode, selected, onToggleGroup, mirrors, on
             </Section>
           )}
           {hasPackages && (
-            <label className="flex items-center gap-2 cursor-pointer" style={{ fontSize: "11px", color: "var(--ink-80)" }}>
-              <input type="checkbox" checked={autoExtract} onChange={(event) => onAutoExtract(event.target.checked)} className="accent-blue-400" />
-              Extract multi-part archives automatically once every part is in
-            </label>
+            <ArchiveOptionsPanel
+              autoExtract={autoExtract}
+              onAutoExtract={onAutoExtract}
+              packageSubfolder={packageSubfolder}
+              onPackageSubfolder={onPackageSubfolder}
+              deleteArchivesAfterExtract={deleteArchivesAfterExtract}
+              onDeleteArchivesAfterExtract={onDeleteArchivesAfterExtract}
+              extractLabel="Extract multi-part archives automatically once every part is in"
+            />
           )}
           {grouped.other.length > 0 && (
             <div>
@@ -410,6 +499,8 @@ export function AddUrlWindow({
   defaultSavePath,
   onPickDirectory,
   autoExtractDefault = true,
+  packageSubfolderDefault = true,
+  deleteArchivesAfterExtractDefault = true,
   initialUrl,
   lockedUrl = false,
   captureBatchId,
@@ -422,6 +513,8 @@ export function AddUrlWindow({
   const [name, setName] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
   const [autoExtract, setAutoExtract] = useState(autoExtractDefault);
+  const [packageSubfolder, setPackageSubfolder] = useState(packageSubfolderDefault);
+  const [deleteArchivesAfterExtract, setDeleteArchivesAfterExtract] = useState(deleteArchivesAfterExtractDefault);
   const [pageMode, setPageMode] = useState<"links" | "page">("links");
   const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set());
   const [mirrorChoice, setMirrorChoice] = useState<Record<string, string>>({});
@@ -444,6 +537,9 @@ export function AddUrlWindow({
     if (!open) return;
     setEntries([]);
     setSavePath(defaultSavePath);
+    setAutoExtract(autoExtractDefault);
+    setPackageSubfolder(packageSubfolderDefault);
+    setDeleteArchivesAfterExtract(deleteArchivesAfterExtractDefault);
     setSubmitting(false);
     setPastedFromClipboard(false);
 
@@ -592,12 +688,33 @@ export function AddUrlWindow({
     return "Download";
   })();
 
-  // A web page that is not a file, a file host or a shortlink to one: Explore it.
+  // A web page that is not a file, a file host or a shortlink to one: offer both Explore and Download HTML.
   const explorePage = Boolean(onExplore && analysis?.kind === "page" && analysis.page);
   const bringToExplore = () => {
     if (!analysis?.page || !onExplore) return;
     onExplore(analysis.page.url);
     onClose();
+  };
+  const downloadPageHtml = async () => {
+    if (!analysis?.page || submitting || !savePath.trim()) return;
+    setSubmitting(true);
+    try {
+      await onAdd(
+        analysis.page.url,
+        savePath,
+        undefined,
+        undefined,
+        analysis.page.save_as,
+        false,
+        true,
+        { packageSubfolder, deleteArchivesAfterExtract }
+      );
+      onDismissCaptured?.();
+      onAdded?.(1);
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const submit = async () => {
@@ -607,7 +724,16 @@ export function AddUrlWindow({
       for (let i = 0; i < plan.length; i++) {
         const item = plan[i];
         const isLast = i === plan.length - 1;
-        await onAdd(item.url, savePath, item.selectedItemIds, undefined, item.displayName, item.autoExtract, isLast);
+        await onAdd(
+          item.url,
+          savePath,
+          item.selectedItemIds,
+          undefined,
+          item.displayName,
+          item.autoExtract,
+          isLast,
+          { packageSubfolder, deleteArchivesAfterExtract }
+        );
       }
       onDismissCaptured?.();
       onAdded?.(plan.length);
@@ -746,6 +872,10 @@ export function AddUrlWindow({
               }}
               autoExtract={autoExtract}
               onAutoExtract={setAutoExtract}
+              packageSubfolder={packageSubfolder}
+              onPackageSubfolder={setPackageSubfolder}
+              deleteArchivesAfterExtract={deleteArchivesAfterExtract}
+              onDeleteArchivesAfterExtract={setDeleteArchivesAfterExtract}
             />
           )}
 
@@ -794,23 +924,40 @@ export function AddUrlWindow({
               }
               autoExtract={autoExtract}
               onAutoExtract={setAutoExtract}
+              packageSubfolder={packageSubfolder}
+              onPackageSubfolder={setPackageSubfolder}
+              deleteArchivesAfterExtract={deleteArchivesAfterExtract}
+              onDeleteArchivesAfterExtract={setDeleteArchivesAfterExtract}
             />
           )}
 
           {entries.length > 1 && (
-            <BatchView
-              entries={entries}
-              unchecked={unchecked}
-              onToggle={(url) =>
-                setUnchecked((current) => {
-                  const next = new Set(current);
-                  if (next.has(url)) next.delete(url);
-                  else next.add(url);
-                  return next;
-                })
-              }
-              onOpen={(url) => setText(url)}
-            />
+            <div className="space-y-3">
+              <BatchView
+                entries={entries}
+                unchecked={unchecked}
+                onToggle={(url) =>
+                  setUnchecked((current) => {
+                    const next = new Set(current);
+                    if (next.has(url)) next.delete(url);
+                    else next.add(url);
+                    return next;
+                  })
+                }
+                onOpen={(url) => setText(url)}
+              />
+              {entries.some((entry) => Boolean(detectMultiPart(entry.analysis?.file?.name || entry.url))) && (
+                <ArchiveOptionsPanel
+                  autoExtract={autoExtract}
+                  onAutoExtract={setAutoExtract}
+                  packageSubfolder={packageSubfolder}
+                  onPackageSubfolder={setPackageSubfolder}
+                  deleteArchivesAfterExtract={deleteArchivesAfterExtract}
+                  onDeleteArchivesAfterExtract={setDeleteArchivesAfterExtract}
+                  extractLabel="Extract multi-part archives automatically once every part is in"
+                />
+              )}
+            </div>
           )}
         </div>
 
@@ -847,14 +994,24 @@ export function AddUrlWindow({
             </button>
             {explorePage ? (
               <>
-                {plan.length > 0 && (
+                {plan.length > 0 ? (
                   <button type="button" onClick={() => void submit()} disabled={checking || submitting || !savePath.trim()} className="dlg-button">
                     {submitting ? "Adding…" : actionLabel}
                   </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void downloadPageHtml()}
+                    disabled={checking || submitting || !savePath.trim()}
+                    className="dlg-button"
+                    title="Download the page itself as an HTML file"
+                  >
+                    {submitting ? "Adding…" : "Download HTML"}
+                  </button>
                 )}
                 <button type="button" onClick={bringToExplore} className="dlg-button primary"
-                  title="See every link, button and mirror on this page, and follow them to the files">
-                  Bring to Explore
+                  title="Open in Explore to find images, videos, links, and download buttons on this page">
+                  Explore for media &amp; links
                 </button>
               </>
             ) : (

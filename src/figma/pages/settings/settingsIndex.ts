@@ -43,6 +43,8 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Downloads", label: "Max concurrent downloads", sub: "Downloads running simultaneously", words: "parallel queue limit at once" },
   { tab: G, section: "Downloads", label: "Retry failed downloads", sub: "Auto-retry on connection error", words: "again reconnect", toggle: "retryFailed" },
   { tab: G, section: "Downloads", label: "Retry attempts", sub: "Attempts before giving up", words: "count tries", under: "Retry failed downloads" },
+  { tab: G, section: "Downloads", label: "Keep multi-part archives in their own folder", sub: "Save, extract, and group multi-part archive files inside a single package folder", words: "rar zip package subfolder extract group", toggle: "packageSubfolder" },
+  { tab: G, section: "Downloads", label: "Delete archive parts after extraction", sub: "Remove .rar and split archive part files once extraction succeeds", words: "rar zip cleanup remove part files archive", toggle: "deleteArchivesAfterExtract" },
 
   { tab: N, section: "Speed", label: "Limit download speed", sub: "Cap bandwidth used by MossDL", words: "throttle slow rate", toggle: "speedLimit" },
   { tab: N, section: "Speed", label: "Speed cap", sub: "Maximum download speed", words: "limit mb/s bandwidth throttle", under: "Limit download speed" },

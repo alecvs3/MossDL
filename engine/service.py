@@ -752,6 +752,7 @@ class EngineService:
                 "autoStart": True, "systemTray": True, "startWithWindows": False,
                 "clearOnExit": False, "confirmClear": True, "hotkeys": "", "savePath": "", "maxConcurrent": _DEFAULT_MAX_CONCURRENT, "clipboardWatcher": False,
                 "retryFailed": True, "retryCount": 3, "onboardingCompleted": False,
+                "packageSubfolder": True, "deleteArchivesAfterExtract": True,
             },
             "network": {
                 "speedLimit": False, "speedLimitVal": 10, "proxy": False, "proxyAddr": "",
@@ -3157,7 +3158,7 @@ class EngineService:
                     return {"state": "waiting_for_parts", **inspection}
                 return self.archive_orchestrator.process_package(
                     path.parent, inspection["base_name"], inspection["format_type"],
-                    params.get("output_directory"), bool(params.get("delete_parts_on_success", False)),
+                    params.get("output_directory"), bool(params.get("delete_parts_on_success", default_delete)),
                     params.get("password_ref"))
             if not path.is_file():
                 raise FileNotFoundError(str(path))
@@ -3357,6 +3358,10 @@ class EngineService:
             known_profiles.add("direct")
             if route_profile_id not in known_profiles:
                 raise ValueError("unknown route profile")
+            browser_context = dict(params.get("browser_context") or {})
+            for flag_key in ("auto_extract", "package_subfolder", "delete_archives_after_extract"):
+                if flag_key in params and params[flag_key] is not None:
+                    browser_context[flag_key] = bool(params[flag_key])
             task = DownloadTask(input_url, destination, params.get("display_name"), params.get("password_ref"),
                                 route_profile_id=route_profile_id,
                                 alternate_urls=params.get("alternate_urls", params.get("alternatives", [])),
@@ -3366,9 +3371,9 @@ class EngineService:
                                 source_fingerprint=hashlib.sha256(input_url.encode("utf-8")).hexdigest(),
                                 request_headers={str(key): str(value) for key, value in (params.get("request_headers", {}) or {}).items()
                                                  if str(key).lower() not in {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"}}, referrer=params.get("referrer"),
-                                browser_context=params.get("browser_context", {}),
+                                browser_context=browser_context,
                                 selected_item_ids=list(params["selected_item_ids"]) if "selected_item_ids" in params and params["selected_item_ids"] is not None else None,
-                                account_ref=params.get("account_ref") or (params.get("browser_context") or {}).get("account_ref"))
+                                account_ref=params.get("account_ref") or browser_context.get("account_ref"))
             # Score the display_name; upgrade it if the raw value is a hash/slug/missing
             _url_cands = _title_scorer.extract_url_candidates(input_url)
             _scored_name = _title_scorer.best_title(_url_cands, task.display_name or "")
@@ -3404,6 +3409,17 @@ class EngineService:
                 initial_state=task.state,
             )
             if is_mp and pkey:
+                if self._package_subfolder_enabled([task]) and not params.get("subfolder_applied"):
+                    if part1 and part1.destination and Path(part1.destination).is_absolute():
+                        task.destination = part1.destination
+                    else:
+                        base_name = self._package_key_base(pkey)
+                        dest_path = Path(task.destination)
+                        if base_name and not self._already_in_package_folder(dest_path, base_name):
+                            folder_name = self._package_folder_name(base_name)
+                            nested = (dest_path / folder_name).resolve()
+                            nested.mkdir(parents=True, exist_ok=True)
+                            task.destination = str(nested)
                 part1_pnum = (part1.package_part_number or self._task_multipart_info(part1)[2]) if part1 else 1
                 if pnum > 1 and (part1 is None or part1_pnum >= pnum):
                     # Out-of-order intake: a non-leader never dispatches before Part 1.
@@ -3561,7 +3577,7 @@ class EngineService:
                 raise ValueError("unknown queue")
             if "duplicate_strategy" in allowed and allowed["duplicate_strategy"] not in {"skip", "overwrite", "rename", "prompt"}:
                 raise ValueError("invalid duplicate strategy")
-            # Handle display_name separately — optionally rename file on disk for completed tasks
+            # Handle display_name separately â€” optionally rename file on disk for completed tasks
             if "display_name" in params:
                 new_name = str(params["display_name"]).strip()
                 if not new_name:
@@ -3853,7 +3869,7 @@ class EngineService:
                 if not is_complete:
                     self.store.save_progress(task)
                 # Push live progress fields to the frontend via the event outbox.
-                # No revision bump — progress ticks are informational and must not race with state transitions.
+                # No revision bump â€” progress ticks are informational and must not race with state transitions.
                 self.events.emit("TaskUpdated", task.id, {
                     "completed_bytes": task.completed_bytes,
                     "size": task.size,
@@ -6772,7 +6788,7 @@ class EngineService:
         if event_type == "ArchiveQueued":
             detail["parts"] = len(job.part_manifest or [])
         if stage is None:
-            # Detail-only refresh (progress ticks, failures) — never a silent bail:
+            # Detail-only refresh (progress ticks, failures) â€” never a silent bail:
             # the failure/progress detail is recorded on the current stage.
             if target.stage:
                 self._transition_stage(target, target.stage, detail, source=f"archive:{event_type}", refresh_only=True)
@@ -6816,6 +6832,42 @@ class EngineService:
             {"task_id": task.id, **detail},
             dedupe_key=f"archive_incomplete:{info.base_name}:{candidate.parent}",
         )
+
+    @staticmethod
+    def _package_folder_name(base_name: str) -> str:
+        """Sanitize a multipart package base name for use as a subfolder name."""
+        if not base_name:
+            return "Package"
+        sanitized = re.sub(r"[\x00/\\:*?\"<>|]", "_", base_name)
+        sanitized = re.sub(r"\.{2,}", ".", sanitized).strip(". ")
+        return sanitized or "Package"
+
+    @classmethod
+    def _already_in_package_folder(cls, dest: Path, base_name: str) -> bool:
+        """True when dest's leaf folder already matches the package base name."""
+        leaf = (dest.name or "").strip().lower()
+        if not leaf or not base_name:
+            return False
+        raw = cls._package_folder_name(base_name).lower()
+        if leaf == raw:
+            return True
+        norm_leaf = re.sub(r"[^a-z0-9]+", "", leaf)
+        norm_base = re.sub(r"[^a-z0-9]+", "", raw)
+        return bool(norm_leaf and norm_base and (norm_leaf == norm_base or norm_base.startswith(norm_leaf)))
+
+    def _package_subfolder_enabled(self, tasks: list[DownloadTask]) -> bool:
+        for t in tasks:
+            ctx = t.browser_context or {}
+            if "package_subfolder" in ctx and ctx["package_subfolder"] is not None:
+                return bool(ctx["package_subfolder"])
+        return bool(self._ui_settings()["general"].get("packageSubfolder", True))
+
+    def _delete_archives_after_extract_enabled(self, tasks: list[DownloadTask]) -> bool:
+        for t in tasks:
+            ctx = t.browser_context or {}
+            if "delete_archives_after_extract" in ctx and ctx["delete_archives_after_extract"] is not None:
+                return bool(ctx["delete_archives_after_extract"])
+        return bool(self._ui_settings()["general"].get("deleteArchivesAfterExtract", True))
 
     def _apply_archive_cleanup_result(self, job: ArchiveJob, deleted_count: int) -> None:
         target = self._archive_stage_target(job)
@@ -7086,13 +7138,18 @@ class EngineService:
 
         for package_key, (info, parts) in packages.items():
             first = parts[0]
-            output_directory = str(first.parent)
+            pkg_tasks = [t for t in self.store.list() if t.package_key == package_key] if package_key else [task]
+            if not pkg_tasks:
+                pkg_tasks = [task]
+            if self._package_subfolder_enabled(pkg_tasks) and not self._already_in_package_folder(first.parent, info.base_name):
+                output_directory = str((first.parent / self._package_folder_name(info.base_name)).resolve())
+            else:
+                output_directory = str(first.parent)
             manifest = [{"part_number": number, "path": str(path), "size": path.stat().st_size}
                         for number, path in MultiPartDetector.find_package_siblings(first.parent, info.base_name, info.format_type)]
             expected_size = sum(int(part["size"]) for part in manifest)
 
-            pkg_tasks = [t for t in self.store.list() if t.package_key == package_key] if package_key else [task]
-            auto_extract = any((t.browser_context or {}).get("auto_extract", True) is not False for t in (pkg_tasks or [task]))
+            auto_extract = any((t.browser_context or {}).get("auto_extract", True) is not False for t in pkg_tasks)
             if auto_extract is False:
                 self.events.emit(
                     "ArchiveChoiceRequired",
@@ -7249,6 +7306,14 @@ class EngineService:
                 raise ValueError("archive package integrity size mismatch")
             if job.expected_digest and job.observed_digest and job.observed_digest.casefold() != job.expected_digest.casefold():
                 raise ValueError("archive package integrity digest mismatch")
+            job_tasks: list[DownloadTask] = []
+            if job.package_key:
+                job_tasks = [t for t in self.store.list() if t.package_key == job.package_key]
+            if not job_tasks and job.task_id:
+                owner = self.store.get(job.task_id)
+                if owner is not None:
+                    job_tasks = [owner]
+            should_delete_parts = self._delete_archives_after_extract_enabled(job_tasks)
             if job.operation == "extract":
                 # Verify payload presence AND completeness before any source
                 # deletion: the worker's self-reported bytes/files must be backed
@@ -7264,26 +7329,35 @@ class EngineService:
                 sentinel = completion_sentinel_path(output, job.id)
                 if fresh_extract and not sentinel.is_file():
                     raise ValueError("archive worker completion sentinel is missing")
-                # Durable cleanup intent: only after this point may sources be deleted.
-                job = self.store.transition_archive_job(job.id, "cleanup_pending")
-                self._archive_event("ArchiveCleanupPending", job)
-                deleted_count = await self._cleanup_archive_sources(job)
-                if deleted_count is None:
-                    # Sources are still locked; stay in cleanup_pending so boot
-                    # recovery retries the delete instead of reporting success.
-                    self._archive_event("ArchiveProgress", job, reason="cleanup_blocked")
-                    return
-                telemetry_bus.record(
-                    level="INFO",
-                    subsystem="engine:archive",
-                    message=f"[ARCHIVE_PARTS_CLEANED] Cleaned up {deleted_count} source archive files after extraction",
-                    context={"job_id": job.id, "deleted_count": deleted_count},
-                    tier="engine",
-                )
+                if should_delete_parts:
+                    # Durable cleanup intent: only after this point may sources be deleted.
+                    job = self.store.transition_archive_job(job.id, "cleanup_pending")
+                    self._archive_event("ArchiveCleanupPending", job)
+                    deleted_count = await self._cleanup_archive_sources(job)
+                    if deleted_count is None:
+                        # Sources are still locked; stay in cleanup_pending so boot
+                        # recovery retries the delete instead of reporting success.
+                        self._archive_event("ArchiveProgress", job, reason="cleanup_blocked")
+                        return
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:archive",
+                        message=f"[ARCHIVE_PARTS_CLEANED] Cleaned up {deleted_count} source archive files after extraction",
+                        context={"job_id": job.id, "deleted_count": deleted_count},
+                        tier="engine",
+                    )
+                else:
+                    deleted_count = 0
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:archive",
+                        message="[ARCHIVE_PARTS_KEPT] Skipping source archive deletion because deleteArchivesAfterExtract is disabled",
+                        context={"job_id": job.id, "package_key": job.package_key},
+                        tier="engine",
+                    )
                 # The sentinel only exists to prove a crash happened AFTER a full
-                # extract but BEFORE cleanup. Sources are now gone, so it has no
-                # remaining job and would otherwise sit in the user's download
-                # folder forever as litter next to their extracted game.
+                # extract but BEFORE cleanup. Extraction is verified and cleanup
+                # is done (or intentionally skipped), so remove it now.
                 try:
                     sentinel.unlink(missing_ok=True)
                 except OSError as exc:
@@ -7294,8 +7368,30 @@ class EngineService:
                         context={"job_id": job.id, "sentinel": str(sentinel)},
                         tier="engine",
                     )
+            elif job.operation == "join_verify" and job.format == "split_binary" and should_delete_parts:
+                job = self.store.transition_archive_job(job.id, "cleanup_pending")
+                self._archive_event("ArchiveCleanupPending", job)
+                deleted_count = await self._cleanup_archive_sources(job)
+                if deleted_count is None:
+                    self._archive_event("ArchiveProgress", job, reason="cleanup_blocked")
+                    return
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:archive",
+                    message=f"[ARCHIVE_PARTS_CLEANED] Cleaned up {deleted_count} split binary part files after join",
+                    context={"job_id": job.id, "deleted_count": deleted_count},
+                    tier="engine",
+                )
             else:
                 deleted_count = 0
+                if job.operation == "join_verify" and job.format == "split_binary":
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:archive",
+                        message="[ARCHIVE_PARTS_KEPT] Skipping split part deletion because deleteArchivesAfterExtract is disabled",
+                        context={"job_id": job.id, "package_key": job.package_key},
+                        tier="engine",
+                    )
             job = self.store.transition_archive_job(job.id, "completed")
             self._archive_event("ArchiveCompleted", job)
             self._apply_archive_cleanup_result(job, deleted_count)

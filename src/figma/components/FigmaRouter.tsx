@@ -101,6 +101,7 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onNavigate={onPageChange}
           onOpenAdd={openAddWindow}
           captchaPending={captchaPending}
+          packageSubfolder={settings.packageSubfolder ?? true}
           captchaShowAutoBanner={settings.captchaShowAutoBanner ?? true}
           captchaAutoSolve={settings.captchaAutoSolve ?? false}
           onCaptchaAutoSolveChange={(enabled) => changeSetting("captcha", "captchaAutoSolve", enabled)}
@@ -204,6 +205,7 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onRetry={(item) => onHistoryRetry?.(item.id)}
           onBulkAction={onBulkAction}
           onClear={onHistoryClear}
+          packageSubfolder={settings.packageSubfolder ?? true}
         />
       );
 

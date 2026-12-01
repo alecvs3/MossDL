@@ -22,6 +22,8 @@ const definitions: SettingDefinition[] = [
   { tab: "general", key: "maxConcurrent", type: "number", min: 1, max: 64 },
   { tab: "general", key: "retryFailed", type: "boolean" },
   { tab: "general", key: "retryCount", type: "number", min: 0, max: 20 },
+  { tab: "general", key: "packageSubfolder", type: "boolean" },
+  { tab: "general", key: "deleteArchivesAfterExtract", type: "boolean" },
   { tab: "general", key: "onboardingCompleted", type: "boolean" },
   { tab: "network", key: "speedLimit", type: "boolean", capability: "bandwidth" },
   { tab: "network", key: "speedLimitVal", type: "number", min: 0, max: 102400, capability: "bandwidth" },

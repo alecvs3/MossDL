@@ -399,6 +399,24 @@ export function SettingsPage({
                 </select>
               </SettingRow>
             )}
+            <SettingRow
+              label="Keep multi-part archives in their own folder"
+              sub="Save, extract, and group multi-part archive files inside a single package folder"
+            >
+              <Toggle
+                on={settings.packageSubfolder ?? true}
+                onToggle={() => set("packageSubfolder", !(settings.packageSubfolder ?? true))}
+              />
+            </SettingRow>
+            <SettingRow
+              label="Delete archive parts after extraction"
+              sub="Remove .rar and split archive part files once extraction succeeds"
+            >
+              <Toggle
+                on={settings.deleteArchivesAfterExtract ?? true}
+                onToggle={() => set("deleteArchivesAfterExtract", !(settings.deleteArchivesAfterExtract ?? true))}
+              />
+            </SettingRow>
           </>
         )}
 

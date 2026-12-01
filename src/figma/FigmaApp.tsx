@@ -568,14 +568,16 @@ export default function FigmaApp(props: FigmaAppProps) {
             setCapturedIntake(null);
           }
         }}
-        onAdd={(url, destination, selectedItemIds, duplicateStrategy, displayName, autoExtract, shouldRefresh) =>
-          onAddUrl?.(url, destination, selectedItemIds, duplicateStrategy, displayName, autoExtract, shouldRefresh)
+        onAdd={(url, destination, selectedItemIds, duplicateStrategy, displayName, autoExtract, shouldRefresh, archiveOptions) =>
+          onAddUrl?.(url, destination, selectedItemIds, duplicateStrategy, displayName, autoExtract, shouldRefresh, archiveOptions)
         }
         onAdded={() => onPageChange("downloads")}
         onExplore={(url) => { setExploreUrl(url); onPageChange("explore"); }}
         defaultSavePath={defaultSavePath}
         onPickDirectory={props.onPickDirectory}
         autoExtractDefault={props.autoExtractMultipartDefault ?? true}
+        packageSubfolderDefault={props.settings.packageSubfolder ?? true}
+        deleteArchivesAfterExtractDefault={props.settings.deleteArchivesAfterExtract ?? true}
       />
       <ToastHost />
     </ProviderPresentationContext.Provider>

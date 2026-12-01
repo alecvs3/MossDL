@@ -503,4 +503,64 @@ console.log("--- Running Multipart UI State Tests ---");
   console.log("  [PASS] Auto-Solve Banner Suppression");
 }
 
+// 14. Related Companion File Grouping & Subfolder Toggle
+{
+  const items = [
+    taskToFigmaDownload({
+      id: "rar-1",
+      source_url: "https://cdn.jsdelivr.net/gh/example/rar5-vols.part1.rar",
+      destination: "N:\\dl's\\rar5-vols",
+      display_name: "rar5-vols.part1.rar",
+      state: "completed",
+      completed_bytes: 1024,
+      size: 1024,
+    } as Task),
+    taskToFigmaDownload({
+      id: "rar-2",
+      source_url: "https://cdn.jsdelivr.net/gh/example/rar5-vols.part2.rar",
+      destination: "N:\\dl's\\rar5-vols",
+      display_name: "rar5-vols.part2.rar",
+      state: "completed",
+      completed_bytes: 1024,
+      size: 1024,
+    } as Task),
+    taskToFigmaDownload({
+      id: "exp-1",
+      source_url: "https://cdn.jsdelivr.net/gh/example/rar5-vols.part1.rar.exp",
+      destination: "N:\\dl's",
+      display_name: "rar5-vols.part1.rar.exp",
+      state: "completed",
+      completed_bytes: 0,
+      size: 0,
+    } as Task),
+    taskToFigmaDownload({
+      id: "other-1",
+      source_url: "https://cdn.jsdelivr.net/gh/example/unrelated.iso",
+      destination: "N:\\dl's",
+      display_name: "unrelated.iso",
+      state: "completed",
+      completed_bytes: 2048,
+      size: 2048,
+    } as Task),
+  ];
+
+  // Default (groupRelatedFiles = true): companion .rar.exp folds into rar5-vols package
+  const grouped = partitionMultiPartItems(items);
+  assert.equal(grouped.packages.length, 1);
+  assert.equal(grouped.packages[0].items.length, 3, "companion file should fold into package folder");
+  assert.equal(grouped.standalone.length, 1, "only truly unrelated file remains standalone");
+  assert.equal(grouped.standalone[0].id, "other-1");
+
+  // When disabled (groupRelatedFiles = false): companion stays standalone
+  const ungrouped = partitionMultiPartItems(items, undefined, { groupRelatedFiles: false });
+  assert.equal(ungrouped.packages.length, 1);
+  assert.equal(ungrouped.packages[0].items.length, 2);
+  assert.equal(ungrouped.standalone.length, 2);
+
+  // Destination helper respects createSubfolder=false
+  const noSub = resolveDestinationWithPackage("N:\\dl's", "https://cdn.jsdelivr.net/gh/example/rar5-vols.part1.rar", undefined, false);
+  assert.equal(noSub, "N:\\dl's");
+  console.log("  [PASS] Related Companion File Grouping & Subfolder Toggle");
+}
+
 console.log("All Multipart UI State Tests Passed Successfully!");

@@ -108,6 +108,13 @@ export interface ModalData {
   createSubfolder?: boolean;
   subfolderName?: string;
   autoExtract?: boolean;
+  deleteArchivesAfterExtract?: boolean;
+}
+
+export interface ArchiveDownloadOptions {
+  packageSubfolder?: boolean;
+  deleteArchivesAfterExtract?: boolean;
+  subfolderApplied?: boolean;
 }
 
 export interface AppSettings {
@@ -126,6 +133,8 @@ export interface AppSettings {
   proxyAddr: string;
   retryFailed: boolean;
   retryCount: string;
+  packageSubfolder?: boolean;
+  deleteArchivesAfterExtract?: boolean;
   acrylic: boolean;
   rowSize: "small" | "medium" | "large";
   showSpeeds: boolean;
@@ -190,7 +199,8 @@ export type FigmaAppProps = {
     duplicateStrategy?: "skip" | "overwrite" | "rename" | "prompt",
     displayName?: string,
     autoExtract?: boolean,
-    shouldRefresh?: boolean
+    shouldRefresh?: boolean,
+    archiveOptions?: ArchiveDownloadOptions
   ) => void | Promise<void>;
   onTaskAction?: (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => void;
   onBulkAction?: (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => void;

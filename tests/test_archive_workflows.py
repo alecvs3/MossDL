@@ -394,5 +394,63 @@ class ArchiveWorkflowTests(unittest.TestCase):
                 service.close()
 
 
+    def test_archive_subfolder_and_cleanup_settings_default_on_and_configurable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            service = EngineService(root)
+            try:
+                settings = service.dispatch("ui_settings_get", {})
+                self.assertTrue(settings["general"]["packageSubfolder"])
+                self.assertTrue(settings["general"]["deleteArchivesAfterExtract"])
+
+                # Default ON: multipart task nests into its own package subfolder
+                added = service.dispatch("add_task", {
+                    "url": "https://cdn.jsdelivr.net/gh/example/rar5-vols.part1.rar",
+                    "destination": str(downloads),
+                    "display_name": "rar5-vols.part1.rar",
+                })
+                self.assertEqual(Path(added["destination"]).name.lower(), "rar5-vols")
+                self.assertEqual(Path(added["destination"]).parent.resolve(), downloads.resolve())
+
+                # Explicit opt-out: stays in root destination
+                opted_out = service.dispatch("add_task", {
+                    "url": "https://cdn.jsdelivr.net/gh/example/other-pkg.part1.rar",
+                    "destination": str(downloads),
+                    "display_name": "other-pkg.part1.rar",
+                    "package_subfolder": False,
+                })
+                self.assertEqual(Path(opted_out["destination"]).resolve(), downloads.resolve())
+
+                # When deleteArchivesAfterExtract is disabled, extraction keeps source parts
+                pkg_dir = downloads / "keep-me"
+                pkg_dir.mkdir()
+                source = pkg_dir / "keep-me.part1.rar"
+                source.write_bytes(b"rar part 1")
+                service.archive_backend = _FakeArchiveBackend()
+                keep_task = DownloadTask(
+                    "https://cdn.jsdelivr.net/gh/example/keep-me.part1.rar",
+                    str(pkg_dir),
+                    id="keep-parts-task",
+                    state="completed",
+                    browser_context={"delete_archives_after_extract": False},
+                )
+                service.store.save(keep_task)
+                job = ArchiveJob(
+                    "keep-parts-job", keep_task.id, str(source), str(pkg_dir), format="part_archive",
+                    package_key="keep-parts-pkg", operation="extract",
+                    part_manifest=[{"part_number": 1, "path": str(source), "size": source.stat().st_size}],
+                )
+                service.store.insert_or_get_archive_job(job)
+                asyncio.run(service._run_archive_job(job.id))
+                completed = service.store.get_archive_job(job.id)
+                self.assertEqual(completed.state, "completed")
+                self.assertTrue(source.exists(), "source part should be kept when deleteArchivesAfterExtract is False")
+                self.assertTrue((pkg_dir / "safe.txt").exists(), "extracted payload should still exist")
+            finally:
+                service.close()
+
+
 if __name__ == "__main__":
     unittest.main()

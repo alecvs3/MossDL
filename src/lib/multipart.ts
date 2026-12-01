@@ -144,13 +144,18 @@ export function getMultiPartFolder(rawNameOrUrl: string): string | null {
 /**
  * Generic multi-part partitioner: groups items belonging to the same host & multi-part archive
  * into unified packages. Items with only 1 part are preserved as standalone.
+ * When `groupRelatedFiles` is enabled (default), companion files sharing the package's
+ * base name on the same host or residing in the package's dedicated subfolder are folded
+ * into the package so they only appear inside the package folder.
  */
-export function partitionMultiPartItems<T extends { name: string; url?: string; provider?: string }>(
+export function partitionMultiPartItems<T extends { name: string; url?: string; provider?: string; destination?: string }>(
   items: T[],
-  sortItemsFn?: (list: T[]) => T[]
+  sortItemsFn?: (list: T[]) => T[],
+  options?: { groupRelatedFiles?: boolean }
 ): PartitionedItems<T> {
   const sorted = sortItemsFn ? sortItemsFn(items) : items;
-  const packageBuckets = new Map<string, { provider: string; baseName: string; items: T[] }>();
+  const groupRelated = options?.groupRelatedFiles ?? true;
+  const packageBuckets = new Map<string, { provider: string; baseName: string; rawBases: Set<string>; items: T[] }>();
   const standalone: T[] = [];
 
   for (const item of sorted) {
@@ -159,7 +164,9 @@ export function partitionMultiPartItems<T extends { name: string; url?: string; 
       const prov = detectProvider(item.url || "", item.provider);
       const pkgName = normalizePackageName(multi.base);
       const pkgKey = `${prov}::${pkgName.toLowerCase()}`;
-      const bucket = packageBuckets.get(pkgKey) || { provider: prov, baseName: pkgName, items: [] };
+      const bucket = packageBuckets.get(pkgKey) || { provider: prov, baseName: pkgName, rawBases: new Set<string>(), items: [] };
+      bucket.rawBases.add(multi.base.toLowerCase());
+      bucket.rawBases.add(pkgName.toLowerCase());
       bucket.items.push(item);
       packageBuckets.set(pkgKey, bucket);
     } else {
@@ -168,20 +175,65 @@ export function partitionMultiPartItems<T extends { name: string; url?: string; 
   }
 
   const packages: MultiPartPackage<T>[] = [];
+  const packageMeta: Array<{ pkg: MultiPartPackage<T>; rawBases: Set<string>; folderPaths: Set<string> }> = [];
   for (const [pkgKey, bucket] of packageBuckets.entries()) {
     if (bucket.items.length > 1) {
       const partNames = bucket.items.map((i) => i.name);
       const cleanName = bestPackageTitle(partNames, bucket.baseName);
-      packages.push({
+      const pkg: MultiPartPackage<T> = {
         key: pkgKey,
         name: cleanName,
         provider: bucket.provider,
         items: bucket.items,
-      });
+      };
+      const expectedFolder = sanitizePackageFolderName(bucket.baseName).toLowerCase();
+      const folderPaths = new Set<string>();
+      for (const part of bucket.items) {
+        const dest = (part.destination || "").replace(/[/\\]+$/, "");
+        if (!dest) continue;
+        const leaf = dest.split(/[/\\]/).pop()?.toLowerCase() || "";
+        if (leaf && (leaf === expectedFolder || bucket.rawBases.has(leaf))) {
+          folderPaths.add(dest.toLowerCase());
+        }
+      }
+      packages.push(pkg);
+      packageMeta.push({ pkg, rawBases: bucket.rawBases, folderPaths });
     } else {
       standalone.push(...bucket.items);
     }
   }
 
-  return { packages, standalone };
+  if (!groupRelated || packageMeta.length === 0 || standalone.length === 0) {
+    return { packages, standalone };
+  }
+
+  const remainingStandalone: T[] = [];
+  for (const item of standalone) {
+    const prov = detectProvider(item.url || "", item.provider);
+    const lowerName = (item.name || "").trim().toLowerCase();
+    const itemDest = (item.destination || "").replace(/[/\\]+$/, "").toLowerCase();
+    const matched = packageMeta.find(({ pkg, rawBases, folderPaths }) => {
+      if (itemDest && folderPaths.has(itemDest)) return true;
+      if (pkg.provider !== prov) return false;
+      for (const base of rawBases) {
+        if (!base) continue;
+        if (
+          lowerName.startsWith(`${base}.`) ||
+          lowerName.startsWith(`${base}_`) ||
+          lowerName.startsWith(`${base}-`) ||
+          lowerName.startsWith(`${base} `)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
+    if (matched) {
+      matched.pkg.items.push(item);
+    } else {
+      remainingStandalone.push(item);
+    }
+  }
+
+  return { packages, standalone: remainingStandalone };
 }

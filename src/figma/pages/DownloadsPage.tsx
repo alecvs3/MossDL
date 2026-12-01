@@ -46,6 +46,7 @@ export function DownloadsPage({
   onOpenAdd,
   captchaPending = [],
   autoExtractMultipartDefault = true,
+  packageSubfolder = true,
   captchaShowAutoBanner = true,
   captchaAutoSolve = false,
   onCaptchaAutoSolveChange,
@@ -80,6 +81,7 @@ export function DownloadsPage({
   onOpenAdd?: () => void;
   captchaPending?: CaptchaChallenge[];
   autoExtractMultipartDefault?: boolean;
+  packageSubfolder?: boolean;
   captchaShowAutoBanner?: boolean;
   captchaAutoSolve?: boolean;
   onCaptchaAutoSolveChange?: (enabled: boolean) => void;
@@ -299,7 +301,9 @@ export function DownloadsPage({
 
   // Partition all filtered downloads into unified multi-part packages and standalone downloads
   const { multiPackagesMap, standaloneMap } = useMemo(() => {
-    const { packages, standalone } = partitionMultiPartItems(filtered, sortItems);
+    const { packages, standalone } = partitionMultiPartItems(filtered, sortItems, {
+      groupRelatedFiles: packageSubfolder,
+    });
 
     const pkgGroups: Record<string, typeof packages> = { transferring: [], waiting: [], completed: [], failed: [] };
     const stGroups: Record<string, typeof standalone> = { transferring: [], waiting: [], completed: [], failed: [] };
@@ -313,7 +317,7 @@ export function DownloadsPage({
     }
 
     return { multiPackagesMap: pkgGroups, standaloneMap: stGroups };
-  }, [filtered, sortItems]);
+  }, [filtered, sortItems, packageSubfolder]);
 
   const groups = useMemo(() => {
     const groupDefs = [

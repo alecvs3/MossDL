@@ -238,8 +238,10 @@ export function linkGrabberCount(entries: LinkGrabberEntry[]): number {
 export function resolveDestinationWithPackage(
   baseDestination: string,
   url: string,
-  displayName?: string
+  displayName?: string,
+  createSubfolder = true
 ): string {
+  if (!createSubfolder) return baseDestination;
   const target = displayName || url;
   const folder = getMultiPartFolder(target);
   if (!folder) return baseDestination;
