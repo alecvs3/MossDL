@@ -7,6 +7,7 @@ __pycache__/
 *.pyc
 src-tauri/target/
 src-tauri/resources/transfer-engine/transfer-engine*
+src-tauri/resources/transfer-engine/_internal/
 
 # Local/generated workspace state
 .build/
@@ -55,3 +56,6 @@ scripts/*.pdb
 
 # Benchmark trial output (publish curated results deliberately, not by accident)
 benchmark/results/
+
+# Private distribution strategy, outreach packets, and tracking ledger
+/distribution/
