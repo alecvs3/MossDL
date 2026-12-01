@@ -39,10 +39,28 @@
     "active": true,
     "targets": "all",
     "shortDescription": "All-in-one download manager for the whole download process.",
+    "category": "Utility",
     "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "libayatana-appindicator3-1",
+          "xdg-utils"
+        ]
+      }
+    },
     "resources": [
       "../engine",
       "../plugins",

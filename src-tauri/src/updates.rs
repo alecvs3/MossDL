@@ -48,5 +48,9 @@ pub async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
     update
         .download_and_install(|_, _| {}, || {})
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    app.restart();
+    #[allow(unreachable_code)]
+    Ok(())
 }

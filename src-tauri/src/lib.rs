@@ -585,6 +585,11 @@ fn browser_script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if development.is_file() {
         return Ok(development);
     }
+    if let Ok(resolved) = app.path().resolve("../scripts/build_browser_extension.py", BaseDirectory::Resource) {
+        if resolved.is_file() {
+            return Ok(resolved);
+        }
+    }
     app.path()
         .resource_dir()
         .map(|dir| dir.join("scripts").join("build_browser_extension.py"))
@@ -594,9 +599,14 @@ fn browser_script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 
 fn browser_host_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let name = if cfg!(target_os = "windows") { "transfer-engine.exe" } else { "transfer-engine" };
-    let resource = app.path().resource_dir().map_err(|error| error.to_string())?.join(name);
-    if resource.is_file() {
-        return Ok(resource);
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    for candidate in [
+        resource_dir.join("resources").join("transfer-engine").join(name),
+        resource_dir.join(name),
+    ] {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
     }
     Err("the packaged transfer engine is required before browser capture installation".into())
 }
@@ -974,7 +984,9 @@ pub fn run() {
                     .build()
                     .map_err(|e| format!("could not create main window: {e}"))?
             };
-            tray::create(app).map_err(|e| format!("could not create system tray: {e}"))?;
+            if let Err(e) = tray::create(app) {
+                eprintln!("[Tray] System tray unavailable (continuing without tray): {e}");
+            }
             window.set_title("MossDL").map_err(|e| format!("could not set main window title: {e}"))?;
             // Windows draws its own material behind the transparent window; the
             // UI then tints it. Failure is never fatal: the app simply stays opaque.

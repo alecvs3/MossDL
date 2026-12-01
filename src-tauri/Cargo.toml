@@ -36,7 +36,6 @@ sevenz-rust2 = "0.22.2"
 fs2 = "0.4.3"
 rfd = "0.15.4"
 url = "2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Console"] }
 # Userspace WireGuard for per-route tunnels: boringtun is the protocol state
 # machine only (no tun device, no sockets); smoltcp is the TCP/IP stack the
 # tunnel's traffic runs on, so no driver or admin rights are needed.
@@ -46,6 +45,9 @@ base64 = "0.22"
 # Brave's adblock engine (EasyList/uBO syntax). single-thread is off so one
 # engine can serve the core's async tasks.
 adblock = { version = "0.13.3", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Console"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

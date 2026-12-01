@@ -13,23 +13,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(windows)]
 pub const MISSING: &str = "RAR archives need 7-Zip (free, from 7-zip.org). Install it, then retry the extraction.";
+#[cfg(target_os = "macos")]
+pub const MISSING: &str = "RAR archives need 7-Zip (`brew install sevenzip` or from 7-zip.org). Install it, then retry the extraction.";
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub const MISSING: &str = "RAR archives need 7-Zip (`7zz` or `7z` via your package manager or 7-zip.org). Install it, then retry the extraction.";
 
-/// 7z.exe: MOSSDL_7ZIP, the standard install folders, then PATH.
+/// 7-Zip binary: MOSSDL_7ZIP, standard install folders (including Homebrew on macOS), then PATH.
 pub fn seven_zip() -> Option<PathBuf> {
     if let Some(configured) = std::env::var_os("MOSSDL_7ZIP").map(PathBuf::from) {
         if configured.is_file() {
             return Some(configured);
         }
     }
-    let mut candidates: Vec<PathBuf> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
-        .iter()
-        .filter_map(|var| std::env::var_os(var))
-        .map(|root| PathBuf::from(root).join("7-Zip").join("7z.exe"))
-        .collect();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if let Some(root) = std::env::var_os(var) {
+                candidates.push(PathBuf::from(root).join("7-Zip").join("7z.exe"));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            for bin in ["7zz", "7z", "7za"] {
+                candidates.push(PathBuf::from(dir).join(bin));
+            }
+        }
+    }
     if let Some(path) = std::env::var_os("PATH") {
+        let names: &[&str] = if cfg!(windows) {
+            &["7z.exe"]
+        } else {
+            &["7zz", "7z", "7za"]
+        };
         for dir in std::env::split_paths(&path) {
-            candidates.push(dir.join(if cfg!(windows) { "7z.exe" } else { "7z" }));
+            for bin in names {
+                candidates.push(dir.join(bin));
+            }
         }
     }
     candidates.into_iter().find(|p| p.is_file())
