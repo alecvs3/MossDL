@@ -37,6 +37,8 @@ test('delivery waits for native handshake, then acknowledgement',async()=> {
 test('signed URLs are preserved exactly while optional tracking cleanup works',()=> {
   const signed='https://example.com/file?sig=A%2fb&x=1&utm_source=test';assert.equal(cleanTrackingUrl(signed,true),signed);
   assert.equal(cleanTrackingUrl('https://example.com/file?utm_source=test&keep=yes',true),'https://example.com/file?keep=yes');
+  assert.equal(cleanTrackingUrl('https://example.com/file?%75tm_source=x&flag&a=%2f&a=a%20b&utm_grid=4#k',true),
+    'https://example.com/file?flag&a=%2f&a=a%20b&utm_grid=4#k');
 });
 test('embedded credentials and non-web protocols are rejected',()=> {
   assert.throws(()=>cleanTrackingUrl('https://user:secret@example.com/file',true));

@@ -12,8 +12,9 @@ import os
 import hashlib
 from dataclasses import replace
 from typing import Any, Iterable
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
+from .url_cleanup import strip_tracking_params
 from .file_classifier import classify_file
 from .models import CaptureCandidate
 
@@ -27,10 +28,10 @@ _SECRET_QUERY_KEYS = {"sig", "signature", "token", "expires", "expiry", "x-amz-s
 def redacted_url(url: str) -> str:
     """Remove fragments and known ephemeral query values before persistence."""
     parsed = urlsplit(url)
-    query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-             if key.lower() not in _SECRET_QUERY_KEYS]
+    query = [field for field in parsed.query.split("&")
+             if unquote_plus(field.partition("=")[0]).lower() not in _SECRET_QUERY_KEYS]
     return urlunsplit((parsed.scheme.lower(), (parsed.netloc or "").lower(), parsed.path,
-                       urlencode(query), ""))
+                       "&".join(query), ""))
 
 
 def canonical_source(url: str) -> str:
@@ -47,7 +48,7 @@ def _filename(url: str) -> str | None:
 
 
 def normalize_candidate(value: dict[str, Any], *, source: str = "browser") -> CaptureCandidate:
-    url = str(value.get("url", "")).strip()
+    url = strip_tracking_params(str(value.get("url", "")).strip())
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https", "ftp"} or not parsed.hostname:
         raise ValueError("capture candidate URL must use http, https, or ftp")

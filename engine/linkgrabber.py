@@ -4,10 +4,11 @@ import ctypes
 import re
 import threading
 import time
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 from uuid import uuid4
 from typing import Any, Callable
 
+from .url_cleanup import strip_tracking_params
 
 _URL_RE = re.compile(r"(?i)\b(?:https?|ftp)://[^\s<>\"']+")
 
@@ -16,7 +17,7 @@ _URL_RE = re.compile(r"(?i)\b(?:https?|ftp)://[^\s<>\"']+")
 # only counts when its last label is a real top-level domain (IANA list in
 # tlds.txt) and, if that TLD doubles as a common file extension, the token
 # carries a path, a port or "www.".
-_BARE_RE = re.compile(r"(?i)(?<![\w@/.:-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|xn--[a-z0-9-]+)(:\d{1,5})?(/[^\s<>\"']*)?")
+_BARE_RE = re.compile(r"(?i)(?<![\w@/.:-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|xn--[a-z0-9-]+)(:\d{1,5})?([/?#][^\s<>\"']*)?")
 _EXTENSION_LIKE_TLDS = {"zip", "mov", "py", "sh", "rs", "md", "pl", "ps", "ai", "cc", "sx", "gz", "tv", "so", "bz", "js", "cs", "ts", "go", "pm", "rb", "php", "exe", "app", "dev", "cat", "bat", "cab", "mp", "ms", "gg"}
 _TLDS: set[str] | None = None
 
@@ -54,7 +55,7 @@ def normalize_url(value: str) -> str | None:
         return None
     if parsed.username or parsed.password:
         return None
-    return urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path, parsed.query, ""))
+    return strip_tracking_params(value)
 
 
 def extract_urls(text: str) -> list[str]:
@@ -146,6 +147,6 @@ def new_link(url: str, source: str = "clipboard", source_context: str | None = N
     normalized = normalize_url(url)
     if not normalized:
         raise ValueError("invalid download URL")
-    return {"id": str(uuid4()), "url": url.strip(), "normalized_url": normalized,
+    return {"id": str(uuid4()), "url": normalized, "normalized_url": normalized,
             "source": source, "source_context": source_context, "state": "pending",
             "selected": False, "created_at": time.time()}

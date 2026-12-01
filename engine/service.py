@@ -62,6 +62,7 @@ from .resolution import ResolutionBroker, SessionBroker, public_item
 from .resolve_stagger import ResolveStaggerController
 from .universal_resolver import UniversalResolver
 from .notifications import deliver
+from .url_cleanup import strip_tracking_params
 from .linkgrabber import ClipboardWatcher, extract_urls, new_link
 from .autostart import get_user_autostart, set_user_autostart
 from .reliability import FailureClass, RetryPolicy, classify_failure, decide_retry, verify_file
@@ -311,7 +312,7 @@ def _normalize_input_url(value: Any) -> str:
         raise ValueError("download URL must include a valid HTTP, HTTPS, or FTP host")
     if parsed.username or parsed.password:
         raise ValueError("URL credentials must use a credential reference")
-    return url
+    return strip_tracking_params(url)
 
 
 class _NotifyingEvent(threading.Event):
@@ -2298,7 +2299,7 @@ class EngineService:
                 "resolved_item": result["resolved_item"].to_dict(),
             }
         if method == "media_metadata":
-            return self.plugins.media_metadata(params["url"])
+            return self.plugins.media_metadata(strip_tracking_params(params["url"]))
         if method == "helper_invoke":
             return self._helper_invoke(params)
         if method == "helper_status":
@@ -2385,7 +2386,7 @@ class EngineService:
         if method == "enumerate":
             return [item.to_dict() for item in self.plugins.enumerate(_normalize_input_url(params["url"]), params.get("secrets"))]
         if method == "protocol_resolve":
-            return [item.to_dict() for item in resolve_protocol(params["url"], credential_ref=params.get("credential_ref"))]
+            return [item.to_dict() for item in resolve_protocol(strip_tracking_params(params["url"]), credential_ref=params.get("credential_ref"))]
         if method == "resolution_resolve":
             context = ResolutionContext(**{key: params[key] for key in ResolutionContext.__dataclass_fields__ if key in params})
             account = next((item for item in self.store.list_accounts(context.provider_id)
@@ -3168,7 +3169,7 @@ class EngineService:
         if method in {"shortlink_resolve_recursive", "shortlink_resolve"}:
             future = asyncio.run_coroutine_threadsafe(
                 self.shortlink_resolver.resolve_chain(
-                    params["url"],
+                    strip_tracking_params(params["url"]),
                     params.get("task_id"),
                     method=params.get("method", "GET"),
                     form_data=params.get("form_data"),
@@ -3226,7 +3227,7 @@ class EngineService:
         if method == "flaresolverr_resolve":
             future = asyncio.run_coroutine_threadsafe(
                 self.flaresolverr.resolve(
-                    url=params["url"],
+                    url=strip_tracking_params(params["url"]),
                     method=params.get("method", "GET"),
                     post_data=params.get("post_data"),
                     max_timeout_ms=int(params.get("max_timeout_ms", 60000)),

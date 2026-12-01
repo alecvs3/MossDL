@@ -24,6 +24,7 @@ import urllib.request
 from email.message import Message
 from typing import Any, Callable
 from . import route_http
+from .url_cleanup import strip_tracking_params
 
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -105,7 +106,7 @@ def analyze_link(
     crawl: Callable[[str], dict[str, Any]],
     _depth: int = 0,
 ) -> dict[str, Any]:
-    url = url.strip()
+    url = strip_tracking_params(url.strip())
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme == "magnet":
         return {"url": url, "kind": "unsupported",
@@ -138,7 +139,7 @@ def analyze_link(
     if not probed.get("ok"):
         return {**base, "kind": "unknown", "message": f"Couldn't reach this link: {probed.get('error') or 'no response'}"}
 
-    final_url = probed.get("final_url") or url
+    final_url = strip_tracking_params(probed.get("final_url") or url)
     if final_url != url and _depth < 2:
         # A redirect may land on a file host the engine has a provider for.
         landed = inspect(final_url)
@@ -166,7 +167,9 @@ def analyze_link(
     elements = []
     for element in page.get("elements", []):
         element = dict(element)
-        target = str(element.get("target_url") or "")
+        target = strip_tracking_params(str(element.get("target_url") or ""))
+        if target:
+            element["target_url"] = target
         if element.get("category") in _DOWNLOAD_CATEGORIES and target.startswith(("http://", "https://")):
             try:
                 element["provider_id"] = provider_for(target)

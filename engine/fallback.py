@@ -4,9 +4,11 @@ import hashlib
 from urllib.parse import urlsplit, urlunsplit
 from typing import Any
 
+from .url_cleanup import strip_tracking_params
+
 
 def source_fingerprint(url: str) -> str:
-    parts = urlsplit(url.strip())
+    parts = urlsplit(strip_tracking_params(url.strip()))
     normalized = urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, ""))
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
@@ -89,7 +91,7 @@ class ProviderFallback:
         }
 
         for candidate in alternatives:
-            url = str(candidate.get("url", "")).strip()
+            url = strip_tracking_params(str(candidate.get("url", "")).strip())
             if not url:
                 continue
             provider = str(candidate.get("provider_id") or candidate.get("provider") or "generic")
@@ -109,6 +111,7 @@ class ProviderFallback:
 
             result.append({
                 **candidate,
+                "url": url,
                 "provider_id": provider,
                 "source_fingerprint": fingerprint,
                 "route_profile_id": route_profile_id,
