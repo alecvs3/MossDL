@@ -109,9 +109,62 @@ class MatrixElement:
     # Appended: what the target file is (engine/file_classifier.py category),
     # separate from `category`, which ranks how useful the link is.
     file_kind: str = "other"
+    # Appended: engine-qualified followability so the UI never guesses.
+    followable: bool = True
+    unfollowable_reason: str | None = None
+    # Appended: optional media extractor metadata (e.g. yt-dlp format selection).
+    format_id: str | None = None
+    media_extractor: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def qualify_followable(
+    tag: str,
+    target_url: str,
+    source_url: str = "",
+    method: str = "GET",
+) -> tuple[bool, str | None]:
+    """Return (is_followable, unfollowable_reason) for an extracted page element."""
+    if tag != "a":
+        # Buttons and forms can be followed from their parent page even without an href.
+        return True, None
+    raw = (target_url or "").strip()
+    if not raw:
+        return False, "Link has no destination URL"
+    parsed = urllib.parse.urlsplit(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        label = scheme or "unknown"
+        return False, f"Cannot follow {label}: link"
+    if not parsed.hostname:
+        return False, "Link has no valid host"
+    if source_url and method.upper() != "POST":
+        if urllib.parse.urldefrag(source_url)[0].rstrip("/") == urllib.parse.urldefrag(raw)[0].rstrip("/"):
+            return False, "Links back to the current page"
+    return True, None
+
+
+_UI_CHROME_BUTTON_RE = re.compile(
+    r"^(?:open menu|expand user menu|close|menu|share|reply|replies|\d+\s+more\s+repl(?:y|ies)|"
+    r"log\s*in|sign\s*(?:in|up)|register|cancel|back|next|previous|collapse|expand|settings|"
+    r"search|home|about|help|report|save|hide|award|upvote|downvote|vote|comment|comments)$",
+    re.I,
+)
+
+_LIVE_MEDIA_MIME_HINTS = {
+    "live-image": "image/jpeg",
+    "live-video": "video/mp4",
+    "live-audio": "audio/mpeg",
+}
+
+_KIND_DEFAULT_EXT = {
+    "pictures": ".jpg",
+    "video": ".mp4",
+    "audio": ".mp3",
+    "music": ".mp3",
+}
 
 
 class ElementScorer:
@@ -173,12 +226,49 @@ class ElementScorer:
         filename_hint = ""
         size_hint = ""
 
-        # 1. Hoster / Direct File Match (+40 pts max)
+        # 1. Hoster / Direct File / Classified Media Match
+        attrs = getattr(elem, "attributes", None) or {}
+        classes = getattr(elem, "element_classes", None) or []
+        data_source = str(attrs.get("data-source") or "")
+        mime_hint = str(attrs.get("content-type") or "").split(";", 1)[0].strip() or None
+        if not mime_hint:
+            for cls_name, inferred_mime in _LIVE_MEDIA_MIME_HINTS.items():
+                if cls_name in classes:
+                    mime_hint = inferred_mime
+                    break
+
         is_storage = cls.is_storage_host(host) or bool(detected_brand_domain)
         is_direct_file = any(target_path.lower().endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
+        prelim_classification = classify_file(
+            mime=mime_hint,
+            filename=filename_hint or None,
+            source_url=elem.target_url,
+        )
+        file_kind = prelim_classification.category
+        is_extracted_media = data_source in ("live_dom", "network_sniff", "structured_meta") and file_kind != "other"
 
         if is_storage or is_direct_file:
             score += 40
+        if is_extracted_media:
+            score += 80
+        elif file_kind != "other" and elem.target_url:
+            score += 35 if is_direct_file else 70
+
+        if not filename_hint and file_kind != "other" and elem.target_url:
+            leaf_clean = urllib.parse.unquote(target_path.rsplit("/", 1)[-1]).strip() if target_path else ""
+            if leaf_clean and "." in leaf_clean:
+                filename_hint = leaf_clean
+            else:
+                ext = _KIND_DEFAULT_EXT.get(file_kind, "")
+                base_label = re.sub(r"[^a-zA-Z0-9._ -]+", "", (elem.text or "").strip())[:60].strip()
+                if base_label:
+                    filename_hint = f"{base_label}{ext}" if (ext and not base_label.lower().endswith(ext)) else base_label
+                elif leaf_clean:
+                    filename_hint = f"{leaf_clean[:60]}{ext}" if ext else leaf_clean[:60]
+
+        # Penalize generic UI chrome buttons with no target URL so they never dominate results.
+        if elem.tag != "a" and not elem.target_url and _UI_CHROME_BUTTON_RE.match((elem.text or "").strip()):
+            score -= 40
 
         # 2. Button / Keyword Anchor (+25 pts for high-intent, +10 for secondary)
         high_intent = any(keyword in text_lower for keyword in _HIGH_INTENT_KEYWORDS)
@@ -267,6 +357,19 @@ class ElementScorer:
         seed = f"{elem.tag}:{elem.method}:{elem.target_url}:{elem.text}"
         elem_id = hashlib.sha256(seed.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
+        final_file_kind = classify_file(
+            mime=mime_hint,
+            filename=filename_hint or None,
+            source_url=elem.target_url,
+        ).category
+        if final_file_kind in ("pictures", "video", "audio", "music") and elem.target_url:
+            followable = False
+            unfollowable_reason = "Direct media file"
+        else:
+            followable, unfollowable_reason = qualify_followable(
+                elem.tag, elem.target_url, source_url=source_url, method=elem.method
+            )
+
         return MatrixElement(
             id=elem_id,
             tag=elem.tag,
@@ -284,7 +387,9 @@ class ElementScorer:
             multipart_base=multipart_base,
             multipart_part=multipart_part,
             multipart_format=multipart_format,
-            file_kind=classify_file(filename=filename_hint or None, source_url=elem.target_url).category,
+            file_kind=final_file_kind,
+            followable=followable,
+            unfollowable_reason=unfollowable_reason,
         )
 
     @classmethod

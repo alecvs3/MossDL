@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
+from .camoufox_manager import camoufox_launch_env, ensure_playwright_node_path, get_camoufox_executable
 from .clearcote_manager import get_clearcote_executable, get_clearcote_status
 from .dom_cleaner import is_ad_domain, is_solver_blocked_embed
 from . import route_http
@@ -145,6 +146,8 @@ class BrowserSolverDaemon:
         self._pw: Any = None
         self._browser: Any = None
         self._active_engine: Optional[str] = None
+        self._camoufox_pw: Any = None
+        self._camoufox_browser: Any = None
         self._last_used: float = 0.0
         self._last_tab_launch: float = 0.0
         self._stagger_lock: Optional[asyncio.Lock] = None
@@ -205,30 +208,48 @@ class BrowserSolverDaemon:
                 break
             except asyncio.TimeoutError:
                 pass
-            if self._active_solves == 0 and self._browser:
+            if self._active_solves == 0 and (self._browser or self._camoufox_browser):
                 if (time.time() - self._last_used) >= IDLE_REAP_SECONDS:
                     await self._async_reap_browser()
 
     async def _async_reap_browser(self) -> None:
-        if not self._browser:
+        if not self._browser and not self._camoufox_browser:
             return
-        engine = self._active_engine
-        try:
-            if self._browser:
+        reaped: list[str] = []
+        if self._browser:
+            reaped.append(self._active_engine or "browser")
+            try:
                 # Per-solve contexts close with their solve; closing the browser
                 # disposes of any that outlived an error path.
                 await self._browser.close()
+            except Exception:
+                pass
             if self._pw:
-                await self._pw.stop()
-        except Exception:
-            pass
-        self._browser = None
-        self._pw = None
-        self._active_engine = None
+                try:
+                    await self._pw.stop()
+                except Exception:
+                    pass
+            self._browser = None
+            self._pw = None
+            self._active_engine = None
+        if self._camoufox_browser or self._camoufox_pw:
+            reaped.append("camoufox")
+            if self._camoufox_browser:
+                try:
+                    await self._camoufox_browser.close()
+                except Exception:
+                    pass
+            if self._camoufox_pw:
+                try:
+                    await self._camoufox_pw.stop()
+                except Exception:
+                    pass
+            self._camoufox_browser = None
+            self._camoufox_pw = None
         telemetry_bus.record(
             level="INFO",
             subsystem="engine:captcha",
-            message=f"[SOLVER_REAPED] {engine} shut down on actor thread (0 MB RAM)",
+            message=f"[SOLVER_REAPED] {', '.join(reaped)} shut down on actor thread (0 MB RAM)",
             tier="engine",
         )
 
@@ -303,23 +324,15 @@ class BrowserSolverDaemon:
 
         # 2. Try Camoufox (Secondary Gecko Fallback)
         try:
-            AsyncCamoufox = importlib.import_module("camoufox.async_api").AsyncCamoufox
-            t0 = time.perf_counter()
-            cm = AsyncCamoufox(headless=True, block_images=True, block_webrtc=True)
-            browser = await cm.__aenter__()
-            self._browser = browser
-            self._active_engine = "camoufox"
-            dur = (time.perf_counter() - t0) * 1000.0
+            return await self._ensure_camoufox_browser()
+        except Exception as exc_camou:
             telemetry_bus.record(
                 level="INFO",
                 subsystem="engine:captcha",
-                message=f"[SOLVER_LAUNCHED] Camoufox Gecko active in {dur:.1f}ms (fallback)",
-                context={"engine": "camoufox", "duration_ms": dur},
+                message=f"[SOLVER_FALLBACK] Camoufox secondary unavailable ({exc_camou})",
+                context={"error": str(exc_camou)},
                 tier="engine",
             )
-            return self._browser, "camoufox"
-        except Exception as exc_camou:
-            logger.debug("Camoufox fallback not available: %s", exc_camou)
 
         # 3. Try System Google Chrome via Patchright
         chrome_candidates = [
@@ -1196,13 +1209,22 @@ class BrowserSolverDaemon:
             route_http.active_proxy(),
         )
 
-    def follow_download_sync(self, url: str, timeout_seconds: float = 150.0) -> dict[str, Any]:
+    def follow_download_sync(
+        self,
+        url: str,
+        timeout_seconds: float = 150.0,
+        initial_cookies: list[dict[str, Any]] | None = None,
+        http_credentials: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Click through from `url` to the file it leads to (see button_follower)."""
         route_proxy = route_http.active_proxy()  # captured here, where the caller's route is bound
         self._ensure_actor_started()
         if not self._loop or not self._loop.is_running():
             raise RuntimeError("BrowserSolver actor event loop is not running")
-        future = asyncio.run_coroutine_threadsafe(self._async_follow(url, route_proxy), self._loop)
+        future = asyncio.run_coroutine_threadsafe(
+            self._async_follow(url, route_proxy, initial_cookies=initial_cookies, http_credentials=http_credentials),
+            self._loop,
+        )
         try:
             return future.result(timeout=timeout_seconds)
         except concurrent.futures.TimeoutError:
@@ -1210,13 +1232,44 @@ class BrowserSolverDaemon:
             return {"start_url": url, "final_url": url, "direct_url": None, "hops": [], "rejected": [],
                     "captcha": False, "error": f"gave up after {timeout_seconds:.0f}s"}
 
-    async def _async_follow(self, url: str, route_proxy: str | None) -> dict[str, Any]:
+    async def _async_follow(
+        self,
+        url: str,
+        route_proxy: str | None,
+        initial_cookies: list[dict[str, Any]] | None = None,
+        http_credentials: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         from .button_follower import follow
+        from .host_capability import host_capability_cache
         route_http.bind_task_route(route_proxy)
-        browser, _engine = await self._ensure_browser()
-        ctx = await browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True,
-                                        proxy=route_http.playwright_proxy())
+        cap = host_capability_cache.get(url)
+        if cap and cap.preferred_engine == "camoufox":
+            try:
+                browser, _engine = await self._ensure_camoufox_browser()
+            except Exception as exc:
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:button_follower",
+                    message=f"[FOLLOW_FALLBACK] Camoufox preferred for {cap.host} but unavailable ({exc}); using primary",
+                    tier="engine",
+                )
+                browser, _engine = await self._ensure_browser()
+        else:
+            browser, _engine = await self._ensure_browser()
+        ctx_kwargs: dict[str, Any] = {
+            "viewport": {"width": 1280, "height": 900},
+            "accept_downloads": True,
+            "proxy": route_http.playwright_proxy(),
+        }
+        if http_credentials:
+            ctx_kwargs["http_credentials"] = http_credentials
+        ctx = await browser.new_context(**ctx_kwargs)
         try:
+            if initial_cookies:
+                try:
+                    await ctx.add_cookies(initial_cookies)
+                except Exception:
+                    pass
             page = await ctx.new_page()
             blocker = _ad_blocker()
             # Pop-ups on file hosts are ads; the real next step opens in place.
@@ -1224,6 +1277,224 @@ class BrowserSolverDaemon:
             return (await follow(page, url, blocker)).to_dict()
         finally:
             await ctx.close()
+
+    async def _ensure_camoufox_browser(self) -> tuple[Any, str]:
+        """Launch or reuse the slim Camoufox Gecko browser via Playwright Firefox."""
+        self._last_used = time.time()
+        if self._camoufox_browser:
+            return self._camoufox_browser, "camoufox"
+
+        camoufox_exe = get_camoufox_executable()
+        if not camoufox_exe or not camoufox_exe.is_file():
+            raise RuntimeError("Camoufox executable is not installed")
+
+        ensure_playwright_node_path()
+        from playwright.async_api import async_playwright as pw_async_playwright
+
+        t0 = time.perf_counter()
+        if not self._camoufox_pw:
+            self._camoufox_pw = await pw_async_playwright().start()
+        browser = await self._camoufox_pw.firefox.launch(
+            executable_path=str(camoufox_exe),
+            headless=True,
+            env=camoufox_launch_env(),
+        )
+        self._camoufox_browser = browser
+        dur = (time.perf_counter() - t0) * 1000.0
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="engine:captcha",
+            message=f"[SOLVER_LAUNCHED] Camoufox Gecko active in {dur:.1f}ms",
+            context={"engine": "camoufox", "duration_ms": dur, "executable": str(camoufox_exe)},
+            tier="engine",
+        )
+        return self._camoufox_browser, "camoufox"
+
+    def render_page_sync(
+        self,
+        url: str,
+        timeout_seconds: float = 35.0,
+        initial_cookies: list[dict[str, Any]] | None = None,
+        http_credentials: dict[str, str] | None = None,
+        wait_seconds: float = 0.0,
+        allow_media_embeds: bool = False,
+        engine: str = "auto",
+    ) -> dict[str, Any]:
+        """Render a JS/bot-protected page using Clearcote (default) or Camoufox ('camoufox')."""
+        route_proxy = route_http.active_proxy()
+        self._ensure_actor_started()
+        if not self._loop or not self._loop.is_running():
+            raise RuntimeError("BrowserSolver actor event loop is not running")
+        future = asyncio.run_coroutine_threadsafe(
+            self._async_render_page(
+                url,
+                route_proxy,
+                timeout_seconds=timeout_seconds,
+                initial_cookies=initial_cookies,
+                http_credentials=http_credentials,
+                wait_seconds=wait_seconds,
+                allow_media_embeds=allow_media_embeds,
+                engine=engine,
+            ),
+            self._loop,
+        )
+        try:
+            return future.result(timeout=timeout_seconds + 5.0)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            label = "Camoufox" if engine == "camoufox" else "Clearcote"
+            raise RuntimeError(f"{label} browser render timed out after {timeout_seconds:.0f}s")
+
+    async def _async_render_page(
+        self,
+        url: str,
+        route_proxy: str | None,
+        *,
+        timeout_seconds: float = 35.0,
+        initial_cookies: list[dict[str, Any]] | None = None,
+        http_credentials: dict[str, str] | None = None,
+        wait_seconds: float = 0.0,
+        allow_media_embeds: bool = False,
+        engine: str = "auto",
+    ) -> dict[str, Any]:
+        from .dom_cleaner import is_ad_domain, is_solver_blocked_embed
+
+        route_http.bind_task_route(route_proxy)
+        self._active_solves += 1
+        ctx = None
+        try:
+            if engine == "camoufox":
+                browser, engine_name = await self._ensure_camoufox_browser()
+            else:
+                browser, engine_name = await self._ensure_browser()
+            ctx_kwargs: dict[str, Any] = {
+                "viewport": {"width": 1280, "height": 900},
+                "proxy": route_http.playwright_proxy(),
+            }
+            if http_credentials:
+                ctx_kwargs["http_credentials"] = http_credentials
+            ctx = await browser.new_context(**ctx_kwargs)
+            if initial_cookies:
+                try:
+                    await ctx.add_cookies(initial_cookies)
+                except Exception:
+                    pass
+            page = await ctx.new_page()
+
+            blocker = _ad_blocker()
+            check_list = list_verdicts(page, blocker, url) if blocker is not None else None
+            last_nav_status: int | None = None
+            last_nav_headers: dict[str, str] = {}
+            network_media: list[dict[str, Any]] = []
+
+            def _on_response(resp: Any) -> None:
+                nonlocal last_nav_status, last_nav_headers
+                try:
+                    req = resp.request
+                    hdrs = dict(resp.headers or {})
+                    if req.is_navigation_request() and req.frame == page.main_frame:
+                        last_nav_status = resp.status
+                        last_nav_headers = hdrs
+                    elif len(network_media) < 200 and 200 <= resp.status < 300:
+                        ctype = str(hdrs.get("content-type") or "").lower()
+                        disp = str(hdrs.get("content-disposition") or "").lower()
+                        if (
+                            "attachment" in disp
+                            or "mpegurl" in ctype
+                            or "dash+xml" in ctype
+                            or ctype.startswith(("video/", "audio/", "image/"))
+                        ):
+                            network_media.append({
+                                "url": resp.url,
+                                "status": resp.status,
+                                "headers": hdrs,
+                            })
+                except Exception:
+                    pass
+
+            page.on("response", _on_response)
+
+            async def _filter_route(route: Any) -> None:
+                req_url = route.request.url
+                if is_ad_domain(req_url):
+                    await route.abort()
+                    return
+                if not allow_media_embeds and is_solver_blocked_embed(req_url):
+                    await route.abort()
+                    return
+                if check_list is not None and await check_list(route.request):
+                    await route.abort()
+                    return
+                await route.continue_()
+
+            await page.route("**/*", _filter_route)
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000))
+            if last_nav_status is None and response is not None:
+                last_nav_status = response.status
+                try:
+                    last_nav_headers = dict(response.headers or {})
+                except Exception:
+                    pass
+            try:
+                await page.wait_for_load_state("networkidle", timeout=4000)
+            except Exception:
+                pass
+            if wait_seconds > 0:
+                await asyncio.sleep(min(wait_seconds, 45.0))
+
+            # Gentle scroll pass triggers IntersectionObserver lazy-loaded galleries/media.
+            live_elements: list[dict[str, Any]] = []
+            try:
+                from .live_dom_extractor import LIVE_DOM_EXTRACTOR_JS
+                await page.evaluate("() => { try { window.scrollTo(0, Math.min(document.body ? document.body.scrollHeight : 0, 1200)); } catch {} }")
+                await asyncio.sleep(0.35)
+                extracted_live = await page.evaluate(LIVE_DOM_EXTRACTOR_JS)
+                if isinstance(extracted_live, list):
+                    live_elements = extracted_live
+            except Exception:
+                pass
+
+            html = await page.content()
+            final_url = page.url or url
+            title = ""
+            try:
+                title = await page.title()
+            except Exception:
+                pass
+
+            cookies_dict: dict[str, str] = {}
+            user_agent = ""
+            try:
+                ctx_cookies = await ctx.cookies()
+                for c in ctx_cookies:
+                    name = c.get("name")
+                    val = c.get("value")
+                    if name and val is not None:
+                        cookies_dict[str(name)] = str(val)
+                user_agent = str(await page.evaluate("() => navigator.userAgent") or "")
+            except Exception:
+                pass
+
+            return {
+                "html": html,
+                "status": last_nav_status,
+                "headers": last_nav_headers,
+                "final_url": final_url,
+                "title": title,
+                "engine": engine_name,
+                "cookies": cookies_dict,
+                "user_agent": user_agent,
+                "live_elements": live_elements,
+                "network_media": network_media,
+            }
+        finally:
+            self._active_solves = max(0, self._active_solves - 1)
+            self._last_used = time.time()
+            if ctx is not None:
+                try:
+                    await ctx.close()
+                except Exception:
+                    pass
 
     def solve(
         self,

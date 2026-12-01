@@ -57,7 +57,10 @@ export function ExploreRow({
   const pathLabel = n.type === "source" && row.depth > 0 && n.sub ? n.sub.replace(/^[^/]+\//, "/") : null;
   const title = pathLabel ?? n.label;
   const hasKids = n.children.length > 0 || Boolean(n.busy);
-  const primaryLabel = n.followable && n.type !== "file" ? "Follow" : header ? "Download best match" : "Add to Downloads";
+  const canFollow = Boolean(n.followable && n.type !== "file");
+  const canDownload = n.type === "file" && Boolean(n.url);
+  const canPrimary = canFollow || canDownload || (header && Boolean(summary?.files));
+  const primaryLabel = canFollow ? "Follow" : header ? "Download best match" : "Add to Downloads";
   const size = n.size ?? (header && summary?.size ? summary.size : null);
   const match = n.match ?? (header ? summary?.best : undefined);
   const label = [TYPE_WORD[n.type], n.label, size ? formatBytes(size) : n.sizeText, n.host, match ? `${match}% match` : "", queued ? "in Downloads" : ""]
@@ -120,6 +123,7 @@ export function ExploreRow({
               {n.sub && !pathLabel && <span className="xp-sub" title={n.sub}>{n.sub}</span>}
               {n.busy && <><span className="xp-spin" aria-hidden="true" /><span className="xp-sub">{n.busy}</span></>}
               {!n.busy && n.followable && n.type !== "file" && <span className="xp-hint">Double-click to follow</span>}
+              {!n.busy && !n.followable && n.terminalReason && n.type !== "file" && !header && <span className="xp-hint">{n.terminalReason}</span>}
               {!n.busy && n.type === "file" && !queued && <span className="xp-hint">Double-click to download</span>}
             </div>
           ),
@@ -138,10 +142,12 @@ export function ExploreRow({
           url: n.url ? <span className="xp-sub truncate" title={n.url}>{n.url}</span> : null,
           actions: n.type === "group" ? null : (
             <span className="xp-acts">
-              <button type="button" className="xp-act-primary" tabIndex={-1} title={primaryLabel} aria-label={primaryLabel}
-                onClick={(e) => { e.stopPropagation(); onPrimary(); }}>
-                <Icon d={n.followable && n.type !== "file" ? ic.play : ic.download} size={12} />
-              </button>
+              {canPrimary && (
+                <button type="button" className="xp-act-primary" tabIndex={-1} title={primaryLabel} aria-label={primaryLabel}
+                  onClick={(e) => { e.stopPropagation(); onPrimary(); }}>
+                  <Icon d={canFollow ? ic.play : ic.download} size={12} />
+                </button>
+              )}
               <button type="button" className="xp-act-menu" tabIndex={-1} title="More actions (Shift+F10)" aria-label="More actions"
                 onClick={(e) => { e.stopPropagation(); onMenu(e); }}>
                 <Icon d={ic.dots} size={12} />

@@ -1409,6 +1409,22 @@ export type MatrixElement = {
   package_name?: string;
   /** What the target file is (engine file category), separate from `category`'s usefulness tier. */
   file_kind?: FileCategory;
+  /** Engine-qualified followability (true if this element can be followed further). */
+  followable?: boolean;
+  /** Human-readable reason when `followable` is false. */
+  unfollowable_reason?: string | null;
+  /** Optional media format ID when extracted via yt-dlp. */
+  format_id?: string | null;
+  /** Optional media extractor identifier (e.g., "youtube", "Reddit"). */
+  media_extractor?: string | null;
+};
+
+export type ExploreAuthPayload = {
+  username?: string;
+  password?: string;
+  cookies?: string;
+  save_for_domain?: boolean;
+  use_saved?: boolean;
 };
 
 export type CrawlPageMatrixResponse = {
@@ -1420,10 +1436,28 @@ export type CrawlPageMatrixResponse = {
   used_headless: boolean;
   has_countdown_timer: boolean;
   elements: MatrixElement[];
+  /** Which orchestrator tier satisfied the crawl (plugin, media, static, clearcote, flaresolverr). */
+  tier_used?: string;
+  /** Bot-protection signals detected during static probing. */
+  bot_signals?: string[];
+  /** True when the page landed on a CAPTCHA or login gate. */
+  gated?: boolean;
+  gate_type?: string | null;
+  /** True when the crawled target has no further followable/downloadable items. */
+  terminal?: boolean;
+  terminal_reason?: string | null;
 };
 
-export async function crawlPageMatrix(url: string, forceHeadless: boolean = false): Promise<CrawlPageMatrixResponse> {
-  return engine<CrawlPageMatrixResponse>("crawl_page_matrix", { url, force_headless: forceHeadless });
+export async function crawlPageMatrix(
+  url: string,
+  forceHeadless: boolean = false,
+  auth?: ExploreAuthPayload,
+): Promise<CrawlPageMatrixResponse> {
+  return engine<CrawlPageMatrixResponse>("crawl_page_matrix", {
+    url,
+    force_headless: forceHeadless,
+    ...(auth ? { auth } : {}),
+  });
 }
 
 export type ShortlinkResolutionResult = {
@@ -1438,8 +1472,11 @@ export type ShortlinkResolutionResult = {
 };
 
 /** Clicks through from a page or button, in the browser with ads blocked, to the file it leads to. */
-export async function followDownload(url: string): Promise<ShortlinkResolutionResult> {
-  return engine<ShortlinkResolutionResult>("follow_download", { url });
+export async function followDownload(url: string, auth?: ExploreAuthPayload): Promise<ShortlinkResolutionResult> {
+  return engine<ShortlinkResolutionResult>("follow_download", {
+    url,
+    ...(auth ? { auth } : {}),
+  });
 }
 
 export const resolveShortlink = resolveShortlinkChain;

@@ -40,6 +40,8 @@ export interface ExploreNode {
   tag?: { tone: Tone; text: string };
   /** The engine can follow this row further (resolve or explore it). */
   followable?: boolean;
+  /** Set when checked and confirmed to have no further links to follow. */
+  terminalReason?: string;
   /** Engine work in flight for this row. */
   busy?: string;
   low?: boolean;
@@ -74,9 +76,22 @@ export interface ExploreData {
   resolutions: Record<string, ShortlinkResolutionResult>;
   resolveErrors: Record<string, string>;
   resolving: Set<string>;
+  /** Nodes checked and confirmed terminal (no further followable links). */
+  terminalNodes?: Record<string, string>;
   batches: CaptureBatch[];
   entries: LinkGrabberEntry[];
 }
+
+/** True only for valid http:// or https:// URLs (case-insensitive). */
+export const isHttpUrl = (url?: string | null): boolean => {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
 
 export const hostOf = (url?: string | null): string => {
   if (!url) return "";
@@ -134,9 +149,14 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
     // short of a file says why instead.
     const stopped = resolution.error && !resolution.direct_url;
     const finalName = stopped ? "" : resolution.filename || leafName(resolution.final_url);
-    const finalNode = node(`${id}/final`, finalName ? "file" : "link", finalName || shortUrl(resolution.final_url), origin, {
+    const finalId = `${id}/final`;
+    const finalTerminal = data.terminalNodes?.[finalId];
+    const finalFollowable = !finalName && !finalTerminal && isHttpUrl(resolution.final_url);
+    const finalNode = node(finalId, finalName ? "file" : "link", finalName || shortUrl(resolution.final_url), origin, {
       ...common, kind: finalName ? displayKind(el.file_kind !== "other" ? el.file_kind : undefined) : undefined,
-      ext: extensionOf(finalName), followable: !finalName,
+      ext: extensionOf(finalName), followable: finalFollowable,
+      terminalReason: finalTerminal,
+      tag: finalTerminal ? { tone: "muted", text: "final" } : undefined,
     });
     return node(id, el.tag !== "a" ? "button" : "link", el.text || shortUrl(el.target_url), origin, {
       ...common, sub: shortUrl(el.target_url), children: [...steps, finalNode],
@@ -145,17 +165,25 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
         : { tone: "ok", text: `${plural(resolution.hops.length, "step")}` },
     });
   }
-  if (fileName && kind !== "other") {
-    return node(id, "file", fileName, origin, { ...common, kind, ext: extensionOf(fileName), busy });
+  if (kind !== "other" && isHttpUrl(url)) {
+    const label = fileName || el.text || shortUrl(url);
+    return node(id, "file", label, origin, { ...common, kind, ext: extensionOf(fileName || label), busy });
   }
   const isButton = el.tag !== "a";
+  const checkedTerminal = data.terminalNodes?.[id];
+  const engineFollowable = typeof el.followable === "boolean" ? el.followable : (isButton || isHttpUrl(el.target_url));
+  const followable = !checkedTerminal && engineFollowable;
+  const terminalReason = checkedTerminal ?? (!followable ? (el.unfollowable_reason ?? "No further links to follow") : undefined);
   return node(id, isButton ? "button" : "link", isButton ? `“${el.text || "Download"}”` : el.text || shortUrl(url), origin, {
     ...common,
     sub: isButton ? `${el.tag}${el.method === "POST" ? " · form post" : ""}` : shortUrl(url),
-    // Buttons are always followable: without a URL the follower starts from their page.
-    followable: isButton || (Boolean(el.target_url) && !el.target_url.startsWith("javascript:")),
+    followable,
+    terminalReason,
     busy,
-    tag: error ? { tone: "danger", text: "couldn't follow" } : el.is_shortlink ? { tone: "info", text: "shortlink" } : undefined,
+    tag: checkedTerminal ? { tone: "muted", text: "final" }
+      : error ? { tone: "danger", text: "couldn't follow" }
+      : el.is_shortlink ? { tone: "info", text: "shortlink" }
+      : undefined,
   });
 }
 
@@ -212,21 +240,31 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
     detected.unshift(pkg);
   }
 
-  // The single most promising download is starred; if nothing was detected,
-  // the best candidates are still shown first rather than an empty tree.
+  // High-confidence matches (>= PROMISING_MATCH) stay expanded and starred;
+  // low-confidence buttons and noise groups start collapsed out of the way.
+  const PROMISING_MATCH = 65;
   const ranked = [...detected, ...buttons].sort((a, b) => (b.match ?? 0) - (a.match ?? 0));
-  if (ranked[0]) ranked[0].best = true;
+  if (ranked[0] && (ranked[0].match ?? 0) >= PROMISING_MATCH) ranked[0].best = true;
+
+  const primaryItems = detected.length ? detected : buttons.slice(0, 5);
+  const primaryTopMatch = primaryItems.reduce((m, item) => Math.max(m, item.match ?? 0), 0);
+  const primaryPromising = detected.length > 0 || primaryTopMatch >= PROMISING_MATCH;
+  const secondaryButtons = detected.length ? buttons : buttons.slice(5);
 
   const group = (key: string, label: string, items: ExploreNode[], extra: Partial<ExploreNode> = {}) =>
     items.length ? [node(`${crawl.id}/g:${key}`, "group", label, { kind: "none" }, { children: items, ...extra })] : [];
   return [
-    ...group("detected", detected.length ? "Detected downloads" : "Most promising", detected.length ? detected : buttons.slice(0, 5)),
-    ...group("buttons", "Possible buttons", detected.length ? buttons : buttons.slice(5)),
+    ...group("detected", detected.length ? "Detected downloads" : "Most promising", primaryItems, {
+      openByDefault: primaryPromising,
+      hot: primaryPromising,
+      low: !primaryPromising,
+    }),
+    ...group("buttons", "Possible buttons", secondaryButtons, { low: true, openByDefault: false }),
     // An index or listing page has no downloads of its own, only posts that do:
     // show those open so the next step (double-click to explore one) is obvious.
     ...group("posts", detected.length || buttons.length ? "Pages on this site" : "Pages on this site — open one to find its downloads", posts,
-      { openByDefault: !detected.length, low: detected.length > 0 }),
-    ...group("other", "Other links", other, { low: true }),
+      { openByDefault: !detected.length && !primaryPromising, low: detected.length > 0 || primaryPromising }),
+    ...group("other", "Other links", other, { low: true, openByDefault: false }),
   ];
 }
 
@@ -329,7 +367,7 @@ function markHot(n: ExploreNode): boolean {
   return n.hot;
 }
 
-function entryNodes(entries: LinkGrabberEntry[]): ExploreNode[] {
+function entryNodes(entries: LinkGrabberEntry[], terminalNodes?: Record<string, string>): ExploreNode[] {
   const bySource = new Map<string, LinkGrabberEntry[]>();
   for (const e of entries) {
     const key = e.source_context || e.source || "Pasted links";
@@ -342,9 +380,17 @@ function entryNodes(entries: LinkGrabberEntry[]): ExploreNode[] {
         const url = e.normalized_url || e.url;
         const name = e.title || leafName(url);
         const kind = displayKind(e.file_kind);
-        return node(`e:${e.id}`, kind !== "other" ? "file" : "link", name || shortUrl(url), { kind: "entry", entry: e }, {
-          url, host: hostOf(url), kind: kind !== "other" ? kind : undefined, ext: extensionOf(name), addedAt: e.created_at * 1000,
-          tag: e.state === "failed" ? { tone: "danger", text: e.error || "failed" } : undefined,
+        const id = `e:${e.id}`;
+        const checkedTerminal = terminalNodes?.[id];
+        const isFile = kind !== "other";
+        const followable = !isFile && !checkedTerminal && isHttpUrl(url);
+        return node(id, isFile ? "file" : "link", name || shortUrl(url), { kind: "entry", entry: e }, {
+          url, host: hostOf(url), kind: isFile ? kind : undefined, ext: extensionOf(name), addedAt: e.created_at * 1000,
+          followable,
+          terminalReason: checkedTerminal ?? (!isFile && !followable ? "Cannot follow non-HTTP link" : undefined),
+          tag: checkedTerminal ? { tone: "muted", text: "final" }
+            : e.state === "failed" ? { tone: "danger", text: e.error || "failed" }
+            : undefined,
         });
       }),
     }));
@@ -370,7 +416,7 @@ export function buildTree(data: ExploreData): ExploreNode[] {
   }
   roots.push(...captureNodes(data.batches));
   roots.forEach((r) => rootTimes.set(r.node.id, r.at));
-  const tree = [...roots.sort((a, b) => b.at - a.at).map((r) => r.node), ...entryNodes(data.entries)];
+  const tree = [...roots.sort((a, b) => b.at - a.at).map((r) => r.node), ...entryNodes(data.entries, data.terminalNodes)];
   // A crawl started by following a row hangs under that row, so a multi-step
   // path (page → button → mirror page → file) reads top to bottom.
   if (followed.size) walk(tree, (n) => { const kids = followed.get(n.id); if (kids) n.children.push(...kids); });

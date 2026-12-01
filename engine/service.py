@@ -2334,8 +2334,15 @@ class EngineService:
         if method == "follow_download":
             # In the browser, on the active route, with ads blocked (button_follower).
             from .browser_solver import solver_daemon
-            return solver_daemon.follow_download_sync(_normalize_input_url(params["url"]),
-                                                      timeout_seconds=float(params.get("timeout", 150)))
+            from .explore_auth import resolve_effective_auth
+            target_url = _normalize_input_url(params["url"])
+            eff_auth = resolve_effective_auth(target_url, params.get("auth"), self.secrets)
+            return solver_daemon.follow_download_sync(
+                target_url,
+                timeout_seconds=float(params.get("timeout", 150)),
+                initial_cookies=eff_auth.playwright_cookies(target_url) or None,
+                http_credentials=eff_auth.playwright_credentials(),
+            )
         if method == "resolve_chain":
             return [item.to_dict() for item in self.plugins.resolve_chain(_normalize_input_url(params["url"]), params.get("secrets"), int(params.get("max_hops", 8)))]
         if method == "shortlink_catalog":
@@ -3260,7 +3267,7 @@ class EngineService:
             if not url:
                 raise ValueError("Missing 'url' parameter")
             force_headless = bool(params.get("force_headless", False))
-            return self.crawl_page_matrix(url, force_headless=force_headless)
+            return self.crawl_page_matrix(url, force_headless=force_headless, auth=params.get("auth"))
         if method == "audio_solver_configure":
             solver = getattr(self.captcha, "audio_solver", None)
             if solver:
@@ -7806,106 +7813,34 @@ class EngineService:
         if network.get("adblock", True) and network.get("adblockFullLists", True) and self._adblock().stale():
             threading.Thread(target=self._adblock().update, daemon=True, name="filter-lists").start()
 
-    def crawl_page_matrix(self, url: str, force_headless: bool = False) -> dict[str, Any]:
-        import re
-        import urllib.request
-        import urllib.parse
-        from .dom_cleaner import DomCleaner
-        from .element_scorer import ElementScorer
+    def crawl_page_matrix(
+        self,
+        url: str,
+        force_headless: bool = False,
+        auth: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from .browser_solver import solver_daemon
+        from .explore_auth import resolve_effective_auth
+        from .explore_orchestrator import orchestrate_explore
+        from .media_extractor import MediaExtractor
 
-        parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError("URL must have http or https scheme")
-
-        used_headless = False
-        html_content = ""
-        fetch_error = None
-
-        if not force_headless:
-            try:
-                req = urllib.request.Request(
-                    url,
-                    headers={
-                        "User-Agent": (
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                            "AppleWebKit/537.36 (KHTML, like Gecko) "
-                            "Chrome/128.0.0.0 Safari/537.36"
-                        ),
-                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                        "Accept-Language": "en-US,en;q=0.9",
-                    }
-                )
-                with route_http.urlopen(req, timeout=12.0) as resp:
-                    raw_bytes = resp.read(2 * 1024 * 1024)
-                    charset = "utf-8"
-                    content_type = resp.headers.get("Content-Type", "")
-                    if "charset=" in content_type.lower():
-                        match = re.search(r"charset=([\w-]+)", content_type, re.I)
-                        if match:
-                            charset = match.group(1)
-                    html_content = raw_bytes.decode(charset, errors="replace")
-            except Exception as e:
-                fetch_error = str(e)
-
-        cleaner = DomCleaner(base_url=url)
-        if html_content:
-            try:
-                cleaner.feed(html_content)
-            except Exception:
-                pass
-
-        needs_headless = (
-            force_headless or
-            not html_content or
-            len(cleaner.elements) == 0 or
-            cleaner.has_countdown_timer
+        eff_auth = resolve_effective_auth(url, auth, self.secrets)
+        media_extractor = getattr(self, "_media_extractor", None)
+        if media_extractor is None:
+            media_extractor = self._media_extractor = MediaExtractor()
+        adblock = self._adblock() if self._ui_settings()["network"].get("adblock", True) else None
+        return orchestrate_explore(
+            url,
+            force_headless=force_headless,
+            auth=eff_auth,
+            plugins=self.plugins,
+            media_extractor=media_extractor,
+            solver_daemon=solver_daemon,
+            flaresolverr=self.flaresolverr,
+            event_loop=self._loop,
+            adblock=adblock,
+            favicons=self._favicons(),
         )
-
-        if needs_headless and self.flaresolverr and self.flaresolverr.is_available():
-            try:
-                timeout_ms = 45000
-                if cleaner.countdown_seconds and cleaner.countdown_seconds > 0:
-                    timeout_ms = max(45000, (cleaner.countdown_seconds + 5) * 1000)
-
-                coro = self.flaresolverr.resolve(
-                    url=url,
-                    method="GET",
-                    max_timeout_ms=timeout_ms,
-                )
-                if self._loop and self._loop.is_running():
-                    future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-                    resolution = future.result(timeout=float(timeout_ms) / 1000.0 + 5.0)
-                else:
-                    resolution = asyncio.run(coro)
-
-                if resolution and resolution.response_html:
-                    headless_cleaner = DomCleaner(base_url=url)
-                    headless_cleaner.feed(resolution.response_html)
-                    if len(headless_cleaner.elements) > 0 or not html_content:
-                        cleaner = headless_cleaner
-                        used_headless = True
-            except Exception as ex:
-                if not html_content:
-                    raise RuntimeError(f"Failed to fetch page: static ({fetch_error}), headless ({ex})")
-
-        if not html_content and not used_headless:
-            raise RuntimeError(f"Failed to fetch page: {fetch_error}")
-
-        if self._ui_settings()["network"].get("adblock", True):
-            self._adblock().strip_page(cleaner, url)
-        scored_elements = ElementScorer.score_all(cleaner.elements, source_url=url)
-        self._favicons().remember_hint(url, cleaner.favicon_url)
-
-        return {
-            "url": url,
-            "title": cleaner.page_title or parsed.netloc,
-            "favicon": cleaner.favicon_url,
-            "total_elements": len(scored_elements),
-            "ads_stripped": len(cleaner.stripped_ads),
-            "used_headless": used_headless,
-            "has_countdown_timer": cleaner.has_countdown_timer,
-            "elements": [elem.to_dict() for elem in scored_elements],
-        }
 
     def _logs_query(self, params: dict[str, Any]) -> dict[str, Any]:
         since_id = params.get("since_id")

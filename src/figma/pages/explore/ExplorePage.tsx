@@ -2,7 +2,8 @@
 // links you paste, and what the browser extension captures — shown as one
 // sortable tree. Replaces the separate Grabber and Capture pages.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CaptureBatch, CaptureCandidate, CaptureImportResult, LinkGrabberEntry, MediaPlan, Task } from "../../../api";
+import type { CaptureBatch, CaptureCandidate, CaptureImportResult, ExploreAuthPayload, LinkGrabberEntry, MediaPlan, Task } from "../../../api";
+import { ExploreAuthPopover } from "./ExploreAuthPopover";
 import MediaCaptureOverlay, { isEligibleMediaCandidate } from "../../../components/MediaCaptureOverlay";
 import { extractLinks, openPath } from "../../../api";
 import { loadRecentUrls, rememberUrl } from "./recentUrls";
@@ -59,6 +60,7 @@ export function ExplorePage(props: ExplorePageProps) {
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const [url, setUrl] = useState(props.initialUrl ?? "");
   const [useBrowser, setUseBrowser] = useState(false);
+  const [auth, setAuth] = useState<ExploreAuthPayload>({ username: "", password: "", cookies: "", save_for_domain: false, use_saved: true });
   const [showFilters, setShowFilters] = useState(true);
   const [mediaFor, setMediaFor] = useState<CaptureCandidate | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[]; label: string } | null>(null);
@@ -67,8 +69,8 @@ export function ExplorePage(props: ExplorePageProps) {
 
   const tree = useMemo(() => buildTree({
     crawls: data.crawls, resolutions: data.resolutions, resolveErrors: data.resolveErrors, resolving: data.resolving,
-    batches: captureBatches, entries: linkEntries,
-  }), [data.crawls, data.resolutions, data.resolveErrors, data.resolving, captureBatches, linkEntries]);
+    terminalNodes: data.terminalNodes, batches: captureBatches, entries: linkEntries,
+  }), [data.crawls, data.resolutions, data.resolveErrors, data.resolving, data.terminalNodes, captureBatches, linkEntries]);
   const fresh = useFreshRows(tree);
   // "In Downloads" is the engine's task list, not a flag we keep ourselves.
   const queuedUrls = useMemo(() => new Set(downloads.map((d) => d.url)), [downloads]);
@@ -130,10 +132,15 @@ export function ExplorePage(props: ExplorePageProps) {
       () => setView((v) => ({ ...v, removed: new Set([...v.removed].filter((id) => !ids.has(id))) })));
   }, [data, props, view]);
 
+  const activeAuth = useMemo<ExploreAuthPayload | undefined>(() => {
+    const has = Boolean(auth.username?.trim() || auth.password || auth.cookies?.trim() || auth.save_for_domain);
+    return has ? auth : undefined;
+  }, [auth]);
+
   const actions: MenuActions = {
     download: (nodes, opts) => void download(nodes, opts),
-    follow: (n, headless) => void data.follow(n, headless),
-    reexplore: (n, headless) => n.url && void data.explore(n.url, { headless }),
+    follow: (n, headless) => void data.follow(n, headless, activeAuth),
+    reexplore: (n, headless) => n.url && void data.explore(n.url, { headless, auth: activeAuth }),
     copy,
     openExternal: (target) => void openPath(target).catch((error: unknown) => toast(`Couldn't open: ${String(error)}`, { tone: "danger" })),
     setChecked: (nodes, on) => setSelectedIds((s) => setChecked(s, nodes, on, view)),
@@ -148,8 +155,11 @@ export function ExplorePage(props: ExplorePageProps) {
 
   const primary = (n: ExploreNode) => {
     if (isDownloadable(n)) void download([n]);
-    else if (n.followable) void data.follow(n);
+    else if (n.followable) void data.follow(n, false, activeAuth);
     else if (n.children.length) toggleOpen(n);
+    else if (n.type !== "group" && n.type !== "site" && n.type !== "source") {
+      data.showBanner(`“${n.label}” is the final item — ${n.terminalReason || "there are no further links to follow."}`);
+    }
   };
   const showMenu = (n: ExploreNode, x: number, y: number) => {
     setFocusedId(n.id);
@@ -174,7 +184,7 @@ export function ExplorePage(props: ExplorePageProps) {
       toastUndo(`Cleared ${plural(sites, "earlier site")}`, () => discard(nodes),
         () => setView((v) => ({ ...v, removed: new Set([...v.removed].filter((id) => !hidden.has(id))) })));
     }
-    void data.explore(target, { headless: useBrowser });
+    void data.explore(target, { headless: useBrowser, auth: activeAuth });
   };
   // The engine finds the links (scheme-less ones included); one looks like a
   // page to explore, several or a direct file go in as links.
@@ -253,6 +263,7 @@ export function ExplorePage(props: ExplorePageProps) {
           <label className="xp-browser" title="Open the page in the background browser first (slower; for pages that need scripts or have countdowns)">
             <input type="checkbox" checked={useBrowser} onChange={(e) => setUseBrowser(e.target.checked)} /> Use browser
           </label>
+          <ExploreAuthPopover value={auth} onChange={setAuth} />
           <button type="submit" className="btn-accent xp-go" disabled={!url.trim()}>Explore</button>
         </form>
         <div className="xp-search">
@@ -264,6 +275,19 @@ export function ExplorePage(props: ExplorePageProps) {
           </button>
         </div>
       </div>
+
+      {data.banner && (
+        <div className={`xp-banner ${data.banner.tone}`} role="status">
+          <Icon d={ic.info} size={13} />
+          <span className="xp-banner-text">{data.banner.text}</span>
+          {data.banner.verificationUrl && /^https?:\/\//i.test(data.banner.verificationUrl) && (
+            <button type="button" onClick={() => actions.openExternal(data.banner!.verificationUrl!)}>Open in browser</button>
+          )}
+          <button type="button" className="xp-banner-close" onClick={data.dismissBanner} aria-label="Dismiss notice">
+            <Icon d={ic.close} size={12} />
+          </button>
+        </div>
+      )}
 
       <div className={`xp-body${showFilters ? "" : " no-filters"}`}>
         <TableScroll
@@ -339,7 +363,15 @@ export function ExplorePage(props: ExplorePageProps) {
                     } else setSelectedIds((s) => setChecked(s, [n], on, view));
                     setAnchorId(n.id); setFocusedId(n.id);
                   }}
-                  onPrimary={() => (n.type === "source" ? actions.download(filesUnder(n, view).filter((f) => f.best).slice(0, 1)) : primary(n))}
+                  onPrimary={() => {
+                    if (n.type === "source" || n.type === "site") {
+                      const files = filesUnder(n, view);
+                      const pick = files.find((f) => f.best) ?? files[0];
+                      if (pick) actions.download([pick]);
+                    } else {
+                      primary(n);
+                    }
+                  }}
                   onMenu={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); showMenu(n, r.left, r.bottom + 2); }}
                 />
               </div>

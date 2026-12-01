@@ -692,6 +692,17 @@ class PluginRegistry:
     def refresh(self, item: ResolvedItem, reason: str, secrets: dict[str, str] | None = None,
                 status_code: int | None = None) -> list[ResolvedItem]:
         provider_id = item.provider
+        if provider_id == "media" and item.source_url:
+            from .media_extractor import MediaExtractor
+            extractor = getattr(self, "_media_extractor", None)
+            if extractor is None:
+                extractor = self._media_extractor = MediaExtractor()
+            if extractor.available and extractor.can_handle(item.source_url):
+                fmt_id = str((item.metadata or {}).get("format_id") or "best")
+                refreshed = extractor.extract(item.source_url, select_format=fmt_id)
+                if refreshed and refreshed.get("resolved_item"):
+                    return [refreshed["resolved_item"]]
+            return []
         if provider_id not in self.plugin_dirs or not self.has_operation(provider_id, "refresh"):
             return []
         result = self._call(provider_id, "refresh", {"item": item.to_dict(), "reason": reason,
@@ -767,6 +778,19 @@ class PluginRegistry:
             if not extracted:
                 if on_hop and traversed_shortlink:
                     on_hop(hop, current, "provider")
+                try:
+                    matched_provider = self.provider_for(current)
+                except EngineError:
+                    matched_provider = "generic"
+                if matched_provider == "generic":
+                    from .media_extractor import MediaExtractor
+                    extractor = getattr(self, "_media_extractor", None)
+                    if extractor is None:
+                        extractor = self._media_extractor = MediaExtractor()
+                    if extractor.available and extractor.can_handle(current):
+                        media_res = extractor.extract(current)
+                        if media_res and media_res.get("resolved_item"):
+                            return [media_res["resolved_item"]]
                 resolved = self.resolve(current, secrets)
                 # Generic HTTP resolution follows redirects for metadata, but
                 # the final URL may belong to a first-party provider or be an

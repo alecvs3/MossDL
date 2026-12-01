@@ -19,9 +19,19 @@ logger = logging.getLogger(__name__)
 _HAS_YTDLP = importlib.util.find_spec("yt_dlp") is not None
 
 
+_CACHED_EXTRACTORS: list[Any] | None = None
+
+
 def _ytdlp() -> Any:
     import yt_dlp
     return yt_dlp
+
+
+def _extractors() -> list[Any]:
+    global _CACHED_EXTRACTORS
+    if _CACHED_EXTRACTORS is None:
+        _CACHED_EXTRACTORS = list(_ytdlp().extractor.gen_extractors())
+    return _CACHED_EXTRACTORS
 
 
 class MediaExtractor:
@@ -36,26 +46,21 @@ class MediaExtractor:
         if not self.available or not url:
             return False
         try:
-            extractors = _ytdlp().extractor.gen_extractors()
-            for ie in extractors:
+            for ie in _extractors():
                 if ie.IE_NAME != "generic" and ie.suitable(url):
                     return True
         except Exception:
             pass
         return False
 
-    def extract(self, url: str, *, select_format: str = "best") -> dict[str, Any] | None:
-        """Extract media metadata and direct stream URLs.
-        
-        Returns:
-            dict with:
-                - title: str
-                - duration: float | None
-                - thumbnail: str | None
-                - formats: list of available format options
-                - selected_url: direct download stream URL
-                - resolved_items: list of ResolvedItem contracts
-        """
+    def extract(
+        self,
+        url: str,
+        *,
+        select_format: str = "best",
+        extra_opts: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Extract media metadata and direct stream URLs."""
         if not self.available or not url:
             return None
 
@@ -69,6 +74,8 @@ class MediaExtractor:
             # The task's or active route; "" (not None) keeps yt-dlp off HTTP_PROXY too.
             "proxy": route_http.active_proxy() or "",
         }
+        if extra_opts:
+            ydl_opts.update(extra_opts)
 
         try:
             with _ytdlp().YoutubeDL(ydl_opts) as ydl:

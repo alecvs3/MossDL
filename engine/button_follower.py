@@ -133,7 +133,19 @@ def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], block
 
 
 async def _has_captcha(page: Any) -> bool:
-    return any(any(host in (frame.url or "") for host in _CAPTCHA_FRAMES) for frame in page.frames)
+    """Return True only when a CAPTCHA iframe is present and actually visible on the page."""
+    for frame in page.frames:
+        if not any(host in (frame.url or "") for host in _CAPTCHA_FRAMES):
+            continue
+        try:
+            el = await frame.frame_element()
+            box = await el.bounding_box()
+            if box is None or box.get("width", 0) <= 0 or box.get("height", 0) <= 0:
+                continue
+        except Exception:
+            pass
+        return True
+    return False
 
 
 async def _wait_countdown(page: Any) -> None:

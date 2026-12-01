@@ -43,6 +43,52 @@ _COSMETIC_AD_RE = re.compile(
     re.I,
 )
 
+_UI_IMG_NOISE_RE = re.compile(
+    r"(favicon|avatar|emoji|badge|sprite|spinner|loader|pixel|spacer|blank|icon|logo|thumb(?:nail)?_?(?:small|xs|sm))",
+    re.I,
+)
+_CONTENT_IMG_EXT_RE = re.compile(r"\.(?:jpe?g|png|webp|gif|avif)(?:$|[?#])", re.I)
+_CONTENT_MEDIA_HOSTS = ("i.redd.it", "preview.redd.it", "i.imgur.com", "pbs.twimg.com", "media.giphy.com", "v.redd.it")
+
+
+def _parse_int_attr(val: str | None) -> int | None:
+    if not val:
+        return None
+    m = re.match(r"^\s*(\d+)", str(val))
+    return int(m.group(1)) if m else None
+
+
+def _is_content_media_img(src: str, attrs: dict[str, str], classes: str, element_id: str) -> bool:
+    """True for real embedded content images (filters out SVG icons, avatars, and tiny UI graphics)."""
+    if not src:
+        return False
+    parsed = urllib.parse.urlsplit(src)
+    if (parsed.scheme or "").lower() not in ("http", "https") or not parsed.hostname:
+        return False
+    if is_ad_domain(src):
+        return False
+    lower_path = (parsed.path or "").lower()
+    if lower_path.endswith((".svg", ".ico")):
+        return False
+    w = _parse_int_attr(attrs.get("width"))
+    h = _parse_int_attr(attrs.get("height"))
+    if (w is not None and w <= 64) or (h is not None and h <= 64):
+        return False
+    sig = f"{parsed.path} {classes} {element_id} {attrs.get('alt', '')}"
+    if _UI_IMG_NOISE_RE.search(sig):
+        return False
+    host = parsed.hostname.lower()
+    if any(host == mh or host.endswith("." + mh) for mh in _CONTENT_MEDIA_HOSTS):
+        return True
+    return bool(_CONTENT_IMG_EXT_RE.search(src))
+
+
+def _media_leaf_name(url: str, fallback: str) -> str:
+    path = urllib.parse.urlsplit(url).path
+    leaf = urllib.parse.unquote(path.rsplit("/", 1)[-1]).strip() if path else ""
+    return leaf if leaf and "." in leaf else fallback
+
+
 _COUNTDOWN_RE = re.compile(
     r"(?:wait|please wait|ready in|countdown|remaining|timer)\s*(?:is|:)?\s*(\d+)\s*(?:s|sec|seconds)?",
     re.I,
@@ -305,9 +351,9 @@ class DomCleaner(HTMLParser):
             }
             return
 
-        # Image inside anchor or button (capturing alt/title text)
+        # Image inside anchor or button (capturing alt/title text) + standalone content images
         if tag_lower == "img":
-            alt_text = attrs.get("alt") or attrs.get("title") or ""
+            alt_text = (attrs.get("alt") or attrs.get("title") or "").strip()
             if alt_text:
                 if self._current_anchor:
                     self._current_anchor["text_chunks"].append(alt_text)
@@ -315,6 +361,43 @@ class DomCleaner(HTMLParser):
                     self._current_button["text_chunks"].append(alt_text)
                 if self._current_form:
                     self._current_form["text_chunks"].append(alt_text)
+            if self._ad_depth == 0:
+                raw_src = (attrs.get("src") or attrs.get("data-src") or "").strip()
+                resolved_src = urllib.parse.urljoin(self.base_url, raw_src) if self.base_url and raw_src else raw_src
+                if _is_content_media_img(resolved_src, attrs, classes, element_id):
+                    if not (self._current_anchor and self._current_anchor.get("href") == resolved_src):
+                        self.elements.append(
+                            CleanedElement(
+                                tag="a",
+                                text=alt_text or _media_leaf_name(resolved_src, "Embedded image"),
+                                target_url=resolved_src,
+                                element_id=element_id,
+                                element_classes=list(classes) if isinstance(classes, list) else (classes.split() if classes else []),
+                                attributes=attrs,
+                                context_hint=self._line_context,
+                            )
+                        )
+            return
+
+        # Embedded <video>, <audio>, and <source> streams
+        if tag_lower in ("video", "audio", "source") and self._ad_depth == 0:
+            raw_src = (attrs.get("src") or attrs.get("data-src") or "").strip()
+            resolved_src = urllib.parse.urljoin(self.base_url, raw_src) if self.base_url and raw_src else raw_src
+            parsed_src = urllib.parse.urlsplit(resolved_src)
+            if (parsed_src.scheme or "").lower() in ("http", "https") and parsed_src.hostname and not is_ad_domain(resolved_src):
+                default_label = "Embedded audio" if tag_lower == "audio" else "Embedded video"
+                self.elements.append(
+                    CleanedElement(
+                        tag="a",
+                        text=_media_leaf_name(resolved_src, default_label),
+                        target_url=resolved_src,
+                        element_id=element_id,
+                        element_classes=list(classes) if isinstance(classes, list) else (classes.split() if classes else []),
+                        attributes=attrs,
+                        context_hint=self._line_context,
+                    )
+                )
+            return
 
     def handle_data(self, data: str) -> None:
         text = data.strip()
