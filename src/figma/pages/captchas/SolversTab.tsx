@@ -3,13 +3,18 @@
 // balances; plus the Clearcote browser and a FlareSolverr endpoint.
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  checkCaptchaBalance, checkClearcoteStatus, checkFlareSolverrHealth, configureFlareSolverr, getCaptchaConfig,
+  checkCaptchaBalance, checkFlareSolverrHealth, configureFlareSolverr, getCaptchaConfig,
   saveCaptchaConfig, uninstallClearcote, type CaptchaSolverConfig, type ClearcoteStatus,
 } from "../../../api";
 import { emitLog } from "../../../lib/telemetry";
 import { Icon, ic } from "../../icons";
 import { toast } from "../../ui/Toasts";
-import { useClearcoteInstall } from "../../ui/useClearcoteInstall";
+import {
+  getCachedClearcoteStatus,
+  preloadClearcoteStatus,
+  setCachedClearcoteStatus,
+  useClearcoteInstall,
+} from "../../ui/useClearcoteInstall";
 
 const KEYED = new Set(["twocaptcha", "anticaptcha", "capmonster", "audio_speech"]);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -55,7 +60,7 @@ function SolverRow({ solver, rank, onChanged }: { solver: CaptchaSolverConfig; r
 
 export function SolversTab() {
   const [solvers, setSolvers] = useState<CaptchaSolverConfig[] | null>(null);
-  const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(null);
+  const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(() => getCachedClearcoteStatus());
   const [installing, setInstalling] = useState(false);
   const [flare, setFlare] = useState<{ available: boolean; endpoint: string } | null>(null);
   const [endpoint, setEndpoint] = useState("");
@@ -67,16 +72,25 @@ export function SolversTab() {
   }, []);
   useEffect(() => {
     void load();
-    checkClearcoteStatus().then(setClearcote, (e: unknown) => void emitLog("WARNING", "ui:captchas", "Clearcote status failed", {}, e));
+    preloadClearcoteStatus({ force: true }).then(setClearcote, (e: unknown) => void emitLog("WARNING", "ui:captchas", "Clearcote status failed", {}, e));
     // A network probe with its own timeout, off the page-switch path.
     checkFlareSolverrHealth().then((r) => { setFlare(r); setEndpoint(r.endpoint); },
       (e: unknown) => void emitLog("WARNING", "ui:captchas", "FlareSolverr probe failed", {}, e));
   }, [load]);
 
-  const { install, start: startInstall } = useClearcoteInstall((done) => { if (done.status) setClearcote(done.status); });
+  const { install, start: startInstall } = useClearcoteInstall((done) => {
+    if (done.status) {
+      setCachedClearcoteStatus(done.status);
+      setClearcote(done.status);
+    }
+  });
   const uninstall = async () => {
     setInstalling(true);
-    try { await uninstallClearcote(); setClearcote(await checkClearcoteStatus()); }
+    try {
+      await uninstallClearcote();
+      const next = await preloadClearcoteStatus({ force: true });
+      setClearcote(next);
+    }
     catch (e) { toast(`Clearcote: ${message(e)}`, { tone: "danger" }); }
     finally { setInstalling(false); }
   };

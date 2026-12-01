@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
-import { checkClearcoteStatus, openPath, type ClearcoteStatus } from "../../api";
+import { openPath, type ClearcoteStatus } from "../../api";
 import { emitLog } from "../../lib/telemetry";
 import { EXTENSION_STORES } from "../extensionLinks";
 import { Icon, ic } from "../icons";
 import { THEMES } from "../themes";
-import { useClearcoteInstall } from "../ui/useClearcoteInstall";
+import {
+  getCachedClearcoteStatus,
+  preloadClearcoteStatus,
+  setCachedClearcoteStatus,
+  useClearcoteInstall,
+} from "../ui/useClearcoteInstall";
 import "./welcomeWizard.css";
 
 export interface WelcomeWizardProps {
@@ -31,7 +36,8 @@ export function WelcomeWizard({
 }: WelcomeWizardProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState<Step>("solver");
-  const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(null);
+  const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(() => getCachedClearcoteStatus());
+  const [statusError, setStatusError] = useState<string>("");
   const [selectedTheme, setSelectedTheme] = useState(currentTheme);
   const [selectedAcrylic, setSelectedAcrylic] = useState(acrylic);
   const [adblockLists, setAdblockLists] = useState(true);
@@ -44,12 +50,27 @@ export function WelcomeWizard({
   }, []);
 
   useEffect(() => {
-    checkClearcoteStatus().then(setClearcote,
-      (error: unknown) => void emitLog("WARNING", "ui:wizard", "Clearcote status unavailable", {}, error));
+    let active = true;
+    preloadClearcoteStatus({ force: true }).then(
+      (status) => {
+        if (!active) return;
+        setStatusError("");
+        setClearcote(status);
+      },
+      (error: unknown) => {
+        void emitLog("WARNING", "ui:wizard", "Clearcote status unavailable", {}, error);
+        if (!active) return;
+        setStatusError("Could not verify Clearcote status.");
+      },
+    );
+    return () => { active = false; };
   }, []);
 
   const { install, start: installClearcote } = useClearcoteInstall((done) => {
-    if (done.status) setClearcote(done.status);
+    if (done.status) {
+      setCachedClearcoteStatus(done.status);
+      setClearcote(done.status);
+    }
   });
 
   const stepIndex = STEPS.findIndex((item) => item.id === step);
@@ -101,7 +122,12 @@ export function WelcomeWizard({
               <p>Handles supported Cloudflare challenges during downloads and reuses clearance cookies for the same site.</p>
             </section>
 
-            {clearcote?.installed ? (
+            {clearcote === null ? (
+              <section className="setup-card">
+                <h3>{statusError ? "Solver status unavailable" : "Checking Clearcote status…"}</h3>
+                <p>{statusError || "Verifying whether Clearcote is already installed on this machine."}</p>
+              </section>
+            ) : clearcote.installed ? (
               <section className="setup-card">
                 <h3 className="setup-success">Clearcote is installed and verified</h3>
                 <p>{clearcote.version ? `Version ${clearcote.version} · ` : ""}{clearcote.size_mb} MB</p>
@@ -199,10 +225,14 @@ export function WelcomeWizard({
       <footer className="setup-footer">
         {step === "solver" && (
           <>
-            {!clearcote?.installed && (
+            {(clearcote === null || !clearcote.installed) && (
               <button type="button" className="ui-btn ghost" onClick={() => setStep("appearance")}>Skip for now</button>
             )}
-            {clearcote?.installed ? (
+            {clearcote === null ? (
+              <button type="button" className="btn-accent ui-primary" disabled>
+                Checking…
+              </button>
+            ) : clearcote.installed ? (
               <button type="button" className="btn-accent ui-primary" onClick={() => setStep("appearance")}>Next</button>
             ) : (
               <button type="button" className="btn-accent ui-primary" onClick={installClearcote} disabled={install.running}>

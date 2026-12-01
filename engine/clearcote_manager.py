@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -16,12 +17,26 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .remote_zip import RangeNotSupportedError, extract_remote_zip_filtered
 from .telemetry import telemetry_bus
 
 logger = logging.getLogger(__name__)
 
 CLEARCOTE_REPO = "clearcotelabs/clearcote-browser"
 DEFAULT_INSTALL_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "TransferManager" / "solvers" / "clearcote"
+
+
+def is_clearcote_stripped_member(member_path: str) -> bool:
+    """Return True if a Clearcote archive member should be omitted (non-en locales, debug DLLs)."""
+    fn = member_path.replace("\\", "/")
+    if "locales/" in fn:
+        base = fn.split("/")[-1].lower()
+        if base and base != "en-us.pak":
+            return True
+    lower = fn.lower()
+    if "vklayer_khronos_validation" in lower or "vkicd_mock_icd" in lower:
+        return True
+    return False
 
 
 def get_clearcote_dir() -> Path:
@@ -31,7 +46,64 @@ def get_clearcote_dir() -> Path:
     return DEFAULT_INSTALL_DIR
 
 
-_VERIFIED_EXE_CACHE: dict[str, dict[str, Any]] = {}
+_VERIFIED_EXE_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_MANIFEST_NAME = ".mossdl-clearcote.json"
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
+
+
+def _exe_fingerprint(exe: Path) -> tuple[str, int, int]:
+    st = exe.stat()
+    return (str(exe), st.st_size, st.st_mtime_ns)
+
+
+def _detect_chromium_version_fast(exe: Path) -> Optional[str]:
+    """Read Chromium's side-by-side <version>.manifest filename without spawning a process."""
+    try:
+        for manifest in exe.parent.glob("*.manifest"):
+            if _VERSION_RE.match(manifest.stem):
+                return manifest.stem
+    except OSError:
+        pass
+    return None
+
+
+def _read_status_manifest(exe: Path, fp: tuple[str, int, int]) -> Optional[dict[str, Any]]:
+    manifest_path = exe.parent / _MANIFEST_NAME
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        data.get("exe_path") == fp[0]
+        and data.get("exe_size") == fp[1]
+        and data.get("exe_mtime_ns") == fp[2]
+        and isinstance(data.get("size_mb"), (int, float))
+    ):
+        return {
+            "installed": True,
+            "executable": fp[0],
+            "version": data.get("version"),
+            "size_mb": round(float(data["size_mb"]), 1),
+            "can_run": bool(data.get("can_run", True)),
+        }
+    return None
+
+
+def _write_status_manifest(exe: Path, fp: tuple[str, int, int], result: dict[str, Any]) -> None:
+    manifest_path = exe.parent / _MANIFEST_NAME
+    payload = {
+        "exe_path": fp[0],
+        "exe_size": fp[1],
+        "exe_mtime_ns": fp[2],
+        "version": result.get("version"),
+        "size_mb": result.get("size_mb"),
+        "can_run": bool(result.get("can_run", True)),
+        "verified_at": time.time(),
+    }
+    try:
+        manifest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except OSError as exc:
+        logger.debug("Could not write Clearcote status manifest: %s", exc)
 
 
 def get_clearcote_executable() -> Optional[Path]:
@@ -70,7 +142,7 @@ def get_clearcote_executable() -> Optional[Path]:
     return None
 
 
-def get_clearcote_status() -> dict[str, Any]:
+def get_clearcote_status(deep_verify: bool = False) -> dict[str, Any]:
     exe = get_clearcote_executable()
     if not exe:
         return {
@@ -81,10 +153,25 @@ def get_clearcote_status() -> dict[str, Any]:
             "can_run": False,
         }
 
-    exe_str = str(exe)
-    # If already verified and file unchanged, return cached result immediately (<1ms)
-    if exe_str in _VERIFIED_EXE_CACHE:
-        return _VERIFIED_EXE_CACHE[exe_str]
+    try:
+        fp = _exe_fingerprint(exe)
+    except OSError:
+        return {
+            "installed": False,
+            "executable": None,
+            "version": None,
+            "size_mb": 0.0,
+            "can_run": False,
+        }
+
+    if not deep_verify:
+        cached = _VERIFIED_EXE_CACHE.get(fp)
+        if cached is not None:
+            return dict(cached)
+        manifest_result = _read_status_manifest(exe, fp)
+        if manifest_result is not None:
+            _VERIFIED_EXE_CACHE[fp] = manifest_result
+            return dict(manifest_result)
 
     cdir = exe.parent
     try:
@@ -92,18 +179,21 @@ def get_clearcote_status() -> dict[str, Any]:
     except Exception:
         total_size = 446.5
 
-    can_run = False
-    version = "149.0.7827.114"
-    try:
-        from patchright.sync_api import sync_playwright
-        with sync_playwright() as pw:
-            b = pw.chromium.launch(executable_path=exe_str, headless=True)
-            version = b.version
-            b.close()
-            can_run = True
-    except Exception as exc:
-        logger.warning("Clearcote verification launch failed: %s", exc)
-        # If the binary is an executable file on disk, assume runnable fallback
+    exe_str = fp[0]
+    version = _detect_chromium_version_fast(exe) or "149.0.7827.114"
+    if deep_verify:
+        can_run = False
+        try:
+            from patchright.sync_api import sync_playwright
+            with sync_playwright() as pw:
+                b = pw.chromium.launch(executable_path=exe_str, headless=True)
+                version = b.version
+                b.close()
+                can_run = True
+        except Exception as exc:
+            logger.warning("Clearcote verification launch failed: %s", exc)
+            can_run = exe.is_file()
+    else:
         can_run = exe.is_file()
 
     result = {
@@ -113,8 +203,9 @@ def get_clearcote_status() -> dict[str, Any]:
         "size_mb": round(total_size, 1),
         "can_run": can_run,
     }
-    _VERIFIED_EXE_CACHE[exe_str] = result
-    return result
+    _VERIFIED_EXE_CACHE[fp] = result
+    _write_status_manifest(exe, fp, result)
+    return dict(result)
 
 
 def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = None) -> dict[str, Any]:
@@ -159,42 +250,70 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
     if not asset_url:
         raise RuntimeError("No Windows x64 release asset found in latest Clearcote release")
 
-    temp_zip = target_dir / "download.tmp.zip"
-    _notify(15, f"Downloading {asset_name}...")
-    
-    req_dl = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req_dl, timeout=30) as resp, open(temp_zip, "wb") as out:
-        total = int(resp.headers.get("Content-Length", asset_size)) or asset_size
-        dl = 0
-        sha256 = hashlib.sha256()
-        while True:
-            chunk = resp.read(1024 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            sha256.update(chunk)
-            dl += len(chunk)
-            pct = 15 + int((dl / total) * 65)
-            _notify(pct, f"Downloading: {dl / (1024*1024):.1f} / {total / (1024*1024):.1f} MB")
+    used_range = False
+    try:
+        _notify(12, f"Inspecting {asset_name} index via HTTP Range (skipping non-en locales)...")
+        summary = extract_remote_zip_filtered(
+            asset_url,
+            target_dir,
+            is_clearcote_stripped_member,
+            progress_callback=_notify,
+            timeout=45.0,
+        )
+        used_range = True
+        fetched_mb = summary["bytes_fetched"] / (1024 * 1024)
+        total_mb = summary["total_archive_bytes"] / (1024 * 1024)
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="engine:clearcote_manager",
+            message=(
+                f"[CLEARCOTE_INSTALL] Partial-ZIP complete: fetched {fetched_mb:.1f} MB of {total_mb:.1f} MB "
+                f"({summary['extracted']} kept, {summary['skipped']} skipped in {summary['requests']} range requests)"
+            ),
+            context=summary,
+            tier="engine",
+        )
+    except RangeNotSupportedError as exc:
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="engine:clearcote_manager",
+            message=f"[CLEARCOTE_INSTALL] Origin does not support Range requests ({exc}); falling back to full download",
+            tier="engine",
+        )
 
-    if asset_digest.startswith("sha256:") and sha256.hexdigest() != asset_digest.split(":", 1)[1].lower():
-        temp_zip.unlink(missing_ok=True)
-        raise RuntimeError(f"{asset_name} does not match the checksum GitHub published for it")
-    _notify(82, "Unpacking and stripping non-en locales and debug DLLs...")
-    with zipfile.ZipFile(temp_zip, "r") as zf:
-        for member in zf.infolist():
-            fn = member.filename.replace("\\", "/")
-            if "locales/" in fn:
-                base = fn.split("/")[-1].lower()
-                if base != "en-us.pak":
+    if not used_range:
+        temp_zip = target_dir / "download.tmp.zip"
+        _notify(15, f"Downloading {asset_name}...")
+
+        req_dl = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req_dl, timeout=30) as resp, open(temp_zip, "wb") as out:
+            total = int(resp.headers.get("Content-Length", asset_size)) or asset_size
+            dl = 0
+            sha256 = hashlib.sha256()
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                sha256.update(chunk)
+                dl += len(chunk)
+                pct = 15 + int((dl / total) * 65)
+                _notify(pct, f"Downloading: {dl / (1024*1024):.1f} / {total / (1024*1024):.1f} MB")
+
+        if asset_digest.startswith("sha256:") and sha256.hexdigest() != asset_digest.split(":", 1)[1].lower():
+            temp_zip.unlink(missing_ok=True)
+            raise RuntimeError(f"{asset_name} does not match the checksum GitHub published for it")
+        _notify(82, "Unpacking and stripping non-en locales and debug DLLs...")
+        with zipfile.ZipFile(temp_zip, "r") as zf:
+            for member in zf.infolist():
+                if is_clearcote_stripped_member(member.filename):
                     continue
-            if "vklayer_khronos_validation" in fn.lower() or "vkicd_mock_icd" in fn.lower():
-                continue
-            zf.extract(member, target_dir)
+                zf.extract(member, target_dir)
 
-    temp_zip.unlink(missing_ok=True)
+        temp_zip.unlink(missing_ok=True)
+    _VERIFIED_EXE_CACHE.clear()
     _notify(95, "Verifying browser execution...")
-    status = get_clearcote_status()
+    status = get_clearcote_status(deep_verify=True)
     if not status.get("can_run"):
         raise RuntimeError("Clearcote verification launch failed after extraction")
 
@@ -203,6 +322,7 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
 
 
 def uninstall_clearcote() -> bool:
+    _VERIFIED_EXE_CACHE.clear()
     target = DEFAULT_INSTALL_DIR
     if target.exists():
         shutil.rmtree(target, ignore_errors=True)

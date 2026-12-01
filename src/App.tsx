@@ -71,6 +71,7 @@ import { useSpeedHistory } from "./hooks/useSpeedHistory";
 import { settingDefinition, validateSetting } from "./figma/settingsSchema";
 import { PythonSetupModal } from "./figma/components/PythonSetupModal";
 import { WelcomeWizard } from "./figma/components/WelcomeWizard";
+import { preloadClearcoteStatus } from "./figma/ui/useClearcoteInstall";
 import { ArchiveChoicePrompt } from "./components/ArchiveChoicePrompt";
 import { checkPythonEnvironment } from "./api";
 import CollectionPlanReview from "./components/CollectionPlanReview";
@@ -268,6 +269,12 @@ export default function App() {
     ),
     [tasks]
   );
+
+  useEffect(() => {
+    void preloadClearcoteStatus().catch((error: unknown) => {
+      void emitLog("WARNING", "ui:startup", "Clearcote preload unavailable", {}, error);
+    });
+  }, []);
 
   useEffect(() => {
     void refresh();
