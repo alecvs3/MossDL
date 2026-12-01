@@ -15,11 +15,14 @@ from __future__ import annotations
 import io
 import os
 import re
+import stat
 import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Callable, Optional
+
+from . import route_http
 
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+)$", re.I)
 _TAIL_PREFETCH_BYTES = 512 * 1024
@@ -80,7 +83,7 @@ class _RemoteRangeFile(io.RawIOBase):
             self._url,
             headers={"User-Agent": "Mozilla/5.0", "Range": f"bytes={start}-{end}"},
         )
-        with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+        with route_http.urlopen(req, timeout=self._timeout) as resp:
             status = getattr(resp, "status", 200)
             if status != 206:
                 raise RangeNotSupportedError(f"Expected HTTP 206 for Range request, got {status}")
@@ -114,7 +117,7 @@ def _probe_remote_range(url: str, timeout: float = 30.0) -> tuple[str, int]:
         url,
         headers={"User-Agent": "Mozilla/5.0", "Range": "bytes=0-0"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with route_http.urlopen(req, timeout=timeout) as resp:
         status = getattr(resp, "status", 200)
         if status != 206:
             raise RangeNotSupportedError(f"Server returned HTTP {status} instead of 206 Partial Content")
@@ -133,6 +136,26 @@ def _safe_extract_path(target_dir: Path, member_name: str) -> Path:
     if dest != root and root not in dest.parents:
         raise ValueError(f"Unsafe archive member path: {member_name}")
     return dest
+
+
+def write_zip_member(dest: Path, info: zipfile.ZipInfo, payload: bytes) -> None:
+    """Write a ZIP member to disk, preserving POSIX symlinks and executable bits."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    unix_mode = (info.external_attr >> 16) & 0xFFFF
+    if os.name != "nt" and unix_mode and stat.S_ISLNK(unix_mode):
+        target = payload.decode("utf-8", errors="replace")
+        if dest.is_symlink() or dest.exists():
+            dest.unlink()
+        os.symlink(target, dest)
+        return
+    dest.write_bytes(payload)
+    if os.name != "nt" and unix_mode:
+        perm = unix_mode & 0o777
+        if perm:
+            try:
+                os.chmod(dest, perm)
+            except OSError:
+                pass
 
 
 def extract_remote_zip_filtered(
@@ -199,10 +222,9 @@ def extract_remote_zip_filtered(
             fetched_spans_bytes += (end - start + 1)
             for info in group:
                 dest = _safe_extract_path(target_dir, info.filename)
-                dest.parent.mkdir(parents=True, exist_ok=True)
                 # zf.read() decompresses AND verifies the member's CRC-32 checksum.
                 payload = zf.read(info)
-                dest.write_bytes(payload)
+                write_zip_member(dest, info, payload)
                 extracted += 1
             if progress_callback:
                 pct = min(92, 15 + int((fetched_spans_bytes / planned_bytes) * 75))

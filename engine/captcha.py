@@ -570,9 +570,8 @@ class AutomatedBrowserSolver(CaptchaSolver):
         exe = get_clearcote_executable()
         if exe and exe.exists():
             return Health(True)
-        chrome = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                  os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")]
-        if any(os.path.exists(path) for path in chrome):
+        from .clearcote_manager import get_system_chrome_candidates
+        if any(os.path.exists(path) for path in get_system_chrome_candidates()):
             return Health(True)
         try:
             if importlib.util.find_spec("camoufox") is not None:

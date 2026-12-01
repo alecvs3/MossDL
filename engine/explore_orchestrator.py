@@ -551,9 +551,11 @@ def orchestrate_explore(
         try:
             req = urllib.request.Request(url, headers=req_headers)
             with route_http.urlopen(req, timeout=12.0) as resp:
-                http_status = getattr(resp, "status", 200)
+                raw_status = getattr(resp, "status", 200)
+                http_status = raw_status if isinstance(raw_status, int) else 200
                 resp_headers = dict(resp.headers.items())
-                static_final_url = getattr(resp, "geturl", lambda: url)() or url
+                raw_final_url = getattr(resp, "geturl", lambda: url)()
+                static_final_url = raw_final_url if isinstance(raw_final_url, str) and raw_final_url else url
                 is_direct, direct_name = _is_direct_file_response(resp_headers, static_final_url)
                 if is_direct:
                     size_hdr = resp.headers.get("Content-Length")

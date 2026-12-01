@@ -35,7 +35,11 @@ def main() -> None:
         or sys.argv[1].endswith(".json")
     )
     if is_native:
-        target_data_dir = sys.argv[2] if len(sys.argv) > 2 and sys.argv[1] == "--native" else str(Path.home() / ".transfer-manager")
+        if len(sys.argv) > 2 and sys.argv[1] == "--native":
+            target_data_dir = sys.argv[2]
+        else:
+            from engine.cli import resolve_default_data_dir
+            target_data_dir = resolve_default_data_dir()
     elif len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
         target_data_dir = sys.argv[1]
     else:

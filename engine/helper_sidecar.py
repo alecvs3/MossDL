@@ -197,7 +197,7 @@ class HelperSupervisor:
             project_root = str(Path(__file__).resolve().parents[1])
             process_env = {"PATH": os.environ.get("PATH", ""), "PYTHONUNBUFFERED": "1",
                            "PYTHONPATH": project_root}
-            creationflags = subprocess_creationflags(subprocess.CREATE_NEW_PROCESS_GROUP)
+            creationflags = subprocess_creationflags(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
             process = subprocess.Popen(
                 [self.python_executable, "-m", "engine.helper_worker", "--executable", artifact.executable],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

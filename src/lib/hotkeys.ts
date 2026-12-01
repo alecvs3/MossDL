@@ -102,20 +102,23 @@ export function normalizeBinding(binding: string): string {
   return [...MODIFIER_ORDER.filter((mod) => modifiers.has(mod)), key].join("+");
 }
 
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+
 /** The binding a key press represents, or "" when it is only a modifier. */
 export function bindingFromEvent(event: KeyboardEvent): string {
   const key = event.key;
   if (!key || ["Control", "Alt", "Shift", "Meta", "Dead"].includes(key)) return "";
   const parts: string[] = [];
-  if (event.ctrlKey) parts.push("ctrl");
+  // On macOS, treat Cmd (metaKey) as the primary shortcut modifier so ctrl+* defaults work with Cmd+*.
+  if (IS_MAC ? (event.metaKey || event.ctrlKey) : event.ctrlKey) parts.push("ctrl");
   if (event.altKey) parts.push("alt");
   if (event.shiftKey) parts.push("shift");
-  if (event.metaKey) parts.push("meta");
+  if (!IS_MAC && event.metaKey) parts.push("meta");
   parts.push(key.length === 1 ? key.toLowerCase() : key.toLowerCase());
   return normalizeBinding(parts.join("+"));
 }
 
-/** Human form for the UI: "ctrl+shift+p" → "Ctrl + Shift + P". */
+/** Human form for the UI: "ctrl+shift+p" → "Ctrl + Shift + P" (or "⌘ + Shift + P" on macOS). */
 export function formatBinding(binding: string): string {
   const normalized = normalizeBinding(binding);
   if (!normalized) return "";
@@ -123,10 +126,10 @@ export function formatBinding(binding: string): string {
     .split("+")
     .filter((part, index, all) => part !== "" || index === all.length - 1)
     .map((part) => {
-      if (part === "ctrl") return "Ctrl";
-      if (part === "alt") return "Alt";
+      if (part === "ctrl") return IS_MAC ? "⌘" : "Ctrl";
+      if (part === "alt") return IS_MAC ? "⌥" : "Alt";
       if (part === "shift") return "Shift";
-      if (part === "meta") return "Win";
+      if (part === "meta") return IS_MAC ? "⌘" : "Win";
       return DISPLAY_KEYS[part] ?? (part.length === 1 ? part.toUpperCase() : part.replace(/^./, (c) => c.toUpperCase()));
     })
     .join(" + ");

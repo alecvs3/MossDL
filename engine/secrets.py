@@ -61,6 +61,13 @@ class SecretStore:
             import keyring
         except ImportError as exc:
             raise RuntimeError("keyring is required for persistent credentials") from exc
+        try:
+            backend = keyring.get_keyring()
+            backend_name = f"{type(backend).__module__}.{type(backend).__name__}".lower()
+            if "fail" in backend_name or "null" in backend_name:
+                raise RuntimeError(f"no usable OS keyring backend available ({backend_name})")
+        except Exception as exc:
+            raise RuntimeError(f"OS keyring backend unavailable: {exc}") from exc
         self._keyring = keyring
         self.service = service
 

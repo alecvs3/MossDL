@@ -23,9 +23,10 @@ def resolve_default_data_dir() -> str:
         if app_data.exists():
             return str(app_data)
     else:
-        app_data = Path.home() / ".config" / "ai.transfer.manager"
-        if app_data.exists():
-            return str(app_data)
+        xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+        for candidate in (xdg_data / "ai.transfer.manager", Path.home() / ".config" / "ai.transfer.manager"):
+            if candidate.exists():
+                return str(candidate)
     return str(Path.cwd() / ".transfer-manager")
 
 

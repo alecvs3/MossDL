@@ -202,7 +202,8 @@ def build_extension(output: str | Path, *, host_path: str | Path | None = None, 
     build_common_extension(destination)
     common = destination / "common"
 
-    host = Path(host_path or (ROOT / "src-tauri" / "resources" / "transfer-engine.exe")).expanduser().resolve()
+    default_host_name = "transfer-engine.exe" if sys.platform == "win32" else "transfer-engine"
+    host = Path(host_path or (ROOT / "src-tauri" / "resources" / "transfer-engine" / default_host_name)).expanduser().resolve()
     if not host.is_absolute():
         raise ValueError("native host path must be absolute")
 
@@ -332,6 +333,57 @@ def _unregister_windows_registry(browser: str, host_name: str) -> None:
         pass
 
 
+def _posix_native_host_dirs(browser: str) -> list[Path]:
+    home = Path.home()
+    if sys.platform == "darwin":
+        app_support = home / "Library" / "Application Support"
+        mapping = {
+            "chrome": [app_support / "Google" / "Chrome" / "NativeMessagingHosts"],
+            "edge": [app_support / "Microsoft Edge" / "NativeMessagingHosts"],
+            "firefox": [app_support / "Mozilla" / "NativeMessagingHosts"],
+        }
+        return mapping.get(browser, [])
+    xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+    mapping = {
+        "chrome": [
+            xdg_config / "google-chrome" / "NativeMessagingHosts",
+            xdg_config / "chromium" / "NativeMessagingHosts",
+        ],
+        "edge": [xdg_config / "microsoft-edge" / "NativeMessagingHosts"],
+        "firefox": [home / ".mozilla" / "native-messaging-hosts"],
+    }
+    return mapping.get(browser, [])
+
+
+def _register_system_native_host(browser: str, host_name: str, manifest_path: Path) -> bool:
+    if sys.platform == "win32":
+        return _register_windows_registry(browser, host_name, manifest_path)
+    dirs = _posix_native_host_dirs(browser)
+    if not dirs:
+        return False
+    wrote = False
+    content = manifest_path.read_text(encoding="utf-8")
+    for directory in dirs:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / f"{host_name}.json").write_text(content, encoding="utf-8", newline="\n")
+            wrote = True
+        except OSError:
+            continue
+    return wrote
+
+
+def _unregister_system_native_host(browser: str, host_name: str) -> None:
+    if sys.platform == "win32":
+        _unregister_windows_registry(browser, host_name)
+        return
+    for directory in _posix_native_host_dirs(browser):
+        try:
+            (directory / f"{host_name}.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def install_native_host(output: str | Path, *, host_path: str | Path, registration_root: str | Path,
                         extension_id: str | None = None, register_system: bool = False) -> dict[str, Any]:
     metadata = build_extension(output, host_path=host_path, check=True)
@@ -358,7 +410,7 @@ def install_native_host(output: str | Path, *, host_path: str | Path, registrati
         target.write_text(content, encoding="utf-8", newline="\n")
         installed[browser] = str(target)
         if register_system:
-            registered_system[browser] = _register_windows_registry(browser, str(metadata["native_host_name"]), target)
+            registered_system[browser] = _register_system_native_host(browser, str(metadata["native_host_name"]), target)
     state = {
         "schema": 1,
         "native_host_name": metadata["native_host_name"],

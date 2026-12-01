@@ -7,9 +7,11 @@ import importlib
 import json
 import logging
 import os
+import platform
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -17,13 +19,52 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .remote_zip import RangeNotSupportedError, extract_remote_zip_filtered
+from .remote_zip import RangeNotSupportedError, _safe_extract_path, extract_remote_zip_filtered, write_zip_member
 from .telemetry import telemetry_bus
 
 logger = logging.getLogger(__name__)
 
 CLEARCOTE_REPO = "clearcotelabs/clearcote-browser"
-DEFAULT_INSTALL_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "TransferManager" / "solvers" / "clearcote"
+
+
+def _default_solver_root() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "TransferManager" / "solvers"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ai.transfer.manager" / "solvers"
+    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(xdg) / "ai.transfer.manager" / "solvers"
+
+
+DEFAULT_INSTALL_DIR = _default_solver_root() / "clearcote"
+
+
+def get_system_chrome_candidates() -> list[str]:
+    """Return platform-appropriate system Chrome/Chromium binary paths."""
+    if sys.platform == "win32":
+        return [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+        ]
+    if sys.platform == "darwin":
+        return [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            str(Path.home() / "Applications" / "Google Chrome.app" / "Contents" / "MacOS" / "Google Chrome"),
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    candidates = [
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ]
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found and found not in candidates:
+            candidates.append(found)
+    return candidates
 
 
 def is_clearcote_stripped_member(member_path: str) -> bool:
@@ -109,32 +150,62 @@ def _write_status_manifest(exe: Path, fp: tuple[str, int, int], result: dict[str
 def get_clearcote_executable() -> Optional[Path]:
     # 1. Custom or default install dir
     cdir = get_clearcote_dir()
-    for name in ("chrome.exe", "clearcote.exe"):
+    if sys.platform == "win32":
+        names = ("chrome.exe", "clearcote.exe")
+        globs = ("*/chrome.exe", "*/clearcote.exe")
+    elif sys.platform == "darwin":
+        names = ("clearcote", "chrome")
+        globs = (
+            "*.app/Contents/MacOS/*",
+            "*/*.app/Contents/MacOS/*",
+            "*/chrome",
+            "*/clearcote",
+        )
+    else:
+        names = ("chrome", "clearcote", "chrome-wrapper")
+        globs = ("*/chrome", "*/clearcote")
+
+    for name in names:
         exe = cdir / name
         if exe.exists() and exe.is_file():
             return exe
-    for p in cdir.glob("*/chrome.exe"):
-        if p.exists() and p.is_file():
-            return p
+    for pattern in globs:
+        for p in sorted(cdir.glob(pattern)):
+            if p.exists() and p.is_file() and (sys.platform == "win32" or os.access(p, os.X_OK)):
+                return p
 
     # 2. System PATH check
-    for bin_name in ("clearcote", "clearcote.exe", "chrome.exe"):
+    path_bins = ("clearcote", "clearcote.exe", "chrome.exe") if sys.platform == "win32" else ("clearcote",)
+    for bin_name in path_bins:
         found = shutil.which(bin_name)
         if found:
             p = Path(found)
-            # Ensure it's clearcote or inside a clearcote directory if it's named chrome.exe
             if bin_name.startswith("clearcote") or "clearcote" in str(p).lower():
                 if p.exists() and p.is_file():
                     return p
 
-    # 3. Standard Windows AppData and Program Files locations
-    candidates = [
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Clearcote" / "chrome.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Clearcote" / "chrome.exe",
-        Path(os.environ.get("PROGRAMFILES", "")) / "Clearcote" / "chrome.exe",
-        Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Clearcote" / "chrome.exe",
-        Path(os.environ.get("USERPROFILE", "")) / ".clearcote" / "chrome.exe",
-    ]
+    # 3. Standard OS locations
+    if sys.platform == "win32":
+        candidates = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Clearcote" / "chrome.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Clearcote" / "chrome.exe",
+            Path(os.environ.get("PROGRAMFILES", "")) / "Clearcote" / "chrome.exe",
+            Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Clearcote" / "chrome.exe",
+            Path(os.environ.get("USERPROFILE", "")) / ".clearcote" / "chrome.exe",
+        ]
+    elif sys.platform == "darwin":
+        candidates = [
+            Path("/Applications/Clearcote.app/Contents/MacOS/Clearcote"),
+            Path("/Applications/Clearcote.app/Contents/MacOS/Chromium"),
+            Path.home() / "Applications" / "Clearcote.app" / "Contents" / "MacOS" / "Clearcote",
+            Path.home() / ".clearcote" / "chrome",
+        ]
+    else:
+        candidates = [
+            Path.home() / ".clearcote" / "chrome",
+            Path.home() / ".local" / "share" / "clearcote" / "chrome",
+            Path("/opt/clearcote/chrome"),
+        ]
     for c in candidates:
         if c.exists() and c.is_file():
             return c
@@ -237,9 +308,28 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
     asset_name = None
     asset_size = 0
     asset_digest = ""
+    arch = platform.machine().lower()
+    if sys.platform == "win32":
+        platform_tokens = ("windows-x64", "win64", "win-x64")
+        platform_label = "Windows x64"
+    elif sys.platform == "darwin":
+        if arch in ("arm64", "aarch64"):
+            platform_tokens = ("macos-arm64", "darwin-arm64", "mac-arm64", "osx-arm64")
+            platform_label = "macOS arm64"
+        else:
+            platform_tokens = ("macos-x64", "darwin-x64", "mac-x64", "macos-x86_64", "darwin-x86_64")
+            platform_label = "macOS x64"
+    else:
+        if arch in ("arm64", "aarch64"):
+            platform_tokens = ("linux-arm64", "linux-aarch64")
+            platform_label = "Linux arm64"
+        else:
+            platform_tokens = ("linux-x64", "linux-x86_64", "linux64")
+            platform_label = "Linux x64"
+
     for a in data.get("assets", []):
         name = a["name"].lower()
-        if "windows-x64" in name and name.endswith(".zip"):
+        if any(tok in name for tok in platform_tokens) and name.endswith(".zip"):
             asset_url = a["browser_download_url"]
             asset_name = a["name"]
             asset_size = a["size"]
@@ -248,7 +338,7 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
             break
 
     if not asset_url:
-        raise RuntimeError("No Windows x64 release asset found in latest Clearcote release")
+        raise RuntimeError(f"No {platform_label} release asset found in latest Clearcote release")
 
     used_range = False
     try:
@@ -306,9 +396,10 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
         _notify(82, "Unpacking and stripping non-en locales and debug DLLs...")
         with zipfile.ZipFile(temp_zip, "r") as zf:
             for member in zf.infolist():
-                if is_clearcote_stripped_member(member.filename):
+                if member.is_dir() or is_clearcote_stripped_member(member.filename):
                     continue
-                zf.extract(member, target_dir)
+                dest = _safe_extract_path(target_dir, member.filename)
+                write_zip_member(dest, member, zf.read(member))
 
         temp_zip.unlink(missing_ok=True)
     _VERIFIED_EXE_CACHE.clear()

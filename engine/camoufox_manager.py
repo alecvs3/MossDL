@@ -17,6 +17,7 @@ import logging
 import os
 import shutil
 import sys
+import platform
 import threading
 import time
 import urllib.request
@@ -24,13 +25,26 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .remote_zip import RangeNotSupportedError, extract_remote_zip_filtered
+from . import route_http
+from .remote_zip import RangeNotSupportedError, _safe_extract_path, extract_remote_zip_filtered, write_zip_member
 from .telemetry import telemetry_bus
 
 logger = logging.getLogger(__name__)
 
 CAMOUFOX_REPO = "daijro/camoufox"
-DEFAULT_INSTALL_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "TransferManager" / "solvers" / "camoufox"
+
+
+def _default_camoufox_dir() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "TransferManager" / "solvers" / "camoufox"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ai.transfer.manager" / "solvers" / "camoufox"
+    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(xdg) / "ai.transfer.manager" / "solvers" / "camoufox"
+
+
+DEFAULT_INSTALL_DIR = _default_camoufox_dir()
 
 # Directories and files safely excluded when unpacking Camoufox on Windows.
 # - fonts/: ~2.06 GB of macOS/Linux/CJK/Emoji font packs (Windows uses native fonts)
@@ -171,31 +185,56 @@ def ensure_playwright_node_path() -> Optional[str]:
 def camoufox_launch_env() -> dict[str, str]:
     """Return environment variables for launching Camoufox without the camoufox pip package."""
     env = dict(os.environ)
-    env["CAMOU_CONFIG_1"] = json.dumps({
-        "navigator.platform": "Win32",
-        "navigator.oscpu": "Windows NT 10.0; Win64; x64",
-    })
+    if sys.platform == "darwin":
+        cfg = {"navigator.platform": "MacIntel", "navigator.oscpu": "Intel Mac OS X 10.15"}
+    elif sys.platform == "win32":
+        cfg = {"navigator.platform": "Win32", "navigator.oscpu": "Windows NT 10.0; Win64; x64"}
+    else:
+        cfg = {"navigator.platform": "Linux x86_64", "navigator.oscpu": "Linux x86_64"}
+    env["CAMOU_CONFIG_1"] = json.dumps(cfg)
     return env
 
 
 def get_camoufox_executable() -> Optional[Path]:
-    """Locate camoufox.exe in managed install dir, CAMOUFOX_DIR, local cache, or PATH."""
-    exe_name = "camoufox.exe" if sys.platform == "win32" else "camoufox-bin"
+    """Locate Camoufox binary in managed install dir, CAMOUFOX_DIR, local cache, or PATH."""
+    if sys.platform == "win32":
+        exe_name = "camoufox.exe"
+        rel_patterns = (exe_name, f"*/{exe_name}")
+    elif sys.platform == "darwin":
+        exe_name = "camoufox"
+        rel_patterns = (
+            "Camoufox.app/Contents/MacOS/camoufox",
+            "*/Camoufox.app/Contents/MacOS/camoufox",
+            exe_name,
+            f"*/{exe_name}",
+        )
+    else:
+        exe_name = "camoufox-bin"
+        rel_patterns = (exe_name, f"*/{exe_name}")
 
     # 1. Custom or managed slim install dir
     cdir = get_camoufox_dir()
-    direct = cdir / exe_name
-    if direct.is_file():
-        return direct
-    for p in sorted(cdir.glob(f"*/{exe_name}"), reverse=True):
-        if p.is_file():
-            return p
+    for pattern in rel_patterns:
+        for p in sorted(cdir.glob(pattern), reverse=True):
+            if p.is_file():
+                return p
 
     # 2. Existing upstream Camoufox user cache (newest version first)
-    local_app = os.environ.get("LOCALAPPDATA", "")
-    if local_app:
-        cache_root = Path(local_app) / "camoufox" / "camoufox" / "Cache"
-        for pattern in (exe_name, f"browsers/*/*/{exe_name}"):
+    cache_roots: list[Path] = []
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            cache_roots.append(Path(local_app) / "camoufox" / "camoufox" / "Cache")
+    elif sys.platform == "darwin":
+        cache_roots.append(Path.home() / "Library" / "Caches" / "camoufox")
+    else:
+        xdg_cache = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        cache_roots.append(xdg_cache / "camoufox")
+
+    for cache_root in cache_roots:
+        if not cache_root.exists():
+            continue
+        for pattern in (*rel_patterns, f"browsers/*/*/{exe_name}"):
             matches = sorted(cache_root.glob(pattern), key=lambda p: p.stat().st_mtime_ns if p.is_file() else 0, reverse=True)
             for m in matches:
                 if m.is_file():
@@ -280,7 +319,8 @@ def extract_slim_camoufox(archive_path: Path, target_dir: Path) -> tuple[int, in
             if is_stripped_member(member.filename):
                 skipped += 1
                 continue
-            zf.extract(member, target_dir)
+            dest = _safe_extract_path(target_dir, member.filename)
+            write_zip_member(dest, member, zf.read(member))
             extracted += 1
     return extracted, skipped
 
@@ -323,17 +363,27 @@ def install_camoufox(
             f"https://api.github.com/repos/{CAMOUFOX_REPO}/releases/latest",
             headers={"User-Agent": "Mozilla/5.0 TransferManager/1.0"},
         )
-        data = json.loads(urllib.request.urlopen(req, timeout=15).read())
+        data = json.loads(route_http.urlopen(req, timeout=15).read())
+        arch = platform.machine().lower()
+        if sys.platform == "win32":
+            asset_token = "win.x86_64"
+            platform_label = "Windows x86_64"
+        elif sys.platform == "darwin":
+            asset_token = "mac.arm64" if arch in ("arm64", "aarch64") else "mac.x86_64"
+            platform_label = f"macOS {arch}"
+        else:
+            asset_token = "lin.arm64" if arch in ("arm64", "aarch64") else "lin.x86_64"
+            platform_label = f"Linux {arch}"
         for a in data.get("assets", []):
             name = str(a.get("name") or "").lower()
-            if "win.x86_64" in name and name.endswith(".zip"):
+            if asset_token in name and name.endswith(".zip"):
                 resolved_url = a["browser_download_url"]
                 asset_name = a["name"]
                 asset_size = int(a.get("size") or 0)
                 asset_digest = str(a.get("digest") or "")
                 break
         if not resolved_url:
-            raise RuntimeError("No Windows x86_64 release asset found in latest Camoufox release")
+            raise RuntimeError(f"No {platform_label} release asset found in latest Camoufox release")
 
     extracted = 0
     skipped = 0
@@ -374,7 +424,7 @@ def install_camoufox(
         temp_zip = target_dir / "download.tmp.zip"
         _notify(15, f"Downloading {asset_name}...")
         req_dl = urllib.request.Request(resolved_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req_dl, timeout=60) as resp, open(temp_zip, "wb") as out:
+        with route_http.urlopen(req_dl, timeout=60) as resp, open(temp_zip, "wb") as out:
             total = int(resp.headers.get("Content-Length", asset_size) or asset_size or 1)
             dl = 0
             sha256 = hashlib.sha256()

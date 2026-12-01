@@ -334,12 +334,9 @@ class BrowserSolverDaemon:
                 tier="engine",
             )
 
-        # 3. Try System Google Chrome via Patchright
-        chrome_candidates = [
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
-        ]
+        # 3. Try System Google Chrome / Chromium via Patchright
+        from .clearcote_manager import get_system_chrome_candidates
+        chrome_candidates = get_system_chrome_candidates()
         chrome_failures: list[str] = []
         for chrome_path in chrome_candidates:
             if os.path.exists(chrome_path):
