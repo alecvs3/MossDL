@@ -8,7 +8,7 @@ from engine.service import EngineService
 
 class StartRaceTests(unittest.TestCase):
     def test_a_task_started_between_the_two_reads_is_returned(self):
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
             service = EngineService(root)
             try:
                 task = DownloadTask("https://fixture.example/file", root, id="race", state="paused")

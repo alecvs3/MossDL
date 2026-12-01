@@ -971,16 +971,18 @@ pub fn run() {
             let window = if let Some(window) = app.get_webview_window("main") {
                 window
             } else {
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title("MossDL")
                     .inner_size(1180.0, 780.0)
                     .min_inner_size(720.0, 600.0)
                     .decorations(false)
-                    .transparent(true)
                     .resizable(true)
                     .center()
                     .visible(false)
-                    .focused(true)
+                    .focused(true);
+                #[cfg(not(target_os = "macos"))]
+                let builder = builder.transparent(true);
+                builder
                     .build()
                     .map_err(|e| format!("could not create main window: {e}"))?
             };

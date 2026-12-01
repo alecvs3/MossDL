@@ -179,9 +179,11 @@ class TestMultipartDownloadHardening(unittest.TestCase):
             self.assertIn("eta_seconds", payload)
 
         # Requirement: Complete successfully with verified files in a temporary directory
+        tasks_by_name = {t.display_name: t for t in tasks}
         for filename, expected_data in part_contents.items():
-            dest_file = self.download_dir / filename
-            self.assertTrue(dest_file.is_file(), f"File {filename} does not exist in destination directory")
+            task_dest = Path(tasks_by_name[filename].destination)
+            dest_file = task_dest / filename
+            self.assertTrue(dest_file.is_file(), f"File {filename} does not exist in destination directory {task_dest}")
             actual_data = dest_file.read_bytes()
             self.assertEqual(len(actual_data), len(expected_data), f"File {filename} size mismatch")
             self.assertEqual(
@@ -204,7 +206,11 @@ class TestMultipartDownloadHardening(unittest.TestCase):
             urls.append(f"http://127.0.0.1:{self.server_port}/{filename}")
 
         for url in urls:
-            self.service.dispatch("add_task", {"url": url, "destination": str(self.download_dir)})
+            self.service.dispatch("add_task", {
+                "url": url,
+                "destination": str(self.download_dir),
+                "delete_archives_after_extract": False,
+            })
 
         tasks = self._wait_for_tasks_completion(3, timeout=20.0)
         self.assertEqual(len(tasks), 3)
@@ -216,8 +222,9 @@ class TestMultipartDownloadHardening(unittest.TestCase):
         self.assertEqual(len(self.fallback_records), 0)
         self.assertEqual(len(self.dedupe_records), 0)
 
+        tasks_by_name = {t.display_name: t for t in tasks}
         for filename, expected_data in part_contents.items():
-            dest_file = self.download_dir / filename
+            dest_file = Path(tasks_by_name[filename].destination) / filename
             self.assertTrue(dest_file.is_file())
             self.assertEqual(dest_file.read_bytes(), expected_data)
 

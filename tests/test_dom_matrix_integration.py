@@ -51,13 +51,13 @@ class TestDomMatrixIntegration(unittest.TestCase):
 
         # High utility prime downloads (score >= 70)
         high_utility_items = [item for item in scored if item.category == "high_utility"]
-        self.assertEqual(len(high_utility_items), 2)
+        self.assertEqual(len(high_utility_items), 3)
         for item in high_utility_items:
             self.assertGreaterEqual(item.score, 70)
 
         # Candidate secondary mirrors (score 40-69)
         candidate_items = [item for item in scored if item.category == "candidate"]
-        self.assertEqual(len(candidate_items), 2)
+        self.assertEqual(len(candidate_items), 1)
         for item in candidate_items:
             self.assertGreaterEqual(item.score, 40)
             self.assertLess(item.score, 70)

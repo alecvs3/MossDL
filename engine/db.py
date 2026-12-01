@@ -57,7 +57,7 @@ class TaskStore:
           telemetry_updated_at REAL, integrity_state TEXT NOT NULL DEFAULT 'unverified',
           package_key TEXT, package_part_number INTEGER, package_part_count INTEGER,
           package_leader_id TEXT,
-          created_at REAL NOT NULL DEFAULT (unixepoch()), updated_at REAL NOT NULL DEFAULT (unixepoch())
+          created_at REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL)), updated_at REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL))
         );
         CREATE TABLE IF NOT EXISTS task_transitions (
           id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -431,7 +431,7 @@ class TaskStore:
            ?, ?, ?, ?,
            ?, ?, ?, ?,
            ?, ?, ?, ?,
-           ?, ?, ?, ?, unixepoch())
+           ?, ?, ?, ?, CAST(strftime('%s','now') AS REAL))
         ON CONFLICT(id) DO UPDATE SET source_url=excluded.source_url, destination=excluded.destination,
           display_name=excluded.display_name, password_ref=excluded.password_ref, provider=excluded.provider,
           state=excluded.state, size=excluded.size, completed_bytes=excluded.completed_bytes, error=excluded.error,
@@ -456,7 +456,7 @@ class TaskStore:
             package_part_count=excluded.package_part_count, package_leader_id=excluded.package_leader_id,
             stage=excluded.stage, stage_detail_json=excluded.stage_detail_json,
             stage_entered_at=excluded.stage_entered_at, stage_history_json=excluded.stage_history_json,
-            updated_at=unixepoch()""",
+            updated_at=CAST(strftime('%s','now') AS REAL)""",
            (task.id, task.source_url, task.destination, task.display_name, task.password_ref, task.provider,
             task.state, task.size, task.completed_bytes, task.error, task.retry_count,
             json.dumps([self._persisted_item(item) for item in task.resolved]), task.route_profile_id,
@@ -544,7 +544,7 @@ class TaskStore:
                 """UPDATE tasks SET completed_bytes=?, size=?, speed_bytes_per_second=?,
                    average_speed_bytes_per_second=?, eta_seconds=?, telemetry_updated_at=?,
                    integrity_state=?, stage=?, stage_detail_json=?, stage_entered_at=?,
-                   stage_history_json=?, user_challenge_json=?, updated_at=unixepoch()
+                   stage_history_json=?, user_challenge_json=?, updated_at=CAST(strftime('%s','now') AS REAL)
                    WHERE id=?""",
                 (task.completed_bytes, task.size, task.speed_bytes_per_second,
                  task.average_speed_bytes_per_second, task.eta_seconds,
@@ -631,7 +631,7 @@ class TaskStore:
             return False
         with self._lock:
             cur = self.db.execute(
-                "UPDATE tasks SET heartbeat_at=?,lease_id=COALESCE(?,lease_id),updated_at=unixepoch() WHERE id=?",
+                "UPDATE tasks SET heartbeat_at=?,lease_id=COALESCE(?,lease_id),updated_at=CAST(strftime('%s','now') AS REAL) WHERE id=?",
                 (time.time(), lease_id, task_id))
             self.db.commit()
             return cur.rowcount == 1
@@ -646,7 +646,7 @@ class TaskStore:
             if ids:
                 self.db.executemany(
                     "UPDATE tasks SET state='queued',error=?,recovery_reason=?,lease_id=NULL,heartbeat_at=NULL,"
-                    "revision=revision+1,updated_at=unixepoch() WHERE id=?",
+                    "revision=revision+1,updated_at=CAST(strftime('%s','now') AS REAL) WHERE id=?",
                     [("Recovered after stale worker lease", "stale_lease", task_id) for task_id in ids])
             self.db.commit()
             return ids
