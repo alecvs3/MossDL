@@ -15,6 +15,7 @@
 param([switch]$SkipGate)
 
 $ErrorActionPreference = "Stop"
+$env:PYTHONDONTWRITEBYTECODE = "1"
 Set-Location (Resolve-Path "$PSScriptRoot/..")
 $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
 $out = "dist/release/$version"
@@ -60,6 +61,13 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Desktop build failed." }
 } finally { $env:TAURI_CONFIG = $previousConfig }
 Copy-Item src-tauri/target/release/transfer-manager.exe src-tauri/target/release/MossDL.exe
+# Purge any Python bytecode caches under bundled resource trees before Tauri packages them.
+foreach ($resRoot in @("engine", "plugins", "scripts")) {
+  if (Test-Path $resRoot) {
+    Get-ChildItem -Path $resRoot -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+      Remove-Item -Recurse -Force
+  }
+}
 npx tauri bundle --config $configFile
 if ($LASTEXITCODE -ne 0) { throw "Installer bundling/signing failed." }
 

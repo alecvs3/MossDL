@@ -5,13 +5,14 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$env:PYTHONDONTWRITEBYTECODE = "1"
 if (-not (Get-Command pyinstaller -ErrorAction SilentlyContinue)) {
   throw "Install PyInstaller before building the bundled Python engine."
 }
 # These imports are optional at runtime, so a build without them would succeed
 # and silently ship an engine missing TLS impersonation or media support.
-python -c "import curl_cffi, yt_dlp, patchright"
-if ($LASTEXITCODE -ne 0) { throw "Install curl_cffi, yt-dlp and patchright before bundling the engine." }
+python -c "import curl_cffi, yt_dlp, patchright, playwright"
+if ($LASTEXITCODE -ne 0) { throw "Install curl_cffi, yt-dlp, patchright and playwright before bundling the engine." }
 
 # Provider hooks ship as bundle resources outside the frozen archive and the
 # provider worker imports them at runtime, so static analysis never sees the
@@ -36,13 +37,19 @@ foreach ($module in $hookImports) { $workerArgs += @("--hidden-import", $module)
 
 $challengeRules = (Resolve-Path "engine/challenge_rules.json").Path
 $tlds = (Resolve-Path "engine/tlds.txt").Path
-pyinstaller --clean --onefile --name transfer-engine `
+$pyiDist = ".build/pyinstaller/dist"
+if (Test-Path $pyiDist) { Remove-Item -Recurse -Force $pyiDist }
+# Use --onedir so NSIS's solid LZMA compresses raw binaries directly instead of
+# double-compressing a PyInstaller zlib archive; this also eliminates per-launch
+# %TEMP%\_MEI* extraction and reduces Windows Defender false positives.
+pyinstaller --clean --onedir --name transfer-engine `
   --add-data "${challengeRules}:engine" `
   --add-data "${tlds}:engine" `
   --collect-all patchright `
+  --collect-all playwright `
   @workerArgs `
-  --exclude-module playwright `
   --exclude-module camoufox `
+  --exclude-module browserforge `
   --exclude-module numpy `
   --exclude-module PIL `
   --exclude-module Pillow `
@@ -51,8 +58,39 @@ pyinstaller --clean --onefile --name transfer-engine `
   --exclude-module scipy `
   --exclude-module torch `
   --exclude-module tkinter `
-  --distpath $Output --workpath .build/pyinstaller --specpath .build/pyinstaller engine_entrypoint.py
+  --distpath $pyiDist --workpath .build/pyinstaller --specpath .build/pyinstaller engine_entrypoint.py
 if ($LASTEXITCODE -ne 0) { throw "Engine bundling failed." }
+
+# Trim unused Patchright/Playwright dev/test tooling (TypeScript declarations,
+# trace/report UIs, recorder, dashboard, webp codec) while keeping runtime intact.
+# Also drop Playwright's duplicate node.exe (~88 MB): engine/camoufox_manager.py
+# sets PLAYWRIGHT_NODEJS_PATH to Patchright's bundled node.exe at launch time.
+foreach ($driverName in @("patchright", "playwright")) {
+  $driverPkg = Join-Path $pyiDist "transfer-engine/_internal/$driverName/driver/package"
+  if (Test-Path $driverPkg) {
+    foreach ($rel in @(
+      "types",
+      "lib/vite/traceViewer",
+      "lib/vite/htmlReport",
+      "lib/vite/recorder",
+      "lib/vite/dashboard",
+      "lib/webp_codec.wasm"
+    )) {
+      $victim = Join-Path $driverPkg $rel
+      if (Test-Path $victim) { Remove-Item -Recurse -Force $victim }
+    }
+  }
+}
+$dupNode = Join-Path $pyiDist "transfer-engine/_internal/playwright/driver/node.exe"
+if (Test-Path $dupNode) { Remove-Item -Force $dupNode }
+
+# Stage a clean output directory (no stale artifacts from prior --onefile builds).
+if (Test-Path $Output) {
+  Get-ChildItem -Path $Output -Force | Where-Object { $_.Name -ne ".gitkeep" } | Remove-Item -Recurse -Force
+} else {
+  New-Item -ItemType Directory -Force -Path $Output | Out-Null
+}
+Copy-Item -Recurse -Force (Join-Path $pyiDist "transfer-engine/*") $Output
 
 New-Item -ItemType Directory -Force -Path $TransferCoreOutput | Out-Null
 cargo build --manifest-path src-tauri/Cargo.toml --release --bin transfer-core

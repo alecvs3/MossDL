@@ -23,8 +23,15 @@ try {
 } finally { Pop-Location }
 $setup = Start-Process -FilePath $output -ArgumentList @('/S', '/NS', ('/D=' + $install)) -WindowStyle Hidden -Wait -PassThru
 if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
-foreach ($relative in @('MossDLValidation.exe', 'uninstall.exe', 'resources/transfer-engine/transfer-engine.exe', 'resources/transfer-core/transfer-core.exe')) {
+foreach ($relative in @('MossDLValidation.exe', 'uninstall.exe', 'archive-worker.exe', 'resources/transfer-engine/transfer-engine.exe', 'resources/transfer-engine/_internal/patchright/driver/node.exe', 'resources/transfer-core/transfer-core.exe')) {
   if (-not (Test-Path -LiteralPath (Join-Path $install $relative))) { throw "Missing installed file: $relative" }
+}
+if (Test-Path -LiteralPath (Join-Path $install 'resources/archive-worker/archive-worker.exe')) {
+  throw 'Duplicate archive-worker.exe found under resources/archive-worker/'
+}
+$pycache = Get-ChildItem -Path $install -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue
+if ($pycache) {
+  throw "Unexpected __pycache__ directories installed: $($pycache.FullName -join ', ')"
 }
 $registry = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/MossDLValidation'
 if (-not (Test-Path $registry)) { throw 'Uninstall registration missing' }
@@ -33,6 +40,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Installed engine smoke failed' }
 $uninstall = Start-Process -FilePath (Join-Path $install 'uninstall.exe') -ArgumentList @('/S', ('_?=' + $install)) -WindowStyle Hidden -Wait -PassThru
 if ($uninstall.ExitCode -ne 0) { throw "Uninstaller failed: $($uninstall.ExitCode)" }
 if (Test-Path -LiteralPath (Join-Path $install 'MossDLValidation.exe')) { throw 'Application remains after uninstall' }
-if (Test-Path -LiteralPath (Join-Path $install 'resources/transfer-engine/transfer-engine.exe')) { throw 'Engine remains after uninstall' }
+if (Test-Path -LiteralPath (Join-Path $install 'resources/transfer-engine')) { throw 'Engine directory remains after uninstall' }
 if (Test-Path $registry) { throw 'Uninstall registry entry remains' }
 Write-Output 'NSIS install/uninstall smoke passed (isolated product identity)'

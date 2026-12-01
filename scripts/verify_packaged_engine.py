@@ -55,6 +55,16 @@ def health(params):
 
 
 def verify_browser_transport(engine: Path) -> None:
+    onedir_driver = engine.parent / "_internal/patchright/driver"
+    if onedir_driver.is_dir():
+        subprocess.run([str(onedir_driver / "node.exe"), str(onedir_driver / "package/cli.js"), "--version"],
+                       check=True, capture_output=True, timeout=15)
+        for trimmed in ("types", "lib/vite/traceViewer", "lib/vite/htmlReport", "lib/vite/recorder", "lib/vite/dashboard"):
+            if (onedir_driver / "package" / trimmed).exists():
+                raise RuntimeError(f"Unexpected untrimmed Patchright dev asset in bundle: {trimmed}")
+        print("Bundled browser transport (--onedir) starts successfully")
+        return
+
     from PyInstaller.archive.readers import CArchiveReader
 
     archive = CArchiveReader(str(engine))
@@ -127,6 +137,16 @@ class LineRpc:
 def serve_fixture(directory: Path) -> tuple[ThreadingHTTPServer, str, str]:
     payload = os.urandom(PAYLOAD_BYTES)
     (directory / "fixture.bin").write_bytes(payload)
+    (directory / "explore.html").write_text(
+        '<title>Explore fixture</title><a href="fixture.bin">Download fixture.bin</a>',
+        encoding="utf-8",
+    )
+    (directory / "render.html").write_text(
+        "<title>Browser fixture</title><div id='app'></div><script>"
+        "const link = document.createElement('a'); link.href = 'fixture.bin';"
+        "link.textContent = 'Download fixture.bin'; document.body.append(link);</script>",
+        encoding="utf-8",
+    )
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(directory))
     handler.log_message = lambda *args: None  # type: ignore[assignment]
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -194,6 +214,8 @@ def main() -> None:
     parser.add_argument("resources", nargs="?", type=Path, default=ROOT / "src-tauri/resources")
     parser.add_argument("--plugins", type=Path, help="provider folder (default: bundled _up_/plugins, else checkout)")
     parser.add_argument("--source", action="store_true", help="run engine_entrypoint.py instead of the frozen exe")
+    parser.add_argument("--verify-clearcote", action="store_true",
+                        help="also exercise automatic Explore rendering with the locally installed Clearcote")
     args = parser.parse_args()
     resources: Path = args.resources.resolve()
     bundled = resources.parent / "_up_" / "plugins"
@@ -206,7 +228,12 @@ def main() -> None:
         verify_browser_transport(engine_exe)
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
     environment["TRANSFER_CORE_PATH"] = str(resources / "transfer-core/transfer-core.exe")
-    environment["ARCHIVE_WORKER_PATH"] = str(resources / "archive-worker/archive-worker.exe")
+    archive_candidates = [
+        resources / "archive-worker/archive-worker.exe",
+        resources.parent / "archive-worker.exe",
+    ]
+    archive_worker = next((p for p in archive_candidates if p.is_file()), archive_candidates[0])
+    environment["ARCHIVE_WORKER_PATH"] = str(archive_worker)
     environment["TRANSFER_PLUGIN_DIRS"] = str(plugins)
     print(f"Providers: {plugins} ({len(list(plugins.glob('*/manifest.jsonc')))} manifests)")
     work = Path(tempfile.mkdtemp(prefix="mossdl-packaged-"))
@@ -223,6 +250,18 @@ def main() -> None:
             if snapshot.get("tasks") != []:
                 raise RuntimeError(f"Unexpected fresh-engine response: {snapshot}")
             print(f"Packaged engine fresh snapshot in {time.monotonic() - start:.2f}s")
+            explore_url = url.rsplit("/", 1)[0] + "/explore.html"
+            page = engine.call("crawl_page_matrix", {"url": explore_url})
+            if (page.get("tier_used") != "static" or page.get("terminal") is not False
+                    or not any(el.get("target_url") == url for el in page.get("elements", []))):
+                raise RuntimeError(f"Packaged Explore failed its static page check: {page}")
+            if args.verify_clearcote:
+                render_url = url.rsplit("/", 1)[0] + "/render.html"
+                rendered = engine.call("crawl_page_matrix", {"url": render_url})
+                if (rendered.get("tier_used") != "clearcote:clearcote" or not rendered.get("used_headless")
+                        or not any(el.get("target_url") == url for el in rendered.get("elements", []))):
+                    raise RuntimeError(f"Automatic Clearcote rendering failed: {rendered}")
+                print("Explore automatically rendered the fixture with Clearcote and found its file link")
             verify_transfer(engine, url, digest, work / "downloads")
         finally:
             engine.close()

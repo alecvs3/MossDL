@@ -2,3 +2,6 @@ PyCryptodome>=3.20
 keyring>=25.0
 httpx[socks]>=0.27
 PySocks>=1.7  # SOCKS routes for urllib callers (engine/route_http.py)
+yt-dlp>=2024.12.0  # Universal media extraction (YouTube, Reddit, 1800+ sites)
+patchright  # Chromium browser transport used by the desktop Explore renderer (Clearcote)
+playwright  # Firefox/Juggler transport used by the secondary slim Camoufox renderer
