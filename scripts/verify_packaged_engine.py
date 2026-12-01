@@ -54,10 +54,13 @@ def health(params):
 '''
 
 
+_EXE = ".exe" if sys.platform == "win32" else ""
+
+
 def verify_browser_transport(engine: Path) -> None:
     onedir_driver = engine.parent / "_internal/patchright/driver"
     if onedir_driver.is_dir():
-        subprocess.run([str(onedir_driver / "node.exe"), str(onedir_driver / "package/cli.js"), "--version"],
+        subprocess.run([str(onedir_driver / f"node{_EXE}"), str(onedir_driver / "package/cli.js"), "--version"],
                        check=True, capture_output=True, timeout=15)
         for trimmed in ("types", "lib/vite/traceViewer", "lib/vite/htmlReport", "lib/vite/recorder", "lib/vite/dashboard"):
             if (onedir_driver / "package" / trimmed).exists():
@@ -80,7 +83,7 @@ def verify_browser_transport(engine: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.extract(name))
         driver = root / "patchright/driver"
-        subprocess.run([str(driver / "node.exe"), str(driver / "package/cli.js"), "--version"],
+        subprocess.run([str(driver / f"node{_EXE}"), str(driver / "package/cli.js"), "--version"],
                        check=True, capture_output=True, timeout=15)
     print("Bundled browser transport starts successfully")
 
@@ -222,15 +225,15 @@ def main() -> None:
     plugins = (args.plugins or (bundled if bundled.is_dir() else ROOT / "plugins")).resolve()
     if not (plugins / "generic" / "manifest.jsonc").is_file():
         raise RuntimeError(f"No bundled generic provider under {plugins}")
-    engine_exe = resources / "transfer-engine/transfer-engine.exe"
+    engine_exe = resources / f"transfer-engine/transfer-engine{_EXE}"
     engine_cmd = [sys.executable, str(ROOT / "engine_entrypoint.py")] if args.source else [str(engine_exe)]
     if not args.source:
         verify_browser_transport(engine_exe)
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
-    environment["TRANSFER_CORE_PATH"] = str(resources / "transfer-core/transfer-core.exe")
+    environment["TRANSFER_CORE_PATH"] = str(resources / f"transfer-core/transfer-core{_EXE}")
     archive_candidates = [
-        resources / "archive-worker/archive-worker.exe",
-        resources.parent / "archive-worker.exe",
+        resources / f"archive-worker/archive-worker{_EXE}",
+        resources.parent / f"archive-worker{_EXE}",
     ]
     archive_worker = next((p for p in archive_candidates if p.is_file()), archive_candidates[0])
     environment["ARCHIVE_WORKER_PATH"] = str(archive_worker)

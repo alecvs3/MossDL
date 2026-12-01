@@ -190,13 +190,181 @@ jobs:
             }
           }
 
+      - name: Upload Windows release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: upload/*
+          if-no-files-found: error
+
+  build-linux:
+    needs: verify-ci
+    if: github.event_name != 'release'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      MOSSDL_UPDATER_PUBKEY: ${{ vars.MOSSDL_UPDATER_PUBKEY }}
+      MOSSDL_UPDATE_URL: ${{ vars.MOSSDL_UPDATE_URL }}
+      MOSSDL_DOWNLOAD_BASE_URL: ${{ vars.MOSSDL_DOWNLOAD_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libappindicator3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libgtk-3-dev libssl-dev build-essential rpm libfuse2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller yt-dlp patchright playwright curl_cffi==0.16.2
+          npm ci
+          npm ci --prefix browser_extension
+          npm run build --prefix browser_extension
+
+      - name: Build engine, helpers, and Linux bundles (.AppImage, .deb, .rpm)
+        run: |
+          export PYTHONDONTWRITEBYTECODE=1
+          python scripts/build_engine.py
+          python scripts/verify_packaged_engine.py src-tauri/resources
+          npm run build
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
+          find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+          npx tauri bundle
+
+      - name: Collect Linux artifacts
+        run: |
+          mkdir -p upload-linux
+          find src-tauri/target/release/bundle -type f \( -name "*.AppImage" -o -name "*.AppImage.sig" -o -name "*.deb" -o -name "*.rpm" \) -exec cp {} upload-linux/ \;
+          ls -la upload-linux
+
+      - name: Upload Linux release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: upload-linux/*
+          if-no-files-found: error
+
+  build-macos:
+    needs: verify-ci
+    if: github.event_name != 'release'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+          - os: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      MOSSDL_UPDATER_PUBKEY: ${{ vars.MOSSDL_UPDATER_PUBKEY }}
+      MOSSDL_UPDATE_URL: ${{ vars.MOSSDL_UPDATE_URL }}
+      MOSSDL_DOWNLOAD_BASE_URL: ${{ vars.MOSSDL_DOWNLOAD_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install -r requirements.txt
+          python3 -m pip install pyinstaller yt-dlp patchright playwright curl_cffi==0.16.2
+          npm ci
+          npm ci --prefix browser_extension
+          npm run build --prefix browser_extension
+
+      - name: Build engine, helpers, and macOS bundles (.dmg, .app.tar.gz)
+        run: |
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 scripts/build_engine.py
+          python3 scripts/verify_packaged_engine.py src-tauri/resources
+          npm run build
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
+          find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+          npx tauri bundle
+
+      - name: Collect macOS artifacts (${{ matrix.arch }})
+        run: |
+          mkdir -p upload-macos
+          find src-tauri/target/release/bundle -type f \( -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.app.tar.gz.sig" \) -exec cp {} upload-macos/ \;
+          ls -la upload-macos
+
+      - name: Upload macOS release bundle (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: upload-macos/*
+          if-no-files-found: error
+
+  publish:
+    needs: [build, build-linux, build-macos]
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and check version
+        id: meta
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          (cd artifacts && sha256sum * > SHA256SUMS.txt)
+          ls -la artifacts
+
       - name: Draft the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           draft: true
-          name: MossDL ${{ steps.out.outputs.version }}
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.out.outputs.version) }}
-          files: upload/*
+          name: MossDL ${{ steps.meta.outputs.version }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.meta.outputs.version) }}
+          files: artifacts/*
           generate_release_notes: true
 
   winget:

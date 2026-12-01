@@ -1,0 +1,168 @@
+"""Cross-platform bundler for the frozen Python engine and Rust helper binaries.
+
+Works identically on Windows, Linux, and macOS CI/release builds:
+- Discovers every `engine.*` module imported by shipped `plugins/**/*.py` hooks
+- Runs PyInstaller `--onedir` with `patchright`, `playwright`, and `keyring` metadata
+- Trims unused Playwright/Patchright dev assets and duplicate `playwright/driver/node`
+- Builds release `transfer-core` and `archive-worker` binaries and stages them
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+_IMPORT_RE = re.compile(r"^\s*(?:from|import)\s+(engine(?:\.\w+)*)(?:\s+import\s+(.+))?")
+_EXE = ".exe" if sys.platform == "win32" else ""
+
+
+def _run(cmd: list[str], *, env: dict[str, str] | None = None) -> None:
+    print("+", " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+
+
+def _discover_hook_imports() -> list[str]:
+    modules: set[str] = set()
+    for py_file in (ROOT / "plugins").rglob("*.py"):
+        for line in py_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            match = _IMPORT_RE.match(line)
+            if not match:
+                continue
+            mod = match.group(1)
+            if mod != "engine":
+                modules.add(mod)
+                continue
+            rest = match.group(2) or ""
+            for part in rest.split(","):
+                name = part.strip().split()[0] if part.strip() else ""
+                if name and (ROOT / "engine" / f"{name}.py").is_file():
+                    modules.add(f"engine.{name}")
+    if not modules:
+        raise RuntimeError("No engine imports found in plugins/*.py; provider hook discovery is broken.")
+    return sorted(modules)
+
+
+def _clean_directory_keep_gitkeep(path: Path) -> None:
+    if path.exists():
+        for entry in path.iterdir():
+            if entry.name == ".gitkeep":
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+    else:
+        path.mkdir(parents=True, exist_ok=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build frozen transfer-engine and Rust helpers.")
+    parser.add_argument("--output", type=Path, default=ROOT / "src-tauri/resources/transfer-engine")
+    parser.add_argument("--transfer-core-output", type=Path, default=ROOT / "src-tauri/resources/transfer-core")
+    parser.add_argument("--archive-worker-output", type=Path, default=ROOT / "src-tauri/resources/archive-worker")
+    parser.add_argument("--rust-target", default="", help="Optional Cargo --target triple (e.g. aarch64-apple-darwin)")
+    args = parser.parse_args()
+
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    _run([sys.executable, "-c", "import curl_cffi, yt_dlp, patchright, playwright, keyring"], env=env)
+
+    hook_imports = _discover_hook_imports()
+    print(f"Bundling {len(hook_imports)} engine modules imported by provider hooks")
+
+    pyi_root = ROOT / ".build" / "pyinstaller"
+    pyi_dist = pyi_root / "dist"
+    if pyi_dist.exists():
+        shutil.rmtree(pyi_dist)
+
+    sep = os.pathsep
+    challenge_rules = str((ROOT / "engine" / "challenge_rules.json").resolve())
+    tlds = str((ROOT / "engine" / "tlds.txt").resolve())
+
+    pyi_cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--clean", "--onedir", "--name", "transfer-engine",
+        "--add-data", f"{challenge_rules}{sep}engine",
+        "--add-data", f"{tlds}{sep}engine",
+        "--collect-all", "patchright",
+        "--collect-all", "playwright",
+        "--collect-all", "keyring",
+        "--copy-metadata", "keyring",
+        "--hidden-import", "engine.plugin_worker",
+        "--collect-submodules", "engine.providers",
+    ]
+    for mod in hook_imports:
+        pyi_cmd.extend(["--hidden-import", mod])
+    for excluded in (
+        "camoufox", "browserforge", "numpy", "PIL", "Pillow",
+        "onnxruntime", "ddddocr", "scipy", "torch", "tkinter",
+    ):
+        pyi_cmd.extend(["--exclude-module", excluded])
+    pyi_cmd.extend([
+        "--distpath", str(pyi_dist),
+        "--workpath", str(pyi_root),
+        "--specpath", str(pyi_root),
+        str(ROOT / "engine_entrypoint.py"),
+    ])
+    _run(pyi_cmd, env=env)
+
+    # Trim unused Patchright/Playwright dev/test tooling and duplicate playwright node binary.
+    built_engine_dir = pyi_dist / "transfer-engine"
+    for driver_name in ("patchright", "playwright"):
+        driver_pkg = built_engine_dir / "_internal" / driver_name / "driver" / "package"
+        if driver_pkg.is_dir():
+            for rel in (
+                "types",
+                "lib/vite/traceViewer",
+                "lib/vite/htmlReport",
+                "lib/vite/recorder",
+                "lib/vite/dashboard",
+                "lib/webp_codec.wasm",
+            ):
+                victim = driver_pkg / rel
+                if victim.is_dir():
+                    shutil.rmtree(victim)
+                elif victim.exists():
+                    victim.unlink()
+    dup_node = built_engine_dir / "_internal" / "playwright" / "driver" / f"node{_EXE}"
+    if dup_node.exists():
+        dup_node.unlink()
+
+    _clean_directory_keep_gitkeep(args.output)
+    for item in built_engine_dir.iterdir():
+        dest = args.output / item.name
+        if item.is_dir() and not item.is_symlink():
+            shutil.copytree(item, dest, symlinks=True)
+        else:
+            shutil.copy2(item, dest, follow_symlinks=False)
+
+    cargo_base = ["cargo", "build", "--manifest-path", str(ROOT / "src-tauri" / "Cargo.toml"), "--release"]
+    if args.rust_target:
+        cargo_base.extend(["--target", args.rust_target])
+    target_dir = (
+        ROOT / "src-tauri" / "target" / args.rust_target / "release"
+        if args.rust_target
+        else ROOT / "src-tauri" / "target" / "release"
+    )
+
+    for bin_name, out_dir in (
+        ("transfer-core", args.transfer_core_output),
+        ("archive-worker", args.archive_worker_output),
+    ):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _run([*cargo_base, "--bin", bin_name], env=env)
+        src = target_dir / f"{bin_name}{_EXE}"
+        shutil.copy2(src, out_dir / f"{bin_name}{_EXE}")
+
+    print("Engine and Rust helpers staged successfully.")
+
+
+if __name__ == "__main__":
+    main()
