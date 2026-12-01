@@ -1,0 +1,221 @@
+"""HTTP Range partial-ZIP extractor.
+
+Reads a remote ZIP's Central Directory via a single tail ``Range`` request,
+filters out unwanted entries (such as cross-OS font packs or non-English
+locales) *before* downloading their bytes, coalesces the remaining byte ranges,
+and extracts kept files with full stdlib ``zipfile`` decompression and CRC-32
+verification.
+
+Raises ``RangeNotSupportedError`` if the origin does not honor HTTP ``Range``
+requests so callers can fall back to a full download cleanly.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import re
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Callable, Optional
+
+_CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+)$", re.I)
+_TAIL_PREFETCH_BYTES = 512 * 1024
+_COALESCE_GAP_BYTES = 128 * 1024
+_MAX_SPAN_BYTES = 16 * 1024 * 1024
+_LOCAL_HEADER_PAD = 4096
+
+
+class RangeNotSupportedError(RuntimeError):
+    """Raised when the remote server does not support HTTP byte-range requests."""
+
+
+class _RemoteRangeFile(io.RawIOBase):
+    """Seekable read-only file backed by HTTP Range requests with a small window cache."""
+
+    def __init__(self, url: str, total_size: int, timeout: float = 30.0) -> None:
+        self._url = url
+        self._size = total_size
+        self._timeout = timeout
+        self._pos = 0
+        self._win_start = 0
+        self._win_data = b""
+        self.bytes_fetched = 0
+        self.request_count = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self._pos + offset
+        elif whence == io.SEEK_END:
+            target = self._size + offset
+        else:
+            raise ValueError(f"Unsupported whence: {whence}")
+        if target < 0:
+            raise ValueError("Negative seek position")
+        self._pos = min(target, self._size)
+        return self._pos
+
+    def prefetch(self, start: int, end: int) -> None:
+        """Fetch inclusive byte range [start, end] into the active window cache."""
+        start = max(0, start)
+        end = min(self._size - 1, end)
+        if start > end:
+            return
+        if self._win_start <= start and (self._win_start + len(self._win_data) - 1) >= end:
+            return
+        req = urllib.request.Request(
+            self._url,
+            headers={"User-Agent": "Mozilla/5.0", "Range": f"bytes={start}-{end}"},
+        )
+        with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if status != 206:
+                raise RangeNotSupportedError(f"Expected HTTP 206 for Range request, got {status}")
+            data = resp.read()
+        self._win_start = start
+        self._win_data = data
+        self.bytes_fetched += len(data)
+        self.request_count += 1
+
+    def read(self, size: int = -1) -> bytes:
+        if self._pos >= self._size:
+            return b""
+        if size is None or size < 0:
+            size = self._size - self._pos
+        end = min(self._size - 1, self._pos + size - 1)
+        if not (self._win_start <= self._pos and (self._win_start + len(self._win_data) - 1) >= end):
+            # If reading near the tail (Central Directory discovery), prefetch a generous tail window.
+            if self._pos >= max(0, self._size - _TAIL_PREFETCH_BYTES):
+                self.prefetch(max(0, self._size - _TAIL_PREFETCH_BYTES), self._size - 1)
+            else:
+                self.prefetch(self._pos, end)
+        rel_start = self._pos - self._win_start
+        chunk = self._win_data[rel_start : rel_start + (end - self._pos + 1)]
+        self._pos += len(chunk)
+        return chunk
+
+
+def _probe_remote_range(url: str, timeout: float = 30.0) -> tuple[str, int]:
+    """Return (resolved_url, total_size) or raise RangeNotSupportedError."""
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "Range": "bytes=0-0"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", 200)
+        if status != 206:
+            raise RangeNotSupportedError(f"Server returned HTTP {status} instead of 206 Partial Content")
+        cr = resp.headers.get("Content-Range", "")
+        match = _CONTENT_RANGE_RE.match(cr.strip())
+        if not match:
+            raise RangeNotSupportedError(f"Missing or invalid Content-Range header: {cr!r}")
+        resolved_url = resp.geturl() or url
+        total_size = int(match.group(3))
+        return resolved_url, total_size
+
+
+def _safe_extract_path(target_dir: Path, member_name: str) -> Path:
+    dest = (target_dir / member_name).resolve()
+    root = target_dir.resolve()
+    if dest != root and root not in dest.parents:
+        raise ValueError(f"Unsafe archive member path: {member_name}")
+    return dest
+
+
+def extract_remote_zip_filtered(
+    url: str,
+    target_dir: Path,
+    should_skip: Callable[[str], bool],
+    *,
+    progress_callback: Optional[Callable[[int, str], None]] = None,
+    timeout: float = 45.0,
+) -> dict[str, int]:
+    """Download only non-skipped members from a remote ZIP using HTTP Range requests.
+
+    Returns a summary dict with ``extracted``, ``skipped``, ``bytes_fetched``,
+    ``total_archive_bytes``, and ``requests``.
+    """
+    resolved_url, total_size = _probe_remote_range(url, timeout=timeout)
+    remote = _RemoteRangeFile(resolved_url, total_size, timeout=timeout)
+    # Prefetch the ZIP tail so Central Directory parsing takes a single HTTP request.
+    remote.prefetch(max(0, total_size - _TAIL_PREFETCH_BYTES), total_size - 1)
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    extracted = 0
+    skipped = 0
+
+    with zipfile.ZipFile(remote, "r") as zf:
+        kept: list[zipfile.ZipInfo] = []
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            if should_skip(info.filename):
+                skipped += 1
+                continue
+            kept.append(info)
+
+        kept.sort(key=lambda i: i.header_offset)
+
+        # Estimate upper bound for each kept entry's byte span (local header + compressed payload).
+        # Next entry's header_offset gives an exact bound when available.
+        all_offsets = sorted(i.header_offset for i in zf.infolist())
+        offset_next: dict[int, int] = {}
+        for idx, off in enumerate(all_offsets):
+            offset_next[off] = all_offsets[idx + 1] if idx + 1 < len(all_offsets) else total_size
+
+        spans: list[tuple[int, int, list[zipfile.ZipInfo]]] = []
+        for info in kept:
+            start = info.header_offset
+            exact_next = offset_next.get(start, total_size)
+            max_member_end = start + info.compress_size + len(info.filename.encode("utf-8", errors="ignore")) + _LOCAL_HEADER_PAD
+            est_end = min(total_size - 1, exact_next - 1, max_member_end)
+            if est_end < start:
+                est_end = min(total_size - 1, max_member_end)
+            if spans:
+                prev_start, prev_end, prev_items = spans[-1]
+                if start - prev_end <= _COALESCE_GAP_BYTES and (est_end - prev_start) <= _MAX_SPAN_BYTES:
+                    spans[-1] = (prev_start, max(prev_end, est_end), prev_items + [info])
+                    continue
+            spans.append((start, est_end, [info]))
+
+        planned_bytes = max(1, sum((end - start + 1) for start, end, _ in spans))
+        fetched_spans_bytes = 0
+
+        for start, end, group in spans:
+            remote.prefetch(start, end)
+            fetched_spans_bytes += (end - start + 1)
+            for info in group:
+                dest = _safe_extract_path(target_dir, info.filename)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                # zf.read() decompresses AND verifies the member's CRC-32 checksum.
+                payload = zf.read(info)
+                dest.write_bytes(payload)
+                extracted += 1
+            if progress_callback:
+                pct = min(92, 15 + int((fetched_spans_bytes / planned_bytes) * 75))
+                progress_callback(
+                    pct,
+                    f"Downloading slim files: {fetched_spans_bytes / (1024 * 1024):.1f} / {planned_bytes / (1024 * 1024):.1f} MB "
+                    f"({extracted} kept, {skipped} skipped)",
+                )
+
+    return {
+        "extracted": extracted,
+        "skipped": skipped,
+        "bytes_fetched": remote.bytes_fetched,
+        "total_archive_bytes": total_size,
+        "requests": remote.request_count,
+    }

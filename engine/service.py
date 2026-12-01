@@ -3139,18 +3139,35 @@ class EngineService:
         if method == "clearcote_uninstall":
             from .clearcote_manager import uninstall_clearcote
             return {"uninstalled": uninstall_clearcote()}
+        if method == "camoufox_status":
+            from .camoufox_manager import get_camoufox_status
+            return get_camoufox_status()
+        if method == "camoufox_install":
+            from .camoufox_manager import install_camoufox
+            return install_camoufox()
+        if method == "camoufox_install_start":
+            from .camoufox_manager import install_job
+            return install_job.start()
+        if method == "camoufox_install_progress":
+            from .camoufox_manager import install_job
+            return install_job.snapshot()
+        if method == "camoufox_uninstall":
+            from .camoufox_manager import uninstall_camoufox
+            return {"uninstalled": uninstall_camoufox()}
         if method == "archive_detect_package":
             return self.archive_orchestrator.inspect_file(params["path"])
         if method == "archive_join_parts":
+            default_delete = bool(self._ui_settings()["general"].get("deleteArchivesAfterExtract", True))
             return self.archive_orchestrator.process_package(
                 directory=params["directory"],
                 base_name=params["base_name"],
                 format_type=params.get("format_type", "split_binary"),
                 output_directory=params.get("output_directory"),
-                delete_parts_on_success=bool(params.get("delete_parts_on_success", False)),
+                delete_parts_on_success=bool(params.get("delete_parts_on_success", default_delete)),
                 password_ref=params.get("password_ref"),
             )
         if method == "archive_pipeline":
+            default_delete = bool(self._ui_settings()["general"].get("deleteArchivesAfterExtract", True))
             path = Path(params["path"]).resolve()
             inspection = self.archive_orchestrator.inspect_file(path)
             if inspection.get("is_multipart"):
