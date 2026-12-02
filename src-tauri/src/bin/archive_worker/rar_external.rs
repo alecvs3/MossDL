@@ -37,7 +37,7 @@ pub fn seven_zip() -> Option<PathBuf> {
         }
     }
     #[cfg(target_os = "macos")]
-    {
+    if std::env::var_os("MOSSDL_7ZIP").is_none() {
         for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
             for bin in ["7zz", "7z", "7za"] {
                 candidates.push(PathBuf::from(dir).join(bin));

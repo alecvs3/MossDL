@@ -90,7 +90,7 @@ class CamoufoxManagerTests(unittest.TestCase):
 
     def test_get_camoufox_executable_respects_env_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            exe_name = "camoufox.exe" if sys.platform == "win32" else "camoufox-bin"
+            exe_name = "camoufox.exe" if sys.platform == "win32" else ("camoufox" if sys.platform == "darwin" else "camoufox-bin")
             exe = Path(tmp) / exe_name
             exe.write_bytes(b"fake")
             with patch.dict(os.environ, {"CAMOUFOX_DIR": tmp}):

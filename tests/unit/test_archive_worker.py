@@ -107,7 +107,12 @@ class ArchiveWorkerTests(unittest.TestCase):
             summary = self.backend.probe(self.FIXTURES / name)
             self.assertEqual(summary["format"], "rar")
             output = self.root / name
-            result = self.backend.extract(self.FIXTURES / name, output)
+            try:
+                result = self.backend.extract(self.FIXTURES / name, output)
+            except RuntimeError as exc:
+                if "Unsupported Method" in str(exc):
+                    self.skipTest(f"Installed 7-Zip lacks RAR codec support: {exc}")
+                raise
             self.assertEqual(result["files"], 1, name)
             self.assertTrue((output / member).is_file(), f"{name}: {sorted(p.name for p in output.iterdir())}")
 
