@@ -942,8 +942,14 @@ export type ClearcoteStatus = {
   can_run: boolean;
 };
 
+export type CamoufoxStatus = ClearcoteStatus;
+
 export async function checkClearcoteStatus(): Promise<ClearcoteStatus> {
   return engine<ClearcoteStatus>("clearcote_status");
+}
+
+export async function checkCamoufoxStatus(): Promise<CamoufoxStatus> {
+  return engine<CamoufoxStatus>("camoufox_status");
 }
 
 export type ClearcoteInstall = {
@@ -953,6 +959,8 @@ export type ClearcoteInstall = {
   error: string | null;
   status: ClearcoteStatus | null;
 };
+
+export type CamoufoxInstall = ClearcoteInstall;
 
 /** Starts the Clearcote download in the engine (or returns the one already running). */
 export async function startClearcoteInstall(): Promise<ClearcoteInstall> {
@@ -966,6 +974,20 @@ export async function getClearcoteInstall(): Promise<ClearcoteInstall> {
 
 export async function uninstallClearcote(): Promise<{ uninstalled: boolean }> {
   return engine<{ uninstalled: boolean }>("clearcote_uninstall");
+}
+
+/** Starts the slim Camoufox download in the engine (or returns the one already running). */
+export async function startCamoufoxInstall(): Promise<CamoufoxInstall> {
+  return engine<CamoufoxInstall>("camoufox_install_start");
+}
+
+/** The running Camoufox install's real progress, as the engine measures it. */
+export async function getCamoufoxInstall(): Promise<CamoufoxInstall> {
+  return engine<CamoufoxInstall>("camoufox_install_progress");
+}
+
+export async function uninstallCamoufox(): Promise<{ uninstalled: boolean }> {
+  return engine<{ uninstalled: boolean }>("camoufox_uninstall");
 }
 
 export async function configureAudioSolver(params: { speech_service?: string; wit_api_key?: string; google_api_key?: string; enabled?: boolean }): Promise<{ configured: boolean; speech_service?: string; enabled?: boolean }> {

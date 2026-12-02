@@ -1,16 +1,65 @@
 import React, { useEffect, useRef, useState } from "react";
-import { openPath, type ClearcoteStatus } from "../../api";
+import { openPath, type CamoufoxInstall, type CamoufoxStatus, type ClearcoteStatus } from "../../api";
 import { emitLog } from "../../lib/telemetry";
 import { EXTENSION_STORES } from "../extensionLinks";
 import { Icon, ic } from "../icons";
 import { THEMES } from "../themes";
 import {
+  getCachedCamoufoxStatus,
   getCachedClearcoteStatus,
+  preloadCamoufoxStatus,
   preloadClearcoteStatus,
+  setCachedCamoufoxStatus,
   setCachedClearcoteStatus,
+  useCamoufoxInstall,
   useClearcoteInstall,
 } from "../ui/useClearcoteInstall";
 import "./welcomeWizard.css";
+
+function StealthBrowserCard({
+  title,
+  subtitle,
+  status,
+  install,
+  statusError,
+}: {
+  title: string;
+  subtitle: string;
+  status: ClearcoteStatus | null;
+  install: CamoufoxInstall;
+  statusError: string;
+}) {
+  return (
+    <section className="setup-card">
+      {status === null ? (
+        <>
+          <h3>{title} · {statusError ? "Unavailable" : "Checking…"}</h3>
+          <p>{statusError || subtitle}</p>
+        </>
+      ) : status.installed ? (
+        <>
+          <h3 className="setup-success">{title} installed and verified</h3>
+          <p>{status.version ? `Version ${status.version} · ` : ""}{status.size_mb} MB</p>
+        </>
+      ) : (
+        <>
+          <h3>{title}</h3>
+          <p>{subtitle}</p>
+          {install.running && (
+            <div style={{ marginTop: 8 }}>
+              <div className="setup-progress-label">
+                <span>{install.message || `Installing ${title}…`}</span>
+                <span>{install.percent}%</span>
+              </div>
+              <progress value={install.percent} max={100} aria-label={`${title} install progress`} />
+            </div>
+          )}
+          {install.error && <p className="setup-error" role="alert">{install.error}</p>}
+        </>
+      )}
+    </section>
+  );
+}
 
 export interface WelcomeWizardProps {
   onDismiss: () => void;
@@ -20,7 +69,7 @@ export interface WelcomeWizardProps {
 }
 
 const STEPS = [
-  { id: "solver", label: "Solver Engine", icon: ic.shield, description: "Set up the optional solver runtime." },
+  { id: "solver", label: "Stealth Browsers", icon: ic.shield, description: "Set up Clearcote & slim Camoufox for captchas and protected pages." },
   { id: "appearance", label: "Appearance", icon: ic.palette, description: "Choose a theme and window material." },
   { id: "extension", label: "Browser Extension", icon: ic.globe, description: "Connect your browser to MossDL." },
 ] as const;
@@ -37,7 +86,9 @@ export function WelcomeWizard({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState<Step>("solver");
   const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(() => getCachedClearcoteStatus());
-  const [statusError, setStatusError] = useState<string>("");
+  const [camoufox, setCamoufox] = useState<CamoufoxStatus | null>(() => getCachedCamoufoxStatus());
+  const [clearcoteError, setClearcoteError] = useState<string>("");
+  const [camoufoxError, setCamoufoxError] = useState<string>("");
   const [selectedTheme, setSelectedTheme] = useState(currentTheme);
   const [selectedAcrylic, setSelectedAcrylic] = useState(acrylic);
   const [adblockLists, setAdblockLists] = useState(true);
@@ -52,26 +103,43 @@ export function WelcomeWizard({
   useEffect(() => {
     let active = true;
     preloadClearcoteStatus({ force: true }).then(
-      (status) => {
-        if (!active) return;
-        setStatusError("");
-        setClearcote(status);
-      },
+      (status) => { if (active) { setClearcoteError(""); setClearcote(status); } },
       (error: unknown) => {
         void emitLog("WARNING", "ui:wizard", "Clearcote status unavailable", {}, error);
-        if (!active) return;
-        setStatusError("Could not verify Clearcote status.");
+        if (active) setClearcoteError("Could not verify Clearcote status.");
+      },
+    );
+    preloadCamoufoxStatus({ force: true }).then(
+      (status) => { if (active) { setCamoufoxError(""); setCamoufox(status); } },
+      (error: unknown) => {
+        void emitLog("WARNING", "ui:wizard", "Camoufox status unavailable", {}, error);
+        if (active) setCamoufoxError("Could not verify Camoufox status.");
       },
     );
     return () => { active = false; };
   }, []);
 
-  const { install, start: installClearcote } = useClearcoteInstall((done) => {
+  const { install: clearcoteInstall, start: startClearcote } = useClearcoteInstall((done) => {
     if (done.status) {
       setCachedClearcoteStatus(done.status);
       setClearcote(done.status);
     }
   });
+  const { install: camoufoxInstall, start: startCamoufox } = useCamoufoxInstall((done) => {
+    if (done.status) {
+      setCachedCamoufoxStatus(done.status);
+      setCamoufox(done.status);
+    }
+  });
+
+  const anyInstalling = clearcoteInstall.running || camoufoxInstall.running;
+  const checkingBrowsers = clearcote === null || camoufox === null;
+  const bothInstalled = Boolean(clearcote?.installed && camoufox?.installed);
+
+  const installStealthBrowsers = () => {
+    if (!clearcote?.installed && !clearcoteInstall.running) void startClearcote();
+    if (!camoufox?.installed && !camoufoxInstall.running) void startCamoufox();
+  };
 
   const stepIndex = STEPS.findIndex((item) => item.id === step);
   const current = STEPS[stepIndex];
@@ -107,7 +175,7 @@ export function WelcomeWizard({
       <nav className="setup-steps" aria-label="Setup steps">
         {STEPS.map((item, index) => (
           <button key={item.id} type="button" aria-current={step === item.id ? "step" : undefined}
-            data-completed={index < stepIndex || undefined} disabled={install.running}
+            data-completed={index < stepIndex || undefined} disabled={anyInstalling}
             onClick={() => setStep(item.id)}>
             {index + 1}. {item.label}
           </button>
@@ -117,34 +185,20 @@ export function WelcomeWizard({
       <div className="setup-body">
         {step === "solver" && (
           <>
-            <section className="setup-card">
-              <h3>Clearcote Anti-Bot Chromium Runtime</h3>
-              <p>Handles supported Cloudflare challenges during downloads and reuses clearance cookies for the same site.</p>
-            </section>
-
-            {clearcote === null ? (
-              <section className="setup-card">
-                <h3>{statusError ? "Solver status unavailable" : "Checking Clearcote status…"}</h3>
-                <p>{statusError || "Verifying whether Clearcote is already installed on this machine."}</p>
-              </section>
-            ) : clearcote.installed ? (
-              <section className="setup-card">
-                <h3 className="setup-success">Clearcote is installed and verified</h3>
-                <p>{clearcote.version ? `Version ${clearcote.version} · ` : ""}{clearcote.size_mb} MB</p>
-              </section>
-            ) : (
-              <>
-                {install.running && (
-                  <div className="setup-card">
-                    <div className="setup-progress-label">
-                      <span>{install.message}</span><span>{install.percent}%</span>
-                    </div>
-                    <progress value={install.percent} max={100} aria-label="Clearcote install progress" />
-                  </div>
-                )}
-                {install.error && <p className="setup-error" role="alert">{install.error}</p>}
-              </>
-            )}
+            <StealthBrowserCard
+              title="Clearcote (Chromium)"
+              subtitle="Primary stealth runtime for Cloudflare challenges, JS-rendered pages, and clearance cookie reuse (slim ~210 MB download)."
+              status={clearcote}
+              install={clearcoteInstall}
+              statusError={clearcoteError}
+            />
+            <StealthBrowserCard
+              title="Camoufox (Slim Gecko)"
+              subtitle="Secondary stealth fallback when Chromium-based checks stay gated (slim ~170 MB download via HTTP Range, skipping 2 GB of font packs)."
+              status={camoufox}
+              install={camoufoxInstall}
+              statusError={camoufoxError}
+            />
 
             <label className="setup-card setup-option">
               <input type="checkbox" checked={adblockLists} onChange={(event) => {
@@ -225,18 +279,18 @@ export function WelcomeWizard({
       <footer className="setup-footer">
         {step === "solver" && (
           <>
-            {(clearcote === null || !clearcote.installed) && (
+            {!bothInstalled && (
               <button type="button" className="ui-btn ghost" onClick={() => setStep("appearance")}>Skip for now</button>
             )}
-            {clearcote === null ? (
+            {checkingBrowsers ? (
               <button type="button" className="btn-accent ui-primary" disabled>
                 Checking…
               </button>
-            ) : clearcote.installed ? (
+            ) : bothInstalled ? (
               <button type="button" className="btn-accent ui-primary" onClick={() => setStep("appearance")}>Next</button>
             ) : (
-              <button type="button" className="btn-accent ui-primary" onClick={installClearcote} disabled={install.running}>
-                {install.running ? "Installing…" : "Install Clearcote (about 230 MB)"}
+              <button type="button" className="btn-accent ui-primary" onClick={installStealthBrowsers} disabled={anyInstalling}>
+                {anyInstalling ? "Installing stealth browsers…" : "Install stealth browsers for captchas"}
               </button>
             )}
           </>

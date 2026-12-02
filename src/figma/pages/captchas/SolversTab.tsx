@@ -4,15 +4,20 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   checkCaptchaBalance, checkFlareSolverrHealth, configureFlareSolverr, getCaptchaConfig,
-  saveCaptchaConfig, uninstallClearcote, type CaptchaSolverConfig, type ClearcoteStatus,
+  saveCaptchaConfig, uninstallCamoufox, uninstallClearcote,
+  type CamoufoxStatus, type CaptchaSolverConfig, type ClearcoteInstall, type ClearcoteStatus,
 } from "../../../api";
 import { emitLog } from "../../../lib/telemetry";
 import { Icon, ic } from "../../icons";
 import { toast } from "../../ui/Toasts";
 import {
+  getCachedCamoufoxStatus,
   getCachedClearcoteStatus,
+  preloadCamoufoxStatus,
   preloadClearcoteStatus,
+  setCachedCamoufoxStatus,
   setCachedClearcoteStatus,
+  useCamoufoxInstall,
   useClearcoteInstall,
 } from "../../ui/useClearcoteInstall";
 
@@ -58,10 +63,53 @@ function SolverRow({ solver, rank, onChanged }: { solver: CaptchaSolverConfig; r
   );
 }
 
+function BrowserSolverCard({
+  title,
+  emptyHint,
+  status,
+  install,
+  busy,
+  onInstall,
+  onUninstall,
+}: {
+  title: string;
+  emptyHint: string;
+  status: ClearcoteStatus | null;
+  install: ClearcoteInstall;
+  busy: boolean;
+  onInstall: () => void;
+  onUninstall: () => void;
+}) {
+  return (
+    <div className="cp-card">
+      <div className="cp-card-head">
+        <span className={`ui-dot ${status === null || install.running ? "busy" : status.installed ? "ok" : ""}`} aria-hidden="true" />
+        <div className="grow">
+          <div className="cp-item-title">{title}</div>
+          <div className="cp-item-sub">
+            {install.running ? `${install.percent}% · ${install.message}`
+              : install.error ? `Install failed: ${install.error}`
+              : status === null ? "Checking…" : status.installed ? `Installed · version ${status.version ?? "?"} · ${status.size_mb} MB`
+              : emptyHint}
+          </div>
+          {install.running && (
+            <progress value={install.percent} max={100} style={{ width: "100%", marginTop: 6 }} aria-label={`${title} install progress`} />
+          )}
+        </div>
+        {status && (status.installed
+          ? <button type="button" className="ui-btn ghost" disabled={busy} onClick={onUninstall}>Uninstall</button>
+          : <button type="button" className="btn-accent ui-primary" disabled={install.running} onClick={onInstall}>{install.running ? "Installing…" : "Install"}</button>)}
+      </div>
+    </div>
+  );
+}
+
 export function SolversTab() {
   const [solvers, setSolvers] = useState<CaptchaSolverConfig[] | null>(null);
   const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(() => getCachedClearcoteStatus());
-  const [installing, setInstalling] = useState(false);
+  const [camoufox, setCamoufox] = useState<CamoufoxStatus | null>(() => getCachedCamoufoxStatus());
+  const [uninstallingClearcote, setUninstallingClearcote] = useState(false);
+  const [uninstallingCamoufox, setUninstallingCamoufox] = useState(false);
   const [flare, setFlare] = useState<{ available: boolean; endpoint: string } | null>(null);
   const [endpoint, setEndpoint] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -73,31 +121,52 @@ export function SolversTab() {
   useEffect(() => {
     void load();
     preloadClearcoteStatus({ force: true }).then(setClearcote, (e: unknown) => void emitLog("WARNING", "ui:captchas", "Clearcote status failed", {}, e));
+    preloadCamoufoxStatus({ force: true }).then(setCamoufox, (e: unknown) => void emitLog("WARNING", "ui:captchas", "Camoufox status failed", {}, e));
     // A network probe with its own timeout, off the page-switch path.
     checkFlareSolverrHealth().then((r) => { setFlare(r); setEndpoint(r.endpoint); },
       (e: unknown) => void emitLog("WARNING", "ui:captchas", "FlareSolverr probe failed", {}, e));
   }, [load]);
 
-  const { install, start: startInstall } = useClearcoteInstall((done) => {
+  const { install: clearcoteInstall, start: startClearcote } = useClearcoteInstall((done) => {
     if (done.status) {
       setCachedClearcoteStatus(done.status);
       setClearcote(done.status);
     }
   });
-  const uninstall = async () => {
-    setInstalling(true);
+  const { install: camoufoxInstall, start: startCamoufox } = useCamoufoxInstall((done) => {
+    if (done.status) {
+      setCachedCamoufoxStatus(done.status);
+      setCamoufox(done.status);
+    }
+  });
+
+  const handleUninstallClearcote = async () => {
+    setUninstallingClearcote(true);
     try {
       await uninstallClearcote();
-      const next = await preloadClearcoteStatus({ force: true });
-      setClearcote(next);
-    }
-    catch (e) { toast(`Clearcote: ${message(e)}`, { tone: "danger" }); }
-    finally { setInstalling(false); }
+      setClearcote(await preloadClearcoteStatus({ force: true }));
+    } catch (e) { toast(`Clearcote: ${message(e)}`, { tone: "danger" }); }
+    finally { setUninstallingClearcote(false); }
+  };
+  const handleUninstallCamoufox = async () => {
+    setUninstallingCamoufox(true);
+    try {
+      await uninstallCamoufox();
+      setCamoufox(await preloadCamoufoxStatus({ force: true }));
+    } catch (e) { toast(`Camoufox: ${message(e)}`, { tone: "danger" }); }
+    finally { setUninstallingCamoufox(false); }
+  };
+  const installBoth = () => {
+    if (!clearcote?.installed && !clearcoteInstall.running) void startClearcote();
+    if (!camoufox?.installed && !camoufoxInstall.running) void startCamoufox();
   };
   const saveEndpoint = async () => {
     try { setFlare(await configureFlareSolverr(endpoint.trim())); }
     catch (e) { toast(`FlareSolverr: ${message(e)}`, { tone: "danger" }); }
   };
+
+  const canInstallBoth = Boolean(clearcote && camoufox && (!clearcote.installed || !camoufox.installed));
+  const anyInstalling = clearcoteInstall.running || camoufoxInstall.running;
 
   return (
     <div className="cp-body">
@@ -113,24 +182,32 @@ export function SolversTab() {
       </section>
 
       <section className="cp-section">
-        <h3>Browser solver</h3>
-        <div className="cp-card">
-          <div className="cp-card-head">
-            <span className={`ui-dot ${clearcote === null ? "busy" : clearcote.installed ? "ok" : ""}`} aria-hidden="true" />
-            <div className="grow">
-              <div className="cp-item-title">Clearcote</div>
-              <div className="cp-item-sub">
-                {install.running ? `${install.percent}% · ${install.message}`
-                  : install.error ? `Install failed: ${install.error}`
-                  : clearcote === null ? "Checking…" : clearcote.installed ? `Installed · version ${clearcote.version ?? "?"} · ${clearcote.size_mb} MB`
-                  : "Not installed: challenges fall back to Camoufox or Chrome if present (about 230 MB download)"}
-              </div>
-            </div>
-            {clearcote && (clearcote.installed
-              ? <button type="button" className="ui-btn ghost" disabled={installing} onClick={() => void uninstall()}>Uninstall</button>
-              : <button type="button" className="btn-accent ui-primary" disabled={install.running} onClick={() => void startInstall()}>{install.running ? "Installing…" : "Install"}</button>)}
-          </div>
+        <div className="cp-card-head" style={{ marginBottom: 8 }}>
+          <h3 className="grow" style={{ margin: 0 }}>Stealth browser solvers</h3>
+          {canInstallBoth && (
+            <button type="button" className="btn-accent ui-primary" disabled={anyInstalling} onClick={installBoth}>
+              {anyInstalling ? "Installing…" : "Install stealth browsers for captchas"}
+            </button>
+          )}
         </div>
+        <BrowserSolverCard
+          title="Clearcote (Chromium)"
+          emptyHint="Primary anti-bot Chromium runtime (~210 MB slim download; skips unused locales)."
+          status={clearcote}
+          install={clearcoteInstall}
+          busy={uninstallingClearcote}
+          onInstall={() => void startClearcote()}
+          onUninstall={() => void handleUninstallClearcote()}
+        />
+        <BrowserSolverCard
+          title="Camoufox (Slim Gecko)"
+          emptyHint="Secondary anti-bot Firefox/Gecko fallback when Chromium checks stay gated (~170 MB slim download)."
+          status={camoufox}
+          install={camoufoxInstall}
+          busy={uninstallingCamoufox}
+          onInstall={() => void startCamoufox()}
+          onUninstall={() => void handleUninstallCamoufox()}
+        />
         <div className="cp-card">
           <div className="cp-card-head">
             <span className={`ui-dot ${flare === null ? "busy" : flare.available ? "ok" : ""}`} aria-hidden="true" />

@@ -1,70 +1,121 @@
-// The Clearcote download as the engine reports it: start it, then read its
-// real progress while it runs. Used by the welcome wizard and Captchas > Solvers.
+// Stealth browser downloads (Clearcote Chromium + slim Camoufox Gecko) as the
+// engine reports them: start them, then read real progress while they run.
+// Shared by the Welcome Wizard, Captchas > Solvers, and Explore's gated banner.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { checkClearcoteStatus, getClearcoteInstall, startClearcoteInstall, type ClearcoteInstall, type ClearcoteStatus } from "../../api";
+import {
+  checkCamoufoxStatus,
+  checkClearcoteStatus,
+  getCamoufoxInstall,
+  getClearcoteInstall,
+  startCamoufoxInstall,
+  startClearcoteInstall,
+  type CamoufoxInstall,
+  type CamoufoxStatus,
+  type ClearcoteInstall,
+  type ClearcoteStatus,
+} from "../../api";
 import { emitLog } from "../../lib/telemetry";
 
 const IDLE: ClearcoteInstall = { running: false, percent: 0, message: "", error: null, status: null };
 
-let cachedStatus: ClearcoteStatus | null = null;
-let inflightStatus: Promise<ClearcoteStatus> | null = null;
-
-export function getCachedClearcoteStatus(): ClearcoteStatus | null {
-  return cachedStatus;
+interface StatusCache<S> {
+  get: () => S | null;
+  set: (status: S | null) => void;
+  preload: (options?: { force?: boolean }) => Promise<S>;
 }
 
-export function setCachedClearcoteStatus(status: ClearcoteStatus | null): void {
-  cachedStatus = status;
-}
-
-export function preloadClearcoteStatus(options?: { force?: boolean }): Promise<ClearcoteStatus> {
-  if (!options?.force && cachedStatus) return Promise.resolve(cachedStatus);
-  if (!options?.force && inflightStatus) return inflightStatus;
-  const req = checkClearcoteStatus().then(
-    (status) => {
-      cachedStatus = status;
-      if (inflightStatus === req) inflightStatus = null;
-      return status;
+function createStatusCache<S>(fetchStatus: () => Promise<S>): StatusCache<S> {
+  let cached: S | null = null;
+  let inflight: Promise<S> | null = null;
+  return {
+    get: () => cached,
+    set: (status) => { cached = status; },
+    preload: (options) => {
+      if (!options?.force && cached) return Promise.resolve(cached);
+      if (!options?.force && inflight) return inflight;
+      const req = fetchStatus().then(
+        (status) => {
+          cached = status;
+          if (inflight === req) inflight = null;
+          return status;
+        },
+        (error) => {
+          if (inflight === req) inflight = null;
+          throw error;
+        },
+      );
+      inflight = req;
+      return req;
     },
-    (error) => {
-      if (inflightStatus === req) inflightStatus = null;
-      throw error;
-    },
-  );
-  inflightStatus = req;
-  return req;
+  };
 }
 
-export function useClearcoteInstall(onInstalled?: (install: ClearcoteInstall) => void) {
+function useBrowserInstall(
+  subsystem: string,
+  getProgress: () => Promise<ClearcoteInstall>,
+  startInstall: () => Promise<ClearcoteInstall>,
+  cache: StatusCache<ClearcoteStatus>,
+  onInstalled?: (install: ClearcoteInstall) => void,
+) {
   const [install, setInstall] = useState<ClearcoteInstall>(IDLE);
   const done = useRef(onInstalled);
   done.current = onInstalled;
 
-  // Pick up an install already running (e.g. started from the other screen).
   useEffect(() => {
-    getClearcoteInstall().then((state) => { if (state.running) setInstall(state); },
-      (e: unknown) => void emitLog("WARNING", "ui:clearcote", "Install state unavailable", {}, e));
-  }, []);
+    getProgress().then(
+      (state) => { if (state.running) setInstall(state); },
+      (e: unknown) => void emitLog("WARNING", subsystem, "Install state unavailable", {}, e),
+    );
+  }, [getProgress, subsystem]);
 
   useEffect(() => {
     if (!install.running) return;
-    // The engine updates progress per downloaded megabyte; half a second is smooth enough.
     const timer = window.setInterval(() => {
-      getClearcoteInstall().then((state) => {
+      getProgress().then((state) => {
         setInstall(state);
-        if (!state.running && state.status) done.current?.(state);
+        if (!state.running && state.status) {
+          cache.set(state.status);
+          done.current?.(state);
+        }
       }, (e: unknown) => {
-        void emitLog("WARNING", "ui:clearcote", "Install progress unavailable", {}, e);
+        void emitLog("WARNING", subsystem, "Install progress unavailable", {}, e);
         setInstall((s) => ({ ...s, running: false, error: e instanceof Error ? e.message : String(e) }));
       });
     }, 500);
     return () => window.clearInterval(timer);
-  }, [install.running]);
+  }, [install.running, getProgress, subsystem, cache]);
 
   const start = useCallback(async () => {
-    try { setInstall(await startClearcoteInstall()); }
-    catch (e) { setInstall({ ...IDLE, error: e instanceof Error ? e.message : String(e) }); }
-  }, []);
+    try {
+      const next = await startInstall();
+      setInstall(next);
+      if (!next.running && next.status) {
+        cache.set(next.status);
+        done.current?.(next);
+      }
+    } catch (e) {
+      setInstall({ ...IDLE, error: e instanceof Error ? e.message : String(e) });
+    }
+  }, [startInstall, cache]);
 
   return { install, start };
+}
+
+const clearcoteCache = createStatusCache<ClearcoteStatus>(checkClearcoteStatus);
+const camoufoxCache = createStatusCache<CamoufoxStatus>(checkCamoufoxStatus);
+
+export const getCachedClearcoteStatus = clearcoteCache.get;
+export const setCachedClearcoteStatus = clearcoteCache.set;
+export const preloadClearcoteStatus = clearcoteCache.preload;
+
+export const getCachedCamoufoxStatus = camoufoxCache.get;
+export const setCachedCamoufoxStatus = camoufoxCache.set;
+export const preloadCamoufoxStatus = camoufoxCache.preload;
+
+export function useClearcoteInstall(onInstalled?: (install: ClearcoteInstall) => void) {
+  return useBrowserInstall("ui:clearcote", getClearcoteInstall, startClearcoteInstall, clearcoteCache, onInstalled);
+}
+
+export function useCamoufoxInstall(onInstalled?: (install: CamoufoxInstall) => void) {
+  return useBrowserInstall("ui:camoufox", getCamoufoxInstall, startCamoufoxInstall, camoufoxCache, onInstalled);
 }

@@ -9,7 +9,9 @@ import { extractLinks, openPath } from "../../../api";
 import { loadRecentUrls, rememberUrl } from "./recentUrls";
 import type { DownloadWithHistory } from "../../types";
 import { formatBytes } from "../../../lib/format";
+import { emitLog } from "../../../lib/telemetry";
 import { Icon, ic, detectProvider } from "../../icons";
+import { getCachedCamoufoxStatus, preloadCamoufoxStatus, setCachedCamoufoxStatus, useCamoufoxInstall } from "../../ui/useClearcoteInstall";
 import { ColumnHeader, TableScroll, useColumnLayout } from "../../ui/ColumnHeader";
 import { EXPLORE_COLUMNS, EXPLORE_COLUMNS_KEY } from "../../ui/downloadColumns";
 import { ActionMenu, type MenuEntry } from "../../ui/ActionMenu";
@@ -61,6 +63,8 @@ export function ExplorePage(props: ExplorePageProps) {
   const [url, setUrl] = useState(props.initialUrl ?? "");
   const [useBrowser, setUseBrowser] = useState(false);
   const [auth, setAuth] = useState<ExploreAuthPayload>({ username: "", password: "", cookies: "", save_for_domain: false, use_saved: true });
+  const [camoufoxInstalled, setCamoufoxInstalled] = useState<boolean>(() => Boolean(getCachedCamoufoxStatus()?.installed));
+  const retryUrlRef = useRef<string | null>(null);
   const [showFilters, setShowFilters] = useState(true);
   const [mediaFor, setMediaFor] = useState<CaptureCandidate | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[]; label: string } | null>(null);
@@ -87,6 +91,24 @@ export function ExplorePage(props: ExplorePageProps) {
   const counts = useMemo(() => facetCounts(tree, view), [tree, view]);
   const selection = useMemo(() => selectedFiles(tree, selectedIds, view), [tree, selectedIds, view]);
   const byId = useMemo(() => { const m = new Map<string, ExploreNode>(); walk(tree, (n) => m.set(n.id, n)); rows.forEach((r) => m.set(r.node.id, r.node)); return m; }, [tree, rows]);
+
+  useEffect(() => {
+    void preloadCamoufoxStatus().then(
+      (status) => setCamoufoxInstalled(status.installed),
+      (error: unknown) => void emitLog("WARNING", "ui:explore", "Camoufox status unavailable", {}, error),
+    );
+  }, []);
+
+  const { install: camoufoxInstall, start: startCamoufoxInstall } = useCamoufoxInstall((done) => {
+    if (done.status?.installed) {
+      setCachedCamoufoxStatus(done.status);
+      setCamoufoxInstalled(true);
+      toast("Slim Camoufox installed — retrying page", { tone: "ok" });
+      const retryUrl = retryUrlRef.current;
+      retryUrlRef.current = null;
+      if (retryUrl) void data.explore(retryUrl, { headless: true, auth });
+    }
+  });
 
   // A URL handed over from the Add URL window explores immediately.
   useEffect(() => {
@@ -279,7 +301,25 @@ export function ExplorePage(props: ExplorePageProps) {
       {data.banner && (
         <div className={`xp-banner ${data.banner.tone}`} role="status">
           <Icon d={ic.info} size={13} />
-          <span className="xp-banner-text">{data.banner.text}</span>
+          <span className="xp-banner-text">
+            {camoufoxInstall.running
+              ? `Installing slim Camoufox fallback (${camoufoxInstall.percent}% · ${camoufoxInstall.message || "downloading…"})`
+              : camoufoxInstall.error
+                ? `${data.banner.text} (Camoufox install failed: ${camoufoxInstall.error})`
+                : data.banner.text}
+          </span>
+          {data.banner.verificationUrl && !camoufoxInstalled && (
+            <button
+              type="button"
+              disabled={camoufoxInstall.running}
+              onClick={() => {
+                retryUrlRef.current = data.banner?.verificationUrl ?? null;
+                void startCamoufoxInstall();
+              }}
+            >
+              {camoufoxInstall.running ? `Installing ${camoufoxInstall.percent}%…` : "Install Camoufox fallback"}
+            </button>
+          )}
           {data.banner.verificationUrl && /^https?:\/\//i.test(data.banner.verificationUrl) && (
             <button type="button" onClick={() => actions.openExternal(data.banner!.verificationUrl!)}>Open in browser</button>
           )}
