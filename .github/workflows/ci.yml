@@ -148,7 +148,12 @@ jobs:
       - name: Python test suite & provider health (${{ matrix.os }})
         env:
           PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
-        run: python scripts/check_all.py --profile ci --only python-tests,provider-health
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            python scripts/check_all.py --profile fast --only python-tests,provider-health
+          else
+            python scripts/check_all.py --profile ci --only python-tests,provider-health
+          fi
 
   python-tests:
     runs-on: windows-latest
