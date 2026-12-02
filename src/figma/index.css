@@ -1138,8 +1138,10 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
 .dl-row:not(:hover, :focus-within) > [data-pin-end]::after,
 .dl-row-small:not(:hover, :focus-within) > [data-pin-end]::before,
 .dl-row-small:not(:hover, :focus-within) > [data-pin-end]::after { opacity: 0; }
-/* The header's pinned cell is untitled, so a cover there is only an empty box
-   blanking out the last column titles whenever the table overflows. */
+/* The header's pinned cell is untitled, so any fill there is only an empty box over
+   the last column titles. On a glass window its inherited translucent tint stacks
+   on the header's own tint and shows as a darker block. */
+.dt-scroll[data-overflows] .dl-col-header > [data-pin-end] { background: none; }
 .dt-scroll[data-overflows] .dl-col-header > [data-pin-end]::before,
 .dt-scroll[data-overflows] .dl-col-header > [data-pin-end]::after { content: none; }
 .dt-scroll[data-overflows] [data-pin-end]::before {
@@ -1180,7 +1182,8 @@ body.col-reordering, body.col-reordering * { cursor: grabbing !important; user-s
   height: 24px;
   border: 1px solid transparent;
   border-radius: 5px;
-  background: var(--app-bg);
+  /* Collapsed it is just an icon: no fill, or it shows as a patch on a glass header. */
+  background: none;
   overflow: hidden;
   transition: width 200ms cubic-bezier(0.2, 0, 0, 1), border-color 0.12s ease;
 }
@@ -1192,6 +1195,13 @@ body.col-reordering, body.col-reordering * { cursor: grabbing !important; user-s
   background-color: var(--app-bg);
   background-image: linear-gradient(var(--surface-06), var(--surface-06));
   border-color: var(--line-07);
+}
+/* On a glass window the open field uses the header's own frosted tint; the blur
+   keeps covered column titles unreadable without an opaque slab. */
+html.window-glass .dl-find:focus-within,
+html.window-glass .dl-find[data-active] {
+  background-color: color-mix(in srgb, var(--app-bg) 70%, transparent);
+  backdrop-filter: blur(14px);
 }
 .dl-find:focus-within { border-color: var(--accent-light); }
 .dl-find-icon,
