@@ -11,7 +11,7 @@ import { useTrayCommands } from "./hooks/useTrayCommands";
 import { isTypingTarget, parseHotkeyMap } from "../lib/hotkeys";
 import { splitPastedLinks } from "../lib/pageLinks";
 import { setWindowMaterial } from "../api";
-import { pruneSelection } from "../lib/rangeSelection";
+import { pruneSelection, resolveTargetIds } from "../lib/rangeSelection";
 import { nextZoom, DEFAULT_ZOOM } from "../lib/zoom";
 import { windowAction } from "../api";
 import { ProviderPresentationContext } from "./icons";
@@ -210,6 +210,11 @@ export default function FigmaApp(props: FigmaAppProps) {
 
   // Every way to remove downloads (Delete key, toolbar, row button, menu) asks the
   // same question once.
+  const activeDownloadIds = resolveTargetIds(
+    selectedDownloadIds,
+    focusedDownloadId,
+    downloads.map((d) => d.id)
+  );
   const [deletePrompt, setDeletePrompt] = useState<string[] | null>(null);
   const requestDelete = (ids: string[]) => { if (ids.length) setDeletePrompt(ids); };
   const deleteNames = (deletePrompt ?? []).flatMap((id) => downloads.find((d) => d.id === id)?.name ?? []);
@@ -219,6 +224,7 @@ export default function FigmaApp(props: FigmaAppProps) {
     if (!ids.length) return;
     onRemoveTask?.(ids.length === 1 ? ids[0] : ids, deleteFiles);
     setSelectedDownloadIds((current) => current.filter((id) => !ids.includes(id)));
+    setFocusedDownloadId((current) => (current && ids.includes(current) ? null : current));
   };
 
   // The Add window opens over whatever page is showing.
@@ -263,8 +269,17 @@ export default function FigmaApp(props: FigmaAppProps) {
     "pause-all": () => onBulkAction?.("pause", downloads.filter((d) => d.status === "downloading").map((d) => d.id)),
     "resume-all": () => onBulkAction?.("resume", downloads.filter((d) => d.status === "paused").map((d) => d.id)),
     "clear-finished": requestClearCompleted,
-    // Only on Downloads: elsewhere Delete belongs to that page's own list.
-    "delete-selected": () => { if (page === "downloads") requestDelete(selectedDownloadIds); },
+    // Downloads and History own Delete here; Explore and Connections handle it in their own lists.
+    "delete-selected":
+      page === "downloads"
+        ? () => requestDelete(activeDownloadIds)
+        : page === "history"
+        ? () => {
+            if (!selectedHistoryIds.length) return;
+            onRemoveTask?.(selectedHistoryIds.length === 1 ? selectedHistoryIds[0] : selectedHistoryIds);
+            setSelectedHistoryIds([]);
+          }
+        : undefined,
     "go-downloads": () => onPageChange("downloads"),
     "go-grabber": () => onPageChange("explore"),
     "go-captchas": () => onPageChange("captchas"),
@@ -377,6 +392,7 @@ export default function FigmaApp(props: FigmaAppProps) {
           <GlobalToolbar
             downloads={downloadViews}
             selectedIds={selectedDownloadIds}
+            focusedId={focusedDownloadId}
             onTaskAction={onTaskAction}
             onBulkAction={onBulkAction}
             onRequestDelete={requestDelete}

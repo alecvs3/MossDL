@@ -4,6 +4,7 @@
 - Engine (Tier 2) is the sole source of truth for download state, speeds, and I/O. The UI observes; it never simulates engine state.
 - Desktop Shell (Tier 1) owns window borders, dragging, and native IPC. Do not emulate native window frames in CSS.
 - Provider data contracts are public and backward-compatible (append-only; preserve hierarchical tree nodes).
+- **Incremental Rust-First Core Direction**: Prefer Rust (`src-tauri/`) for all new core engine capabilities—networking, disk I/O, hashing/crypto, archives, IPC/native shims, and long-term lightweight state/control-plane paths—incrementally moving toward a fast-booting Rust front-door that spawns Python lazily only when needed. Keep Python focused on volatile site scrapers/providers (`plugins/`, `engine/providers/`), `yt-dlp`, `curl_cffi`, and stealth-browser/captcha orchestration; keep TypeScript/React for the desktop UI (`src/`) and browser extension (`browser_extension/`). Avoid C++ and avoid big-bang rewrites.
 
 ## Strict Prohibitions
 1. No Ad-Hoc UI Selection: Follow standard desktop conventions (`selectedIds`, `focusedId`, `anchorId`). Do not invent `isHighlighted` or bypass the selection machine.

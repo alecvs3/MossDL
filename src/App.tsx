@@ -61,6 +61,9 @@ import {
   clearHistory,
   getHistory,
   windowAction,
+  enterStealthSandbox,
+  exitStealthSandbox,
+  getStealthSandboxStatus,
 } from "./api";
 import { performTaskAction } from "./lib/transferActions";
 import { applyEngineEvents, extractArchiveChoices, type ArchiveChoice } from "./lib/engineEvents";
@@ -77,12 +80,30 @@ import { checkPythonEnvironment } from "./api";
 import CollectionPlanReview from "./components/CollectionPlanReview";
 import { DevLogConsole } from "./components/DevLogConsole";
 import { cacheAppearance, cachedAppearance } from "./figma/themes";
+import { toast } from "./figma/ui/Toasts";
 
 const isDevLogsMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("mode") === "dev-logs";
 
 const emptySettings: UiSettings = {
   general: {}, network: {}, appearance: {}, notifications: {}, captcha: {}, routes: {}, accounts: {},
 };
+
+const APP_SNAPSHOT_SECTIONS = [
+  "tasks",
+  "linkgrabber",
+  "routes",
+  "providers",
+  "captcha_pending",
+  "settings",
+];
+
+const HISTORY_INVALIDATING_EVENTS = new Set([
+  "TaskCompleted",
+  "TaskFailed",
+  "TaskCanceled",
+  "TaskDeleted",
+  "HistoryCleared",
+]);
 
 // Until the engine answers, render with the appearance saved at the last launch.
 const launchSettings = (): UiSettings => ({ ...emptySettings, appearance: cachedAppearance() });
@@ -121,7 +142,66 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [pythonSetupRequired, setPythonSetupRequired] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [sandboxWizard, setSandboxWizard] = useState<{ open: boolean; dir: string | null; coldBoot: boolean }>({
+    open: false,
+    dir: null,
+    coldBoot: false,
+  });
   const [archiveChoices, setArchiveChoices] = useState<ArchiveChoice[]>([]);
+
+  const openFreshSandboxWizard = useCallback(async () => {
+    try {
+      const res = await enterStealthSandbox();
+      setOnboardingOpen(false);
+      setSandboxWizard({ open: true, dir: res.sandbox_dir, coldBoot: false });
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not enter fresh-install sandbox");
+    }
+  }, []);
+
+  const dismissFreshSandboxWizard = useCallback(() => {
+    const wasColdBoot = sandboxWizard.coldBoot;
+    const closingDir = sandboxWizard.dir;
+    setSandboxWizard({ open: false, dir: null, coldBoot: false });
+    if (!wasColdBoot) {
+      void exitStealthSandbox(closingDir)
+        .then(() => {
+          void preloadClearcoteStatus({ force: true }).catch((error) => {
+            void emitLog("WARNING", "ui:wizard", "Could not refresh Clearcote status after sandbox", {}, error);
+          });
+          void preloadCamoufoxStatus({ force: true }).catch((error) => {
+            void emitLog("WARNING", "ui:wizard", "Could not refresh Camoufox status after sandbox", {}, error);
+          });
+        })
+        .catch((error) => {
+          void emitLog("WARNING", "ui:wizard", "Could not clean up fresh-install sandbox", {}, error);
+        });
+    }
+  }, [sandboxWizard.coldBoot, sandboxWizard.dir]);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    let active = true;
+    void getStealthSandboxStatus()
+      .then((st) => {
+        if (active && st.active) {
+          setOnboardingOpen(false);
+          setSandboxWizard({ open: true, dir: st.sandbox_dir, coldBoot: true });
+        }
+      })
+      .catch((error) => {
+        void emitLog("WARNING", "ui:wizard", "Could not inspect stealth sandbox status", {}, error);
+      });
+
+    const onOpenSandbox = () => { void openFreshSandboxWizard(); };
+    window.addEventListener("mossdl:open-fresh-sandbox-wizard", onOpenSandbox);
+    (window as Window & { __mossdlTestFreshWizard?: () => Promise<void> }).__mossdlTestFreshWizard = openFreshSandboxWizard;
+    return () => {
+      active = false;
+      window.removeEventListener("mossdl:open-fresh-sandbox-wizard", onOpenSandbox);
+      delete (window as Window & { __mossdlTestFreshWizard?: () => Promise<void> }).__mossdlTestFreshWizard;
+    };
+  }, [openFreshSandboxWizard]);
   const speedHistory = useSpeedHistory(tasks);
 
   const lastEventIdRef = useRef<number>(0);
@@ -131,6 +211,48 @@ export default function App() {
   const isRefreshingRef = useRef(false);
   const pendingRefreshRef = useRef(false);
   const shownRef = useRef(false);
+  const snapshotRevisionsRef = useRef<Record<string, string | number>>({});
+  const historyLoadedRef = useRef(false);
+  const pageRef = useRef<AppPage>(page);
+  pageRef.current = page;
+  const uiSettingsRef = useRef<UiSettings>(uiSettings);
+  uiSettingsRef.current = uiSettings;
+  const tasksCountRef = useRef(0);
+
+  // Reveal the native window immediately after first React paint using the cached
+  // appearance, rather than blocking visibility on Python engine boot & hydration.
+  useEffect(() => {
+    if (shownRef.current) return;
+    let cancelled = false;
+    const rafId = window.requestAnimationFrame(() => {
+      if (cancelled || shownRef.current) return;
+      shownRef.current = true;
+      void windowAction("show").catch((error) => {
+        console.error("[App] Could not reveal main window", error);
+      });
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  const refreshHistory = useCallback(async () => {
+    try {
+      const records = await getHistory();
+      historyLoadedRef.current = true;
+      setHistoryRecords(records);
+    } catch (error: unknown) {
+      console.warn("[App] History unavailable:", error);
+    }
+  }, []);
+
+  // Load History only when the History tab is opened (zero off-tab polling).
+  useEffect(() => {
+    if (page === "history") {
+      void refreshHistory();
+    }
+  }, [page, refreshHistory]);
 
   const refresh = useCallback(async () => {
     if (isRefreshingRef.current) {
@@ -142,15 +264,23 @@ export default function App() {
       do {
         pendingRefreshRef.current = false;
         const [snapshot, events, batches] = await Promise.all([
-          getUiSnapshot(),
+          getUiSnapshot(APP_SNAPSHOT_SECTIONS, snapshotRevisionsRef.current),
           getEventsSince(lastEventIdRef.current, 50).catch((eventsError) => {
             console.warn("[App] Engine event fetch failed; relying on snapshot resync:", eventsError);
             return [];
           }),
           listCaptureBatches(50).catch(() => []),
         ]);
-        getHistory().then(setHistoryRecords, (error: unknown) => console.warn("[App] History unavailable:", error));
-        setTasks(snapshot.tasks);
+        if (snapshot.section_revisions) {
+          snapshotRevisionsRef.current = {
+            ...snapshotRevisionsRef.current,
+            ...snapshot.section_revisions,
+          };
+        }
+        if (snapshot.tasks !== undefined) {
+          tasksCountRef.current = snapshot.tasks.length;
+          setTasks(snapshot.tasks);
+        }
         if (events.length > 0) {
           const maxId = Math.max(...events.map((e) => e.id));
           lastEventIdRef.current = Math.max(lastEventIdRef.current, maxId);
@@ -166,51 +296,78 @@ export default function App() {
               return fresh.length > 0 ? [...prev, ...fresh] : prev;
             });
           }
+          if (
+            (pageRef.current === "history" || historyLoadedRef.current) &&
+            events.some((e) => HISTORY_INVALIDATING_EVENTS.has(e.event_type))
+          ) {
+            void refreshHistory();
+          }
+          const cnlEvents = events.filter((e) => e.event_type === "CnlBatchReceived");
+          if (cnlEvents.length > 0) {
+            const totalCount = cnlEvents.reduce((sum, e) => sum + Number((e.payload as Record<string, unknown> | undefined)?.count || 0), 0);
+            const lastPayload = (cnlEvents[cnlEvents.length - 1].payload || {}) as Record<string, unknown>;
+            const pkg = typeof lastPayload.package === "string" && lastPayload.package ? ` (${lastPayload.package})` : "";
+            const label = totalCount === 1 ? "1 link" : `${totalCount} links`;
+            toast(`Click'N'Load captured ${label}${pkg} into LinkGrabber`, {
+              tone: "ok",
+              duration: 6000,
+              action: { label: "View", run: () => setPage("explore") },
+            });
+            setPage("explore");
+            void windowAction("show").catch((err) => {
+              console.warn("[App] Failed to surface window on Click'N'Load batch:", err);
+            });
+          }
           const eventIdsToAck = events.map((e) => e.id);
           void acknowledgeEvent(eventIdsToAck).catch((err) => {
             console.warn("[App] Failed to acknowledge engine events; they will replay on next refresh:", err);
           });
         }
-        setLinkEntries(snapshot.linkgrabber);
-        setRoutes(snapshot.routes);
-        setProviders(snapshot.providers ?? []);
-        const pendingCaptchas = snapshot.captcha_pending ?? [];
-        setCaptchaPending(pendingCaptchas);
-        setCaptureBatches(batches);
+        if (snapshot.linkgrabber !== undefined) setLinkEntries(snapshot.linkgrabber);
+        if (snapshot.routes !== undefined) setRoutes(snapshot.routes);
+        if (snapshot.providers !== undefined) setProviders(snapshot.providers);
+        if (snapshot.captcha_pending !== undefined) {
+          const pendingCaptchas = snapshot.captcha_pending;
+          setCaptchaPending(pendingCaptchas);
 
-        // Auto-open helper in default browser ONLY if explicitly enabled by user
-        const autoOpenManual = Boolean(readSetting(snapshot.settings, "captcha", "captchaAutoOpenManual", false));
-        if (autoOpenManual) {
-          for (const c of pendingCaptchas) {
-            // Open page_url if Turnstile (Cloudflare requires origin domain for widget rendering)
-            const targetUrl = (c.captcha_type === "turnstile" && (c.params?.page_url || c.params?.url))
-              ? (c.params?.page_url || c.params?.url)
-              : (c.loopback_url || c.params?.page_url || c.params?.url);
+          // Auto-open helper in default browser ONLY if explicitly enabled by user
+          const settingsForCaptcha = snapshot.settings ?? uiSettingsRef.current;
+          const autoOpenManual = Boolean(readSetting(settingsForCaptcha, "captcha", "captchaAutoOpenManual", false));
+          if (autoOpenManual) {
+            for (const c of pendingCaptchas) {
+              // Open page_url if Turnstile (Cloudflare requires origin domain for widget rendering)
+              const targetUrl = (c.captcha_type === "turnstile" && (c.params?.page_url || c.params?.url))
+                ? (c.params?.page_url || c.params?.url)
+                : (c.loopback_url || c.params?.page_url || c.params?.url);
 
-            if (targetUrl && !autoOpenedCaptchaIdsRef.current.has(c.id)) {
-              autoOpenedCaptchaIdsRef.current.add(c.id);
-              void openPath(targetUrl).catch((err) => {
-                console.warn(`[App] Failed to auto-open captcha URL ${targetUrl}:`, err);
-              });
+              if (targetUrl && !autoOpenedCaptchaIdsRef.current.has(c.id)) {
+                autoOpenedCaptchaIdsRef.current.add(c.id);
+                void openPath(targetUrl).catch((err) => {
+                  console.warn(`[App] Failed to auto-open captcha URL ${targetUrl}:`, err);
+                });
+              }
+            }
+          }
+          const activeIds = new Set(pendingCaptchas.map((c) => c.id));
+          for (const id of Array.from(autoOpenedCaptchaIdsRef.current)) {
+            if (!activeIds.has(id)) {
+              autoOpenedCaptchaIdsRef.current.delete(id);
             }
           }
         }
-        const activeIds = new Set(pendingCaptchas.map((c) => c.id));
-        for (const id of Array.from(autoOpenedCaptchaIdsRef.current)) {
-          if (!activeIds.has(id)) {
-            autoOpenedCaptchaIdsRef.current.delete(id);
+        setCaptureBatches(batches);
+
+        if (snapshot.settings !== undefined) {
+          setUiSettings(snapshot.settings);
+          cacheAppearance(snapshot.settings.appearance);
+
+          // Trigger first-run guide if not previously dismissed
+          const onboardingDone = Boolean(readSetting(snapshot.settings, "general", "onboardingCompleted", false));
+          if (!onboardingDone && !onboardingOpen && typeof window !== "undefined" && !localStorage.getItem("onboarding_dismissed")) {
+            setOnboardingOpen(true);
           }
         }
-
-        setUiSettings(snapshot.settings);
-        cacheAppearance(snapshot.settings.appearance);
         setPythonSetupRequired(false);
-
-        // Trigger first-run guide if not previously dismissed
-        const onboardingDone = Boolean(readSetting(snapshot.settings, "general", "onboardingCompleted", false));
-        if (!onboardingDone && !onboardingOpen && typeof window !== "undefined" && !localStorage.getItem("onboarding_dismissed")) {
-          setOnboardingOpen(true);
-        }
 
         // The save folder only changes through Settings, which updates it directly.
         if (!destinationLoadedRef.current) {
@@ -218,10 +375,11 @@ export default function App() {
           const saved = await getDownloadDirectory().catch(() => null);
           if (saved) setDestination(saved);
         }
-        setMessage(`${snapshot.tasks.length} transfer${snapshot.tasks.length === 1 ? "" : "s"} loaded`);
+        setMessage(`${tasksCountRef.current} transfer${tasksCountRef.current === 1 ? "" : "s"} loaded`);
 
       } while (pendingRefreshRef.current);
     } catch (error) {
+      snapshotRevisionsRef.current = {};
       const errMsg = error instanceof Error ? error.message : String(error);
       setMessage(errMsg || "Transfer engine unavailable");
       // Check if failure is due to Python missing on host
@@ -236,16 +394,8 @@ export default function App() {
         });
     } finally {
       isRefreshingRef.current = false;
-      if (!shownRef.current) {
-        try {
-          await windowAction("show");
-          shownRef.current = true;
-        } catch (error) {
-          console.error("[App] Could not reveal main window", error);
-        }
-      }
     }
-  }, [onboardingOpen]);
+  }, [onboardingOpen, refreshHistory]);
 
   async function openCollection(id: string): Promise<CollectionPlan> {
     const result = await getCollection(id);
@@ -294,21 +444,10 @@ export default function App() {
         void refresh();
       }
     };
-    let resizeTimer: number | undefined;
-    const onResize = () => {
-      if (resizeTimer) window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => {
-        lastRefreshRef.current = Date.now();
-        void refresh();
-      }, 120);
-    };
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("resize", onResize);
     return () => {
       window.clearInterval(timer);
-      if (resizeTimer) window.clearTimeout(resizeTimer);
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("resize", onResize);
     };
   }, [refresh, hasActiveTransfers]);
 
@@ -327,6 +466,7 @@ export default function App() {
     confirmClear: Boolean(readSetting(uiSettings, "general", "confirmClear", true)),
     hotkeys: String(readSetting(uiSettings, "general", "hotkeys", "")),
     clipboardWatcher: Boolean(readSetting(uiSettings, "general", "clipboardWatcher", false)),
+    clickNLoad: Boolean(readSetting(uiSettings, "general", "clickNLoad", false)),
     maxConcurrent: String(readSetting(uiSettings, "general", "maxConcurrent", "3")),
     speedLimit: Boolean(readSetting(uiSettings, "network", "speedLimit", false)),
     speedLimitVal: String(readSetting(uiSettings, "network", "speedLimitVal", "0")),
@@ -712,7 +852,16 @@ export default function App() {
         }}
       />
     )}
-    {onboardingOpen && (
+    {sandboxWizard.open && (
+      <WelcomeWizard
+        sandboxMode
+        sandboxDir={sandboxWizard.dir}
+        onDismiss={dismissFreshSandboxWizard}
+        currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
+        acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", true))}
+      />
+    )}
+    {onboardingOpen && !sandboxWizard.open && (
       <WelcomeWizard
         onDismiss={() => {
           setOnboardingOpen(false);

@@ -23,7 +23,7 @@ try {
 } finally { Pop-Location }
 $setup = Start-Process -FilePath $output -ArgumentList @('/S', '/NS', ('/D=' + $install)) -WindowStyle Hidden -Wait -PassThru
 if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
-foreach ($relative in @('MossDLValidation.exe', 'uninstall.exe', 'resources/archive-worker/archive-worker.exe', 'resources/transfer-engine/transfer-engine.exe', 'resources/transfer-engine/_internal/patchright/driver/package/cli.js', 'resources/transfer-core/transfer-core.exe')) {
+foreach ($relative in @('MossDLValidation.exe', 'uninstall.exe', 'resources/archive-worker/archive-worker.exe', 'resources/native-host/mossdl-native-host.exe', 'resources/transfer-engine/transfer-engine.exe', 'resources/transfer-engine/_internal/patchright/driver/package/cli.js', 'resources/transfer-core/transfer-core.exe')) {
   if (-not (Test-Path -LiteralPath (Join-Path $install $relative))) { throw "Missing installed file: $relative" }
 }
 if (Test-Path -LiteralPath (Join-Path $install 'resources/transfer-engine/_internal/patchright/driver/node.exe')) {

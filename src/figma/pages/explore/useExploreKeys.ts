@@ -58,7 +58,15 @@ export function useExploreKeys(p: {
     if (e.key === "End") return go(rows.length - 1);
     if (e.key === "PageDown") return go(index + PAGE);
     if (e.key === "PageUp") return go(index - PAGE);
-    if (!n) { if (e.key === "Enter" || e.key === " ") go(0); return; }
+    if (!n) {
+      if ((e.key === "Delete" || e.key === "Backspace") && p.selection.length > 0) {
+        e.preventDefault();
+        p.remove(p.selection);
+      } else if (e.key === "Enter" || e.key === " ") {
+        go(0);
+      }
+      return;
+    }
 
     if (isMenuKey(e)) {
       e.preventDefault();
@@ -83,7 +91,7 @@ export function useExploreKeys(p: {
       else p.primary(n);
     } else if (e.key === "Escape") {
       if (p.selectedIds.size) { e.preventDefault(); p.setSelectedIds(new Set()); }
-    } else if (e.key === "Delete") {
+    } else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       p.remove(p.selection.some((s) => s.id === n.id) ? p.selection : [n]);
     } else if (e.key === "*") {

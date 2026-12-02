@@ -34,6 +34,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Startup", label: "Minimize to tray", sub: "Keep running in tray when closed", words: "background system notification area close hide", toggle: "systemTray" },
   { tab: G, section: "Startup", label: "Resume on launch", sub: "Auto-resume unfinished downloads", words: "autostart continue", toggle: "autoStart" },
   { tab: G, section: "Startup", label: "Clipboard watcher", sub: "Pick up copied links", words: "copy paste monitor links", toggle: "clipboardWatcher" },
+  { tab: G, section: "Startup", label: "Click'N'Load (CNL2)", sub: "Listen on 127.0.0.1:9666 for browser Click'N'Load links into LinkGrabber", words: "cnl cnl2 jdownloader 9666 filecrypt flashgot", toggle: "clickNLoad" },
   { tab: G, section: "Startup", label: "Setup Wizard", sub: "Launch the initial configuration wizard", words: "onboarding welcome first run" },
   { tab: G, section: "Startup", label: "Browser Extension", sub: "MossDL Capture for Chrome, Edge, and Firefox", words: "addon capture integration brave opera" },
   { tab: G, section: "Storage", label: "Default save location", sub: "Where files are saved by default", words: "folder directory path destination download" },

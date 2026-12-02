@@ -141,18 +141,20 @@ export async function setWindowMaterial(material: "mica" | "acrylic" | "none"): 
 
 export type UiSnapshot = {
   revision: number;
-  tasks: Task[];
-  linkgrabber: LinkGrabberEntry[];
-  queues: QueueOption[];
-  accounts: ProviderAccount[];
-  routes: RouteProfile[];
-  providers: ProviderMetadata[];
-  captcha_pending: CaptchaChallenge[];
-  bandwidth: BandwidthProfile[];
-  notifications: NotificationSink[];
-  capabilities: BackendCapabilities;
-  health: BackendHealth;
-  settings: UiSettings;
+  section_revisions?: Record<string, string | number>;
+  unchanged_sections?: string[];
+  tasks?: Task[];
+  linkgrabber?: LinkGrabberEntry[];
+  queues?: QueueOption[];
+  accounts?: ProviderAccount[];
+  routes?: RouteProfile[];
+  providers?: ProviderMetadata[];
+  captcha_pending?: CaptchaChallenge[];
+  bandwidth?: BandwidthProfile[];
+  notifications?: NotificationSink[];
+  capabilities?: BackendCapabilities;
+  health?: BackendHealth;
+  settings?: UiSettings;
 };
 
 export type CaptureCandidate = {
@@ -957,12 +959,12 @@ export type ClearcoteStatus = {
 
 export type CamoufoxStatus = ClearcoteStatus;
 
-export async function checkClearcoteStatus(): Promise<ClearcoteStatus> {
-  return engine<ClearcoteStatus>("clearcote_status");
+export async function checkClearcoteStatus(sandboxDir?: string | null): Promise<ClearcoteStatus> {
+  return engine<ClearcoteStatus>("clearcote_status", sandboxDir ? { sandbox_dir: sandboxDir } : {});
 }
 
-export async function checkCamoufoxStatus(): Promise<CamoufoxStatus> {
-  return engine<CamoufoxStatus>("camoufox_status");
+export async function checkCamoufoxStatus(sandboxDir?: string | null): Promise<CamoufoxStatus> {
+  return engine<CamoufoxStatus>("camoufox_status", sandboxDir ? { sandbox_dir: sandboxDir } : {});
 }
 
 export type ClearcoteInstall = {
@@ -1015,6 +1017,9 @@ export type StealthBrowserItemProgress = {
 export type StealthBrowsersInstall = {
   running: boolean;
   overall_percent: number;
+  sandbox_active?: boolean;
+  sandbox_dir?: string | null;
+  sandbox_cleaned?: boolean;
   items: {
     node: StealthBrowserItemProgress;
     clearcote: StealthBrowserItemProgress;
@@ -1022,14 +1027,42 @@ export type StealthBrowsersInstall = {
   };
 };
 
+export type StealthSandboxStatus = {
+  active: boolean;
+  sandbox_dir: string | null;
+  cleaned?: boolean;
+  removed_dir?: string | null;
+};
+
 /** Starts bounded-concurrency parallel install of Node driver + Clearcote + Slim Camoufox. */
-export async function startStealthBrowsersInstall(targets?: Array<"node" | "clearcote" | "camoufox">): Promise<StealthBrowsersInstall> {
-  return engine<StealthBrowsersInstall>("stealth_browsers_install_start", targets ? { targets } : {});
+export async function startStealthBrowsersInstall(
+  targets?: Array<"node" | "clearcote" | "camoufox">,
+  sandboxDir?: string | null,
+): Promise<StealthBrowsersInstall> {
+  const params: Record<string, unknown> = {};
+  if (targets) params.targets = targets;
+  if (sandboxDir) params.sandbox_dir = sandboxDir;
+  return engine<StealthBrowsersInstall>("stealth_browsers_install_start", params);
 }
 
 /** Polls live per-component progress of the coordinated stealth-browser installer. */
 export async function getStealthBrowsersInstall(): Promise<StealthBrowsersInstall> {
   return engine<StealthBrowsersInstall>("stealth_browsers_install_progress");
+}
+
+/** Dev-only: enters an isolated temporary solver sandbox pretending zero prerequisites exist. */
+export async function enterStealthSandbox(): Promise<StealthSandboxStatus> {
+  return engine<StealthSandboxStatus>("stealth_sandbox_enter");
+}
+
+/** Dev-only: deletes the temporary solver sandbox and restores normal solver discovery. */
+export async function exitStealthSandbox(sandboxDir?: string | null): Promise<StealthSandboxStatus> {
+  return engine<StealthSandboxStatus>("stealth_sandbox_exit", sandboxDir ? { sandbox_dir: sandboxDir } : {});
+}
+
+/** Reports whether the engine is currently running inside a fresh-install solver sandbox. */
+export async function getStealthSandboxStatus(): Promise<StealthSandboxStatus> {
+  return engine<StealthSandboxStatus>("stealth_sandbox_status");
 }
 
 export async function configureAudioSolver(params: { speech_service?: string; wit_api_key?: string; google_api_key?: string; enabled?: boolean }): Promise<{ configured: boolean; speech_service?: string; enabled?: boolean }> {
@@ -1357,8 +1390,16 @@ export async function bulkTransferAction(action: "pause" | "resume" | "stop"): P
   return engine<BulkTransferActionResult>(method);
 }
 
-export async function getUiSnapshot(sections?: string[]): Promise<UiSnapshot> {
-  return engine<UiSnapshot>("ui_snapshot", sections?.length ? { sections } : {});
+export async function getUiSnapshot(
+  sections?: string[],
+  knownRevisions?: Record<string, string | number>
+): Promise<UiSnapshot> {
+  const params: Record<string, unknown> = {};
+  if (sections?.length) params.sections = sections;
+  if (knownRevisions && Object.keys(knownRevisions).length > 0) {
+    params.known_revisions = knownRevisions;
+  }
+  return engine<UiSnapshot>("ui_snapshot", params);
 }
 
 export async function getUiSettings(): Promise<UiSettings> {

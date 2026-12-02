@@ -1050,7 +1050,7 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
   position: relative;
   display: grid;
   align-items: center;
-  column-gap: 8px;
+  column-gap: 0;
   padding: 0 10px 0 14px;
   height: 44px;
   border-radius: 8px;
@@ -1074,7 +1074,7 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
    type and the header take the same inset and a 1px border (transparent on
    the header), which keeps each column edge on the same pixel. */
 .dt-scroll {
-  --dt-gap: 8px;
+  --dt-gap: 0px;
   --dt-row-pad-start: 14px;
   --dt-row-pad-end: 10px;
   --dt-row-border: 1px;
@@ -1154,17 +1154,19 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
   border-radius: 6px;
 }
 body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-select: none; }
+body.col-reordering, body.col-reordering * { cursor: grabbing !important; user-select: none; }
 
-/* ── Column header ─────────────────────────────────────────── */
+/* ── Column header (Windows 11 File Explorer Details-view style) ── */
 .dl-col-header {
   display: grid;
   align-items: center;
-  column-gap: 8px;
-  height: 26px;
+  column-gap: 0;
+  height: 32px;
   position: sticky;
   top: 0;
   z-index: 3;
   border: 1px solid transparent;
+  border-top-color: var(--line-07);
   border-bottom-color: var(--line-05);
   background: var(--app-bg);
   margin-bottom: 4px;
@@ -1173,15 +1175,44 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   position: relative;
   display: flex;
   align-items: center;
+  box-sizing: border-box;
   min-width: 0;
   height: 100%;
   cursor: default;
   user-select: none;
+  transition: background 0.12s cubic-bezier(0.2, 0, 0, 1);
+}
+.dl-col-head.reordering {
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), background 0.12s ease;
+  will-change: transform;
+}
+.dl-col-head[data-interactive]:hover {
+  background: var(--surface-06);
+}
+.dl-col-head[data-interactive]:hover .dl-col-head-label {
+  color: var(--ink-90);
+}
+.dl-col-head[data-interactive]:active:not(.resizing) {
+  background: var(--surface-10);
+}
+.dl-col-head[data-interactive]:active:not(.resizing) .dl-col-head-label {
+  transform: translateY(0.5px);
+}
+.dl-col-head.resizing {
+  background: var(--surface-08);
+}
+.dl-col-head.resizing .dl-col-head-label {
+  color: var(--ink-90);
+}
+.dl-col-head.dragging {
+  opacity: 0;
+  pointer-events: none;
 }
 .dl-col-head-label {
   display: flex;
   align-items: center;
-  gap: 3px;
+  justify-content: flex-start;
+  gap: 5px;
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -1189,38 +1220,78 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   border: 0;
   background: none;
   font: inherit;
-  font-size: 9.5px;
-  font-weight: 700;
-  color: var(--ink-30);
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-60);
+  letter-spacing: 0.005em;
   white-space: nowrap;
   overflow: hidden;
+  text-align: left;
+  transition: color 0.12s ease, transform 0.08s ease;
+}
+.dl-col-head[data-sorted] .dl-col-head-label {
+  color: var(--ink-85);
+}
+.dl-col-head-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
-  text-align: inherit;
+  white-space: nowrap;
 }
-.dl-col-head-label.sortable { cursor: pointer; border-radius: 3px; }
-.dl-col-head-label.sortable:hover { color: var(--ink-70); }
-.dl-col-head-label.sortable:focus-visible { outline: 2px solid var(--accent-light); outline-offset: -2px; }
-.dl-col-sort { font-size: 7px; color: var(--accent-light); }
-.dl-col-head.dragging { opacity: 0.45; }
-.dl-col-head.drop-target::before {
-  content: "";
+.dl-col-head-label.sortable { cursor: pointer; }
+.dl-col-head-label.sortable:focus-visible { outline: 2px solid var(--accent-light); outline-offset: -2px; border-radius: 3px; }
+/* Top-center sort chevron matching Windows 11 File Explorer */
+.dl-col-sort {
   position: absolute;
-  left: -5px;
-  top: 10%;
-  bottom: 10%;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--accent-light);
+  top: 2px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-70);
+  pointer-events: none;
+  transform: translateX(-50%) rotate(0deg);
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), color 0.12s ease;
 }
-/* The grab area straddles the divider, like Explorer's. */
+.dl-col-sort.desc {
+  transform: translateX(-50%) rotate(180deg);
+}
+.dl-col-head[data-interactive]:hover .dl-col-sort {
+  color: var(--ink-90);
+}
+/* Floating column card that tracks the pointer horizontally while rearranging */
+.dl-col-drag-ghost {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  padding-inline: 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-90);
+  background: color-mix(in srgb, var(--surface-menu) 92%, var(--accent-light) 8%);
+  border: 1px solid var(--line-12);
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38), 0 0 0 1px var(--line-07);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+  will-change: transform;
+}
+.dl-col-drag-ghost.settling {
+  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1), box-shadow 150ms ease, opacity 150ms ease;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+/* The grab area straddles the exact column boundary (right: 0), like Explorer's. */
 .dl-col-grip {
   position: absolute;
-  right: -6px;
+  right: -5px;
   top: 0;
   bottom: 0;
-  width: 11px;
+  width: 10px;
   cursor: col-resize;
   z-index: 2;
   touch-action: none;
@@ -1229,23 +1300,27 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
 .dl-col-grip::after {
   content: "";
   position: absolute;
-  left: 5px;
-  top: 18%;
-  bottom: 18%;
+  left: 4.5px;
+  top: 3px;
+  bottom: 3px;
   width: 1px;
-  background: var(--line-07);
-  transition: background 0.12s ease, width 0.12s ease;
+  background: var(--line-09);
+  transition: background 0.12s ease, width 0.12s ease, top 0.12s ease, bottom 0.12s ease, left 0.12s ease;
 }
 .dl-col-grip:hover::after,
 .dl-col-grip:focus-visible::after,
-.dl-col-head.resizing .dl-col-grip::after { background: var(--accent-light); width: 2px; left: 4.5px; }
+.dl-col-head.resizing .dl-col-grip::after {
+  background: var(--accent-light);
+  width: 2px;
+  left: 4px;
+  top: 0;
+  bottom: 0;
+}
 
-/* Text never touches a column divider. The header and the body cells take the
-   same inset, so the two stay aligned. */
+/* Symmetric inset on header and body cells keeps every column edge pixel-aligned. */
 .dl-col-head,
 .download-cell {
-  padding-left: 2px;
-  padding-right: 8px;
+  padding-inline: 12px;
 }
 .dl-col-head[data-header-cell="select"],
 .dl-col-head[data-header-cell="actions"],
@@ -1253,15 +1328,15 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
 .download-cell.col-select,
 .download-cell.col-actions,
 .download-cell.col-expand {
-  padding-left: 0;
-  padding-right: 0;
+  padding-inline: 0;
 }
 .dl-col-head[data-header-cell="select"],
 .dl-col-head[data-header-cell="expand"] { justify-content: center; }
 
-/* Body cells carry the column dividers so they follow resized columns. */
+/* Body cells carry subtle column dividers on the exact same right: 0 boundary. */
 .download-cell {
   position: relative;
+  box-sizing: border-box;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -1269,9 +1344,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
 .download-cell::after {
   content: "";
   position: absolute;
-  top: 20%;
-  right: -5px;
-  bottom: 20%;
+  top: 22%;
+  right: 0;
+  bottom: 22%;
   width: 1px;
   background: var(--border-subtle);
   pointer-events: none;
@@ -1319,7 +1394,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   position: relative;
   display: grid;
   align-items: center;
-  column-gap: 8px;
+  column-gap: 0;
   height: 30px;
   padding: 0 10px 0 14px;
   border-radius: 6px;

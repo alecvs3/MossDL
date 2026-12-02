@@ -1,11 +1,13 @@
 import React, { useState, useCallback, useContext, useEffect, useMemo } from "react";
 import type { AppSettings, Page, SettingsTab } from "../types";
-import type { RouteProfile, CaptchaChallenge, ProviderAccount } from "../../api";
+import type { RouteProfile, CaptchaChallenge, ProviderAccount, CnlStatus } from "../../api";
 import {
   listAccounts,
   createAccount,
   deleteAccount,
   getGoogleOAuthUrl,
+  getCnlStatus,
+  retryCnlBind,
   openPath,
 } from "../../api";
 import { Icon, ic, ProviderPresentationContext } from "../icons";
@@ -84,6 +86,22 @@ export function SettingsPage({
   const [googleAuthUrl, setGoogleAuthUrl] = useState<string | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
   const [accountSuccess, setAccountSuccess] = useState<string | null>(null);
+  const [cnlStatus, setCnlStatus] = useState<CnlStatus | null>(null);
+  const [cnlBusy, setCnlBusy] = useState(false);
+
+  const refreshCnlStatus = useCallback(async () => {
+    try {
+      const status = await getCnlStatus();
+      setCnlStatus(status);
+    } catch (error) {
+      console.warn("[Settings] Failed to read Click'N'Load status", error);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "general") return;
+    void refreshCnlStatus();
+  }, [tab, settings.clickNLoad, refreshCnlStatus]);
 
   const openLink = (url: string) => void openPath(url).catch((error: unknown) => toast(`Couldn't open: ${String(error)}`, { tone: "danger" }));
 
@@ -302,19 +320,92 @@ export function SettingsPage({
             <SettingRow label="Clipboard watcher" sub="Capture copied links into LinkGrabber">
               <Toggle on={settings.clipboardWatcher} onToggle={() => tog("clipboardWatcher")} />
             </SettingRow>
+            <SettingRow
+              label="Click'N'Load (CNL2)"
+              sub={
+                cnlStatus?.state === "port_in_use"
+                  ? "Port 9666 is already in use (another downloader may be listening)"
+                  : cnlStatus?.state === "error" && cnlStatus.error
+                    ? `Listener error: ${cnlStatus.error}`
+                    : "Listen on 127.0.0.1:9666 for browser Click'N'Load links into LinkGrabber"
+              }
+            >
+              <div className="flex items-center gap-2">
+                {Boolean(settings.clickNLoad) && cnlStatus && (
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
+                      cnlStatus.state === "listening"
+                        ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/25"
+                        : cnlStatus.state === "port_in_use" || cnlStatus.state === "error"
+                          ? "text-amber-300 bg-amber-500/10 border-amber-500/25"
+                          : "text-[var(--ink-60)] bg-[var(--surface-06)] border-[var(--line-09)]"
+                    }`}
+                  >
+                    {cnlStatus.state === "listening"
+                      ? `Listening :${cnlStatus.port}`
+                      : cnlStatus.state === "port_in_use"
+                        ? "Port 9666 in use"
+                        : cnlStatus.state === "error"
+                          ? "Bind error"
+                          : "Stopped"}
+                  </span>
+                )}
+                {Boolean(settings.clickNLoad) && (cnlStatus?.state === "port_in_use" || cnlStatus?.state === "error") && (
+                  <button
+                    type="button"
+                    disabled={cnlBusy}
+                    className="px-2 py-0.5 rounded text-[11px] font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors disabled:opacity-50"
+                    onClick={async () => {
+                      setCnlBusy(true);
+                      try {
+                        setCnlStatus(await retryCnlBind());
+                      } catch (error) {
+                        toast(`Retry failed: ${String(error)}`, { tone: "danger" });
+                      } finally {
+                        setCnlBusy(false);
+                      }
+                    }}
+                  >
+                    Retry
+                  </button>
+                )}
+                <Toggle
+                  on={Boolean(settings.clickNLoad)}
+                  onToggle={() => {
+                    void Promise.resolve(onSettingChange?.("general", "clickNLoad", !settings.clickNLoad)).finally(() => {
+                      void refreshCnlStatus();
+                    });
+                  }}
+                />
+              </div>
+            </SettingRow>
             <SettingRow label="Setup Wizard" sub="Launch the initial configuration wizard">
-              <button
-                type="button"
-                className="px-2.5 py-1 rounded text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors"
-                onClick={() => {
-                  try {
-                    localStorage.removeItem("onboarding_dismissed");
-                  } catch {}
-                  onSettingChange?.("general", "onboardingCompleted", false);
-                }}
-              >
-                Launch Wizard
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="px-2.5 py-1 rounded text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors"
+                  onClick={() => {
+                    try {
+                      localStorage.removeItem("onboarding_dismissed");
+                    } catch {}
+                    onSettingChange?.("general", "onboardingCompleted", false);
+                  }}
+                >
+                  Launch Wizard
+                </button>
+                {import.meta.env.DEV && (
+                  <button
+                    type="button"
+                    title="Dev-only: test the onboarding wizard pretending zero prerequisites are installed. Downloads go to a temp folder and delete immediately after verification."
+                    className="px-2.5 py-1 rounded text-xs font-medium text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 transition-colors"
+                    onClick={() => {
+                      window.dispatchEvent(new CustomEvent("mossdl:open-fresh-sandbox-wizard"));
+                    }}
+                  >
+                    Test Fresh Sandbox
+                  </button>
+                )}
+              </div>
             </SettingRow>
             <SettingRow label="Browser Extension" sub="MossDL Capture for Chrome, Edge, and Firefox">
               <div className="flex items-center gap-2">

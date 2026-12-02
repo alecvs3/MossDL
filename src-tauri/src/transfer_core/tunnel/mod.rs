@@ -68,19 +68,28 @@ pub struct Tunnels {
 
 impl Tunnels {
     /// Start (or return the already running) tunnel for `id`.
+    ///
+    /// Never holds `self.running` across DNS resolution or the WireGuard
+    /// handshake wait so an unreachable peer cannot block other tunnels,
+    /// `stop()`, or `status()`.
     pub async fn start(&self, id: &str, config: TunnelConfig) -> Result<serde_json::Value, String> {
-        let mut running = self.running.lock().await;
-        if let Some(existing) = running.get(id) {
-            let stats = existing.stats().await;
-            if stats.is_some() {
-                return Ok(existing.describe(stats));
-            }
-            // Its task died; replace it.
-            if let Some(dead) = running.remove(id) {
-                dead.stop();
+        {
+            let mut running = self.running.lock().await;
+            if let Some(existing) = running.get(id) {
+                let stats = existing.stats().await;
+                if stats.is_some() {
+                    return Ok(existing.describe(stats));
+                }
+                // Its task died; replace it.
+                if let Some(dead) = running.remove(id) {
+                    dead.stop();
+                }
             }
         }
-        let resolved = config.resolve()?;
+
+        let resolved = tokio::task::spawn_blocking(move || config.resolve())
+            .await
+            .map_err(|e| format!("config resolve task failed: {e}"))??;
         let index = self.next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 8;
         let peer = wg::Peer::connect(
             resolved.private_key, resolved.peer_public_key, resolved.preshared_key,
@@ -101,6 +110,17 @@ impl Tunnels {
             let stats = tunnel.stats().await;
             if stats.as_ref().and_then(|s| s.handshake_age).is_some() {
                 let described = tunnel.describe(stats);
+                let mut running = self.running.lock().await;
+                if let Some(existing) = running.get(id) {
+                    let existing_stats = existing.stats().await;
+                    if existing_stats.is_some() {
+                        tunnel.stop();
+                        return Ok(existing.describe(existing_stats));
+                    }
+                    if let Some(dead) = running.remove(id) {
+                        dead.stop();
+                    }
+                }
                 running.insert(id.to_string(), tunnel);
                 return Ok(described);
             }

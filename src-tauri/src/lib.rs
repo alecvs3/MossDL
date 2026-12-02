@@ -181,7 +181,23 @@ fn resolve_plugin_dir(
 }
 
 fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let data_dir = {
+        #[cfg(debug_assertions)]
+        {
+            match std::env::var_os("MOSSDL_DEV_DATA_DIR").filter(|v| !v.is_empty()) {
+                Some(override_dir) => {
+                    let p = std::path::PathBuf::from(override_dir);
+                    eprintln!("[Engine] Dev fresh-sandbox data_dir override: {}", p.display());
+                    p
+                }
+                None => app.path().app_data_dir().map_err(|e| e.to_string())?,
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            app.path().app_data_dir().map_err(|e| e.to_string())?
+        }
+    };
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     let resource_dir = app.path().resource_dir().ok();
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
@@ -604,17 +620,20 @@ fn browser_script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 fn browser_host_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let name = if cfg!(target_os = "windows") { "transfer-engine.exe" } else { "transfer-engine" };
+    let shim_name = if cfg!(target_os = "windows") { "mossdl-native-host.exe" } else { "mossdl-native-host" };
+    let engine_name = if cfg!(target_os = "windows") { "transfer-engine.exe" } else { "transfer-engine" };
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
     for candidate in [
-        resource_dir.join("resources").join("transfer-engine").join(name),
-        resource_dir.join(name),
+        resource_dir.join("resources").join("native-host").join(shim_name),
+        resource_dir.join(shim_name),
+        resource_dir.join("resources").join("transfer-engine").join(engine_name),
+        resource_dir.join(engine_name),
     ] {
         if candidate.is_file() {
             return Ok(candidate);
         }
     }
-    Err("the packaged transfer engine is required before browser capture installation".into())
+    Err("the packaged native host or transfer engine is required before browser capture installation".into())
 }
 
 fn browser_lifecycle(app: &tauri::AppHandle, action: &str, registration_root: Option<String>) -> Result<Value, String> {

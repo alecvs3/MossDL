@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import route_http
-from .node_driver_manager import default_solver_root, ensure_env_node_path, ensure_node_driver
+from .node_driver_manager import default_solver_root, ensure_env_node_path, ensure_node_driver, get_fresh_sandbox_root
 from .remote_zip import RangeNotSupportedError, _safe_extract_path, extract_remote_zip_filtered, write_zip_member
 from .telemetry import telemetry_bus
 
@@ -83,6 +83,9 @@ def is_stripped_member(member_path: str) -> bool:
 
 
 def get_camoufox_dir() -> Path:
+    sandbox = get_fresh_sandbox_root()
+    if sandbox is not None:
+        return sandbox / "camoufox"
     base = os.environ.get("CAMOUFOX_DIR")
     if base and Path(base).exists():
         return Path(base)
@@ -189,6 +192,10 @@ def get_camoufox_executable() -> Optional[Path]:
         for p in sorted(cdir.glob(pattern), reverse=True):
             if p.is_file():
                 return p
+
+    # In fresh-install sandbox mode, ignore host Camoufox caches and PATH.
+    if get_fresh_sandbox_root() is not None:
+        return None
 
     # 2. Existing upstream Camoufox user cache (newest version first)
     cache_roots: list[Path] = []
@@ -301,7 +308,7 @@ def install_camoufox(
     asset_url: Optional[str] = None,
 ) -> dict[str, Any]:
     """Download and unpack a slim Camoufox install into DEFAULT_INSTALL_DIR."""
-    target_dir = DEFAULT_INSTALL_DIR
+    target_dir = get_camoufox_dir() if get_fresh_sandbox_root() is not None else DEFAULT_INSTALL_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
 
     def _notify(pct: int, msg: str) -> None:

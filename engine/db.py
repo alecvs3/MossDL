@@ -32,6 +32,8 @@ class TaskStore:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self._lock = threading.RLock()
+        self._tasks_rev = 1
+        self._links_rev = 1
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -404,9 +406,24 @@ class TaskStore:
             pass
 
 
+    @property
+    def tasks_revision(self) -> int:
+        return self._tasks_rev
+
+    @property
+    def links_revision(self) -> int:
+        return self._links_rev
+
+    def db_data_version(self) -> int:
+        """Return SQLite PRAGMA data_version (changes on cross-connection writes)."""
+        with self._lock:
+            row = self.db.execute("PRAGMA data_version").fetchone()
+            return int(row[0]) if row else 0
+
     def _save_task_unlocked(self, task: DownloadTask) -> None:
         if task.id in self._deleted_task_ids:
             return
+        self._tasks_rev += 1
         self.db.execute("""INSERT INTO tasks
           (id, source_url, destination, display_name, password_ref, provider, state, size,
            completed_bytes, error, retry_count, resolved_json, route_profile_id, alternates_json,
@@ -555,6 +572,7 @@ class TaskStore:
                  json.dumps(self._strip_ephemeral(task.user_challenge or {})),
                  task.id))
             self.db.commit()
+            self._tasks_rev += 1
 
     def save_if_revision(self, task: DownloadTask, expected_revision: int) -> None:
         """Compare-and-save a task without changing the legacy save contract."""
@@ -648,6 +666,7 @@ class TaskStore:
                     "UPDATE tasks SET state='queued',error=?,recovery_reason=?,lease_id=NULL,heartbeat_at=NULL,"
                     "revision=revision+1,updated_at=CAST(strftime('%s','now') AS REAL) WHERE id=?",
                     [("Recovered after stale worker lease", "stale_lease", task_id) for task_id in ids])
+                self._tasks_rev += 1
             self.db.commit()
             return ids
 
@@ -1108,6 +1127,7 @@ class TaskStore:
                value.get("title"), value.get("error"), int(value.get("selected", False)),
                value.get("created_at") or now, now))
             self.db.commit()
+            self._links_rev += 1
             row = self.db.execute("SELECT * FROM link_grabber WHERE normalized_url=?", (value["normalized_url"],)).fetchone()
         return dict(row) | {"selected": bool(row["selected"])}
 
@@ -1139,6 +1159,7 @@ class TaskStore:
             params.extend([time.time(), link_id])
             self.db.execute(f"UPDATE link_grabber SET {assignments},updated_at=? WHERE id=?", params)
             self.db.commit()
+            self._links_rev += 1
         return next((row for row in self.list_links() if row["id"] == link_id), None)
 
     def bulk_update_links(self, link_ids: list[str], **values: Any) -> int:
@@ -1153,12 +1174,14 @@ class TaskStore:
                 f"UPDATE link_grabber SET {assignments},updated_at=? WHERE id IN ({','.join('?' for _ in link_ids)})",
                 params + list(link_ids))
             self.db.commit()
+            self._links_rev += 1
             return int(cur.rowcount)
 
     def delete_link(self, link_id: str) -> None:
         with self._lock:
             self.db.execute("DELETE FROM link_grabber WHERE id=?", (link_id,))
             self.db.commit()
+            self._links_rev += 1
 
     def save_bandwidth_profile(self, profile: dict[str, Any]) -> dict[str, Any]:
         scope = str(profile.get("scope", "global")).strip().lower()
@@ -1323,11 +1346,32 @@ class TaskStore:
             ).fetchall()
         return [self._row_to_task(r) for r in rows if r]
 
+    def list_by_state(self, state: str) -> list["DownloadTask"]:
+        """Return tasks matching a single state using idx_tasks_state."""
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM tasks WHERE state = ? ORDER BY queue_id, priority DESC, queue_order, created_at",
+                (state,),
+            ).fetchall()
+        return [self._row_to_task(r) for r in rows if r]
+
+    def list_by_package_key(self, package_key: str) -> list["DownloadTask"]:
+        """Return tasks matching an exact package_key using idx_tasks_package_key."""
+        if not package_key:
+            return []
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM tasks WHERE package_key = ? ORDER BY package_part_number, created_at",
+                (package_key,),
+            ).fetchall()
+        return [self._row_to_task(r) for r in rows if r]
+
     def delete(self, task_id: str) -> None:
         with self._lock:
             self._deleted_task_ids.add(str(task_id))
             self.db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             self.db.commit()
+            self._tasks_rev += 1
 
     def save_plan(self, task_id: str, provider: str | None, destination: str, expected_bytes: int,
                   policy_snapshot: dict[str, Any], credentials_ref: str | None,

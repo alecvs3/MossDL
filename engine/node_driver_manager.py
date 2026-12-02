@@ -8,6 +8,7 @@ demand during stealth-browser setup, MossDL cuts ~26-35 MB from every installer.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import inspect
 import json
@@ -18,6 +19,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+import threading
 import time
 import urllib.request
 import zipfile
@@ -34,6 +37,116 @@ MIN_NODE_MAJOR = 20
 _MANIFEST_NAME = ".mossdl_node_status.json"
 _VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 _CHUNK_BYTES = 256 * 1024
+
+_SANDBOX_LOCK = threading.Lock()
+_NODE_INSTALL_LOCK = threading.Lock()
+_SANDBOX_DIR: Optional[Path] = None
+_SAVED_NODE_ENV: Optional[str] = None
+_SAVED_NODE_ENV_SET = False
+
+
+def _is_valid_sandbox_path(path: Path) -> bool:
+    """Allow re-attaching only to ephemeral mossdl-fresh-* directories inside system temp."""
+    try:
+        resolved = path.resolve()
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        rel = resolved.relative_to(temp_root)
+        return bool(rel.parts) and rel.parts[0].startswith("mossdl-fresh-")
+    except (OSError, ValueError):
+        return False
+
+
+def attach_fresh_sandbox(sandbox_dir: str | Path) -> dict[str, Any]:
+    """Re-attach an existing temp sandbox dir (survives dev engine hot-reloads)."""
+    global _SANDBOX_DIR, _SAVED_NODE_ENV, _SAVED_NODE_ENV_SET
+    target = Path(sandbox_dir)
+    if not _is_valid_sandbox_path(target):
+        raise ValueError(f"Refusing non-temp sandbox path: {sandbox_dir}")
+    target.mkdir(parents=True, exist_ok=True)
+    with _SANDBOX_LOCK:
+        if _SANDBOX_DIR is None:
+            _SAVED_NODE_ENV_SET = "PLAYWRIGHT_NODEJS_PATH" in os.environ
+            _SAVED_NODE_ENV = os.environ.get("PLAYWRIGHT_NODEJS_PATH")
+        _SANDBOX_DIR = target
+        cur_env = os.environ.get("PLAYWRIGHT_NODEJS_PATH", "")
+        if cur_env:
+            try:
+                Path(cur_env).resolve().relative_to(target.resolve())
+            except (OSError, ValueError):
+                os.environ.pop("PLAYWRIGHT_NODEJS_PATH", None)
+    return {"active": True, "sandbox_dir": str(target)}
+
+
+def get_fresh_sandbox_root() -> Optional[Path]:
+    """Return active isolated dev fresh-install sandbox dir, or None in normal mode."""
+    with _SANDBOX_LOCK:
+        if _SANDBOX_DIR is not None:
+            return _SANDBOX_DIR
+    env_dir = os.environ.get("MOSSDL_FRESH_SANDBOX_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return None
+
+
+def is_fresh_sandbox_active() -> bool:
+    return get_fresh_sandbox_root() is not None
+
+
+def _cleanup_sandbox_on_exit() -> None:
+    with _SANDBOX_LOCK:
+        target = _SANDBOX_DIR
+    if target and target.exists():
+        shutil.rmtree(target, ignore_errors=True)
+
+
+atexit.register(_cleanup_sandbox_on_exit)
+
+
+def enter_fresh_sandbox() -> dict[str, Any]:
+    """Create a clean temp solver sandbox pretending zero prerequisites are installed."""
+    global _SANDBOX_DIR, _SAVED_NODE_ENV, _SAVED_NODE_ENV_SET
+    with _SANDBOX_LOCK:
+        if _SANDBOX_DIR is not None:
+            shutil.rmtree(_SANDBOX_DIR, ignore_errors=True)
+        else:
+            _SAVED_NODE_ENV_SET = "PLAYWRIGHT_NODEJS_PATH" in os.environ
+            _SAVED_NODE_ENV = os.environ.get("PLAYWRIGHT_NODEJS_PATH")
+        _SANDBOX_DIR = Path(tempfile.mkdtemp(prefix="mossdl-fresh-sandbox-"))
+        os.environ.pop("PLAYWRIGHT_NODEJS_PATH", None)
+        sandbox_path = _SANDBOX_DIR
+    return {"active": True, "sandbox_dir": str(sandbox_path)}
+
+
+def purge_sandbox_files() -> dict[str, Any]:
+    """Delete downloaded solver files inside the active sandbox while keeping the sandbox active."""
+    root = get_fresh_sandbox_root()
+    if root is None:
+        return {"cleaned": False, "sandbox_dir": None}
+    removed: list[str] = []
+    for sub in ("node", "clearcote", "camoufox"):
+        p = root / sub
+        if p.exists():
+            shutil.rmtree(p, ignore_errors=True)
+            removed.append(sub)
+    os.environ.pop("PLAYWRIGHT_NODEJS_PATH", None)
+    return {"cleaned": True, "sandbox_dir": str(root), "removed": removed}
+
+
+def exit_fresh_sandbox() -> dict[str, Any]:
+    """Remove the temp sandbox directory and restore normal solver discovery."""
+    global _SANDBOX_DIR, _SAVED_NODE_ENV, _SAVED_NODE_ENV_SET
+    with _SANDBOX_LOCK:
+        removed_dir = _SANDBOX_DIR
+        _SANDBOX_DIR = None
+        if removed_dir is not None and removed_dir.exists():
+            shutil.rmtree(removed_dir, ignore_errors=True)
+        if _SAVED_NODE_ENV_SET and _SAVED_NODE_ENV is not None:
+            os.environ["PLAYWRIGHT_NODEJS_PATH"] = _SAVED_NODE_ENV
+        else:
+            os.environ.pop("PLAYWRIGHT_NODEJS_PATH", None)
+        _SAVED_NODE_ENV = None
+        _SAVED_NODE_ENV_SET = False
+    return {"active": False, "cleaned": True, "removed_dir": str(removed_dir) if removed_dir else None}
 
 
 def default_solver_root() -> Path:
@@ -94,8 +207,24 @@ def _bundled_driver_node() -> Optional[Path]:
     return None
 
 
+def get_managed_node_dir() -> Path:
+    sandbox = get_fresh_sandbox_root()
+    if sandbox is not None:
+        return sandbox / "node"
+    return DEFAULT_NODE_DIR
+
+
 def find_compatible_node(*, allow_system: bool = True) -> tuple[Optional[Path], Optional[str], str]:
     """Return ``(path, version, source)`` for the best available Node >= 20 runtime."""
+    sandbox = get_fresh_sandbox_root()
+    if sandbox is not None:
+        managed = sandbox / "node" / _node_bin_name()
+        if managed.is_file():
+            ver = probe_node_version(managed)
+            if ver:
+                return managed, ver, "sandbox"
+        return None, None, "missing"
+
     env_path = os.environ.get("PLAYWRIGHT_NODEJS_PATH", "").strip()
     if env_path:
         p = Path(env_path)
@@ -186,6 +315,22 @@ def ensure_node_driver(
     version: str = NODE_LTS_VERSION,
 ) -> dict[str, Any]:
     """Reuse system/existing Node >= 20 or download only the single pinned Node executable."""
+    with _NODE_INSTALL_LOCK:
+        return _ensure_node_driver_unlocked(
+            progress_callback=progress_callback,
+            allow_system=allow_system,
+            base_url=base_url,
+            version=version,
+        )
+
+
+def _ensure_node_driver_unlocked(
+    progress_callback: Optional[Callable[[int, str], None]] = None,
+    *,
+    allow_system: bool = True,
+    base_url: Optional[str] = None,
+    version: str = NODE_LTS_VERSION,
+) -> dict[str, Any]:
     def _notify(pct: int, msg: str) -> None:
         if progress_callback:
             try:
@@ -199,7 +344,7 @@ def ensure_node_driver(
         _notify(100, f"Using existing Node.js {existing_ver} ({existing_src})")
         return get_node_driver_status(allow_system=allow_system)
 
-    target_dir = DEFAULT_NODE_DIR
+    target_dir = get_managed_node_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     bin_name = _node_bin_name()
     dest_bin = target_dir / bin_name

@@ -1,7 +1,8 @@
 param(
   [string]$Output = "src-tauri/resources/transfer-engine",
   [string]$TransferCoreOutput = "src-tauri/resources/transfer-core",
-  [string]$ArchiveWorkerOutput = "src-tauri/resources/archive-worker"
+  [string]$ArchiveWorkerOutput = "src-tauri/resources/archive-worker",
+  [string]$NativeHostOutput = "src-tauri/resources/native-host"
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,9 +11,9 @@ if (-not (Get-Command pyinstaller -ErrorAction SilentlyContinue)) {
   throw "Install PyInstaller before building the bundled Python engine."
 }
 # These imports are optional at runtime, so a build without them would succeed
-# and silently ship an engine missing TLS impersonation or media support.
-python -c "import curl_cffi, yt_dlp, patchright, playwright"
-if ($LASTEXITCODE -ne 0) { throw "Install curl_cffi, yt-dlp, patchright and playwright before bundling the engine." }
+# and silently ship an engine missing TLS impersonation, media, keyring, or CNL2 support.
+python -c "import curl_cffi, yt_dlp, patchright, playwright, keyring, Crypto"
+if ($LASTEXITCODE -ne 0) { throw "Install curl_cffi, yt-dlp, patchright, playwright, keyring, and pycryptodome before bundling the engine." }
 
 # Provider hooks ship as bundle resources outside the frozen archive and the
 # provider worker imports them at runtime, so static analysis never sees the
@@ -47,6 +48,8 @@ pyinstaller --clean --onedir --name transfer-engine `
   --add-data "${tlds}:engine" `
   --collect-all patchright `
   --collect-all playwright `
+  --collect-all keyring `
+  --copy-metadata keyring `
   @workerArgs `
   --exclude-module camoufox `
   --exclude-module browserforge `
@@ -103,3 +106,9 @@ cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bin
 if ($LASTEXITCODE -ne 0) { throw "Archive worker build failed." }
 $archiveName = if ($env:OS -eq "Windows_NT") { "archive-worker.exe" } else { "archive-worker" }
 Copy-Item -Force "src-tauri/target/release/$archiveName" (Join-Path $ArchiveWorkerOutput $archiveName)
+
+New-Item -ItemType Directory -Force -Path $NativeHostOutput | Out-Null
+cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bins --bin mossdl-native-host
+if ($LASTEXITCODE -ne 0) { throw "Native host shim build failed." }
+$nativeHostName = if ($env:OS -eq "Windows_NT") { "mossdl-native-host.exe" } else { "mossdl-native-host" }
+Copy-Item -Force "src-tauri/target/release/$nativeHostName" (Join-Path $NativeHostOutput $nativeHostName)

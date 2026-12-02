@@ -130,16 +130,22 @@ const IDLE_BATCH: StealthBrowsersInstall = {
   items: { node: IDLE_ITEM, clearcote: IDLE_ITEM, camoufox: IDLE_ITEM },
 };
 
-export function useStealthBrowsersInstall(onProgress?: (state: StealthBrowsersInstall) => void) {
+export function useStealthBrowsersInstall(
+  onProgress?: (state: StealthBrowsersInstall) => void,
+  options?: { skipCacheSync?: boolean },
+) {
   const [batch, setBatch] = useState<StealthBrowsersInstall>(IDLE_BATCH);
   const cb = useRef(onProgress);
   cb.current = onProgress;
+  const skipCacheSync = Boolean(options?.skipCacheSync);
 
   const syncCaches = useCallback((state: StealthBrowsersInstall) => {
-    if (state.items.clearcote.status) clearcoteCache.set(state.items.clearcote.status);
-    if (state.items.camoufox.status) camoufoxCache.set(state.items.camoufox.status);
+    if (!skipCacheSync) {
+      if (state.items.clearcote.status) clearcoteCache.set(state.items.clearcote.status);
+      if (state.items.camoufox.status) camoufoxCache.set(state.items.camoufox.status);
+    }
     cb.current?.(state);
-  }, []);
+  }, [skipCacheSync]);
 
   useEffect(() => {
     getStealthBrowsersInstall().then(
@@ -170,9 +176,9 @@ export function useStealthBrowsersInstall(onProgress?: (state: StealthBrowsersIn
     return () => window.clearInterval(timer);
   }, [batch.running, syncCaches]);
 
-  const start = useCallback(async (targets?: Array<"node" | "clearcote" | "camoufox">) => {
+  const start = useCallback(async (targets?: Array<"node" | "clearcote" | "camoufox">, sandboxDir?: string | null) => {
     try {
-      const next = await startStealthBrowsersInstall(targets);
+      const next = await startStealthBrowsersInstall(targets, sandboxDir);
       setBatch(next);
       syncCaches(next);
     } catch (e) {

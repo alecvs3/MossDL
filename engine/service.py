@@ -387,6 +387,7 @@ class EngineService:
         self.routes = RouteManager(self.store)
         self.tunnels = TunnelSupervisor(lambda ref: self.secrets.resolve_operation(ref))
         self.routes.tunnel_address = self.tunnels.ensure
+        self.routes.resolve_secret = lambda ref: self.secrets.resolve_operation(ref)
         # The browser asks per solve, so turning blocking off applies at once.
         from .browser_solver import set_ad_blocker
         set_ad_blocker(lambda: self._adblock() if self._ui_settings()["network"].get("adblock", True) else None)
@@ -515,6 +516,7 @@ class EngineService:
         self._multipart_transfer_events: dict[str, asyncio.Event] = {}
         self._origin_queue_counts: dict[str, tuple[int, int]] = {}
         self._live_progress: dict[str, dict[str, Any]] = {}
+        self._live_progress_rev = 0
         self._last_progress_db_save: dict[str, float] = {}
         self._terminal_listeners: list[Callable[[str, str, str | None], None]] = []
         self.storage_concurrency = StorageHostConcurrencyManager(
@@ -1160,12 +1162,20 @@ class EngineService:
                     and p.get("peer_public_key") and p.get("credential_ref")]
         ref = existing[0]["credential_ref"] if existing else None
         if method == "provider_account_logout":
+            existing_ids = {p["id"] for p in existing}
+            active_id = str(self.store.get_setting("active_route_profile", "direct") or "direct")
+            if active_id in existing_ids or route_http._active.profile_id in existing_ids:
+                # Never deadlock sign-out behind a broken/connecting tunnel belonging
+                # to the very Mullvad account being disconnected.
+                self.store.set_setting("active_route_profile", "direct")
+                route_http.set_active_route("direct", None)
+            for profile in existing:
+                self.tunnels.stop(profile["id"])
             if ref:
                 device_text = self.secrets.resolve_operation(ref)
                 if device_text:
                     mullvad.unregister(json.loads(device_text))
             for profile in existing:
-                self.tunnels.stop(profile["id"])
                 self.routes.delete(profile["id"])
             if ref:
                 self.secrets.delete(ref)
@@ -1196,8 +1206,12 @@ class EngineService:
         except Exception as exc:
             proxy, error = None, str(exc)
         # The user may have picked another route while this one was connecting.
-        if str(self.store.get_setting("active_route_profile", "direct") or "direct") == profile_id:
+        active_id = str(self.store.get_setting("active_route_profile", "direct") or "direct")
+        if active_id == profile_id:
             route_http.set_active_route(profile_id, proxy, error=error)
+        else:
+            # Tear down the newly finished tunnel if no running task needs it.
+            self._retain_tunnels(active_id)
 
     def _retain_tunnels(self, active_id: str) -> None:
         """Stop tunnels that neither the active route nor a running task uses."""
@@ -1226,29 +1240,101 @@ class EngineService:
             payload.update(live)
         return payload
 
-    def _ui_snapshot(self) -> dict[str, Any]:
-        health = {"ok": True, "engine_paused": self._engine_paused,
-                  "active_tasks": sum(1 for future in self._futures.values() if not future.done()),
-                  "plugins": self.plugins.list_health(),
-                  "provider_health": self.health_monitor.snapshots(),
-                  "cnl": self._cnl_server.status()}
-        return {
-            "revision": int(self.store.get_setting("ui_settings_revision", 0) or 0),
-            "tasks": [self._task_public(task) for task in self.store.list()],
-            "linkgrabber": self.store.list_links(),
-            "queues": self.store.list_queues(),
-            "accounts": [self._account_public(item) for item in self.store.list_accounts()],
-            "routes": self.routes.profiles(),
-            "providers": self.plugins.provider_catalog(),
-            "captcha_pending": self.captcha.list_pending_challenges(),
-            "bandwidth": self.store.list_bandwidth_profiles(),
-            "notifications": [{**item, "endpoint": _redact_diagnostic(item.get("endpoint"))}
-                              for item in self.store.list_notification_sinks()],
-            "capabilities": self._backend_capability_snapshot(),
-            "transfer_canary": self._canary_status(),
-            "health": health,
-            "settings": self._ui_settings(),
-        }
+    def _ui_snapshot(
+        self,
+        sections: list[str] | None = None,
+        known_revisions: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        all_sections = (
+            "tasks", "linkgrabber", "queues", "accounts", "routes", "providers",
+            "captcha_pending", "bandwidth", "notifications", "capabilities",
+            "transfer_canary", "health", "settings",
+        )
+        requested = [s for s in sections if s in all_sections] if sections else list(all_sections)
+        known = known_revisions if isinstance(known_revisions, dict) else {}
+        settings_rev = int(self.store.get_setting("ui_settings_revision", 0) or 0)
+        db_ver = self.store.db_data_version() if hasattr(self.store, "db_data_version") else 0
+
+        result: dict[str, Any] = {"revision": settings_rev}
+        section_revisions: dict[str, str | int] = {}
+        unchanged: list[str] = []
+
+        def _check_static_section(name: str, rev: str | int, builder: Any) -> None:
+            section_revisions[name] = rev
+            if known.get(name) == rev:
+                unchanged.append(name)
+                return
+            result[name] = builder()
+
+        def _check_hashed_section(name: str, builder: Any) -> None:
+            data = builder()
+            digest = hashlib.blake2b(
+                json.dumps(data, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8"),
+                digest_size=8,
+            ).hexdigest()
+            section_revisions[name] = digest
+            if known.get(name) == digest:
+                unchanged.append(name)
+                return
+            result[name] = data
+
+        for sec in requested:
+            if sec == "tasks":
+                tasks_rev = f"{getattr(self.store, 'tasks_revision', 0)}:{self._live_progress_rev}:{db_ver}"
+                _check_static_section("tasks", tasks_rev, lambda: [self._task_public(task) for task in self.store.list()])
+            elif sec == "linkgrabber":
+                links_rev = f"{getattr(self.store, 'links_revision', 0)}:{db_ver}"
+                _check_static_section("linkgrabber", links_rev, self.store.list_links)
+            elif sec == "settings":
+                _check_static_section("settings", f"{settings_rev}:{db_ver}", self._ui_settings)
+            elif sec == "captcha_pending":
+                pending = self.captcha.list_pending_challenges()
+                cap_rev = hashlib.blake2b(
+                    json.dumps(
+                        [(c.get("id"), c.get("generation"), c.get("state")) for c in pending],
+                        separators=(",", ":"),
+                    ).encode("utf-8"),
+                    digest_size=8,
+                ).hexdigest() if pending else "empty"
+                section_revisions["captcha_pending"] = cap_rev
+                if known.get("captcha_pending") == cap_rev:
+                    unchanged.append("captcha_pending")
+                else:
+                    result["captcha_pending"] = pending
+            elif sec == "routes":
+                _check_hashed_section("routes", self.routes.profiles)
+            elif sec == "providers":
+                _check_hashed_section("providers", self.plugins.provider_catalog)
+            elif sec == "queues":
+                result["queues"] = self.store.list_queues()
+            elif sec == "accounts":
+                result["accounts"] = [self._account_public(item) for item in self.store.list_accounts()]
+            elif sec == "bandwidth":
+                result["bandwidth"] = self.store.list_bandwidth_profiles()
+            elif sec == "notifications":
+                result["notifications"] = [
+                    {**item, "endpoint": _redact_diagnostic(item.get("endpoint"))}
+                    for item in self.store.list_notification_sinks()
+                ]
+            elif sec == "capabilities":
+                result["capabilities"] = self._backend_capability_snapshot()
+            elif sec == "transfer_canary":
+                result["transfer_canary"] = self._canary_status()
+            elif sec == "health":
+                result["health"] = {
+                    "ok": True,
+                    "engine_paused": self._engine_paused,
+                    "active_tasks": sum(1 for future in self._futures.values() if not future.done()),
+                    "plugins": self.plugins.list_health(),
+                    "provider_health": self.health_monitor.snapshots(),
+                    "cnl": self._cnl_server.status(),
+                }
+
+        if section_revisions:
+            result["section_revisions"] = section_revisions
+        if unchanged:
+            result["unchanged_sections"] = unchanged
+        return result
 
     def _transfer_backends(self) -> dict[str, Any]:
         return {
@@ -1724,7 +1810,10 @@ class EngineService:
             return api_description()
 
         if method == "ui_snapshot":
-            return self._ui_snapshot()
+            return self._ui_snapshot(
+                sections=params.get("sections"),
+                known_revisions=params.get("known_revisions"),
+            )
         if method == "ui_settings_get":
             return self._ui_settings()
         if method == "ui_settings_update":
@@ -2316,7 +2405,11 @@ class EngineService:
                     self.store.mark_event_published(event["id"])
             return {"delivered": delivered_count, "failed": failed_count}
         if method == "clear_completed_tasks":
-            completed_tasks = [task for task in self.store.list() if task.state == "completed"]
+            completed_tasks = (
+                self.store.list_by_state("completed")
+                if isinstance(self.store, TaskStore)
+                else [task for task in self.store.list() if task.state == "completed"]
+            )
             completed = [task.id for task in completed_tasks]
             for task_id in completed:
                 self.store.delete(task_id)
@@ -3236,8 +3329,11 @@ class EngineService:
             challenge_id = params["challenge_id"]
             return {"url": self.captcha.loopback_solver.get_url(challenge_id)}
         if method == "clearcote_status":
-            from .clearcote_manager import get_clearcote_status
-            return get_clearcote_status()
+            from . import clearcote_manager, node_driver_manager
+            if params.get("sandbox_dir"):
+                node_driver_manager.attach_fresh_sandbox(params["sandbox_dir"])
+                clearcote_manager._VERIFIED_EXE_CACHE.clear()
+            return clearcote_manager.get_clearcote_status()
         if method == "clearcote_install":
             from .clearcote_manager import install_clearcote
             return install_clearcote()
@@ -3251,8 +3347,11 @@ class EngineService:
             from .clearcote_manager import uninstall_clearcote
             return {"uninstalled": uninstall_clearcote()}
         if method == "camoufox_status":
-            from .camoufox_manager import get_camoufox_status
-            return get_camoufox_status()
+            from . import camoufox_manager, node_driver_manager
+            if params.get("sandbox_dir"):
+                node_driver_manager.attach_fresh_sandbox(params["sandbox_dir"])
+                camoufox_manager._VERIFIED_EXE_CACHE.clear()
+            return camoufox_manager.get_camoufox_status()
         if method == "camoufox_install":
             from .camoufox_manager import install_camoufox
             return install_camoufox()
@@ -3266,14 +3365,37 @@ class EngineService:
             from .camoufox_manager import uninstall_camoufox
             return {"uninstalled": uninstall_camoufox()}
         if method == "node_driver_status":
-            from .node_driver_manager import get_node_driver_status
-            return get_node_driver_status()
+            from . import node_driver_manager
+            if params.get("sandbox_dir"):
+                node_driver_manager.attach_fresh_sandbox(params["sandbox_dir"])
+            return node_driver_manager.get_node_driver_status()
         if method == "stealth_browsers_install_start":
             from .stealth_installer import stealth_install_job
-            return stealth_install_job.start(params.get("targets"))
+            return stealth_install_job.start(params.get("targets"), sandbox_dir=params.get("sandbox_dir"))
         if method == "stealth_browsers_install_progress":
             from .stealth_installer import stealth_install_job
             return stealth_install_job.snapshot()
+        if method == "stealth_sandbox_enter":
+            from . import camoufox_manager, clearcote_manager, node_driver_manager
+            from .stealth_installer import stealth_install_job
+            clearcote_manager._VERIFIED_EXE_CACHE.clear()
+            camoufox_manager._VERIFIED_EXE_CACHE.clear()
+            stealth_install_job.reset()
+            return node_driver_manager.enter_fresh_sandbox()
+        if method == "stealth_sandbox_exit":
+            from . import camoufox_manager, clearcote_manager, node_driver_manager
+            from .stealth_installer import stealth_install_job
+            if params.get("sandbox_dir") and not node_driver_manager.is_fresh_sandbox_active():
+                node_driver_manager.attach_fresh_sandbox(params["sandbox_dir"])
+            res = node_driver_manager.exit_fresh_sandbox()
+            clearcote_manager._VERIFIED_EXE_CACHE.clear()
+            camoufox_manager._VERIFIED_EXE_CACHE.clear()
+            stealth_install_job.reset()
+            return res
+        if method == "stealth_sandbox_status":
+            from .node_driver_manager import get_fresh_sandbox_root
+            root = get_fresh_sandbox_root()
+            return {"active": root is not None, "sandbox_dir": str(root) if root is not None else None}
         if method == "archive_detect_package":
             return self.archive_orchestrator.inspect_file(params["path"])
         if method == "archive_join_parts":
@@ -3809,7 +3931,8 @@ class EngineService:
                 self._controls.pop(tid, None)
                 self._telemetry_samples.pop(tid, None)
                 self._telemetry_session.pop(tid, None)
-                self._live_progress.pop(tid, None)
+                if self._live_progress.pop(tid, None) is not None:
+                    self._live_progress_rev += 1
                 self._last_progress_save.pop(tid, None)
                 fut = self._futures.pop(tid, None)
                 if fut and hasattr(fut, "cancel"):
@@ -3990,6 +4113,7 @@ class EngineService:
             "eta_seconds": task.eta_seconds,
             "telemetry_updated_at": task.telemetry_updated_at,
         }
+        self._live_progress_rev += 1
         last_saved = self._last_progress_save.get(task.id, 0.0)
         is_complete = bool(task.size and count >= task.size)
         if (now - last_saved >= 2.0) or is_complete:
@@ -4129,7 +4253,8 @@ class EngineService:
         task_dict = task.to_dict()
         self.store.save_with_event(task, event_type, {**task_dict, "reason": error}, from_state=previous)
         if state in {"completed", "failed", "canceled", "paused", "queued"}:
-            self._live_progress.pop(task.id, None)
+            if self._live_progress.pop(task.id, None) is not None:
+                self._live_progress_rev += 1
             self._telemetry_samples.pop(task.id, None)
             self._telemetry_session.pop(task.id, None)
         if state in {"completed", "failed", "canceled"}:
@@ -6895,7 +7020,11 @@ class EngineService:
             if target:
                 return target
         if job.package_key:
-            package_tasks = [t for t in self.store.list() if t.package_key == job.package_key]
+            package_tasks = (
+                self.store.list_by_package_key(job.package_key)
+                if isinstance(self.store, TaskStore)
+                else [t for t in self.store.list() if t.package_key == job.package_key]
+            )
             leader = next((t for t in package_tasks if t.id == job.package_leader_id), None)
             target = leader or (package_tasks[0] if package_tasks else None)
             if target:
@@ -7222,8 +7351,12 @@ class EngineService:
             # and since no later event re-triggers the sweep, the whole package was
             # left unarchived. Observed live: three parts completed, zero archive
             # jobs, and no log line saying why.
-            package_tasks = [t if t.id != task.id else task
-                             for t in self.store.list() if t.package_key == task.package_key]
+            raw_pkg_tasks = (
+                self.store.list_by_package_key(task.package_key)
+                if isinstance(self.store, TaskStore)
+                else [t for t in self.store.list() if t.package_key == task.package_key]
+            )
+            package_tasks = [t if t.id != task.id else task for t in raw_pkg_tasks]
             if not any(t.id == task.id for t in package_tasks):
                 package_tasks.append(task)
             if task.package_part_count and len(package_tasks) < task.package_part_count:
@@ -8004,11 +8137,33 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
     """Serve authenticated JSON-RPC over stdio using the same headless gate as HTTP."""
     owned_service = service is None
     service = service or EngineService(data_dir)
+    bridge_server = None
     if owned_service:
         # The app itself (not a test harness): refresh week-old filter lists in
-        # the background, on the active route.
+        # the background, on the active route, and expose the authenticated
+        # local browser-extension bridge for the lightweight Rust native host.
         service._refresh_filter_lists_if_due()
         service._wipe_explore_on_launch()
+        try:
+            from .browser_bridge import BrowserBridgeServer
+            bridge_server = BrowserBridgeServer(data_dir, service.dispatch)
+            bridge_port = bridge_server.start()
+            telemetry_bus.record(
+                level="INFO",
+                subsystem="engine:browser_bridge",
+                message=f"Browser bridge IPC listening on 127.0.0.1:{bridge_port}",
+                context={"port": bridge_port, "info_path": str(bridge_server.info_path)},
+                tier="engine",
+            )
+        except Exception as exc:
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:browser_bridge",
+                message=f"Could not start browser bridge IPC server: {exc}",
+                context={"error": str(exc)},
+                tier="engine",
+            )
+            bridge_server = None
     input_stream = input_stream or sys.stdin
     output_stream = output_stream or sys.stdout
     bootstrap_token = token or os.environ.get("TRANSFER_MANAGER_API_TOKEN")
@@ -8063,6 +8218,8 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
                     "type": type(exc).__name__, "message": _redact_diagnostic(str(exc)), "traceback": trace}}
             emit(response)
     finally:
+        if bridge_server is not None:
+            bridge_server.close()
         if owned_service:
             service.close()
 

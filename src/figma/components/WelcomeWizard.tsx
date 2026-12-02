@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { openPath, type CamoufoxInstall, type CamoufoxStatus, type ClearcoteStatus } from "../../api";
+import {
+  checkCamoufoxStatus,
+  checkClearcoteStatus,
+  openPath,
+  type CamoufoxInstall,
+  type CamoufoxStatus,
+  type ClearcoteStatus,
+} from "../../api";
 import { emitLog } from "../../lib/telemetry";
 import { EXTENSION_STORES } from "../extensionLinks";
 import { Icon, ic } from "../icons";
@@ -63,6 +70,8 @@ export interface WelcomeWizardProps {
   onSettingChange?: (tab: "appearance" | "network", key: string, value: string | boolean) => void;
   currentTheme?: string;
   acrylic?: boolean;
+  sandboxMode?: boolean;
+  sandboxDir?: string | null;
 }
 
 const STEPS = [
@@ -79,11 +88,13 @@ export function WelcomeWizard({
   onSettingChange,
   currentTheme = "midnight",
   acrylic = true,
+  sandboxMode = false,
+  sandboxDir = null,
 }: WelcomeWizardProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState<Step>("solver");
-  const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(() => getCachedClearcoteStatus());
-  const [camoufox, setCamoufox] = useState<CamoufoxStatus | null>(() => getCachedCamoufoxStatus());
+  const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(() => (sandboxMode ? null : getCachedClearcoteStatus()));
+  const [camoufox, setCamoufox] = useState<CamoufoxStatus | null>(() => (sandboxMode ? null : getCachedCamoufoxStatus()));
   const [clearcoteError, setClearcoteError] = useState<string>("");
   const [camoufoxError, setCamoufoxError] = useState<string>("");
   const [selectedTheme, setSelectedTheme] = useState(currentTheme);
@@ -99,14 +110,16 @@ export function WelcomeWizard({
 
   useEffect(() => {
     let active = true;
-    preloadClearcoteStatus({ force: true }).then(
+    const fetchClearcote = sandboxMode ? checkClearcoteStatus(sandboxDir) : preloadClearcoteStatus({ force: true });
+    const fetchCamoufox = sandboxMode ? checkCamoufoxStatus(sandboxDir) : preloadCamoufoxStatus({ force: true });
+    fetchClearcote.then(
       (status) => { if (active) { setClearcoteError(""); setClearcote(status); } },
       (error: unknown) => {
         void emitLog("WARNING", "ui:wizard", "Clearcote status unavailable", {}, error);
         if (active) setClearcoteError("Could not verify Clearcote status.");
       },
     );
-    preloadCamoufoxStatus({ force: true }).then(
+    fetchCamoufox.then(
       (status) => { if (active) { setCamoufoxError(""); setCamoufox(status); } },
       (error: unknown) => {
         void emitLog("WARNING", "ui:wizard", "Camoufox status unavailable", {}, error);
@@ -114,12 +127,12 @@ export function WelcomeWizard({
       },
     );
     return () => { active = false; };
-  }, []);
+  }, [sandboxMode, sandboxDir]);
 
   const { batch, start: startBatch } = useStealthBrowsersInstall((state) => {
     if (state.items.clearcote.status) setClearcote(state.items.clearcote.status);
     if (state.items.camoufox.status) setCamoufox(state.items.camoufox.status);
-  });
+  }, { skipCacheSync: sandboxMode });
 
   const anyInstalling = batch.running;
   const checkingBrowsers = clearcote === null || camoufox === null;
@@ -127,9 +140,10 @@ export function WelcomeWizard({
   const nodeItem = batch.items.node;
   const clearcoteInstall = batch.items.clearcote;
   const camoufoxInstall = batch.items.camoufox;
+  const activeSandboxDir = batch.sandbox_dir ?? sandboxDir;
 
   const installStealthBrowsers = () => {
-    if (!batch.running) void startBatch(["node", "clearcote", "camoufox"]);
+    if (!batch.running) void startBatch(["node", "clearcote", "camoufox"], sandboxMode ? activeSandboxDir : undefined);
   };
 
   const stepIndex = STEPS.findIndex((item) => item.id === step);
@@ -137,8 +151,10 @@ export function WelcomeWizard({
 
   function selectTheme(theme: (typeof THEMES)[number]) {
     setSelectedTheme(theme.id);
-    onSettingChange?.("appearance", "themeName", theme.id);
-    onSettingChange?.("appearance", "colorAccent", theme.accent);
+    if (!sandboxMode) {
+      onSettingChange?.("appearance", "themeName", theme.id);
+      onSettingChange?.("appearance", "colorAccent", theme.accent);
+    }
   }
 
   function openWizardLink(url: string) {
@@ -155,7 +171,7 @@ export function WelcomeWizard({
       <header className="setup-header">
         <span className="setup-icon" aria-hidden="true"><Icon d={current.icon} size={18} /></span>
         <div className="setup-title">
-          <h2 id="setup-title">Setup Wizard</h2>
+          <h2 id="setup-title">{sandboxMode ? "Setup Wizard (Fresh Sandbox)" : "Setup Wizard"}</h2>
           <p>{current.description}</p>
         </div>
         <button type="button" className="ui-btn ghost" onClick={onDismiss} aria-label="Close setup wizard">
@@ -174,11 +190,32 @@ export function WelcomeWizard({
       </nav>
 
       <div className="setup-body">
+        {sandboxMode && (
+          <section className="setup-card setup-sandbox-banner" role="status">
+            <h3>Dev Fresh-Install Sandbox</h3>
+            <p>
+              Acting as a brand-new install with zero prerequisites (ignoring host Node.js, Clearcote, and Camoufox).
+              Downloads extract into an ephemeral temp directory and are deleted immediately after verification.
+            </p>
+            {activeSandboxDir && <code className="setup-sandbox-path">{activeSandboxDir}</code>}
+            {batch.sandbox_cleaned && (
+              <p className="setup-success">Temp sandbox downloads verified and immediately deleted from disk.</p>
+            )}
+          </section>
+        )}
+
         {step === "solver" && (
           <>
-            {(nodeItem.running || nodeItem.error) && (
+            {(nodeItem.running || nodeItem.error || (sandboxMode && nodeItem.installed)) && (
               <section className="setup-card">
-                <h3>Browser Driver Runtime (Node.js)</h3>
+                <h3 className={nodeItem.installed && !nodeItem.running ? "setup-success" : undefined}>
+                  {nodeItem.installed && !nodeItem.running
+                    ? "Browser Driver Runtime (Node.js) installed and verified"
+                    : "Browser Driver Runtime (Node.js)"}
+                </h3>
+                {nodeItem.installed && !nodeItem.running && nodeItem.status && (
+                  <p>{nodeItem.status.version ? `Version ${nodeItem.status.version} · ` : ""}{nodeItem.status.size_mb} MB</p>
+                )}
                 {nodeItem.running && (
                   <div style={{ marginTop: 6 }}>
                     <div className="setup-progress-label">
@@ -209,7 +246,7 @@ export function WelcomeWizard({
             <label className="setup-card setup-option">
               <input type="checkbox" checked={adblockLists} onChange={(event) => {
                 setAdblockLists(event.target.checked);
-                onSettingChange?.("network", "adblockFullLists", event.target.checked);
+                if (!sandboxMode) onSettingChange?.("network", "adblockFullLists", event.target.checked);
               }} />
               <span>
                 <strong>Block ads with uBlock Origin’s filter lists</strong>
@@ -239,7 +276,7 @@ export function WelcomeWizard({
             <label className="setup-card setup-option">
               <input type="checkbox" checked={selectedAcrylic} onChange={(event) => {
                 setSelectedAcrylic(event.target.checked);
-                onSettingChange?.("appearance", "acrylic", event.target.checked);
+                if (!sandboxMode) onSettingChange?.("appearance", "acrylic", event.target.checked);
               }} />
               <span>
                 <strong>Frosted Glass Blur</strong>

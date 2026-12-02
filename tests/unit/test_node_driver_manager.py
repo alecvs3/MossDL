@@ -156,6 +156,41 @@ class NodeDriverManagerTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_fresh_sandbox_isolates_prereqs_and_restores_env_on_exit(self) -> None:
+        from engine import camoufox_manager, clearcote_manager
+
+        with mock.patch.dict(os.environ, {"PLAYWRIGHT_NODEJS_PATH": "/fake/existing/node"}):
+            res = ndm.enter_fresh_sandbox()
+            sandbox_root = Path(res["sandbox_dir"])
+            try:
+                self.assertTrue(res["active"])
+                self.assertTrue(sandbox_root.is_dir())
+                self.assertTrue(ndm.is_fresh_sandbox_active())
+                self.assertEqual(ndm.get_managed_node_dir(), sandbox_root / "node")
+                self.assertEqual(clearcote_manager.get_clearcote_dir(), sandbox_root / "clearcote")
+                self.assertEqual(camoufox_manager.get_camoufox_dir(), sandbox_root / "camoufox")
+                # Even if host tools exist, sandbox pretends nothing is installed.
+                self.assertEqual(ndm.find_compatible_node(allow_system=True), (None, None, "missing"))
+                self.assertIsNone(clearcote_manager.get_clearcote_executable())
+                self.assertIsNone(camoufox_manager.get_camoufox_executable())
+
+                # Create dummy downloaded files and verify purge_sandbox_files deletes them immediately.
+                for sub in ("node", "clearcote", "camoufox"):
+                    d = sandbox_root / sub
+                    d.mkdir(parents=True, exist_ok=True)
+                    (d / "payload.bin").write_bytes(b"temp")
+                purged = ndm.purge_sandbox_files()
+                self.assertTrue(purged["cleaned"])
+                self.assertEqual(set(purged["removed"]), {"node", "clearcote", "camoufox"})
+                for sub in ("node", "clearcote", "camoufox"):
+                    self.assertFalse((sandbox_root / sub).exists())
+            finally:
+                exit_res = ndm.exit_fresh_sandbox()
+
+            self.assertFalse(exit_res["active"])
+            self.assertFalse(sandbox_root.exists())
+            self.assertEqual(os.environ.get("PLAYWRIGHT_NODEJS_PATH"), "/fake/existing/node")
+
 
 if __name__ == "__main__":
     unittest.main()

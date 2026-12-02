@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { selectRange, toggleSelection, pruneSelection } from "../src/lib/rangeSelection.ts";
+import { selectRange, toggleSelection, pruneSelection, resolveTargetIds } from "../src/lib/rangeSelection.ts";
 import { clampZoom, nextZoom, MIN_ZOOM, MAX_ZOOM } from "../src/lib/zoom.ts";
 import { getCommandState } from "../src/figma/commands.ts";
 import { settingDefinition, validateSetting } from "../src/figma/settingsSchema.ts";
@@ -10,6 +10,11 @@ assert.deepEqual(selectRange(["a", "b", "c", "d"], "d", "b"), ["b", "c", "d"]);
 assert.deepEqual(toggleSelection(["a", "b"], "a"), ["b"]);
 assert.deepEqual(toggleSelection(["b"], "a"), ["b", "a"]);
 assert.deepEqual(pruneSelection(["a", "missing"], ["a", "b"]), ["a"]);
+assert.deepEqual(resolveTargetIds([], "a", ["a", "b"]), ["a"]);
+assert.deepEqual(resolveTargetIds(["b"], "a", ["a", "b"]), ["b"]);
+assert.deepEqual(resolveTargetIds([], "missing", ["a", "b"]), []);
+assert.deepEqual(resolveTargetIds(["missing"], "a", ["a", "b"]), ["a"]);
+assert.deepEqual(resolveTargetIds([], null, ["a", "b"]), []);
 
 assert.equal(clampZoom(MIN_ZOOM - 10), MIN_ZOOM);
 assert.equal(clampZoom(MAX_ZOOM + 20), MAX_ZOOM);

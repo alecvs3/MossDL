@@ -19,7 +19,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .node_driver_manager import default_solver_root, ensure_env_node_path, ensure_node_driver
+from .node_driver_manager import default_solver_root, ensure_env_node_path, ensure_node_driver, get_fresh_sandbox_root
 from .remote_zip import RangeNotSupportedError, _safe_extract_path, extract_remote_zip_filtered, write_zip_member
 from .telemetry import telemetry_bus
 
@@ -70,6 +70,9 @@ def is_clearcote_stripped_member(member_path: str) -> bool:
 
 
 def get_clearcote_dir() -> Path:
+    sandbox = get_fresh_sandbox_root()
+    if sandbox is not None:
+        return sandbox / "clearcote"
     base = os.environ.get("CLEARCOTE_DIR")
     if base and Path(base).exists():
         return Path(base)
@@ -163,6 +166,10 @@ def get_clearcote_executable() -> Optional[Path]:
             if p.exists() and p.is_file() and (sys.platform == "win32" or os.access(p, os.X_OK)):
                 return p
 
+    # In fresh-install sandbox mode, ignore host PATH and system Clearcote installs.
+    if get_fresh_sandbox_root() is not None:
+        return None
+
     # 2. System PATH check
     path_bins = ("clearcote", "clearcote.exe", "chrome.exe") if sys.platform == "win32" else ("clearcote",)
     for bin_name in path_bins:
@@ -244,6 +251,7 @@ def get_clearcote_status(deep_verify: bool = False) -> dict[str, Any]:
     if deep_verify:
         can_run = False
         try:
+            ensure_env_node_path()
             from patchright.sync_api import sync_playwright
             with sync_playwright() as pw:
                 b = pw.chromium.launch(executable_path=exe_str, headless=True)
@@ -269,7 +277,7 @@ def get_clearcote_status(deep_verify: bool = False) -> dict[str, Any]:
 
 
 def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = None) -> dict[str, Any]:
-    target_dir = DEFAULT_INSTALL_DIR
+    target_dir = get_clearcote_dir() if get_fresh_sandbox_root() is not None else DEFAULT_INSTALL_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
 
     def _notify(pct: int, msg: str) -> None:
@@ -287,12 +295,14 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
                 telemetry_bus.record(level="WARN", subsystem="engine:clearcote_manager",
                                      message=f"[CLEARCOTE_INSTALL] progress listener failed: {exc}", tier="engine")
 
+    from . import route_http
+
     _notify(5, "Fetching latest Clearcote release asset metadata...")
     req = urllib.request.Request(
         f"https://api.github.com/repos/{CLEARCOTE_REPO}/releases/latest",
         headers={"User-Agent": "Mozilla/5.0 TransferManager/1.0"}
     )
-    data = json.loads(urllib.request.urlopen(req, timeout=15).read())
+    data = json.loads(route_http.urlopen(req, timeout=15).read())
     asset_url = None
     asset_name = None
     asset_size = 0
@@ -365,7 +375,7 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
         _notify(15, f"Downloading {asset_name}...")
 
         req_dl = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req_dl, timeout=30) as resp, open(temp_zip, "wb") as out:
+        with route_http.urlopen(req_dl, timeout=30) as resp, open(temp_zip, "wb") as out:
             total = int(resp.headers.get("Content-Length", asset_size)) or asset_size
             dl = 0
             sha256 = hashlib.sha256()

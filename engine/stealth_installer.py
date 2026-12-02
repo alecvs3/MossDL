@@ -50,6 +50,7 @@ class StealthInstallCoordinator:
         self._max_workers = max(1, min(2, int(max_workers)))
         self._lock = threading.Lock()
         self._running = False
+        self._sandbox_cleaned = False
         self._items: dict[str, dict[str, Any]] = {k: _idle_item() for k in ALL_TARGETS}
         self._status_fns = {
             "node": node_status_fn,
@@ -62,29 +63,35 @@ class StealthInstallCoordinator:
             "camoufox": camoufox_install_fn,
         }
 
+    def reset(self) -> None:
+        with self._lock:
+            self._running = False
+            self._sandbox_cleaned = False
+            self._items = {k: _idle_item() for k in ALL_TARGETS}
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
-            items = {k: dict(v) for k, v in self._items.items()}
-            active_items = [items[k] for k in ALL_TARGETS]
-            overall = int(round(sum(int(it["percent"]) for it in active_items) / len(active_items)))
-            return {
-                "running": self._running,
-                "overall_percent": overall,
-                "items": items,
-            }
+            return self._snapshot_unlocked()
 
-    def start(self, targets: Optional[Iterable[str]] = None) -> dict[str, Any]:
+    def start(self, targets: Optional[Iterable[str]] = None, sandbox_dir: Optional[str] = None) -> dict[str, Any]:
+        if sandbox_dir:
+            node_driver_manager.attach_fresh_sandbox(sandbox_dir)
+            clearcote_manager._VERIFIED_EXE_CACHE.clear()
+            camoufox_manager._VERIFIED_EXE_CACHE.clear()
+
         requested = tuple(t for t in (targets or ALL_TARGETS) if t in ALL_TARGETS)
         if not requested:
             requested = ALL_TARGETS
 
+        sandbox_active = node_driver_manager.is_fresh_sandbox_active()
         with self._lock:
             if self._running:
                 return self._snapshot_unlocked()
             self._running = True
+            self._sandbox_cleaned = False
             for key in ALL_TARGETS:
                 st = self._safe_status(key)
-                installed = bool(st.get("installed"))
+                installed = False if sandbox_active else bool(st.get("installed"))
                 if key in requested and not installed:
                     self._items[key] = {
                         "running": True,
@@ -109,7 +116,15 @@ class StealthInstallCoordinator:
     def _snapshot_unlocked(self) -> dict[str, Any]:
         items = {k: dict(v) for k, v in self._items.items()}
         overall = int(round(sum(int(items[k]["percent"]) for k in ALL_TARGETS) / len(ALL_TARGETS)))
-        return {"running": self._running, "overall_percent": overall, "items": items}
+        sandbox_root = node_driver_manager.get_fresh_sandbox_root()
+        return {
+            "running": self._running,
+            "overall_percent": overall,
+            "sandbox_active": sandbox_root is not None,
+            "sandbox_dir": str(sandbox_root) if sandbox_root is not None else None,
+            "sandbox_cleaned": self._sandbox_cleaned,
+            "items": items,
+        }
 
     def _safe_status(self, key: str) -> dict[str, Any]:
         try:
@@ -127,6 +142,16 @@ class StealthInstallCoordinator:
 
         try:
             status = self._install_fns[key](_progress)
+            sandbox_root = node_driver_manager.get_fresh_sandbox_root()
+            exe_str = status.get("executable") if isinstance(status, dict) else None
+            if sandbox_root is not None and exe_str:
+                from pathlib import Path
+                try:
+                    Path(exe_str).resolve().relative_to(sandbox_root.resolve())
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError(
+                        f"Sandbox isolation violated for {key}: installed path {exe_str} is outside {sandbox_root}"
+                    ) from exc
             self._update(
                 key,
                 running=False,
@@ -164,7 +189,21 @@ class StealthInstallCoordinator:
                 for fut in futures:
                     fut.result()
         finally:
+            cleaned = False
+            if node_driver_manager.is_fresh_sandbox_active():
+                # Immediately delete downloaded temp solver files once verification completes,
+                # keeping the verified snapshot visible in the dev test wizard.
+                purge = node_driver_manager.purge_sandbox_files()
+                cleaned = bool(purge.get("cleaned"))
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:stealth_installer",
+                    message="[STEALTH_SANDBOX] Immediately cleaned up temporary sandbox downloads after verification",
+                    context=purge,
+                    tier="engine",
+                )
             with self._lock:
+                self._sandbox_cleaned = cleaned
                 self._running = False
 
 

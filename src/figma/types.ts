@@ -126,6 +126,7 @@ export interface AppSettings {
   /** JSON: command id → bindings, for shortcuts the user changed. */
   hotkeys?: string;
   clipboardWatcher: boolean;
+  clickNLoad: boolean;
   maxConcurrent: string;
   speedLimit: boolean;
   speedLimitVal: string;

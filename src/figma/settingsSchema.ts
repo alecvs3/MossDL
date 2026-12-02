@@ -19,6 +19,7 @@ const definitions: SettingDefinition[] = [
   { tab: "general", key: "hotkeys", type: "string" },
   { tab: "general", key: "savePath", type: "string" },
   { tab: "general", key: "clipboardWatcher", type: "boolean", capability: "clipboard" },
+  { tab: "general", key: "clickNLoad", type: "boolean" },
   { tab: "general", key: "maxConcurrent", type: "number", min: 1, max: 64 },
   { tab: "general", key: "retryFailed", type: "boolean" },
   { tab: "general", key: "retryCount", type: "number", min: 0, max: 20 },

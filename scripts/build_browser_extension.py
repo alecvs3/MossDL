@@ -202,8 +202,12 @@ def build_extension(output: str | Path, *, host_path: str | Path | None = None, 
     build_common_extension(destination)
     common = destination / "common"
 
-    default_host_name = "transfer-engine.exe" if sys.platform == "win32" else "transfer-engine"
-    host = Path(host_path or (ROOT / "src-tauri" / "resources" / "transfer-engine" / default_host_name)).expanduser().resolve()
+    shim_name = "mossdl-native-host.exe" if sys.platform == "win32" else "mossdl-native-host"
+    engine_name = "transfer-engine.exe" if sys.platform == "win32" else "transfer-engine"
+    shim_default = ROOT / "src-tauri" / "resources" / "native-host" / shim_name
+    engine_default = ROOT / "src-tauri" / "resources" / "transfer-engine" / engine_name
+    default_host = shim_default if shim_default.is_file() else engine_default
+    host = Path(host_path or default_host).expanduser().resolve()
     if not host.is_absolute():
         raise ValueError("native host path must be absolute")
 

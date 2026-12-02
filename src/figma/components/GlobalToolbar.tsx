@@ -3,10 +3,12 @@ import type { DownloadWithHistory } from "../types";
 import { Icon, ic } from "../icons";
 import { copyText } from "../ui/copyText";
 import { canPerformTransferAction, getCommandState, normalizeTaskStatus } from "../commands";
+import { resolveTargetIds } from "../../lib/rangeSelection";
 
 export function GlobalToolbar({
   downloads,
   selectedIds = [],
+  focusedId = null,
   onTaskAction,
   onBulkAction,
   onRequestDelete,
@@ -17,6 +19,7 @@ export function GlobalToolbar({
 }: {
   downloads: DownloadWithHistory[];
   selectedIds?: string[];
+  focusedId?: string | null;
   onTaskAction?: (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => void;
   onBulkAction?: (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => void;
   onRequestDelete?: (ids: string[]) => void;
@@ -25,9 +28,10 @@ export function GlobalToolbar({
   onOpenFolder?: (path: string) => void;
   onDeduplicate?: () => void;
 }) {
-  const { selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget, dupCount } = React.useMemo(() => {
-    const selected = downloads.filter((d) => selectedIds.includes(d.id));
-    const scope = selectedIds.length ? selected : downloads;
+  const { targetIds, selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget, dupCount } = React.useMemo(() => {
+    const targetIds = resolveTargetIds(selectedIds, focusedId, downloads.map((d) => d.id));
+    const selected = downloads.filter((d) => targetIds.includes(d.id));
+    const scope = targetIds.length ? selected : downloads;
     const activeIds = scope
       .filter((d) => canPerformTransferAction(normalizeTaskStatus(d.status), "stop"))
       .map((d) => d.id);
@@ -47,10 +51,10 @@ export function GlobalToolbar({
     }
     const dupCount = [...seen.values()].filter((c) => c > 1).reduce((a, c) => a + c - 1, 0);
 
-    return { selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget, dupCount };
-  }, [downloads, selectedIds]);
+    return { targetIds, selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget, dupCount };
+  }, [downloads, selectedIds, focusedId]);
 
-  const deleteState = getCommandState("delete-selected", { selectedCount: selectedIds.length, capabilities: {} });
+  const deleteState = getCommandState("delete-selected", { selectedCount: targetIds.length, capabilities: {} });
 
   const groups: {
     label: string;
@@ -65,7 +69,7 @@ export function GlobalToolbar({
       {
         label: "Resume",
         icon: ic.playAll,
-        title: selectedIds.length ? "Resume Selected" : "Resume All",
+        title: targetIds.length ? "Resume Selected" : "Resume All",
         action: () => onBulkAction?.("resume", resumableIds),
         disabled: resumableIds.length === 0,
         variant: "resume",
@@ -73,7 +77,7 @@ export function GlobalToolbar({
       {
         label: "Pause",
         icon: ic.pauseAll,
-        title: selectedIds.length ? "Pause Selected" : "Pause All",
+        title: targetIds.length ? "Pause Selected" : "Pause All",
         action: () => onBulkAction?.("pause", pausableIds),
         disabled: pausableIds.length === 0,
         variant: "pause",
@@ -81,7 +85,7 @@ export function GlobalToolbar({
       {
         label: "Stop",
         icon: ic.stopAll,
-        title: selectedIds.length ? "Stop Selected" : "Stop All",
+        title: targetIds.length ? "Stop Selected" : "Stop All",
         action: () => onBulkAction?.("stop", activeIds),
         disabled: activeIds.length === 0,
         variant: "stop",
@@ -141,7 +145,7 @@ export function GlobalToolbar({
         icon: ic.clipboardList,
         title: "Copy URL",
         action: () => {
-          const urls = downloads.filter((d) => d.selected).map((d) => d.url).join("\n");
+          const urls = selected.map((d) => d.url).join("\n");
           if (urls) copyText(urls, selected.length > 1 ? "addresses" : "address");
         },
         disabled: selected.length === 0,

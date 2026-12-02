@@ -66,13 +66,14 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=ROOT / "src-tauri/resources/transfer-engine")
     parser.add_argument("--transfer-core-output", type=Path, default=ROOT / "src-tauri/resources/transfer-core")
     parser.add_argument("--archive-worker-output", type=Path, default=ROOT / "src-tauri/resources/archive-worker")
+    parser.add_argument("--native-host-output", type=Path, default=ROOT / "src-tauri/resources/native-host")
     parser.add_argument("--rust-target", default="", help="Optional Cargo --target triple (e.g. aarch64-apple-darwin)")
     args = parser.parse_args()
 
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    _run([sys.executable, "-c", "import curl_cffi, yt_dlp, patchright, playwright, keyring"], env=env)
+    _run([sys.executable, "-c", "import curl_cffi, yt_dlp, patchright, playwright, keyring, Crypto"], env=env)
 
     hook_imports = _discover_hook_imports()
     print(f"Bundling {len(hook_imports)} engine modules imported by provider hooks")
@@ -161,6 +162,7 @@ def main() -> None:
     for bin_name, out_dir in (
         ("transfer-core", args.transfer_core_output),
         ("archive-worker", args.archive_worker_output),
+        ("mossdl-native-host", args.native_host_output),
     ):
         out_dir.mkdir(parents=True, exist_ok=True)
         _run([*cargo_base, "--bin", bin_name], env=env)

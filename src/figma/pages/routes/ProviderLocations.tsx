@@ -68,7 +68,7 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(rows.length - 1);
     else if (r && e.key === "Enter") { e.preventDefault(); onUse(r); }
-    else if (r && e.key === "Delete" && r.kind !== "direct") { e.preventDefault(); (rowMenu(r).at(-1) as { onSelect: () => void }).onSelect(); }
+    else if (r && (e.key === "Delete" || e.key === "Backspace") && r.kind !== "direct") { e.preventDefault(); (rowMenu(r).at(-1) as { onSelect: () => void }).onSelect(); }
     else if (r && isMenuKey(e)) { e.preventDefault(); const el = document.getElementById(`loc-${r.id}`); if (el) { const at = menuAnchor(el); onMenu(at.x, at.y, rowMenu(r), `Actions for ${r.region || r.id}`); } }
   };
 

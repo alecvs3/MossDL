@@ -76,6 +76,12 @@ class CoreSession:
     def available(self) -> bool:
         return find_transfer_core() is not None
 
+    def is_alive(self) -> bool:
+        """True if the underlying transfer-core subprocess is currently running."""
+        with self._lock:
+            process = self._process
+            return process is not None and process.poll() is None
+
     def prewarm(self) -> bool:
         """Start the transfer-core subprocess ahead of the first download."""
         with self._lock:

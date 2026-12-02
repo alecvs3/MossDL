@@ -38,6 +38,8 @@ class RouteManager:
         self._health_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         # Set by the service: starts a core tunnel for a profile, returns its SOCKS address.
         self.tunnel_address: Callable[[dict[str, Any]], str] | None = None
+        # Set by the service: resolves credential_ref secrets for proxy auth healthchecks.
+        self.resolve_secret: Callable[[str], str | None] | None = None
         if not self.store.list_route_profiles():
             self.save(RouteProfile("direct"))
 
@@ -199,12 +201,16 @@ class RouteManager:
                     return res
 
         try:
-            import httpx
             target = profile.healthcheck_url or "https://api.ipify.org?format=json"
-            with httpx.Client(proxy=profile.endpoint, timeout=3.5, follow_redirects=True) as client:
-                response = client.get(target)
-                response.raise_for_status()
-                public_ip = response.json().get("ip") if "json" in response.headers.get("content-type", "") else None
+            proxy_profile = dict(value)
+            if profile.credential_ref and profile.endpoint and self.resolve_secret is not None:
+                proxy_profile["endpoint"] = with_proxy_credentials(
+                    profile.endpoint, self.resolve_secret(profile.credential_ref)
+                )
+            proxy_url = route_http.proxy_url_for(proxy_profile)
+            with route_http.urlopen(target, timeout=4.0, proxy=proxy_url) as response:
+                body = response.read(4096).decode("utf-8", "replace")
+            public_ip = json.loads(body).get("ip") if body.lstrip().startswith("{") else body.strip() or None
             res = RouteHealth(profile.id, True, now, public_ip).to_dict()
             self._health_cache[profile_id] = (now, res)
             return res
@@ -451,28 +457,28 @@ def with_proxy_credentials(endpoint: str, secret: str | None) -> str:
 
 
 def test_proxy_download(endpoint: str, kind: str = "http_proxy", timeout: float = 6.0) -> dict[str, Any]:
-    """Tests an actual live HTTP download through the specified proxy."""
-    import time
+    """Tests an actual live HTTP download through the specified proxy (HTTP or SOCKS5h)."""
     t0 = time.perf_counter()
     endpoint = endpoint.strip()
     if "://" not in endpoint:
         endpoint = f"http://{endpoint}" if kind == "http_proxy" else f"socks5://{endpoint}"
 
     try:
-        import httpx
-        with httpx.Client(proxy=endpoint, timeout=timeout, follow_redirects=True) as client:
-            resp = client.get("http://httpbin.org/ip")
-            elapsed_ms = round((time.perf_counter() - t0) * 1000)
-            resp.raise_for_status()
-            data = resp.json() if "json" in resp.headers.get("content-type", "") else {}
-            egress = data.get("origin") or resp.text.strip()[:64]
-            return {
-                "ok": True,
-                "latency_ms": elapsed_ms,
-                "egress_ip": egress,
-                "status_code": resp.status_code,
-                "bytes_received": len(resp.content),
-            }
+        proxy_url = route_http.proxy_url_for({"kind": kind, "endpoint": endpoint})
+        with route_http.urlopen("http://httpbin.org/ip", timeout=timeout, proxy=proxy_url) as resp:
+            raw = resp.read(8192)
+            status_code = getattr(resp, "status", 200)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000)
+        text = raw.decode("utf-8", "replace")
+        data = json.loads(text) if text.lstrip().startswith("{") else {}
+        egress = data.get("origin") or text.strip()[:64]
+        return {
+            "ok": True,
+            "latency_ms": elapsed_ms,
+            "egress_ip": egress,
+            "status_code": status_code,
+            "bytes_received": len(raw),
+        }
     except Exception as exc:
         elapsed_ms = round((time.perf_counter() - t0) * 1000)
         return {

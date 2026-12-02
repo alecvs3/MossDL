@@ -23,6 +23,8 @@ import { DownloadRow } from "../components/DownloadRow";
 import { DownloadsStatusBar } from "../components/DownloadsStatusBar";
 import { partitionMultiPartItems } from "../../lib/multipart";
 
+const nameCollator = new Intl.Collator(undefined, { sensitivity: "accent", numeric: true });
+
 export function DownloadsPage({
   rowSize = "medium",
   showSpeeds = true,
@@ -59,7 +61,7 @@ export function DownloadsPage({
   sheetId?: string | null;
   setSheetId: React.Dispatch<React.SetStateAction<string | null>>;
   focusedId?: string | null;
-  onFocusChange?: (id: string) => void;
+  onFocusChange?: (id: string | null) => void;
   selectedIds?: string[];
   onSelectionChange?: (ids: string[]) => void;
   onOpenSettings?: () => void;
@@ -194,6 +196,7 @@ export function DownloadsPage({
   };
   const clearSelect = () => {
     onSelectionChange?.([]);
+    onFocusChange?.(null);
     setSelectionAnchor(null);
   };
   const toggleCollapse = (g: string) => setCollapsed((p) => ({ ...p, [g]: !p[g] }));
@@ -275,9 +278,7 @@ export function DownloadsPage({
       const av = sortKey === "name" ? a.name : sortKey === "size" ? a.size : a.speed;
       const bv = sortKey === "name" ? b.name : sortKey === "size" ? b.size : b.speed;
       if (typeof av === "string" && typeof bv === "string")
-        return sortDir === "asc"
-          ? av.localeCompare(bv, undefined, { sensitivity: "accent", numeric: true })
-          : bv.localeCompare(av, undefined, { sensitivity: "accent", numeric: true });
+        return sortDir === "asc" ? nameCollator.compare(av, bv) : nameCollator.compare(bv, av);
       return sortDir === "asc" ? (av as number) - (bv as number) : (bv as number) - (av as number);
     });
   };
@@ -285,12 +286,9 @@ export function DownloadsPage({
   const visibleOrder = useMemo(() => sortItems(filtered), [filtered, sortKey, sortDir]);
   const selectionOrder = useMemo(
     () =>
-      [
-        filtered.filter((item) => item.status === "downloading"),
-        filtered.filter((item) => item.status === "paused" || item.status === "queued"),
-        filtered.filter((item) => item.status === "completed"),
-        filtered.filter((item) => item.status === "error" || item.status === "cancelled"),
-      ].flatMap((items) => sortItems(items).map((item) => item.id)),
+      (["transferring", "waiting", "completed", "failed"] as const).flatMap((bucket) =>
+        sortItems(filtered.filter((item) => downloadBucket(item) === bucket)).map((item) => item.id)
+      ),
     [filtered, sortKey, sortDir]
   );
   const selectRow = (event: React.MouseEvent, id: string) => {
@@ -575,6 +573,12 @@ export function DownloadsPage({
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
               e.preventDefault();
               onSelectionChange?.(visibleOrder.map((item) => item.id));
+            } else if (e.key === "Escape") {
+              if (sheetId || selectedIds.length > 0 || focusedId) {
+                e.preventDefault();
+                setSheetId(null);
+                clearSelect();
+              }
             }
           }}
           onClick={() => {

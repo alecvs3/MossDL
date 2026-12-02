@@ -15,3 +15,15 @@ export function pruneSelection(selected: readonly string[], order: readonly stri
   const available = new Set(order);
   return selected.filter((id) => available.has(id));
 }
+
+/** Active action targets: explicit multi-selection wins, otherwise the focused row if still present. */
+export function resolveTargetIds(
+  selected: readonly string[],
+  focusedId: string | null | undefined,
+  availableIds: readonly string[],
+): string[] {
+  const present = new Set(availableIds);
+  const validSelected = selected.filter((id) => present.has(id));
+  if (validSelected.length > 0) return validSelected;
+  return focusedId && present.has(focusedId) ? [focusedId] : [];
+}

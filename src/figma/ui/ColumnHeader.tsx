@@ -12,6 +12,7 @@ import {
   canReorder,
   canResize,
   columnSize,
+  isFlexing,
   moveColumn,
   setColumnSize,
   toggleColumn,
@@ -19,7 +20,7 @@ import {
   DEFAULT_MIN_SIZE,
   type ColumnDef,
 } from "../../lib/columnLayout";
-import { ActionMenu, isMenuKey, menuAnchor } from "./ActionMenu";
+import { ActionMenu, isMenuKey, menuAnchor, type MenuEntry } from "./ActionMenu";
 import type { ColumnLayout } from "./useColumnLayout";
 
 export type { ColumnDef } from "../../lib/columnLayout";
@@ -30,9 +31,34 @@ export { ColumnCells, TableScroll } from "./DataTable";
 /** Keyboard resize steps, in px. */
 const KEY_STEP = 8;
 const KEY_STEP_LARGE = 32;
+/** Minimum horizontal drag distance (px) before a header click becomes a column reorder. */
+const REORDER_THRESHOLD = 5;
 
-const justify = (def: ColumnDef) =>
-  def.align === "right" ? "flex-end" : def.align === "center" ? "center" : "flex-start";
+function SortChevron({ dir }: { dir: "asc" | "desc" }) {
+  return (
+    <span className={`dl-col-sort${dir === "desc" ? " desc" : ""}`} aria-hidden="true">
+      <svg width="9" height="6" viewBox="0 0 9 6" fill="none">
+        <path
+          d="M1.25 4.75L4.5 1.5L7.75 4.75"
+          stroke="currentColor"
+          strokeWidth="1.25"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
+  );
+}
+
+interface ReorderDrag {
+  id: string;
+  title: string;
+  width: number;
+  left: number;
+  fromIndex: number;
+  toIndex: number;
+  settling: boolean;
+}
 
 export function ColumnHeader({
   layout,
@@ -53,14 +79,10 @@ export function ColumnHeader({
   leading?: Partial<Record<string, React.ReactNode>>;
 }) {
   const { defs, state, renderedState, columns, setState, preview, reset, fitColumn, fitAll } = layout;
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; colId?: string } | null>(null);
   const [resizingId, setResizingId] = useState<string | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [dropBefore, setDropBefore] = useState<string | null>(null);
-  // Drag bookkeeping also lives in refs: a drag reports its first position
-  // before React has re-rendered with the new state.
-  const dragIdRef = useRef<string | null>(null);
-  const dropBeforeRef = useRef<string | null>(null);
+  const [reorderDrag, setReorderDrag] = useState<ReorderDrag | null>(null);
+  const suppressClickRef = useRef(false);
   const headerRef = useRef<HTMLDivElement | null>(null);
 
   const startResize = (event: React.PointerEvent, def: ColumnDef) => {
@@ -73,7 +95,23 @@ export function ColumnHeader({
     const rendered = cell?.getBoundingClientRect().width ?? 0;
     const startSize = cell?.offsetWidth || rendered || columnSize(def, renderedState);
     const scale = rendered > 0 && startSize > 0 ? rendered / startSize : 1;
-    const base = state;
+
+    // Freeze any currently-flexing column at its rendered pixel width so
+    // dragging a divider to its right moves 1:1 with the cursor instead of
+    // shrinking the flex column behind your back (Windows File Explorer model).
+    let base = state;
+    for (const col of columns) {
+      if (col.id !== def.id && isFlexing(col, base)) {
+        const flexEl = headerRef.current?.querySelector<HTMLElement>(
+          `[data-header-cell="${CSS.escape(col.id)}"]`
+        );
+        const flexWidth = flexEl?.offsetWidth;
+        if (flexWidth && flexWidth > 0) {
+          base = setColumnSize(defs, base, col.id, flexWidth);
+        }
+      }
+    }
+
     let latest = base;
     let frame: number | null = null;
     let latestX = startX;
@@ -124,30 +162,160 @@ export function ColumnHeader({
     setState((s) => setColumnSize(defs, s, def.id, target));
   };
 
-  const onDragOverCell = (event: React.DragEvent, id: string) => {
-    const active = dragIdRef.current;
-    if (!active || active === id) return;
-    const target = defs.find((def) => def.id === id);
-    if (!target || !canReorder(target)) return;
-    event.preventDefault();
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const after = event.clientX > rect.left + rect.width / 2;
-    const index = columns.findIndex((def) => def.id === id);
-    const next = after ? columns[index + 1]?.id ?? null : id;
-    dropBeforeRef.current = next;
-    setDropBefore(next);
+  const startReorder = (event: React.PointerEvent, def: ColumnDef) => {
+    if (!canReorder(def) || event.button !== 0 || reorderDrag) return;
+    if ((event.target as HTMLElement).closest(".dl-col-grip")) return;
+    const header = headerRef.current;
+    const cell = event.currentTarget as HTMLElement;
+    if (!header) return;
+
+    const startX = event.clientX;
+    const headerRect = header.getBoundingClientRect();
+    const cellRect = cell.getBoundingClientRect();
+    const grabOffset = startX - cellRect.left;
+    const scale = cell.offsetWidth > 0 ? cellRect.width / cell.offsetWidth : 1;
+    const dragWidth = cell.offsetWidth;
+
+    // Pre-capture reorderable cell bounds for live sliding and exact settle targets.
+    const targets = columns
+      .filter((col) => canReorder(col))
+      .map((col) => {
+        const el = header.querySelector<HTMLElement>(`[data-header-cell="${CSS.escape(col.id)}"]`);
+        const rect = el?.getBoundingClientRect();
+        if (!rect || !el) return null;
+        return {
+          id: col.id,
+          mid: rect.left + rect.width / 2,
+          localLeft: (rect.left - headerRect.left) / scale,
+          localRight: (rect.right - headerRect.left) / scale,
+        };
+      })
+      .filter((item): item is { id: string; mid: number; localLeft: number; localRight: number } => Boolean(item));
+
+    const fromIndex = targets.findIndex((t) => t.id === def.id);
+    if (fromIndex === -1) return;
+
+    let dragging = false;
+    let currentTo = fromIndex;
+    let settleTimer: number | null = null;
+
+    const detachListeners = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey);
+      document.body.classList.remove("col-reordering");
+    };
+
+    const onMove = (move: PointerEvent) => {
+      if (!dragging) {
+        if (Math.abs(move.clientX - startX) < REORDER_THRESHOLD) return;
+        dragging = true;
+        suppressClickRef.current = true;
+        document.body.classList.add("col-reordering");
+      }
+
+      const minLeft = targets[0].localLeft;
+      const maxLeft = Math.max(minLeft, targets[targets.length - 1].localRight - dragWidth);
+      const rawLeft = (move.clientX - grabOffset - headerRect.left) / scale;
+      const clampedLeft = Math.max(minLeft, Math.min(maxLeft, rawLeft));
+
+      let toIndex = fromIndex;
+      if (move.clientX < targets[fromIndex].mid) {
+        for (let i = 0; i < fromIndex; i++) {
+          if (move.clientX < targets[i].mid) {
+            toIndex = i;
+            break;
+          }
+        }
+      } else {
+        for (let i = targets.length - 1; i > fromIndex; i--) {
+          if (move.clientX > targets[i].mid) {
+            toIndex = i;
+            break;
+          }
+        }
+      }
+      currentTo = toIndex;
+      setReorderDrag({
+        id: def.id,
+        title: def.title,
+        width: dragWidth,
+        left: clampedLeft,
+        fromIndex,
+        toIndex,
+        settling: false,
+      });
+    };
+
+    const onUp = () => {
+      detachListeners();
+      if (!dragging) return;
+
+      const targetLeft =
+        currentTo < fromIndex ? targets[currentTo].localLeft
+        : currentTo > fromIndex ? targets[currentTo].localRight - dragWidth
+        : targets[fromIndex].localLeft;
+
+      // Glide the floating header smoothly into its open slot, then commit.
+      setReorderDrag({
+        id: def.id,
+        title: def.title,
+        width: dragWidth,
+        left: targetLeft,
+        fromIndex,
+        toIndex: currentTo,
+        settling: true,
+      });
+
+      const beforeId =
+        currentTo < fromIndex ? targets[currentTo].id
+        : currentTo > fromIndex ? targets[currentTo + 1]?.id ?? null
+        : undefined;
+
+      settleTimer = window.setTimeout(() => {
+        if (beforeId !== undefined) {
+          setState((current) => moveColumn(defs, current, def.id, beforeId));
+        }
+        setReorderDrag(null);
+        suppressClickRef.current = false;
+      }, 150);
+    };
+
+    const onCancel = () => {
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      detachListeners();
+      setReorderDrag(null);
+      suppressClickRef.current = false;
+    };
+
+    const onKey = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === "Escape") onCancel();
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey);
   };
 
-  const finishDrag = () => {
-    const active = dragIdRef.current;
-    if (active) setState((current) => moveColumn(defs, current, active, dropBeforeRef.current));
-    dragIdRef.current = null;
-    dropBeforeRef.current = null;
-    setDragId(null);
-    setDropBefore(null);
-  };
+  const openMenuAt = (x: number, y: number, colId?: string) => setMenu({ x, y, colId });
 
-  const openMenuAt = (x: number, y: number) => setMenu({ x, y });
+  const reorderableIds = columns.filter((def) => canReorder(def)).map((def) => def.id);
+  const menuCol = menu?.colId ? defs.find((def) => def.id === menu.colId && canResize(def) && def.title) : undefined;
+  const menuItems: MenuEntry[] = [
+    ...(menuCol ? [{ label: `Size "${menuCol.title}" to fit`, onSelect: () => fitColumn(menuCol.id) }] : []),
+    { label: "Size all columns to fit", onSelect: fitAll },
+    { label: "Reset columns", onSelect: reset, disabled: layout.isDefault },
+    "-",
+    { heading: "Columns" },
+    ...defs.filter((def) => canHide(def) && def.title).map((def) => ({
+      label: def.title,
+      checked: !state.hidden.includes(def.id),
+      keepOpen: true,
+      onSelect: () => setState((current) => toggleColumn(defs, current, def.id)),
+    })),
+  ];
 
   return (
     <>
@@ -159,7 +327,8 @@ export function ColumnHeader({
         onClick={(event) => event.stopPropagation()}
         onContextMenu={(event) => {
           event.preventDefault();
-          openMenuAt(event.clientX, event.clientY);
+          const cell = (event.target as HTMLElement).closest<HTMLElement>("[data-header-cell]");
+          openMenuAt(event.clientX, event.clientY, cell?.dataset.headerCell);
         }}
         onKeyDown={(event) => {
           if (isMenuKey(event) && headerRef.current) {
@@ -174,58 +343,63 @@ export function ColumnHeader({
           const sortable = Boolean(def.sortKey && onSort);
           const active = sortable && sortKey === def.sortKey;
           const resizable = canResize(def);
+          const reorderable = canReorder(def);
           const size = columnSize(def, renderedState);
+          const isDragged = reorderDrag?.id === def.id;
+          let shiftX = 0;
+          if (reorderDrag && reorderable && !isDragged) {
+            const idx = reorderableIds.indexOf(def.id);
+            if (reorderDrag.toIndex < reorderDrag.fromIndex && idx >= reorderDrag.toIndex && idx < reorderDrag.fromIndex) {
+              shiftX = reorderDrag.width;
+            } else if (reorderDrag.toIndex > reorderDrag.fromIndex && idx > reorderDrag.fromIndex && idx <= reorderDrag.toIndex) {
+              shiftX = -reorderDrag.width;
+            }
+          }
           return (
             <div
               key={def.id}
               data-header-cell={def.id}
               data-pin-end={def.pinEnd || undefined}
-              className={`dl-col-head${dragId === def.id ? " dragging" : ""}${dropBefore === def.id ? " drop-target" : ""}${resizingId === def.id ? " resizing" : ""}`}
-              draggable={canReorder(def)}
-              onDragStart={(event) => {
-                if (!canReorder(def)) return;
-                dragIdRef.current = def.id;
-                setDragId(def.id);
-                event.dataTransfer.effectAllowed = "move";
-                // Firefox needs data for a drag to start at all.
-                event.dataTransfer.setData("text/plain", def.id);
-              }}
-              onDragOver={(event) => onDragOverCell(event, def.id)}
-              onDrop={(event) => {
-                event.preventDefault();
-                finishDrag();
-              }}
-              onDragEnd={finishDrag}
+              data-interactive={(!def.locked && (sortable || resizable || reorderable)) || undefined}
+              data-sorted={active || undefined}
+              className={`dl-col-head${isDragged ? " dragging" : ""}${reorderDrag ? " reordering" : ""}${resizingId === def.id ? " resizing" : ""}`}
+              style={reorderDrag && reorderable && !isDragged ? { transform: `translate3d(${shiftX}px, 0, 0)` } : undefined}
+              onPointerDown={(event) => startReorder(event, def)}
               title={def.description || def.title || undefined}
               role="columnheader"
               aria-label={def.title || def.description}
               aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : sortable ? "none" : undefined}
             >
+              {active && <SortChevron dir={sortDir === "asc" ? "asc" : "desc"} />}
               {leading?.[def.id] ?? (sortable ? (
                 <button
                   type="button"
                   className="dl-col-head-label sortable"
-                  style={{ justifyContent: justify(def) }}
-                  onClick={() => onSort?.(def.sortKey!)}
+                  onClick={() => {
+                    if (suppressClickRef.current) return;
+                    onSort?.(def.sortKey!);
+                  }}
                   title={`Sort by ${def.title}`}
                 >
-                  {def.title}
-                  {active && <span className="dl-col-sort" aria-hidden="true">{sortDir === "asc" ? "▲" : "▼"}</span>}
+                  <span className="dl-col-head-text">{def.title}</span>
                 </button>
               ) : (
-                <span className="dl-col-head-label" style={{ justifyContent: justify(def) }}>{def.title}</span>
+                <span className="dl-col-head-label">
+                  <span className="dl-col-head-text">{def.title}</span>
+                </span>
               ))}
               {resizable && (
                 <span
                   className="dl-col-grip"
                   tabIndex={0}
+                  onClick={(event) => event.stopPropagation()}
                   onPointerDown={(event) => startResize(event, def)}
                   onDoubleClick={(event) => {
                     event.stopPropagation();
                     fitColumn(def.id);
                   }}
                   onKeyDown={(event) => resizeByKey(event, def)}
-                  title={`Drag or use ←/→ to resize ${def.title} · double-click or Enter to fit`}
+                  title={`Drag to resize ${def.title} · Double-click to fit`}
                   role="separator"
                   aria-orientation="vertical"
                   aria-label={`Resize ${def.title}`}
@@ -237,6 +411,15 @@ export function ColumnHeader({
             </div>
           );
         })}
+        {reorderDrag && (
+          <div
+            className={`dl-col-drag-ghost${reorderDrag.settling ? " settling" : ""}`}
+            style={{ width: `${reorderDrag.width}px`, transform: `translate3d(${reorderDrag.left}px, 0, 0)` }}
+            aria-hidden="true"
+          >
+            <span className="dl-col-head-text">{reorderDrag.title}</span>
+          </div>
+        )}
       </div>
 
       {menu && (
@@ -246,18 +429,7 @@ export function ColumnHeader({
           label="Columns"
           className="column-menu"
           onClose={() => setMenu(null)}
-          items={[
-            { heading: "Columns" },
-            ...defs.filter((def) => canHide(def) && def.title).map((def) => ({
-              label: def.title,
-              checked: !state.hidden.includes(def.id),
-              keepOpen: true,
-              onSelect: () => setState((current) => toggleColumn(defs, current, def.id)),
-            })),
-            "-",
-            { label: "Fit columns to content", onSelect: fitAll },
-            { label: "Reset columns", onSelect: reset, disabled: layout.isDefault },
-          ]}
+          items={menuItems}
         />
       )}
     </>

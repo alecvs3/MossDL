@@ -8,16 +8,16 @@ export const DOWNLOAD_COLUMNS_KEY = "nexload.columns.downloads.v3";
 export const DOWNLOAD_COLUMNS: ColumnDef[] = [
   // Affordance columns are locked: never resized, moved or hidden.
   { id: "select", title: "", size: 36, minSize: 36, maxSize: 36, locked: true, description: "Select" },
-  { id: "name", title: "File", minSize: 180, flex: true, sortKey: "name" },
-  { id: "status", title: "Status", size: 118, minSize: 88, maxSize: 260 },
-  { id: "host", dropOrder: 4, title: "Host", size: 130, minSize: 70, maxSize: 260, description: "Site the download comes from" },
-  { id: "speed", dropOrder: 6, title: "Speed", size: 96, minSize: 70, maxSize: 220, sortKey: "speed" },
-  { id: "eta", dropOrder: 5, title: "ETA", size: 60, minSize: 44, maxSize: 160, align: "right" },
-  { id: "pct", title: "Progress", size: 120, minSize: 92, maxSize: 240, description: "How much is downloaded" },
-  { id: "size", title: "Size", size: 124, minSize: 100, maxSize: 220, align: "right", sortKey: "size" },
-  { id: "type", dropOrder: 3, title: "Type", size: 48, minSize: 40, maxSize: 120, align: "center", hiddenByDefault: true },
-  { id: "added", dropOrder: 1, title: "Added", size: 110, minSize: 70, maxSize: 220, hiddenByDefault: true, description: "When the download was added" },
-  { id: "folder", dropOrder: 2, title: "Saved to", size: 200, minSize: 110, maxSize: 600, hiddenByDefault: true, description: "Destination folder" },
+  { id: "name", title: "File", minSize: 160, flex: true, sortKey: "name" },
+  { id: "status", title: "Status", size: 118, minSize: 80, maxSize: 480 },
+  { id: "host", dropOrder: 4, title: "Host", size: 136, minSize: 76, maxSize: 560, description: "Site the download comes from" },
+  { id: "speed", dropOrder: 6, title: "Speed", size: 96, minSize: 72, maxSize: 360, sortKey: "speed" },
+  { id: "eta", dropOrder: 5, title: "ETA", size: 68, minSize: 56, maxSize: 280, align: "right" },
+  { id: "pct", title: "Progress", size: 120, minSize: 92, maxSize: 400, description: "How much is downloaded" },
+  { id: "size", title: "Size", size: 124, minSize: 80, maxSize: 400, align: "right", sortKey: "size" },
+  { id: "type", dropOrder: 3, title: "Type", size: 64, minSize: 56, maxSize: 240, align: "center", hiddenByDefault: true },
+  { id: "added", dropOrder: 1, title: "Added", size: 116, minSize: 76, maxSize: 360, hiddenByDefault: true, description: "When the download was added" },
+  { id: "folder", dropOrder: 2, title: "Saved to", size: 220, minSize: 110, maxSize: 720, hiddenByDefault: true, description: "Destination folder" },
   { id: "actions", title: "", size: 64, minSize: 64, maxSize: 64, align: "right", locked: true, pinEnd: true, description: "Row actions" },
 ];
 

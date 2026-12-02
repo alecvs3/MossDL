@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ipaddress
 from typing import Any
 
 _CANONICAL = {k.lower(): k for k in (
@@ -58,6 +59,37 @@ def _parse_sections(conf_text: str) -> tuple[dict[str, str], list[dict[str, str]
     return interface, peers
 
 
+def _has_ipv4_address(raw_addresses: str | None) -> bool:
+    for entry in (raw_addresses or "").split(","):
+        token = entry.strip()
+        if not token:
+            continue
+        ip_part = token.split("/", 1)[0].strip()
+        try:
+            if isinstance(ipaddress.ip_address(ip_part), ipaddress.IPv4Address):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _is_valid_endpoint(endpoint: str) -> bool:
+    ep = endpoint.strip()
+    if ep.startswith("["):
+        host_end = ep.find("]:")
+        if host_end <= 1:
+            return False
+        host, port_str = ep[1:host_end], ep[host_end + 2 :]
+    else:
+        if ":" not in ep:
+            return False
+        host, port_str = ep.rsplit(":", 1)
+    if not host or not port_str.isdigit():
+        return False
+    port = int(port_str)
+    return 1 <= port <= 65535
+
+
 def parse_wireguard_conf(conf_text: str) -> dict[str, Any]:
     interface, peers = _parse_sections(conf_text)
 
@@ -68,15 +100,25 @@ def parse_wireguard_conf(conf_text: str) -> dict[str, Any]:
         raise ValueError("WireGuard PrivateKey is a placeholder. Please replace it with your actual WireGuard private key from your VPN provider.")
     if not _is_wg_key(priv_key):
         raise ValueError("WireGuard PrivateKey appears invalid. Must be a 44-character base64 key.")
+    if not _has_ipv4_address(interface.get("Address")):
+        raise ValueError("WireGuard configuration requires an IPv4 Address in [Interface]")
 
     if not peers:
         raise ValueError("WireGuard configuration missing [Peer] section")
     for index, peer in enumerate(peers, start=1):
-        if not peer.get("Endpoint"):
+        endpoint = peer.get("Endpoint", "")
+        if not endpoint:
             raise ValueError(f"WireGuard configuration missing Endpoint in [Peer] #{index}")
-        public_key = peer.get("PublicKey")
-        if public_key and not _is_wg_key(public_key):
+        if not _is_valid_endpoint(endpoint):
+            raise ValueError(f"WireGuard Endpoint in [Peer] #{index} must be host:port")
+        public_key = peer.get("PublicKey", "")
+        if not public_key:
+            raise ValueError(f"WireGuard configuration missing PublicKey in [Peer] #{index}")
+        if not _is_wg_key(public_key):
             raise ValueError(f"WireGuard PublicKey in [Peer] #{index} appears invalid. Must be a 44-character base64 key.")
+        psk = peer.get("PresharedKey", "")
+        if psk and not _is_wg_key(psk):
+            raise ValueError(f"WireGuard PresharedKey in [Peer] #{index} appears invalid. Must be a 44-character base64 key.")
 
     first = peers[0]
     return {

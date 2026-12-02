@@ -415,6 +415,9 @@ export function HistoryPage({
           if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
             e.preventDefault();
             onSelectionChange?.(visibleOrder);
+          } else if (e.key === "Escape" && selectedIds.length > 0) {
+            e.preventDefault();
+            clearSelection();
           }
         }}
         onClick={clearSelection}

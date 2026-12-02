@@ -65,8 +65,17 @@ class TunnelSupervisor:
     def __init__(self, resolve_secret: Callable[[str], str | None]) -> None:
         self._resolve_secret = resolve_secret
         self._lock = threading.Lock()
+        self._route_locks: dict[str, threading.Lock] = {}
         # route id -> (core process generation, "127.0.0.1:port")
         self._running: dict[str, tuple[int, str]] = {}
+
+    def _route_lock(self, route_id: str) -> threading.Lock:
+        with self._lock:
+            lock = self._route_locks.get(route_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._route_locks[route_id] = lock
+            return lock
 
     @staticmethod
     def uses_core(profile: dict[str, Any]) -> bool:
@@ -76,20 +85,31 @@ class TunnelSupervisor:
             and (profile.get("tunnel") or "core") == "core"
 
     def ensure(self, profile: dict[str, Any]) -> str:
-        """The route's SOCKS address, starting its tunnel if needed."""
+        """The route's SOCKS address, starting its tunnel if needed.
+
+        Uses a per-route lock so starting an unreachable peer never blocks
+        other routes, `stop()`, `retain()`, or `status()`. Also verifies the
+        core subprocess is still alive so a crashed core never returns a dead
+        cached SOCKS port.
+        """
         route_id = str(profile["id"])
         session = rust_session.session()
-        with self._lock:
-            cached = self._running.get(route_id)
-            if cached and cached[0] == session.generation:
+        with self._route_lock(route_id):
+            with self._lock:
+                cached = self._running.get(route_id)
+            if cached and cached[0] == session.generation and session.is_alive():
                 return cached[1]
+            if cached and not session.is_alive():
+                with self._lock:
+                    self._running.pop(route_id, None)
             secret = self._resolve_secret(str(profile["credential_ref"]))
             if not secret:
                 raise RuntimeError(f"the WireGuard keys for {route_id!r} are missing from the secret store")
             result, generation = session.request(
                 "tunnel_start", {"tunnel_id": route_id, "config": config_for(secret, profile)}, timeout=START_TIMEOUT)
             socks = str(result["socks"])
-            self._running[route_id] = (generation, socks)
+            with self._lock:
+                self._running[route_id] = (generation, socks)
         telemetry_bus.record(
             level="INFO", subsystem="engine:wg_tunnels",
             message=f"[TUNNEL_UP] {route_id} via {result.get('endpoint')} on {socks}",

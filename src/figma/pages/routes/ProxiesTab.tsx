@@ -77,10 +77,13 @@ export function ProxiesTab({ data, proxies, activeId, onUse }: { data: Data; pro
     else if (e.key === "ArrowUp") go(i < 0 ? 0 : i - 1);
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(rows.length - 1);
-    else if (!r) return;
+    else if (!r) {
+      if ((e.key === "Delete" || e.key === "Backspace") && selected.length > 0) { e.preventDefault(); void removeRoutes(selected); }
+      return;
+    }
     else if (e.key === " ") { e.preventDefault(); toggle([r.id], !selectedIds.has(r.id)); setAnchorId(r.id); }
     else if (e.key === "Enter") { e.preventDefault(); void data.checkMany(targets(r)); }
-    else if (e.key === "Delete") { e.preventDefault(); void removeRoutes(targets(r)); }
+    else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); void removeRoutes(targets(r)); }
     else if (e.key === "Escape") setSelectedIds(new Set());
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); toggle(rows.map((x) => x.id), true); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") { e.preventDefault(); copyText(targets(r).map(address).join("\n"), "addresses"); }

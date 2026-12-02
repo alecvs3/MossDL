@@ -8,8 +8,6 @@ import {
   canResize,
   columnSize,
   defaultState,
-  dropToWidth,
-  fitToWidth,
   gridTemplate,
   isDefaultState,
   loadColumnState,
@@ -22,8 +20,10 @@ import {
 
 export type { ColumnDef, ColumnState } from "../../lib/columnLayout";
 
-/** Extra room so an auto-fitted column doesn't clip its own text. */
-const FIT_PADDING = 18;
+/** Extra room matching symmetric header/cell padding so auto-fit never clips text. */
+const FIT_CELL_PADDING = 24;
+const FIT_HEADER_PADDING = 28;
+const FIT_SORT_EXTRA = 14;
 
 export interface ColumnLayout {
   defs: ColumnDef[];
@@ -55,25 +55,23 @@ interface TableViewport {
   paddingEnd: number;
 }
 
-function resolveLayout(defs: ColumnDef[], preferred: ColumnState, viewport: TableViewport | null) {
-  // Gaps are counted before dropping: each dropped column frees one more.
-  const room = (count: number) => viewport ? viewport.width - viewport.rowInset - Math.max(0, count - 1) * viewport.gap : Infinity;
-  const kept = dropToWidth(defs, preferred, room(visibleColumns(defs, preferred).length));
-  const columns = visibleColumns(defs, kept);
+function resolveLayout(defs: ColumnDef[], state: ColumnState, viewport: TableViewport | null) {
+  const columns = visibleColumns(defs, state);
   const gaps = Math.max(0, columns.length - 1);
-  const available = room(columns.length);
-  const renderedState = fitToWidth(defs, kept, available);
-  const tracksWidth = minTableWidth(defs, renderedState);
+  const available = viewport
+    ? viewport.width - viewport.rowInset - gaps * viewport.gap
+    : Infinity;
+  const tracksWidth = minTableWidth(defs, state);
   const pin = columns.find((def) => def.pinEnd);
   return {
     columns,
-    renderedState,
+    renderedState: state,
     overflows: tracksWidth > available,
     variables: {
-      "--dt-cols": gridTemplate(defs, renderedState),
+      "--dt-cols": gridTemplate(defs, state),
       "--dt-tracks-width": `${tracksWidth}px`,
       "--dt-gaps": String(gaps),
-      "--dt-pin-width": `${pin ? columnSize(pin, renderedState) : 0}px`,
+      "--dt-pin-width": `${pin ? columnSize(pin, state) : 0}px`,
       "--dt-scroll-pad-start": `${viewport?.paddingStart ?? 0}px`,
       "--dt-scroll-pad-end": `${viewport?.paddingEnd ?? 0}px`,
     },
@@ -81,18 +79,29 @@ function resolveLayout(defs: ColumnDef[], preferred: ColumnState, viewport: Tabl
 }
 
 /**
- * Measures the widest rendered cell of a column. Cells opt in with
- * `data-col="<id>"`, which every row does, including package parts.
+ * Measures the widest content in a column — both its header label and every
+ * rendered body cell (`data-col="<id>"`) — like Windows File Explorer's
+ * double-click auto-fit, so it works even on an empty table and never clips
+ * the column's own header text.
  */
-function measureColumn(container: HTMLElement | null, id: string): number | null {
+function measureColumn(container: HTMLElement | null, id: string, sortable: boolean): number | null {
   if (!container) return null;
-  const cells = container.querySelectorAll<HTMLElement>(`[data-col="${CSS.escape(id)}"]`);
+  const escaped = CSS.escape(id);
   let widest = 0;
+
+  const headerText = container.querySelector<HTMLElement>(`[data-header-cell="${escaped}"] .dl-col-head-text`);
+  if (headerText) {
+    widest = Math.max(widest, Math.ceil(headerText.scrollWidth) + FIT_HEADER_PADDING + (sortable ? FIT_SORT_EXTRA : 0));
+  }
+
+  const cells = container.querySelectorAll<HTMLElement>(`[data-col="${escaped}"]`);
   cells.forEach((cell) => {
     const content = cell.firstElementChild as HTMLElement | null;
-    widest = Math.max(widest, (content ?? cell).scrollWidth);
+    const raw = content ? content.scrollWidth : cell.scrollWidth;
+    if (raw > 0) widest = Math.max(widest, Math.ceil(raw) + FIT_CELL_PADDING);
   });
-  return widest > 0 ? widest + FIT_PADDING : null;
+
+  return widest > 0 ? widest : null;
 }
 
 export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLayout {
@@ -140,7 +149,8 @@ export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLa
   }, [defs, rendered, viewport]);
 
   const fitColumn = useCallback((id: string) => {
-    const measured = measureColumn(containerRef.current, id);
+    const def = defs.find((item) => item.id === id);
+    const measured = measureColumn(containerRef.current, id, Boolean(def?.sortKey));
     if (measured) setState((current) => autoFitColumn(defs, current, id, measured));
   }, [defs]);
 
@@ -148,7 +158,7 @@ export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLa
     const measured: Record<string, number> = {};
     for (const def of defs) {
       if (!canResize(def)) continue;
-      const value = measureColumn(containerRef.current, def.id);
+      const value = measureColumn(containerRef.current, def.id, Boolean(def.sortKey));
       if (value) measured[def.id] = value;
     }
     setState((current) => autoFitAll(defs, current, measured));

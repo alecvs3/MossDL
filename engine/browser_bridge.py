@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import hmac
 import json
+import os
+import secrets
+import socket
 import struct
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, BinaryIO, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 
 PROTOCOL_VERSION = "browser-capture/1"
+BRIDGE_INFO_FILENAME = "browser_bridge.json"
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_BATCH_BYTES = 2 * 1024 * 1024
 MAX_CANDIDATES = 256
@@ -295,7 +302,6 @@ def serve_native(data_dir: str, *, input_stream: BinaryIO | None = None,
     if sys.platform == "win32":
         try:
             import msvcrt
-            import os
             msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
             msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
         except Exception:
@@ -319,6 +325,147 @@ def serve_native(data_dir: str, *, input_stream: BinaryIO | None = None,
         protocol.close()
         if owned_service:
             service.close()
+
+
+class BrowserBridgeServer:
+    """Authenticated loopback IPC server for the lightweight Rust native-messaging shim.
+
+    Binds ``127.0.0.1:0`` (OS-assigned ephemeral port), writes connection info
+    (port + 256-bit random token) to ``<data_dir>/browser_bridge.json``, and
+    serves each accepted shim connection using the exact ``browser-capture/1``
+    length-prefixed JSON protocol via ``NativeProtocolSession``.
+    """
+
+    def __init__(self, data_dir: str | Path, dispatch: Callable[[str, dict[str, Any]], Any]) -> None:
+        self.data_dir = Path(data_dir)
+        self.dispatch = dispatch
+        self.info_path = self.data_dir / BRIDGE_INFO_FILENAME
+        self.token = secrets.token_hex(32)
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self.port: int = 0
+
+    def start(self) -> int:
+        if self._sock is not None:
+            return self.port
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.settimeout(0.5)
+        self._sock = sock
+        self.port = int(sock.getsockname()[1])
+        self._write_info_file()
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._accept_loop,
+            name="mossdl-browser-bridge",
+            daemon=True,
+        )
+        self._thread.start()
+        return self.port
+
+    def _write_info_file(self) -> None:
+        payload = json.dumps(
+            {
+                "version": PROTOCOL_VERSION,
+                "host": "127.0.0.1",
+                "port": self.port,
+                "token": self.token,
+                "pid": os.getpid(),
+                "started_at": time.time(),
+            },
+            separators=(",", ":"),
+        )
+        tmp = self.info_path.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        if sys.platform != "win32":
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+        os.replace(tmp, self.info_path)
+
+    def _accept_loop(self) -> None:
+        sock = self._sock
+        if sock is None:
+            return
+        while not self._stop.is_set():
+            try:
+                conn, _addr = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            worker = threading.Thread(
+                target=self._handle_client,
+                args=(conn,),
+                name="mossdl-browser-bridge-client",
+                daemon=True,
+            )
+            worker.start()
+
+    def _handle_client(self, conn: socket.socket) -> None:
+        protocol = NativeProtocolSession(self.dispatch)
+        try:
+            conn.settimeout(5.0)
+            rfile = conn.makefile("rb")
+            wfile = conn.makefile("wb")
+            try:
+                auth_msg = read_message(rfile, max_bytes=4096)
+                supplied = str((auth_msg or {}).get("auth") or "")
+                if not hmac.compare_digest(supplied, self.token):
+                    write_message(wfile, {"ok": False, "code": "unauthorized"})
+                    return
+                write_message(wfile, {"ok": True})
+                conn.settimeout(None)
+                while not self._stop.is_set():
+                    message = read_message(rfile)
+                    if message is None:
+                        break
+                    try:
+                        write_message(wfile, protocol.handle(message))
+                    except Exception as exc:
+                        write_message(wfile, protocol.error(exc, message))
+            finally:
+                try:
+                    rfile.close()
+                except OSError:
+                    pass
+                try:
+                    wfile.close()
+                except OSError:
+                    pass
+        except (OSError, ValueError):
+            pass
+        finally:
+            protocol.close()
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        self._stop.set()
+        sock = self._sock
+        self._sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+        try:
+            if self.info_path.exists():
+                current = json.loads(self.info_path.read_text(encoding="utf-8"))
+                if current.get("token") == self.token:
+                    self.info_path.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

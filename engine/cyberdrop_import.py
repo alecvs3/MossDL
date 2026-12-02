@@ -576,9 +576,10 @@ def _safe_live_download(item: Any, max_bytes: int) -> dict[str, Any]:
     direct_url = getattr(item, "direct_url", None)
     if not isinstance(direct_url, str) or not direct_url.startswith(("http://", "https://")):
         raise ValueError("provider returned no safe HTTP download URL")
+    from . import route_http
     request = urllib.request.Request(direct_url, headers=dict(getattr(item, "headers", {}) or {}))
     total = 0
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with route_http.urlopen(request, timeout=30) as response:
         status = int(getattr(response, "status", 200) or 200)
         while True:
             chunk = response.read(min(1024 * 1024, max_bytes - total + 1))

@@ -2,10 +2,11 @@
   "name": "transfer-manager",
   "private": true,
   "description": "All-in-one download manager for the whole download process.",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:fresh-wizard": "python scripts/dev_fresh_wizard.py",
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
     "test:frontend": "node scripts/run_frontend_tests.mjs",

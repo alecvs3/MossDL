@@ -1,6 +1,6 @@
 [package]
 name = "transfer-manager"
-version = "0.2.2"
+version = "0.3.0"
 description = "MossDL: a download manager for files, file hosts and web pages"
 authors = ["MossDL contributors"]
 license = "GPL-3.0-or-later"
@@ -24,6 +24,11 @@ required-features = ["helper-bins"]
 [[bin]]
 name = "archive-worker"
 path = "src/archive_worker_main.rs"
+required-features = ["helper-bins"]
+
+[[bin]]
+name = "mossdl-native-host"
+path = "src/mossdl_native_host_main.rs"
 required-features = ["helper-bins"]
 
 [[bin]]
