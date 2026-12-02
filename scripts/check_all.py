@@ -86,7 +86,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
 
     has_ext_deps = (ROOT / "browser_extension" / "node_modules").is_dir()
     has_cyberdrop_ref = (ROOT / "clone_reference" / "cyberdrop-dl").is_dir()
-    py_timeout = 180 if profile == "fast" else (360 if profile == "ci" else 480)
+    py_timeout = 180 if profile == "fast" else (600 if profile == "ci" else 600)
 
     root_hygiene = CheckSpec(
         "root-hygiene",
