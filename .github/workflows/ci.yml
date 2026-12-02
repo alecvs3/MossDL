@@ -64,7 +64,7 @@ jobs:
           npm run build --prefix browser_extension
 
       - name: Rust unit & loopback tunnel tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --bins
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features helper-bins,test-helpers --lib --bins
 
   rust-tests-unix:
     strategy:
@@ -99,7 +99,7 @@ jobs:
           npm run build --prefix browser_extension
 
       - name: Rust unit & loopback tunnel tests (${{ matrix.os }})
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --bins
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features helper-bins,test-helpers --lib --bins
 
   python-tests-unix:
     strategy:
@@ -143,7 +143,7 @@ jobs:
             npm ci --prefix browser_extension
             npm run build --prefix browser_extension
           fi
-          cargo build --manifest-path src-tauri/Cargo.toml --bin transfer-core --bin archive-worker --bin wg-test-peer
+          cargo build --manifest-path src-tauri/Cargo.toml --features helper-bins,test-helpers --bin transfer-core --bin archive-worker --bin wg-test-peer
 
       - name: Python test suite & provider health (${{ matrix.os }})
         env:
@@ -190,7 +190,7 @@ jobs:
             npm ci --prefix browser_extension
             npm run build --prefix browser_extension
           }
-          cargo build --manifest-path src-tauri/Cargo.toml --bin transfer-core --bin archive-worker --bin wg-test-peer
+          cargo build --manifest-path src-tauri/Cargo.toml --features helper-bins,test-helpers --bin transfer-core --bin archive-worker --bin wg-test-peer
 
       - name: Python test suite & provider health
         run: python scripts/check_all.py --profile ci --only python-tests,provider-health
@@ -230,5 +230,5 @@ jobs:
           npm run build --prefix browser_extension
           npm ci
           npm run build
-          cargo build --manifest-path src-tauri/Cargo.toml --release --bin transfer-core --bin archive-worker
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bins --bin transfer-core --bin archive-worker
           cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager

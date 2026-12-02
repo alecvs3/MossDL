@@ -97,11 +97,17 @@ fn resolve_helper_binary(
     file_name: &str,
 ) -> Option<PathBuf> {
     let packaged = || {
+        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
         resource_dir
             .map(|dir| dir.join("resources").join(dir_name).join(file_name))
             .filter(|path| path.is_file())
             .or_else(|| {
                 resource_dir
+                    .map(|dir| dir.join(file_name))
+                    .filter(|path| path.is_file())
+            })
+            .or_else(|| {
+                exe_dir
                     .map(|dir| dir.join(file_name))
                     .filter(|path| path.is_file())
             })

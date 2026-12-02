@@ -556,6 +556,7 @@ fn set_sparse(_file: &std::fs::File, _sparse: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(unused_mut)]
 fn write_at_offset(file: &std::fs::File, mut offset: u64, mut buf: &[u8]) -> Result<(), String> {
     #[cfg(windows)]
     {

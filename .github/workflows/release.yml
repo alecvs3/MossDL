@@ -249,11 +249,7 @@ jobs:
           python scripts/verify_packaged_engine.py src-tauri/resources
           npm run build
           cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
-          cargo build --manifest-path src-tauri/Cargo.toml --release --bin wg-test-peer
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
-          cp src-tauri/target/release/archive-worker src-tauri/target/release/archive_worker
-          cp src-tauri/target/release/transfer-core src-tauri/target/release/transfer_core
-          cp src-tauri/target/release/wg-test-peer src-tauri/target/release/wg_test_peer
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
 

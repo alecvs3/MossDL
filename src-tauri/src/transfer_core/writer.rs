@@ -25,6 +25,7 @@ pub const BATCH: usize = 1024 * 1024;
 /// Maximum bytes coalesced into one positional write pass.
 pub const WRITE_MAX: usize = 4 * 1024 * 1024;
 /// Minimum segmented file size to enable Windows `FILE_FLAG_NO_BUFFERING`.
+#[cfg(windows)]
 pub const NO_BUFFERING_MIN_SIZE: u64 = 32 * 1024 * 1024;
 /// Recycled `BATCH`-sized buffers retained per download to avoid allocator churn.
 const SPARE_MAX: usize = 32;

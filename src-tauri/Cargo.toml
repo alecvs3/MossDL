@@ -5,11 +5,31 @@ description = "MossDL: a download manager for files, file hosts and web pages"
 authors = ["MossDL contributors"]
 license = "GPL-3.0-or-later"
 edition = "2021"
+autobins = false
 default-run = "transfer-manager"
 
 [lib]
 name = "transfer_manager_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "transfer-manager"
+path = "src/main.rs"
+
+[[bin]]
+name = "transfer-core"
+path = "src/transfer_core_main.rs"
+required-features = ["helper-bins"]
+
+[[bin]]
+name = "archive-worker"
+path = "src/archive_worker_main.rs"
+required-features = ["helper-bins"]
+
+[[bin]]
+name = "wg-test-peer"
+path = "src/wg_test_peer_main.rs"
+required-features = ["test-helpers"]
 
 [build-dependencies]
 tauri-build = { version = "2.4", features = [] }
@@ -51,6 +71,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+helper-bins = []
+test-helpers = []
 
 # `tauri dev` runs the debug transfer-core. Unoptimised, its AES-CTR (generic,
 # so compiled in this crate) and TLS cap a MEGA/Transfer.it download at

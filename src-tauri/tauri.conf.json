@@ -72,7 +72,8 @@
       "../browser_extension/manifest.firefox.json",
       "../scripts/build_browser_extension.py",
       "resources/transfer-engine",
-      "resources/transfer-core"
+      "resources/transfer-core",
+      "resources/archive-worker"
     ]
   },
   "plugins": {
