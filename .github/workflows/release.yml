@@ -249,7 +249,11 @@ jobs:
           python scripts/verify_packaged_engine.py src-tauri/resources
           npm run build
           cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cargo build --manifest-path src-tauri/Cargo.toml --release --bin wg-test-peer
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
+          cp src-tauri/target/release/archive-worker src-tauri/target/release/archive_worker
+          cp src-tauri/target/release/transfer-core src-tauri/target/release/transfer_core
+          cp src-tauri/target/release/wg-test-peer src-tauri/target/release/wg_test_peer
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
 
@@ -326,7 +330,14 @@ jobs:
       - name: Collect macOS artifacts (${{ matrix.arch }})
         run: |
           mkdir -p upload-macos
-          find src-tauri/target/release/bundle -type f \( -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.app.tar.gz.sig" \) -exec cp {} upload-macos/ \;
+          find src-tauri/target/release/bundle -type f -name "*.dmg" -exec cp {} upload-macos/ \;
+          for f in $(find src-tauri/target/release/bundle -type f \( -name "*.app.tar.gz" -o -name "*.app.tar.gz.sig" \)); do
+            base=$(basename "$f")
+            case "$base" in
+              *arm64*|*aarch64*|*x64*|*x86_64*) cp "$f" "upload-macos/$base" ;;
+              *) cp "$f" "upload-macos/${base%.app.tar.gz*}_${{ matrix.arch }}.${base#*.}" ;;
+            esac
+          done
           ls -la upload-macos
 
       - name: Upload macOS release bundle (${{ matrix.arch }})
