@@ -149,7 +149,7 @@ def main() -> None:
     cargo_base = [
         "cargo", "build",
         "--manifest-path", str(ROOT / "src-tauri" / "Cargo.toml"),
-        "--release", "--features", "helper-bins",
+        "--release", "--features", "custom-protocol,helper-bins",
     ]
     if args.rust_target:
         cargo_base.extend(["--target", args.rust_target])
@@ -159,13 +159,22 @@ def main() -> None:
         else ROOT / "src-tauri" / "target" / "release"
     )
 
-    for bin_name, out_dir in (
+    # custom-protocol makes tauri::generate_context! embed dist/, so it must exist.
+    if not (ROOT / "dist" / "index.html").exists():
+        _run([shutil.which("npm") or "npm", "run", "build"], env=env)
+
+    bins = (
         ("transfer-core", args.transfer_core_output),
         ("archive-worker", args.archive_worker_output),
         ("mossdl-native-host", args.native_host_output),
-    ):
+    )
+    cargo_cmd = [*cargo_base]
+    for bin_name, _ in bins:
+        cargo_cmd.extend(["--bin", bin_name])
+    _run(cargo_cmd, env=env)
+
+    for bin_name, out_dir in bins:
         out_dir.mkdir(parents=True, exist_ok=True)
-        _run([*cargo_base, "--bin", bin_name], env=env)
         src = target_dir / f"{bin_name}{_EXE}"
         shutil.copy2(src, out_dir / f"{bin_name}{_EXE}")
 

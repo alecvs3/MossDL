@@ -95,20 +95,21 @@ if (Test-Path $Output) {
 }
 Copy-Item -Recurse -Force (Join-Path $pyiDist "transfer-engine/*") $Output
 
-New-Item -ItemType Directory -Force -Path $TransferCoreOutput | Out-Null
-cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bins --bin transfer-core
-if ($LASTEXITCODE -ne 0) { throw "Transfer core build failed." }
-$coreName = if ($env:OS -eq "Windows_NT") { "transfer-core.exe" } else { "transfer-core" }
-Copy-Item -Force "src-tauri/target/release/$coreName" (Join-Path $TransferCoreOutput $coreName)
-
-New-Item -ItemType Directory -Force -Path $ArchiveWorkerOutput | Out-Null
-cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bins --bin archive-worker
-if ($LASTEXITCODE -ne 0) { throw "Archive worker build failed." }
-$archiveName = if ($env:OS -eq "Windows_NT") { "archive-worker.exe" } else { "archive-worker" }
-Copy-Item -Force "src-tauri/target/release/$archiveName" (Join-Path $ArchiveWorkerOutput $archiveName)
-
-New-Item -ItemType Directory -Force -Path $NativeHostOutput | Out-Null
-cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bins --bin mossdl-native-host
-if ($LASTEXITCODE -ne 0) { throw "Native host shim build failed." }
-$nativeHostName = if ($env:OS -eq "Windows_NT") { "mossdl-native-host.exe" } else { "mossdl-native-host" }
-Copy-Item -Force "src-tauri/target/release/$nativeHostName" (Join-Path $NativeHostOutput $nativeHostName)
+# custom-protocol makes tauri::generate_context! embed dist/, so it must exist.
+if (-not (Test-Path "dist/index.html")) {
+  npm run build
+  if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
+}
+# One cargo pass with the same feature set as the app build (release.ps1), so
+# dependencies compile once and the app build reuses them.
+cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-core --bin archive-worker --bin mossdl-native-host
+if ($LASTEXITCODE -ne 0) { throw "Rust helper build failed." }
+$exe = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
+foreach ($pair in @(
+  @("transfer-core", $TransferCoreOutput),
+  @("archive-worker", $ArchiveWorkerOutput),
+  @("mossdl-native-host", $NativeHostOutput)
+)) {
+  New-Item -ItemType Directory -Force -Path $pair[1] | Out-Null
+  Copy-Item -Force "src-tauri/target/release/$($pair[0])$exe" (Join-Path $pair[1] "$($pair[0])$exe")
+}

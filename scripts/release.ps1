@@ -57,7 +57,7 @@ if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
 $previousConfig = $env:TAURI_CONFIG
 try {
   $env:TAURI_CONFIG = Get-Content $configFile -Raw
-  cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+  cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-manager
   if ($LASTEXITCODE -ne 0) { throw "Desktop build failed." }
 } finally { $env:TAURI_CONFIG = $previousConfig }
 Copy-Item src-tauri/target/release/transfer-manager.exe src-tauri/target/release/MossDL.exe

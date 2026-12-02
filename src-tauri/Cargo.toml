@@ -94,3 +94,8 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# Parallelize LLVM codegen across third-party dependencies while keeping
+# single-unit LTO optimization on our own crate (transfer-core, etc.).
+[profile.release.package."*"]
+codegen-units = 16

@@ -195,11 +195,23 @@ jobs:
       - name: Python test suite & provider health
         run: python scripts/check_all.py --profile ci --only python-tests,provider-health
 
-  # A tag build can read caches saved on main but not those of other tags, so
-  # main keeps the release-profile dependencies compiled for release.yml.
+  # Warms the release Rust caches on main; tag builds in release.yml restore
+  # them (a tag's own cache is never visible to the next tag).
   release-cache:
     if: github.event_name == 'push'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            key: release
+          - os: ubuntu-22.04
+            key: release-linux
+          - os: macos-latest
+            key: release-macos-arm64
+          - os: macos-15-intel
+            key: release-macos-x64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -210,7 +222,13 @@ jobs:
         id: cache
         with:
           workspaces: src-tauri
-          shared-key: release
+          shared-key: ${{ matrix.key }}
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev             librsvg2-dev patchelf libgtk-3-dev libssl-dev build-essential
 
       - uses: actions/setup-node@v4
         if: steps.cache.outputs.cache-hit != 'true'
@@ -218,17 +236,16 @@ jobs:
           node-version: 22
           cache: npm
 
-      # The same cargo commands as build_engine.ps1 and release.ps1: the app's
-      # extra feature compiles some dependencies a second time.
+      # The same cargo commands and feature set as build_engine.py/.ps1 and the
+      # app builds in release.yml/release.ps1, so dependencies compile once.
       - name: Compile release dependencies
         if: steps.cache.outputs.cache-hit != 'true'
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
+          set -euo pipefail
           npm ci --prefix browser_extension
           npm run build --prefix browser_extension
           npm ci
           npm run build
-          cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bins --bin transfer-core --bin archive-worker --bin mossdl-native-host
-          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-core --bin archive-worker --bin mossdl-native-host
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-manager

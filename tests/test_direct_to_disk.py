@@ -113,9 +113,11 @@ class DirectToDiskTests(unittest.TestCase):
             with sparse_part.open("wb") as handle:
                 handle.truncate(32 * 1024 * 1024)
 
-            t0 = time.monotonic()
+            # perf_counter: time.monotonic() ticks in ~15.6 ms steps on Windows,
+            # so a single tick would read as 16 ms against the 15 ms target.
+            t0 = time.perf_counter()
             os.replace(sparse_part, final_dest)
-            t_assembly = time.monotonic() - t0
+            t_assembly = time.perf_counter() - t0
 
             self.assertLessEqual(
                 t_assembly,

@@ -26,7 +26,7 @@ permissions:
   contents: write
 
 jobs:
-  # The tests already ran on main for this commit; a release waits for that
+  # The tests already ran on main for this commit; publish waits for that
   # result instead of rebuilding and running everything a second time.
   verify-ci:
     if: github.event_name != 'release'
@@ -62,7 +62,6 @@ jobs:
           done
 
   build:
-    needs: verify-ci
     if: github.event_name != 'release'
     runs-on: windows-latest
     timeout-minutes: 90
@@ -198,7 +197,6 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    needs: verify-ci
     if: github.event_name != 'release'
     runs-on: ubuntu-22.04
     timeout-minutes: 90
@@ -233,6 +231,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # Filled by the release-cache job in ci.yml; a tag's own cache is never reused.
+          shared-key: release-linux
+          save-if: false
 
       - name: Install dependencies
         run: |
@@ -248,7 +249,7 @@ jobs:
           python scripts/build_engine.py
           python scripts/verify_packaged_engine.py src-tauri/resources
           npm run build
-          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-manager
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
@@ -267,7 +268,6 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    needs: verify-ci
     if: github.event_name != 'release'
     strategy:
       fail-fast: false
@@ -303,6 +303,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # Filled by the release-cache job in ci.yml; a tag's own cache is never reused.
+          shared-key: release-macos-${{ matrix.arch }}
+          save-if: false
 
       - name: Install dependencies
         run: |
@@ -318,7 +321,7 @@ jobs:
           python3 scripts/build_engine.py
           python3 scripts/verify_packaged_engine.py src-tauri/resources
           npm run build
-          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-manager
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
@@ -344,7 +347,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [build, build-linux, build-macos]
+    # Builds start right away, alongside verify-ci; nothing is published
+    # unless CI passed on main for this commit.
+    needs: [verify-ci, build, build-linux, build-macos]
     if: github.event_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 15
