@@ -19,25 +19,14 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .node_driver_manager import default_solver_root, ensure_env_node_path, ensure_node_driver
 from .remote_zip import RangeNotSupportedError, _safe_extract_path, extract_remote_zip_filtered, write_zip_member
 from .telemetry import telemetry_bus
 
 logger = logging.getLogger(__name__)
 
 CLEARCOTE_REPO = "clearcotelabs/clearcote-browser"
-
-
-def _default_solver_root() -> Path:
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(base) / "TransferManager" / "solvers"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "ai.transfer.manager" / "solvers"
-    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(xdg) / "ai.transfer.manager" / "solvers"
-
-
-DEFAULT_INSTALL_DIR = _default_solver_root() / "clearcote"
+DEFAULT_INSTALL_DIR = default_solver_root() / "clearcote"
 
 
 def get_system_chrome_candidates() -> list[str]:
@@ -403,6 +392,9 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
 
         temp_zip.unlink(missing_ok=True)
     _VERIFIED_EXE_CACHE.clear()
+    if not ensure_env_node_path():
+        _notify(93, "Preparing stealth browser Node driver...")
+        ensure_node_driver()
     _notify(95, "Verifying browser execution...")
     status = get_clearcote_status(deep_verify=True)
     if not status.get("can_run"):

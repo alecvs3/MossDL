@@ -60,12 +60,26 @@ _EXE = ".exe" if sys.platform == "win32" else ""
 def verify_browser_transport(engine: Path) -> None:
     onedir_driver = engine.parent / "_internal/patchright/driver"
     if onedir_driver.is_dir():
-        subprocess.run([str(onedir_driver / f"node{_EXE}"), str(onedir_driver / "package/cli.js"), "--version"],
-                       check=True, capture_output=True, timeout=15)
+        cli_js = onedir_driver / "package/cli.js"
+        if not cli_js.is_file():
+            raise RuntimeError(f"Missing Patchright JS driver entrypoint: {cli_js}")
+        pw_cli_js = engine.parent / "_internal/playwright/driver/package/cli.js"
+        if not pw_cli_js.is_file():
+            raise RuntimeError(f"Missing Playwright JS driver entrypoint: {pw_cli_js}")
+        for driver_name in ("patchright", "playwright"):
+            bloat_node = engine.parent / f"_internal/{driver_name}/driver/node{_EXE}"
+            if bloat_node.exists():
+                raise RuntimeError(f"Unexpected bundled Node binary in slim package: {bloat_node}")
         for trimmed in ("types", "lib/vite/traceViewer", "lib/vite/htmlReport", "lib/vite/recorder", "lib/vite/dashboard"):
             if (onedir_driver / "package" / trimmed).exists():
                 raise RuntimeError(f"Unexpected untrimmed Patchright dev asset in bundle: {trimmed}")
-        print("Bundled browser transport (--onedir) starts successfully")
+        from engine.node_driver_manager import find_compatible_node
+        node_bin, node_ver, node_src = find_compatible_node()
+        if node_bin:
+            subprocess.run([str(node_bin), str(cli_js), "--version"], check=True, capture_output=True, timeout=15)
+            print(f"Bundled browser JS transport (--onedir) verified with {node_src} Node {node_ver}")
+        else:
+            print("Bundled browser JS transport (--onedir) verified (on-demand Node driver mode)")
         return
 
     from PyInstaller.archive.readers import CArchiveReader

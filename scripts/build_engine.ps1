@@ -62,9 +62,9 @@ pyinstaller --clean --onedir --name transfer-engine `
 if ($LASTEXITCODE -ne 0) { throw "Engine bundling failed." }
 
 # Trim unused Patchright/Playwright dev/test tooling (TypeScript declarations,
-# trace/report UIs, recorder, dashboard, webp codec) while keeping runtime intact.
-# Also drop Playwright's duplicate node.exe (~88 MB): engine/camoufox_manager.py
-# sets PLAYWRIGHT_NODEJS_PATH to Patchright's bundled node.exe at launch time.
+# trace/report UIs, recorder, dashboard, webp codec) AND both ~88 MB bundled
+# node.exe binaries: engine/node_driver_manager.py reuses system Node >= 20 or
+# downloads only the single pinned node.exe on demand during stealth setup.
 foreach ($driverName in @("patchright", "playwright")) {
   $driverPkg = Join-Path $pyiDist "transfer-engine/_internal/$driverName/driver/package"
   if (Test-Path $driverPkg) {
@@ -80,9 +80,9 @@ foreach ($driverName in @("patchright", "playwright")) {
       if (Test-Path $victim) { Remove-Item -Recurse -Force $victim }
     }
   }
+  $bundledNode = Join-Path $pyiDist "transfer-engine/_internal/$driverName/driver/node.exe"
+  if (Test-Path $bundledNode) { Remove-Item -Force $bundledNode }
 }
-$dupNode = Join-Path $pyiDist "transfer-engine/_internal/playwright/driver/node.exe"
-if (Test-Path $dupNode) { Remove-Item -Force $dupNode }
 
 # Stage a clean output directory (no stale artifacts from prior --onefile builds).
 if (Test-Path $Output) {
@@ -93,13 +93,13 @@ if (Test-Path $Output) {
 Copy-Item -Recurse -Force (Join-Path $pyiDist "transfer-engine/*") $Output
 
 New-Item -ItemType Directory -Force -Path $TransferCoreOutput | Out-Null
-cargo build --manifest-path src-tauri/Cargo.toml --release --bin transfer-core
+cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bins --bin transfer-core
 if ($LASTEXITCODE -ne 0) { throw "Transfer core build failed." }
 $coreName = if ($env:OS -eq "Windows_NT") { "transfer-core.exe" } else { "transfer-core" }
 Copy-Item -Force "src-tauri/target/release/$coreName" (Join-Path $TransferCoreOutput $coreName)
 
 New-Item -ItemType Directory -Force -Path $ArchiveWorkerOutput | Out-Null
-cargo build --manifest-path src-tauri/Cargo.toml --release --bin archive-worker
+cargo build --manifest-path src-tauri/Cargo.toml --release --features helper-bins --bin archive-worker
 if ($LASTEXITCODE -ne 0) { throw "Archive worker build failed." }
 $archiveName = if ($env:OS -eq "Windows_NT") { "archive-worker.exe" } else { "archive-worker" }
 Copy-Item -Force "src-tauri/target/release/$archiveName" (Join-Path $ArchiveWorkerOutput $archiveName)

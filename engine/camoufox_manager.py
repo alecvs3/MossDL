@@ -26,25 +26,14 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import route_http
+from .node_driver_manager import default_solver_root, ensure_env_node_path, ensure_node_driver
 from .remote_zip import RangeNotSupportedError, _safe_extract_path, extract_remote_zip_filtered, write_zip_member
 from .telemetry import telemetry_bus
 
 logger = logging.getLogger(__name__)
 
 CAMOUFOX_REPO = "daijro/camoufox"
-
-
-def _default_camoufox_dir() -> Path:
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(base) / "TransferManager" / "solvers" / "camoufox"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "ai.transfer.manager" / "solvers" / "camoufox"
-    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(xdg) / "ai.transfer.manager" / "solvers" / "camoufox"
-
-
-DEFAULT_INSTALL_DIR = _default_camoufox_dir()
+DEFAULT_INSTALL_DIR = default_solver_root() / "camoufox"
 
 # Directories and files safely excluded when unpacking Camoufox on Windows.
 # - fonts/: ~2.06 GB of macOS/Linux/CJK/Emoji font packs (Windows uses native fonts)
@@ -160,26 +149,8 @@ def _write_status_manifest(exe: Path, fp: tuple[str, int, int], result: dict[str
 
 
 def ensure_playwright_node_path() -> Optional[str]:
-    """Point Playwright at Patchright's bundled node.exe if Playwright's own copy was pruned."""
-    if os.environ.get("PLAYWRIGHT_NODEJS_PATH"):
-        return os.environ["PLAYWRIGHT_NODEJS_PATH"]
-    node_name = "node.exe" if sys.platform == "win32" else "node"
-    try:
-        import playwright
-        pw_node = Path(inspect.getfile(playwright)).parent / "driver" / node_name
-        if pw_node.is_file():
-            return str(pw_node)
-    except Exception:
-        pass
-    try:
-        import patchright
-        pr_node = Path(inspect.getfile(patchright)).parent / "driver" / node_name
-        if pr_node.is_file():
-            os.environ["PLAYWRIGHT_NODEJS_PATH"] = str(pr_node)
-            return str(pr_node)
-    except Exception:
-        pass
-    return None
+    """Ensure PLAYWRIGHT_NODEJS_PATH resolves to a compatible Node >= 20 binary."""
+    return ensure_env_node_path()
 
 
 def camoufox_launch_env() -> dict[str, str]:
@@ -446,6 +417,9 @@ def install_camoufox(
         extracted, skipped = extract_slim_camoufox(temp_zip, target_dir)
         temp_zip.unlink(missing_ok=True)
     _VERIFIED_EXE_CACHE.clear()
+    if not ensure_env_node_path():
+        _notify(93, "Preparing stealth browser Node driver...")
+        ensure_node_driver()
     _notify(95, f"Verifying Camoufox execution ({extracted} kept, {skipped} stripped)...")
     status = get_camoufox_status(deep_verify=True)
     if not status.get("can_run"):

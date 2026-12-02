@@ -16,6 +16,7 @@ import io
 import os
 import re
 import stat
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -27,7 +28,8 @@ from . import route_http
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+)$", re.I)
 _TAIL_PREFETCH_BYTES = 512 * 1024
 _COALESCE_GAP_BYTES = 128 * 1024
-_MAX_SPAN_BYTES = 16 * 1024 * 1024
+_MAX_SPAN_BYTES = 8 * 1024 * 1024
+_READ_CHUNK_BYTES = 256 * 1024
 _LOCAL_HEADER_PAD = 4096
 
 
@@ -71,8 +73,8 @@ class _RemoteRangeFile(io.RawIOBase):
         self._pos = min(target, self._size)
         return self._pos
 
-    def prefetch(self, start: int, end: int) -> None:
-        """Fetch inclusive byte range [start, end] into the active window cache."""
+    def prefetch(self, start: int, end: int, on_chunk: Optional[Callable[[int], None]] = None) -> None:
+        """Fetch inclusive byte range [start, end] in bounded chunks with cooperative yields."""
         start = max(0, start)
         end = min(self._size - 1, end)
         if start > end:
@@ -81,16 +83,32 @@ class _RemoteRangeFile(io.RawIOBase):
             return
         req = urllib.request.Request(
             self._url,
-            headers={"User-Agent": "Mozilla/5.0", "Range": f"bytes={start}-{end}"},
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Range": f"bytes={start}-{end}",
+                "Connection": "keep-alive",
+            },
         )
+        chunks: list[bytes] = []
+        total_read = 0
         with route_http.urlopen(req, timeout=self._timeout) as resp:
             status = getattr(resp, "status", 200)
             if status != 206:
                 raise RangeNotSupportedError(f"Expected HTTP 206 for Range request, got {status}")
-            data = resp.read()
+            while True:
+                part = resp.read(_READ_CHUNK_BYTES)
+                if not part:
+                    break
+                chunks.append(part)
+                n = len(part)
+                total_read += n
+                if on_chunk:
+                    on_chunk(n)
+                # Cooperative yield keeps foreground UI & sibling downloads responsive.
+                time.sleep(0)
         self._win_start = start
-        self._win_data = data
-        self.bytes_fetched += len(data)
+        self._win_data = b"".join(chunks)
+        self.bytes_fetched += total_read
         self.request_count += 1
 
     def read(self, size: int = -1) -> bytes:
@@ -165,6 +183,7 @@ def extract_remote_zip_filtered(
     *,
     progress_callback: Optional[Callable[[int, str], None]] = None,
     timeout: float = 45.0,
+    rename_member: Optional[Callable[[str], str]] = None,
 ) -> dict[str, int]:
     """Download only non-skipped members from a remote ZIP using HTTP Range requests.
 
@@ -215,22 +234,35 @@ def extract_remote_zip_filtered(
             spans.append((start, est_end, [info]))
 
         planned_bytes = max(1, sum((end - start + 1) for start, end, _ in spans))
-        fetched_spans_bytes = 0
+        fetched_live_bytes = 0
+        last_report_bytes = 0
+
+        def _on_chunk(delta: int) -> None:
+            nonlocal fetched_live_bytes, last_report_bytes
+            fetched_live_bytes += delta
+            if progress_callback and (fetched_live_bytes - last_report_bytes) >= 512 * 1024:
+                last_report_bytes = fetched_live_bytes
+                pct = min(92, 15 + int((fetched_live_bytes / planned_bytes) * 75))
+                progress_callback(
+                    pct,
+                    f"Downloading slim files: {fetched_live_bytes / (1024 * 1024):.1f} / {planned_bytes / (1024 * 1024):.1f} MB "
+                    f"({extracted} kept, {skipped} skipped)",
+                )
 
         for start, end, group in spans:
-            remote.prefetch(start, end)
-            fetched_spans_bytes += (end - start + 1)
+            remote.prefetch(start, end, on_chunk=_on_chunk)
             for info in group:
-                dest = _safe_extract_path(target_dir, info.filename)
+                rel_name = rename_member(info.filename) if rename_member else info.filename
+                dest = _safe_extract_path(target_dir, rel_name)
                 # zf.read() decompresses AND verifies the member's CRC-32 checksum.
                 payload = zf.read(info)
                 write_zip_member(dest, info, payload)
                 extracted += 1
             if progress_callback:
-                pct = min(92, 15 + int((fetched_spans_bytes / planned_bytes) * 75))
+                pct = min(92, 15 + int((fetched_live_bytes / planned_bytes) * 75))
                 progress_callback(
                     pct,
-                    f"Downloading slim files: {fetched_spans_bytes / (1024 * 1024):.1f} / {planned_bytes / (1024 * 1024):.1f} MB "
+                    f"Downloading slim files: {fetched_live_bytes / (1024 * 1024):.1f} / {planned_bytes / (1024 * 1024):.1f} MB "
                     f"({extracted} kept, {skipped} skipped)",
                 )
 

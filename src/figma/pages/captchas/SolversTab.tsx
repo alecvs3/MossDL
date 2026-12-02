@@ -19,6 +19,7 @@ import {
   setCachedClearcoteStatus,
   useCamoufoxInstall,
   useClearcoteInstall,
+  useStealthBrowsersInstall,
 } from "../../ui/useClearcoteInstall";
 
 const KEYED = new Set(["twocaptcha", "anticaptcha", "capmonster", "audio_speech"]);
@@ -156,9 +157,16 @@ export function SolversTab() {
     } catch (e) { toast(`Camoufox: ${message(e)}`, { tone: "danger" }); }
     finally { setUninstallingCamoufox(false); }
   };
+  const { batch, start: startBatch } = useStealthBrowsersInstall((state) => {
+    if (state.items.clearcote.status) setClearcote(state.items.clearcote.status);
+    if (state.items.camoufox.status) setCamoufox(state.items.camoufox.status);
+  });
+
+  const effectiveClearcoteInstall = batch.running || batch.items.clearcote.error ? batch.items.clearcote : clearcoteInstall;
+  const effectiveCamoufoxInstall = batch.running || batch.items.camoufox.error ? batch.items.camoufox : camoufoxInstall;
+
   const installBoth = () => {
-    if (!clearcote?.installed && !clearcoteInstall.running) void startClearcote();
-    if (!camoufox?.installed && !camoufoxInstall.running) void startCamoufox();
+    if (!batch.running) void startBatch(["node", "clearcote", "camoufox"]);
   };
   const saveEndpoint = async () => {
     try { setFlare(await configureFlareSolverr(endpoint.trim())); }
@@ -166,7 +174,7 @@ export function SolversTab() {
   };
 
   const canInstallBoth = Boolean(clearcote && camoufox && (!clearcote.installed || !camoufox.installed));
-  const anyInstalling = clearcoteInstall.running || camoufoxInstall.running;
+  const anyInstalling = batch.running || clearcoteInstall.running || camoufoxInstall.running;
 
   return (
     <div className="cp-body">
@@ -194,7 +202,7 @@ export function SolversTab() {
           title="Clearcote (Chromium)"
           emptyHint="Primary anti-bot Chromium runtime (~210 MB slim download; skips unused locales)."
           status={clearcote}
-          install={clearcoteInstall}
+          install={effectiveClearcoteInstall}
           busy={uninstallingClearcote}
           onInstall={() => void startClearcote()}
           onUninstall={() => void handleUninstallClearcote()}
@@ -203,7 +211,7 @@ export function SolversTab() {
           title="Camoufox (Slim Gecko)"
           emptyHint="Secondary anti-bot Firefox/Gecko fallback when Chromium checks stay gated (~170 MB slim download)."
           status={camoufox}
-          install={camoufoxInstall}
+          install={effectiveCamoufoxInstall}
           busy={uninstallingCamoufox}
           onInstall={() => void startCamoufox()}
           onUninstall={() => void handleUninstallCamoufox()}

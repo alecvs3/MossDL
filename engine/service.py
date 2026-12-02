@@ -51,6 +51,7 @@ from . import intake_analysis
 from .browser_bridge import validate_capture
 from .capture import canonical_source, normalize_candidate, rank_candidates, public_candidate, source_fingerprint
 from .collection import CollectionPlanner, redact, public_url
+from .cnl_server import ClickNLoadServer, CnlBatch
 from .container_import import normalize_import, records_as_graph
 from .media_pipeline import MediaAssembler, parse_media
 from .helper_sidecar import HelperSupervisor
@@ -538,6 +539,10 @@ class EngineService:
         self._clipboard_watcher = ClipboardWatcher(self._ingest_clipboard)
         if bool(self.store.get_setting("clipboard_watcher_enabled", False)):
             self._clipboard_watcher.start()
+        self._cnl_staged_meta: dict[str, dict[str, Any]] = {}
+        self._cnl_server = ClickNLoadServer(self._ingest_cnl_batch)
+        if bool(initial_ui_settings["general"].get("clickNLoad", False)):
+            self._cnl_server.start()
         self._loop_ready = threading.Event()
         # Before the work loop starts, so nothing can pick a task up mid-recovery.
         for task in self.store.list():
@@ -639,6 +644,7 @@ class EngineService:
             )
         self.captcha.loopback_solver.stop()
         self._clipboard_watcher.stop()
+        self._cnl_server.stop()
         concurrency_auditor.close()
         telemetry_bus.flush(close=True)
         try:
@@ -682,6 +688,54 @@ class EngineService:
                 self.events.emit("LinkGrabberAdded", None, {"link_id": entry["id"], "host": urlsplit(url).hostname})
             except Exception:
                 continue
+
+    def _ingest_cnl_batch(self, batch: CnlBatch) -> list[dict[str, Any]]:
+        """Stage Click'N'Load links into LinkGrabber (never auto-downloading)."""
+        context_label = batch.origin or batch.source_url or "Click'N'Load"
+        if batch.package:
+            context_label = f"{batch.package} ({context_label})"
+        added: list[dict[str, Any]] = []
+        for url in batch.urls:
+            try:
+                entry = self.store.save_link(new_link(url, "cnl", context_label))
+                if len(self._cnl_staged_meta) >= 2000:
+                    oldest = next(iter(self._cnl_staged_meta))
+                    self._cnl_staged_meta.pop(oldest, None)
+                self._cnl_staged_meta[entry["id"]] = {
+                    "package": batch.package,
+                    "origin": batch.origin,
+                    "source_url": batch.source_url,
+                    "referrer": batch.referrer,
+                    "passwords": batch.passwords,
+                    "protocol": batch.protocol,
+                }
+                self.events.emit(
+                    "LinkGrabberAdded",
+                    None,
+                    {"link_id": entry["id"], "host": urlsplit(url).hostname, "source": "cnl"},
+                )
+                added.append(entry)
+            except Exception as err:
+                telemetry_bus.record(
+                    level="WARN",
+                    subsystem="engine:cnl",
+                    message="[CNL_LINK_STAGE_FAILED] Skipped CNL URL during LinkGrabber staging",
+                    context={"host": urlsplit(url).hostname, "error": str(err)[:200]},
+                )
+        if added:
+            self.events.emit(
+                "CnlBatchReceived",
+                None,
+                {
+                    "count": len(added),
+                    "origin": batch.origin,
+                    "package": batch.package,
+                    "protocol": batch.protocol,
+                    "skipped_urls": batch.skipped_urls,
+                    "has_password": bool(batch.passwords),
+                },
+            )
+        return added
 
     @staticmethod
     def _account_public(account: dict[str, Any]) -> dict[str, Any]:
@@ -750,7 +804,7 @@ class EngineService:
         return {
             "general": {
                 "autoStart": True, "systemTray": True, "startWithWindows": False,
-                "clearOnExit": False, "confirmClear": True, "hotkeys": "", "savePath": "", "maxConcurrent": _DEFAULT_MAX_CONCURRENT, "clipboardWatcher": False,
+                "clearOnExit": False, "confirmClear": True, "hotkeys": "", "savePath": "", "maxConcurrent": _DEFAULT_MAX_CONCURRENT, "clipboardWatcher": False, "clickNLoad": False,
                 "retryFailed": True, "retryCount": 3, "onboardingCompleted": False,
                 "packageSubfolder": True, "deleteArchivesAfterExtract": True,
             },
@@ -983,6 +1037,11 @@ class EngineService:
             self._sync_proxy_route(network)
         if any(key.startswith("captcha.") for key in changed):
             self._apply_captcha_preferences(settings["captcha"])
+        if "general.clickNLoad" in changed:
+            if bool(general.get("clickNLoad", False)):
+                self._cnl_server.start()
+            else:
+                self._cnl_server.stop()
 
     def _sync_proxy_route(self, network: dict[str, Any]) -> None:
         enabled = bool(network.get("proxy", False))
@@ -1171,7 +1230,8 @@ class EngineService:
         health = {"ok": True, "engine_paused": self._engine_paused,
                   "active_tasks": sum(1 for future in self._futures.values() if not future.done()),
                   "plugins": self.plugins.list_health(),
-                  "provider_health": self.health_monitor.snapshots()}
+                  "provider_health": self.health_monitor.snapshots(),
+                  "cnl": self._cnl_server.status()}
         return {
             "revision": int(self.store.get_setting("ui_settings_revision", 0) or 0),
             "tasks": [self._task_public(task) for task in self.store.list()],
@@ -1998,6 +2058,7 @@ class EngineService:
             ids = [str(item) for item in params.get("ids", [])]
             for link_id in ids:
                 self.store.delete_link(link_id)
+                self._cnl_staged_meta.pop(link_id, None)
             return {"deleted": len(ids)}
         if method == "linkgrabber_retry":
             ids = set(str(item) for item in params.get("ids", []))
@@ -2026,11 +2087,24 @@ class EngineService:
             return {"link": next(item for item in self.store.list_links() if item["id"] == entry["id"]), **result}
         if method == "linkgrabber_delete":
             self.store.delete_link(params["id"])
+            self._cnl_staged_meta.pop(str(params["id"]), None)
             return {"deleted": params["id"]}
         if method == "linkgrabber_clear":
             for entry in self.store.list_links(params.get("state")):
                 self.store.delete_link(entry["id"])
+                self._cnl_staged_meta.pop(entry["id"], None)
             return {"cleared": True}
+        if method == "cnl_get_status":
+            return self._cnl_server.status()
+        if method == "cnl_set_enabled":
+            enabled = bool(params.get("enabled", False))
+            self._save_ui_settings({"general": {"clickNLoad": enabled}})
+            return self._cnl_server.status()
+        if method == "cnl_retry_bind":
+            self._cnl_server.stop()
+            if bool(self._ui_settings()["general"].get("clickNLoad", False)):
+                return self._cnl_server.start()
+            return self._cnl_server.status()
         if method == "clipboard_get_status":
             return {"enabled": bool(self._clipboard_watcher.enabled), "supported": hasattr(__import__("ctypes"), "windll")}
         if method == "clipboard_set_enabled":
@@ -2064,10 +2138,18 @@ class EngineService:
             if ids:
                 entries = [entry for entry in entries if entry["id"] in ids]
             created = []
+            pw_refs: dict[str, str] = {}
+            base_dest = Path(effective_directory(
+                params.get("destination") or self.store.get_setting("download_directory", str(self.data_dir / "downloads")),
+                self.data_dir,
+                create=True,
+            )).resolve()
+            use_pkg_subfolder = bool(self._ui_settings()["general"].get("packageSubfolder", True))
             for entry in entries:
                 if entry["state"] not in {"pending", "resolved", "failed"}:
                     continue
-                task_params = {
+                meta = self._cnl_staged_meta.pop(entry["id"], None)
+                task_params: dict[str, Any] = {
                     "url": entry["normalized_url"],
                     "destination": params.get("destination"),
                     "category": params.get("category", "linkgrabber"),
@@ -2078,6 +2160,28 @@ class EngineService:
                     task_params["size"] = entry.get("size")
                 if entry.get("folder_path"):
                     task_params["folder_path"] = entry.get("folder_path")
+                if meta:
+                    if meta.get("package") and not task_params.get("folder_path"):
+                        task_params["folder_path"] = meta["package"]
+                        if use_pkg_subfolder and not params.get("destination"):
+                            candidate_dir = (base_dest / meta["package"]).resolve()
+                            if candidate_dir.is_relative_to(base_dest):
+                                candidate_dir.mkdir(parents=True, exist_ok=True)
+                                task_params["destination"] = str(candidate_dir)
+                                task_params["subfolder_applied"] = True
+                    if meta.get("referrer"):
+                        task_params["referrer"] = meta["referrer"]
+                    task_params["browser_context"] = {
+                        "capture_source": "cnl",
+                        "page_url": meta.get("source_url"),
+                        "page_origin": meta.get("origin"),
+                    }
+                    passwords = meta.get("passwords") or ()
+                    if passwords:
+                        primary_pw = str(passwords[0])
+                        if primary_pw not in pw_refs:
+                            pw_refs[primary_pw] = self.secrets.put(primary_pw, kind="archive_password")
+                        task_params["password_ref"] = pw_refs[primary_pw]
                 task = self.dispatch("add_task", task_params)
                 self.store.update_link(entry["id"], state="queued", selected=False, title=task.get("display_name"))
                 created.append(task)
@@ -3161,6 +3265,15 @@ class EngineService:
         if method == "camoufox_uninstall":
             from .camoufox_manager import uninstall_camoufox
             return {"uninstalled": uninstall_camoufox()}
+        if method == "node_driver_status":
+            from .node_driver_manager import get_node_driver_status
+            return get_node_driver_status()
+        if method == "stealth_browsers_install_start":
+            from .stealth_installer import stealth_install_job
+            return stealth_install_job.start(params.get("targets"))
+        if method == "stealth_browsers_install_progress":
+            from .stealth_installer import stealth_install_job
+            return stealth_install_job.snapshot()
         if method == "archive_detect_package":
             return self.archive_orchestrator.inspect_file(params["path"])
         if method == "archive_join_parts":

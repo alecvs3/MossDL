@@ -284,6 +284,12 @@ class BrowserSolverDaemon:
         if self._browser:
             return self._browser, self._active_engine or "unknown"
 
+        from .node_driver_manager import ensure_env_node_path
+        if not ensure_env_node_path():
+            raise RuntimeError(
+                "Stealth browser Node driver is not installed — click 'Install stealth browsers for captchas' in Setup or Captchas → Solvers"
+            )
+
         from patchright.async_api import async_playwright
 
         if not self._pw:

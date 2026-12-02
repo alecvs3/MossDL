@@ -113,7 +113,9 @@ def main() -> None:
     ])
     _run(pyi_cmd, env=env)
 
-    # Trim unused Patchright/Playwright dev/test tooling and duplicate playwright node binary.
+    # Trim unused Patchright/Playwright dev/test tooling and BOTH ~88 MB bundled node
+    # binaries: engine/node_driver_manager.py reuses system Node >= 20 or downloads
+    # only the single pinned Node binary on demand during stealth-browser setup.
     built_engine_dir = pyi_dist / "transfer-engine"
     for driver_name in ("patchright", "playwright"):
         driver_pkg = built_engine_dir / "_internal" / driver_name / "driver" / "package"
@@ -131,9 +133,9 @@ def main() -> None:
                     shutil.rmtree(victim)
                 elif victim.exists():
                     victim.unlink()
-    dup_node = built_engine_dir / "_internal" / "playwright" / "driver" / f"node{_EXE}"
-    if dup_node.exists():
-        dup_node.unlink()
+        bundled_node = built_engine_dir / "_internal" / driver_name / "driver" / f"node{_EXE}"
+        if bundled_node.exists():
+            bundled_node.unlink()
 
     _clean_directory_keep_gitkeep(args.output)
     for item in built_engine_dir.iterdir():
@@ -143,7 +145,11 @@ def main() -> None:
         else:
             shutil.copy2(item, dest, follow_symlinks=False)
 
-    cargo_base = ["cargo", "build", "--manifest-path", str(ROOT / "src-tauri" / "Cargo.toml"), "--release"]
+    cargo_base = [
+        "cargo", "build",
+        "--manifest-path", str(ROOT / "src-tauri" / "Cargo.toml"),
+        "--release", "--features", "helper-bins",
+    ]
     if args.rust_target:
         cargo_base.extend(["--target", args.rust_target])
     target_dir = (

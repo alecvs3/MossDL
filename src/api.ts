@@ -72,12 +72,25 @@ export type NotificationSink = {
 };
 
 export type BackendCapabilities = Record<string, Record<string, unknown>>;
+export type CnlStatus = {
+  enabled: boolean;
+  running: boolean;
+  state: "listening" | "port_in_use" | "error" | "stopped";
+  host: string;
+  port: number;
+  ipv6: boolean;
+  error?: string | null;
+  received_batches: number;
+  received_links: number;
+};
+
 export type BackendHealth = {
   ok: boolean;
   engine_paused?: boolean;
   active_tasks?: number;
   plugins?: unknown[];
   provider_health?: unknown[];
+  cnl?: CnlStatus;
 };
 
 export type UiSettings = {
@@ -990,6 +1003,35 @@ export async function uninstallCamoufox(): Promise<{ uninstalled: boolean }> {
   return engine<{ uninstalled: boolean }>("camoufox_uninstall");
 }
 
+export type StealthBrowserItemProgress = {
+  running: boolean;
+  installed: boolean;
+  percent: number;
+  message: string;
+  error: string | null;
+  status: ClearcoteStatus | null;
+};
+
+export type StealthBrowsersInstall = {
+  running: boolean;
+  overall_percent: number;
+  items: {
+    node: StealthBrowserItemProgress;
+    clearcote: StealthBrowserItemProgress;
+    camoufox: StealthBrowserItemProgress;
+  };
+};
+
+/** Starts bounded-concurrency parallel install of Node driver + Clearcote + Slim Camoufox. */
+export async function startStealthBrowsersInstall(targets?: Array<"node" | "clearcote" | "camoufox">): Promise<StealthBrowsersInstall> {
+  return engine<StealthBrowsersInstall>("stealth_browsers_install_start", targets ? { targets } : {});
+}
+
+/** Polls live per-component progress of the coordinated stealth-browser installer. */
+export async function getStealthBrowsersInstall(): Promise<StealthBrowsersInstall> {
+  return engine<StealthBrowsersInstall>("stealth_browsers_install_progress");
+}
+
 export async function configureAudioSolver(params: { speech_service?: string; wit_api_key?: string; google_api_key?: string; enabled?: boolean }): Promise<{ configured: boolean; speech_service?: string; enabled?: boolean }> {
   return engine<{ configured: boolean; speech_service?: string; enabled?: boolean }>("audio_solver_configure", params);
 }
@@ -1543,4 +1585,12 @@ export async function toggleDevLogsWindow(): Promise<boolean> {
 
 export async function isDevLogsWindowOpen(): Promise<boolean> {
   return invoke<boolean>("is_dev_logs_window_open");
+}
+
+export async function getCnlStatus(): Promise<CnlStatus> {
+  return engine<CnlStatus>("cnl_get_status", {});
+}
+
+export async function retryCnlBind(): Promise<CnlStatus> {
+  return engine<CnlStatus>("cnl_retry_bind", {});
 }

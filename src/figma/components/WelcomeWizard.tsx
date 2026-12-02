@@ -9,10 +9,7 @@ import {
   getCachedClearcoteStatus,
   preloadCamoufoxStatus,
   preloadClearcoteStatus,
-  setCachedCamoufoxStatus,
-  setCachedClearcoteStatus,
-  useCamoufoxInstall,
-  useClearcoteInstall,
+  useStealthBrowsersInstall,
 } from "../ui/useClearcoteInstall";
 import "./welcomeWizard.css";
 
@@ -119,26 +116,20 @@ export function WelcomeWizard({
     return () => { active = false; };
   }, []);
 
-  const { install: clearcoteInstall, start: startClearcote } = useClearcoteInstall((done) => {
-    if (done.status) {
-      setCachedClearcoteStatus(done.status);
-      setClearcote(done.status);
-    }
-  });
-  const { install: camoufoxInstall, start: startCamoufox } = useCamoufoxInstall((done) => {
-    if (done.status) {
-      setCachedCamoufoxStatus(done.status);
-      setCamoufox(done.status);
-    }
+  const { batch, start: startBatch } = useStealthBrowsersInstall((state) => {
+    if (state.items.clearcote.status) setClearcote(state.items.clearcote.status);
+    if (state.items.camoufox.status) setCamoufox(state.items.camoufox.status);
   });
 
-  const anyInstalling = clearcoteInstall.running || camoufoxInstall.running;
+  const anyInstalling = batch.running;
   const checkingBrowsers = clearcote === null || camoufox === null;
   const bothInstalled = Boolean(clearcote?.installed && camoufox?.installed);
+  const nodeItem = batch.items.node;
+  const clearcoteInstall = batch.items.clearcote;
+  const camoufoxInstall = batch.items.camoufox;
 
   const installStealthBrowsers = () => {
-    if (!clearcote?.installed && !clearcoteInstall.running) void startClearcote();
-    if (!camoufox?.installed && !camoufoxInstall.running) void startCamoufox();
+    if (!batch.running) void startBatch(["node", "clearcote", "camoufox"]);
   };
 
   const stepIndex = STEPS.findIndex((item) => item.id === step);
@@ -185,6 +176,21 @@ export function WelcomeWizard({
       <div className="setup-body">
         {step === "solver" && (
           <>
+            {(nodeItem.running || nodeItem.error) && (
+              <section className="setup-card">
+                <h3>Browser Driver Runtime (Node.js)</h3>
+                {nodeItem.running && (
+                  <div style={{ marginTop: 6 }}>
+                    <div className="setup-progress-label">
+                      <span>{nodeItem.message || "Preparing Node.js driver…"}</span>
+                      <span>{nodeItem.percent}%</span>
+                    </div>
+                    <progress value={nodeItem.percent} max={100} aria-label="Node driver install progress" />
+                  </div>
+                )}
+                {nodeItem.error && <p className="setup-error" role="alert">{nodeItem.error}</p>}
+              </section>
+            )}
             <StealthBrowserCard
               title="Clearcote (Chromium)"
               subtitle="Primary stealth runtime for Cloudflare challenges, JS-rendered pages, and clearance cookie reuse (slim ~210 MB download)."

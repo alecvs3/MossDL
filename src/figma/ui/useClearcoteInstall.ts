@@ -7,12 +7,15 @@ import {
   checkClearcoteStatus,
   getCamoufoxInstall,
   getClearcoteInstall,
+  getStealthBrowsersInstall,
   startCamoufoxInstall,
   startClearcoteInstall,
+  startStealthBrowsersInstall,
   type CamoufoxInstall,
   type CamoufoxStatus,
   type ClearcoteInstall,
   type ClearcoteStatus,
+  type StealthBrowsersInstall,
 } from "../../api";
 import { emitLog } from "../../lib/telemetry";
 
@@ -118,4 +121,72 @@ export function useClearcoteInstall(onInstalled?: (install: ClearcoteInstall) =>
 
 export function useCamoufoxInstall(onInstalled?: (install: CamoufoxInstall) => void) {
   return useBrowserInstall("ui:camoufox", getCamoufoxInstall, startCamoufoxInstall, camoufoxCache, onInstalled);
+}
+
+const IDLE_ITEM = { running: false, installed: false, percent: 0, message: "", error: null, status: null };
+const IDLE_BATCH: StealthBrowsersInstall = {
+  running: false,
+  overall_percent: 0,
+  items: { node: IDLE_ITEM, clearcote: IDLE_ITEM, camoufox: IDLE_ITEM },
+};
+
+export function useStealthBrowsersInstall(onProgress?: (state: StealthBrowsersInstall) => void) {
+  const [batch, setBatch] = useState<StealthBrowsersInstall>(IDLE_BATCH);
+  const cb = useRef(onProgress);
+  cb.current = onProgress;
+
+  const syncCaches = useCallback((state: StealthBrowsersInstall) => {
+    if (state.items.clearcote.status) clearcoteCache.set(state.items.clearcote.status);
+    if (state.items.camoufox.status) camoufoxCache.set(state.items.camoufox.status);
+    cb.current?.(state);
+  }, []);
+
+  useEffect(() => {
+    getStealthBrowsersInstall().then(
+      (state) => {
+        if (state.running) {
+          setBatch(state);
+          syncCaches(state);
+        }
+      },
+      (e: unknown) => void emitLog("WARNING", "ui:stealth", "Stealth batch state unavailable", {}, e),
+    );
+  }, [syncCaches]);
+
+  useEffect(() => {
+    if (!batch.running) return;
+    const timer = window.setInterval(() => {
+      getStealthBrowsersInstall().then(
+        (state) => {
+          setBatch(state);
+          syncCaches(state);
+        },
+        (e: unknown) => {
+          void emitLog("WARNING", "ui:stealth", "Stealth batch progress unavailable", {}, e);
+          setBatch((prev) => ({ ...prev, running: false }));
+        },
+      );
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [batch.running, syncCaches]);
+
+  const start = useCallback(async (targets?: Array<"node" | "clearcote" | "camoufox">) => {
+    try {
+      const next = await startStealthBrowsersInstall(targets);
+      setBatch(next);
+      syncCaches(next);
+    } catch (e) {
+      const errMsg = e instanceof Error ? e.message : String(e);
+      setBatch((prev) => ({
+        ...prev,
+        running: false,
+        items: {
+          ...prev.items,
+          clearcote: { ...prev.items.clearcote, error: errMsg },
+        },
+      }));
+    }
+  }, [syncCaches]);
+
+  return { batch, start };
 }
