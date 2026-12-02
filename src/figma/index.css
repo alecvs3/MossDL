@@ -1138,6 +1138,10 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
 .dl-row:not(:hover, :focus-within) > [data-pin-end]::after,
 .dl-row-small:not(:hover, :focus-within) > [data-pin-end]::before,
 .dl-row-small:not(:hover, :focus-within) > [data-pin-end]::after { opacity: 0; }
+/* The header's pinned cell is untitled, so a cover there is only an empty box
+   blanking out the last column titles whenever the table overflows. */
+.dt-scroll[data-overflows] .dl-col-header > [data-pin-end]::before,
+.dt-scroll[data-overflows] .dl-col-header > [data-pin-end]::after { content: none; }
 .dt-scroll[data-overflows] [data-pin-end]::before {
   background: var(--app-bg);
   z-index: -2;
@@ -1157,6 +1161,69 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
 body.col-reordering, body.col-reordering * { cursor: grabbing !important; user-select: none; }
 
 /* ── Column header (Windows 11 File Explorer Details-view style) ── */
+/* Filter field folded into the empty tail of the Downloads column header. */
+.dl-table-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.dl-find {
+  position: absolute;
+  top: 4px;
+  right: 16px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  width: 26px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--app-bg);
+  overflow: hidden;
+  transition: width 200ms cubic-bezier(0.2, 0, 0, 1), border-color 0.12s ease;
+}
+.dl-find:focus-within,
+.dl-find[data-active] {
+  width: 33%;
+  min-width: 180px;
+  /* Tint over the opaque page colour so covered column titles don't show through. */
+  background-color: var(--app-bg);
+  background-image: linear-gradient(var(--surface-06), var(--surface-06));
+  border-color: var(--line-07);
+}
+.dl-find:focus-within { border-color: var(--accent-light); }
+.dl-find-icon,
+.dl-find-clear {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  border: 0;
+  background: none;
+  color: var(--ink-25);
+  cursor: pointer;
+}
+.dl-find-icon { width: 24px; }
+.dl-find-clear { width: 22px; }
+.dl-find-icon:hover,
+.dl-find-clear:hover { color: var(--ink-90); }
+.dl-find:focus-within .dl-find-icon,
+.dl-find[data-active] .dl-find-icon { color: var(--ink-70); }
+.dl-find input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--ink-90);
+  font-size: 11.5px;
+}
+.dl-find input::placeholder { color: var(--ink-25); }
+
 .dl-col-header {
   display: grid;
   align-items: center;

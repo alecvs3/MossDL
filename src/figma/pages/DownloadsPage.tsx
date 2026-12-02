@@ -5,7 +5,6 @@ import {
   captchaTypeLabel,
   collectPendingChallenges,
   downloadBucket,
-  isGenuinelyDownloading,
   packageBucket,
 } from "../types";
 import { ColumnHeader, TableScroll, useColumnLayout } from "../ui/ColumnHeader";
@@ -21,6 +20,7 @@ import { DownloadSheet } from "../components/DownloadSheet";
 import { DownloadPackageRow } from "../components/DownloadPackageRow";
 import { DownloadRow } from "../components/DownloadRow";
 import { DownloadsStatusBar } from "../components/DownloadsStatusBar";
+import { DownloadsFind } from "../components/DownloadsFind";
 import { partitionMultiPartItems } from "../../lib/multipart";
 
 const nameCollator = new Intl.Collator(undefined, { sensitivity: "accent", numeric: true });
@@ -268,8 +268,6 @@ export function DownloadsPage({
     }
   };
 
-  const active = viewDownloads.filter((d) => isGenuinelyDownloading(d));
-  const totalSpeed = active.reduce((a, d) => a + d.speed, 0);
   const filtered = viewDownloads.filter((d) => d.name.toLowerCase().includes(search.toLowerCase()));
 
   const sortItems = (items: DownloadWithHistory[]) => {
@@ -373,60 +371,6 @@ export function DownloadsPage({
         />
       )}
       <div className="flex flex-col h-full min-h-0">
-        {/* ── Header ─────────────────────────────────────────── */}
-        <div
-          className="flex items-center gap-3 pl-5 pr-4 py-2.5 shrink-0"
-          style={{ borderBottom: "1px solid var(--line-07)" }}
-        >
-          <div className="flex-1 flex items-center gap-2">
-            <h1 style={{ fontSize: "12.5px", fontWeight: 700, color: "var(--ink-90)" }}>Downloads</h1>
-            {showSpeeds && active.length > 0 && (
-              <span
-                style={{
-                  color: "var(--ink-30)",
-                  fontSize: "9px",
-                  fontWeight: 500,
-                  letterSpacing: "0.02em",
-                }}
-              >
-                {active.length} active
-              </span>
-            )}
-            {showSpeeds && totalSpeed > 0 && (
-              <span
-                style={{
-                  fontSize: "9.5px",
-                  color: "var(--ink-30)",
-                  fontFamily: "'JetBrains Mono',monospace",
-                }}
-              >
-                ↓ {totalSpeed.toFixed(1)} MB/s
-              </span>
-            )}
-          </div>
-          <div className="relative">
-            <div
-              className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              style={{ color: "var(--ink-25)" }}
-            >
-              <Icon d={ic.search} size={11} />
-            </div>
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter…"
-              className="win-input"
-              style={{
-                paddingLeft: "26px",
-                width: "118px",
-                paddingTop: "4px",
-                paddingBottom: "4px",
-                fontSize: "11px",
-              }}
-            />
-          </div>
-        </div>
-
         {/* ── Captcha / Turnstile Action Required Banner ───────── */}
         {bannerChallenge && (!solvingEngine || captchaShowAutoBanner) && (
           <div
@@ -553,6 +497,8 @@ export function DownloadsPage({
         )}
 
         {/* ── List: header pinned inside the one scroll container ── */}
+        <div className="dl-table-wrap">
+        <DownloadsFind value={search} onChange={setSearch} />
         <TableScroll
           layout={columns}
           className="px-3 pb-2"
@@ -698,6 +644,7 @@ export function DownloadsPage({
             );
           })}
         </TableScroll>
+        </div>
         <DownloadsStatusBar downloads={downloads} selectedCount={selectedIds.length} />
 
         {/* ── Detail sheet ─────────────────────────────────── */}
