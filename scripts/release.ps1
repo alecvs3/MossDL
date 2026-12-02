@@ -12,7 +12,12 @@
 #
 # Output: dist/release/<version>/ with the installers, extension zips and, when
 # updates are configured, the .sig files and latest.json to upload.
-param([switch]$SkipGate)
+#
+# -Preflight: build the engine + Rust helpers and smoke the packaged engine,
+# then stop before the installers. Run this before tagging: it covers the
+# steps every platform's release job shares. CI on main runs the test suite
+# (and publish waits for it), so -Preflight skips the gate unless -Full.
+param([switch]$SkipGate, [switch]$Preflight, [switch]$Full)
 
 $ErrorActionPreference = "Stop"
 $env:PYTHONDONTWRITEBYTECODE = "1"
@@ -21,7 +26,7 @@ $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).versi
 $out = "dist/release/$version"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
-if (-not $SkipGate) {
+if (-not $SkipGate -and (-not $Preflight -or $Full)) {
   python scripts/check_all.py --profile ci
   if ($LASTEXITCODE -ne 0) { throw "Quality gate failed; not building a release." }
 }
@@ -30,6 +35,10 @@ if (-not $SkipGate) {
 if ($LASTEXITCODE -ne 0) { throw "Engine build failed." }
 python "$PSScriptRoot/verify_packaged_engine.py"
 if ($LASTEXITCODE -ne 0) { throw "Packaged engine smoke failed." }
+if ($Preflight) {
+  Write-Host "Release preflight passed (engine build, packaged smoke$(if ($Full) { ", quality gate" }))."
+  exit 0
+}
 
 $overrides = @{ bundle = @{ windows = @{} } }
 if ($env:WINDOWS_SIGN_COMMAND) {
