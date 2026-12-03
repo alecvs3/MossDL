@@ -19,11 +19,12 @@ import os
 import urllib.error
 from uuid import uuid4
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .db import RevisionConflict, TaskStore
+from .db import EngineInstanceLock, EngineInstanceLockedError, RevisionConflict, TaskStore
 from .archive_backend import ArchiveBackend, completion_sentinel_path
 from .errors import (DownloadCanceled, DownloadPaused, NeedsCaptcha, NeedsUser, QuotaExceeded,
                      ProviderMappedError, ProviderUnavailable, classify_provider_failure)
@@ -34,6 +35,7 @@ from .flaresolverr_client import FlareSolverrClient
 from .custom_downloader import CustomAsyncBackend
 from .limits import ResourceManager, SchedulerPolicy, is_local_outcome, normalize_bandwidth_rate
 from .concurrency_auditor import concurrency_auditor
+from .host_control import DEFAULT_MODE as _HOST_CONTROL_DEFAULT, MODES as _HOST_CONTROL_MODES, host_control
 from .storage_concurrency import StorageHostConcurrencyManager
 from .rust_backend import RustTransferBackend
 from .models import ArchiveJob, DownloadTask, TransferLease
@@ -48,8 +50,9 @@ from .wg_tunnels import TunnelSupervisor
 from .fallback import ProviderFallback
 from . import activity_history
 from . import intake_analysis
+from . import multipart_gate
 from .browser_bridge import validate_capture
-from .capture import canonical_source, normalize_candidate, rank_candidates, public_candidate, source_fingerprint
+from .capture import canonical_source, normalize_candidate, rank_candidates, public_candidate, redacted_url, source_fingerprint
 from .collection import CollectionPlanner, redact, public_url
 from .cnl_server import ClickNLoadServer, CnlBatch
 from .container_import import normalize_import, records_as_graph
@@ -105,6 +108,15 @@ _MULTIPART_ADMISSION_TIMEOUT_SECONDS = 120.0
 # running, extracting, cleanup_pending, completed -- means the package is either
 # finished or still in flight, so leave it alone.
 _ARCHIVE_RETRYABLE_STATES = {"failed", "canceled"}
+# Archive failures that cannot clear up on their own (a full disk, the output
+# limit, a password): retrying them unattended would only fail again, so they
+# wait for the user's Retry extraction / Extract to another folder.
+_ARCHIVE_OUTCOME_CODES = {
+    "ArchiveFailed": "ARCHIVE_FAILED", "ArchiveNeedsUser": "ARCHIVE_NEEDS_USER", "ArchiveCanceled": "ARCHIVE_CANCELED",
+}
+_ARCHIVE_USER_FAILURE_PREFIXES = (
+    "not enough free space", "archive would extract to", "archive password", "encrypted archive",
+)
 # Concurrent tasks allowed by default. This is the OUTER cap; the per-host
 # ceiling is meant to be the binding constraint. At the old value of 3 it was the
 # other way round, so a nine-part package could never use a host's full
@@ -136,6 +148,7 @@ _HEADLESS_OPERATION_SCOPES = {
     "browser_capture": "read", "capture_review_list": "read", "capture_inbox_list": "read",
     "capture_review_get": "read", "capture_batch_get": "read", "capture_import": "enqueue",
     "capture_review_import": "enqueue", "browser_import": "enqueue",
+    "browser_sessions_list": "read", "browser_session_clear": "account_admin",
     "crawl_get": "read", "crawl_snapshot": "read", "crawl_list": "read", "crawl_status": "read",
     "crawl_events": "read", "container_import": "enqueue", "import_container": "enqueue", "crawl_import": "enqueue",
     "media_plan": "enqueue", "media_assemble": "enqueue", "media_metadata": "read",
@@ -366,16 +379,23 @@ class _TaskControl:
 class EngineService:
     def __init__(self, data_dir: str | Path) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
+        self._instance_lock = EngineInstanceLock(self.data_dir / "engine.lock")
+        self._is_primary_instance = self._instance_lock.acquire()
         install_telemetry_hooks()
         telemetry_bus.set_log_file(self.data_dir / "logs" / "engine.jsonl")
         telemetry_bus.record(
             level="INFO",
             subsystem="engine:boot",
             message="EngineService initializing",
-            context={"data_dir": str(self.data_dir)},
+            context={"data_dir": str(self.data_dir), "pid": os.getpid()},
         )
-        self.store = TaskStore(self.data_dir / "downloads.sqlite3")
+        try:
+            self.store = TaskStore(self.data_dir / "downloads.sqlite3")
+        except Exception:
+            self._instance_lock.release()
+            raise
         concurrency_auditor.attach_store(self.store, self.data_dir / "logs")
+        host_control.configure(lambda: self._ui_settings()["general"].get("hostControl", _HOST_CONTROL_DEFAULT))
         concurrency_auditor.load_persisted_profiles()
 
         if self.store.get_setting("download_directory") is None:
@@ -455,7 +475,7 @@ class EngineService:
         self.captcha.verifier.on_reject = self._quarantine_clearance
         self.captcha.recover_after_restart()
         from .challenge_scheduler import ChallengeScheduler
-        self.challenge_scheduler = ChallengeScheduler(limit=2)
+        self.challenge_scheduler = ChallengeScheduler(limit=3)
         from .challenge_handoff import HandoffBroker
         self.handoffs = HandoffBroker(self.captcha)
         self.captcha.set_coordinator_callback(self._on_captcha_coordinator)
@@ -517,7 +537,12 @@ class EngineService:
         self._origin_queue_counts: dict[str, tuple[int, int]] = {}
         self._live_progress: dict[str, dict[str, Any]] = {}
         self._live_progress_rev = 0
+        # Why each queued task is being held back this pump tick (shown instead of
+        # a bare "Starting"). Rebuilt every tick; a change bumps the tasks revision.
+        self._queue_waits: dict[str, dict[str, Any]] = {}
         self._last_progress_db_save: dict[str, float] = {}
+        self._live_capture_urls: dict[tuple[str, str], str] = {}
+        self._live_task_urls: dict[str, str] = {}
         self._terminal_listeners: list[Callable[[str, str, str | None], None]] = []
         self.storage_concurrency = StorageHostConcurrencyManager(
             self.data_dir, default_limit=self.resources.policy.max_active_tasks,
@@ -547,19 +572,47 @@ class EngineService:
             self._cnl_server.start()
         self._loop_ready = threading.Event()
         # Before the work loop starts, so nothing can pick a task up mid-recovery.
-        for task in self.store.list():
-            if task.state in {"queued", "pending_probe", "resolving", "preflight", "downloading", "verifying",
-                              "postprocessing", "retrying"}:
-                # Nothing starts on its own after a relaunch: unfinished downloads
-                # come back paused with their progress (partial file, segment
-                # checkpoint, completed bytes) kept, and resume when the user says so.
-                task.state, task.error = "paused", None
-                task.paused_reason = task.paused_reason or "Paused when MossDL closed; press Resume to continue"
-                task.recovery_reason = "application_restart"
-                self.store.save_with_event(task, "TaskRecovered", {"reason": task.paused_reason}, f"recovered:{task.id}")
-            elif task.state in {"paused", "failed", "canceled"}:
-                # Ensure paused and terminal states are strictly preserved
-                pass
+        # Only the primary process owner runs startup crash-recovery; a secondary
+        # in-process handle (e.g., CLI RPC helper) must never pause live tasks.
+        if self._is_primary_instance:
+            released_leases = self.store.release_all_active_leases()
+            if released_leases:
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:boot",
+                    message=f"[BOOT_LEASES_RELEASED] Released {released_leases} orphaned transfer lease(s)",
+                    context={"released_leases": released_leases},
+                )
+            for task in self.store.list():
+                if task.state in {"queued", "pending_probe", "resolving", "preflight", "downloading", "verifying",
+                                  "postprocessing", "retrying"}:
+                    # Nothing starts on its own after a relaunch: unfinished downloads
+                    # come back paused with their progress (partial file, segment
+                    # checkpoint, completed bytes) kept, and resume when the user says so.
+                    task.state, task.error = "paused", None
+                    task.paused_reason = task.paused_reason or "Paused when MossDL closed; press Resume to continue"
+                    task.recovery_reason = "application_restart"
+                    self.store.save_with_event(task, "TaskRecovered", {"reason": task.paused_reason}, f"recovered:{task.id}")
+                elif task.state == "needs_user":
+                    # Ephemeral continuations and in-flight browser solves cannot survive
+                    # process exit: clear stale flags so the challenge can be re-solved cleanly.
+                    uc = dict(task.user_challenge or {})
+                    changed = False
+                    if uc.get("solver_active"):
+                        uc["solver_active"] = False
+                        changed = True
+                    if uc.get("provider_resume"):
+                        uc["provider_resume"] = False
+                        changed = True
+                    if uc.get("verifying"):
+                        uc["verifying"] = False
+                        changed = True
+                    if changed:
+                        task.user_challenge = uc
+                        self.store.save(task)
+                elif task.state in {"paused", "failed", "canceled"}:
+                    # Ensure paused and terminal states are strictly preserved
+                    pass
         self._loop_thread = threading.Thread(target=self._loop_runner, daemon=True, name="transfer-async-loop")
         self._loop_thread.start()
         self._loop_ready.wait(timeout=2)
@@ -665,13 +718,16 @@ class EngineService:
         for prof in concurrency_auditor.list_profiles():
             concurrency_auditor.save_profile(prof.host)
         self.store.close()
+        lock = getattr(self, "_instance_lock", None)
+        if lock is not None:
+            lock.release()
         telemetry_bus.record(
             level="INFO",
             subsystem="engine:teardown",
             message="EngineService teardown completed",
             context={"data_dir": str(self.data_dir)},
         )
-        telemetry_bus.flush(close=True)
+        telemetry_bus.clear_log_file(self.data_dir / "logs" / "engine.jsonl")
 
 
     def _loop_runner(self) -> None:
@@ -809,6 +865,9 @@ class EngineService:
                 "clearOnExit": False, "confirmClear": True, "hotkeys": "", "savePath": "", "maxConcurrent": _DEFAULT_MAX_CONCURRENT, "clipboardWatcher": False, "clickNLoad": False,
                 "retryFailed": True, "retryCount": 3, "onboardingCompleted": False,
                 "packageSubfolder": True, "deleteArchivesAfterExtract": True,
+                # Which breaker gates hosts: "python", "shadow" (Python decides, Rust
+                # is compared) or "rust" (engine/host_control.py).
+                "hostControl": _HOST_CONTROL_DEFAULT,
             },
             "network": {
                 "speedLimit": False, "speedLimitVal": 10, "proxy": False, "proxyAddr": "",
@@ -884,6 +943,8 @@ class EngineService:
                     minimum, maximum = bounds.get(key, (None, None))
                     if minimum is not None and not minimum <= value <= maximum:
                         raise ValueError(f"{section}.{key} must be between {minimum} and {maximum}")
+                if key == "hostControl" and value not in _HOST_CONTROL_MODES:
+                    raise ValueError(f"{section}.{key} must be one of {', '.join(_HOST_CONTROL_MODES)}")
                 settings[section][key] = value
                 changed.append(f"{section}.{key}")
         self._validate_proxy_settings(settings)
@@ -981,6 +1042,213 @@ class EngineService:
                 self.store.set_setting("provider_host_sessions", active)
             except Exception:
                 pass
+
+    @staticmethod
+    def _remember_live_url(mapping: dict[Any, str], key: Any, url: str, limit: int) -> None:
+        mapping.pop(key, None)
+        while len(mapping) >= limit:
+            oldest = next(iter(mapping))
+            mapping.pop(oldest, None)
+        mapping[key] = url
+
+    @staticmethod
+    def _clean_cookie_field(value: Any) -> str:
+        return str(value or "").replace("\t", " ").replace("\r", "").replace("\n", "")
+
+    @staticmethod
+    def _cookie_domain_matches(cookie_domain: str, target_host: str, fallback_host: str) -> bool:
+        raw = (cookie_domain or "").strip().lower()
+        if not raw:
+            return target_host == fallback_host.lower()
+        if raw.startswith("."):
+            bare = raw.lstrip(".")
+            return bool(bare) and (target_host == bare or target_host.endswith("." + bare))
+        return target_host == raw
+
+    def save_browser_login_session(
+        self,
+        domain: str,
+        cookies: list[dict[str, Any]],
+        user_agent: str | None = None,
+    ) -> dict[str, Any]:
+        """Store user-confirmed browser login cookies in SecretManager (never SQLite) and update clearance cache."""
+        from .explore_auth import ExploreAuth, domain_key
+
+        clean_domain = str(domain or "").lower().strip()
+        if not clean_domain:
+            return {"domain": "", "cookie_count": 0, "reference": ""}
+        now = time.time()
+        secret_key = domain_key(f"https://{clean_domain}/")
+
+        existing = self.secrets.get_provider_secrets(secret_key)
+        merged_records: dict[tuple[str, str, str], tuple[str, str, str, str, int, str, str]] = {}
+        if existing.get("cookies"):
+            for rec in ExploreAuth(cookies=str(existing["cookies"])).parse_cookie_records():
+                rec_dom = self._clean_cookie_field(rec.get("domain") or clean_domain).lower()
+                rec_path = self._clean_cookie_field(rec.get("path") or "/") or "/"
+                rec_name = self._clean_cookie_field(rec.get("name")).strip()
+                if not rec_name:
+                    continue
+                sub_flag = "TRUE" if rec_dom.startswith(".") else "FALSE"
+                sec_flag = "TRUE" if rec.get("secure") else "FALSE"
+                merged_records[(rec_dom, rec_path, rec_name)] = (
+                    rec_dom, sub_flag, rec_path, sec_flag, 0, rec_name, self._clean_cookie_field(rec.get("value")),
+                )
+
+        flat_cookies: dict[str, str] = {}
+        shared_count = 0
+        for item in cookies or []:
+            if not isinstance(item, dict):
+                continue
+            name = self._clean_cookie_field(item.get("name")).strip()
+            if not name:
+                continue
+            val = self._clean_cookie_field(item.get("value"))
+            raw_dom = self._clean_cookie_field(item.get("domain") or clean_domain).strip().lower() or clean_domain
+            bare_dom = raw_dom.lstrip(".")
+            if not bare_dom or not (
+                clean_domain == bare_dom
+                or clean_domain.endswith("." + bare_dom)
+                or bare_dom.endswith("." + clean_domain)
+            ):
+                continue
+            exp_raw = item.get("expirationDate")
+            exp_int = 0
+            if exp_raw is not None:
+                try:
+                    exp_num = float(exp_raw)
+                    if exp_num > 0 and exp_num < now:
+                        continue
+                    if exp_num > 0:
+                        exp_int = int(exp_num)
+                except (TypeError, ValueError):
+                    pass
+            path = self._clean_cookie_field(item.get("path") or "/").strip() or "/"
+            sub_flag = "TRUE" if raw_dom.startswith(".") else "FALSE"
+            sec_flag = "TRUE" if item.get("secure") else "FALSE"
+            merged_records[(raw_dom, path, name)] = (raw_dom, sub_flag, path, sec_flag, exp_int, name, val)
+            flat_cookies[name] = val
+            shared_count += 1
+
+        if merged_records:
+            lines = ["# Netscape HTTP Cookie File"]
+            for rec in merged_records.values():
+                lines.append("\t".join((rec[0], rec[1], rec[2], rec[3], str(rec[4]), rec[5], rec[6])))
+            payload = dict(existing)
+            payload["cookies"] = "\n".join(lines)
+            if user_agent:
+                payload["user_agent"] = str(user_agent)[:512]
+            self.secrets.set_provider_secrets(secret_key, payload)
+
+            meta = dict(self.store.get_setting("browser_shared_sessions", {}) or {})
+            meta[clean_domain] = {
+                "domain": clean_domain,
+                "cookie_count": len(merged_records),
+                "updated_at": now,
+            }
+            self.store.set_setting("browser_shared_sessions", meta)
+
+        self.set_host_session(clean_domain, {
+            "cookies": flat_cookies,
+            "cf_clearance": flat_cookies.get("cf_clearance"),
+            "user_agent": user_agent or None,
+            "route_profile_id": "direct",
+        }, ttl=86400.0)
+        return {
+            "domain": clean_domain,
+            "cookie_count": shared_count,
+            "reference": f"browser-session:{clean_domain}",
+        }
+
+    def get_browser_login_cookies(self, url: str) -> tuple[dict[str, str], str | None]:
+        """Return keyring-saved cookies matching url's host/path/scheme plus saved user_agent."""
+        from .explore_auth import ExploreAuth
+
+        parsed = urlsplit(url or "")
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return {}, None
+        req_path = parsed.path or "/"
+        is_https = parsed.scheme.lower() == "https"
+        labels = host.split(".")
+        candidate_hosts: list[str] = []
+        for idx in range(len(labels)):
+            cand = ".".join(labels[idx:])
+            if cand:
+                candidate_hosts.append(cand)
+        parent_suffixes = [cand for cand in candidate_hosts if "." in cand]
+        try:
+            shared_meta = self.store.get_setting("browser_shared_sessions", {}) or {}
+        except Exception:
+            shared_meta = {}
+        sibling_hosts = [
+            str(dom).lower().strip()
+            for dom in (shared_meta.keys() if isinstance(shared_meta, dict) else [])
+            if any(
+                str(dom).lower().strip() == suf or str(dom).lower().strip().endswith("." + suf)
+                for suf in parent_suffixes
+            )
+        ]
+        lookup_order: list[str] = []
+        for cand in sibling_hosts + list(reversed(candidate_hosts)):
+            lookup = cand[4:] if cand.startswith("www.") else cand
+            if lookup and lookup not in lookup_order:
+                lookup_order.append(lookup)
+        merged: dict[str, str] = {}
+        saved_ua: str | None = None
+        secrets_mgr = getattr(self, "secrets", None)
+        if secrets_mgr is None:
+            return {}, None
+        for lookup in lookup_order:
+            saved = secrets_mgr.get_provider_secrets(f"explore:{lookup}")
+            if not saved:
+                continue
+            if saved.get("user_agent") and not saved_ua:
+                saved_ua = str(saved["user_agent"])
+            raw_cookies = str(saved.get("cookies") or "")
+            if not raw_cookies:
+                continue
+            for rec in ExploreAuth(cookies=raw_cookies).parse_cookie_records():
+                if not self._cookie_domain_matches(str(rec.get("domain") or ""), host, lookup):
+                    continue
+                cookie_path = str(rec.get("path") or "/")
+                if cookie_path != "/" and not req_path.startswith(cookie_path):
+                    continue
+                if rec.get("secure") and not is_https:
+                    continue
+                merged[str(rec["name"])] = str(rec["value"])
+        return merged, saved_ua
+
+    def list_browser_login_sessions(self) -> list[dict[str, Any]]:
+        meta = self.store.get_setting("browser_shared_sessions", {}) or {}
+        if not isinstance(meta, dict):
+            return []
+        return sorted(
+            [v for v in meta.values() if isinstance(v, dict) and v.get("domain")],
+            key=lambda item: float(item.get("updated_at") or 0),
+            reverse=True,
+        )
+
+    def clear_browser_login_session(self, domain: str) -> dict[str, Any]:
+        from .explore_auth import domain_key
+
+        clean_domain = str(domain or "").lower().strip()
+        if not clean_domain:
+            return {"cleared": False, "domain": ""}
+        secret_key = domain_key(f"https://{clean_domain}/")
+        existing = self.secrets.get_provider_secrets(secret_key)
+        if existing:
+            if existing.get("username") or existing.get("password"):
+                existing.pop("cookies", None)
+                existing.pop("user_agent", None)
+                self.secrets.set_provider_secrets(secret_key, existing)
+            else:
+                self.secrets.delete_provider_secrets(secret_key)
+        meta = dict(self.store.get_setting("browser_shared_sessions", {}) or {})
+        meta.pop(clean_domain, None)
+        self.store.set_setting("browser_shared_sessions", meta)
+        self.clear_host_session(clean_domain)
+        return {"cleared": True, "domain": clean_domain}
 
 
     @staticmethod
@@ -1139,6 +1407,18 @@ class EngineService:
                 continue
             if (urlsplit(sibling.source_url).hostname or "").lower() != host or (sibling.route_profile_id or "direct") != route_id:
                 continue
+            # Never yank a sibling that is actively solving its own per-file
+            # Turnstile challenge, waiting on a provider continuation, or requires
+            # a per-file Turnstile widget (site_key): a shared cf_clearance cookie
+            # alone cannot satisfy a per-file Turnstile token.
+            sib_uc = sibling.user_challenge if isinstance(sibling.user_challenge, dict) else {}
+            if (
+                sib_uc.get("solver_active")
+                or sib_uc.get("provider_resume")
+                or sibling.id in self._provider_continuations
+                or (sibling.user_action == "turnstile" and bool(sib_uc.get("site_key")))
+            ):
+                continue
             # Queued again, it picks the clearance up from the host session when dispatched.
             sibling.user_action = None
             self.store.save(sibling)
@@ -1238,6 +1518,9 @@ class EngineService:
         live = self._live_progress.get(task.id)
         if live and payload.get("state") in {"downloading", "preflight", "retrying"}:
             payload.update(live)
+        wait = self._queue_waits.get(task.id)
+        if wait and payload.get("state") == "queued":
+            payload["queue_wait"] = dict(wait)
         return payload
 
     def _ui_snapshot(
@@ -1578,9 +1861,15 @@ class EngineService:
         page = params.get("page") if isinstance(params.get("page"), dict) else {}
         page_url = str(page.get("url") or params.get("page_url") or "") or None
         values = []
+        raw_urls_by_redacted: dict[str, str] = {}
         for raw in list(params.get("candidates") or []):
             if not isinstance(raw, dict):
                 raise ValueError("capture candidates must be objects")
+            raw_url = str(raw.get("url") or "").strip()
+            if raw_url:
+                red_key = redacted_url(strip_tracking_params(raw_url))
+                if raw_url != red_key and red_key not in raw_urls_by_redacted:
+                    raw_urls_by_redacted[red_key] = raw_url
             values.append({**raw, "page_url": page_url, "page_origin": page_origin,
                            "session_ref": session_ref, "request_id": raw.get("request_id") or request_id})
         ranked = rank_candidates(values, page_url=page_url, limit=min(128, len(values) or 1))
@@ -1592,6 +1881,9 @@ class EngineService:
             public["candidate_id"] = hashlib.sha256(
                 f"{batch_id}:{public.get('source_fingerprint') or public.get('url')}".encode("utf-8")
             ).hexdigest()[:24]
+            live_raw = raw_urls_by_redacted.get(str(public.get("url") or ""))
+            if live_raw:
+                self._remember_live_url(self._live_capture_urls, (batch_id, public["candidate_id"]), live_raw, 1024)
             candidates.append(public)
         batch = CaptureBatch(batch_id=batch_id, request_id=request_id, protocol_version=PROTOCOL_VERSION,
                              extension_origin=extension_origin, page_origin=page_origin, page_url=page_url,
@@ -1636,6 +1928,9 @@ class EngineService:
                                            "candidate_id": selected.get("candidate_id"), "page_url": batch.get("page_url"),
                                            "page_origin": batch.get("page_origin"), "session_ref": batch.get("session_ref")}}
         task = self.dispatch("add_task", task_params)
+        live_url = self._live_capture_urls.get((batch_id, str(selected.get("candidate_id") or "")))
+        if live_url:
+            self._remember_live_url(self._live_task_urls, task["id"], live_url, 512)
         imported = list(batch.get("imported_task_ids") or []) + [task["id"]]
         self.store.update_capture_batch(batch_id, state="imported", imported_task_ids=imported)
         return {"status": "imported", "task": task, "batch_id": batch_id,
@@ -2437,7 +2732,13 @@ class EngineService:
             ids = [str(i) for i in params.get("batch_ids", [])]
             for batch_id in ids:
                 self.store.update_capture_batch(batch_id, state="dismissed", acknowledged=True)
+                for key in [k for k in self._live_capture_urls if k[0] == batch_id]:
+                    self._live_capture_urls.pop(key, None)
             return {"dismissed": ids}
+        if method == "browser_sessions_list":
+            return {"sessions": self.list_browser_login_sessions()}
+        if method == "browser_session_clear":
+            return self.clear_browser_login_session(str(params.get("domain") or ""))
         if method in {"capture_review_get", "capture_batch_get"}:
             result = self.store.get_capture_batch(batch_id=params.get("batch_id"), request_id=params.get("request_id"))
             if result is None:
@@ -2534,11 +2835,13 @@ class EngineService:
             from .explore_auth import resolve_effective_auth
             target_url = _normalize_input_url(params["url"])
             eff_auth = resolve_effective_auth(target_url, params.get("auth"), self.secrets)
+            button_hint = params.get("button_hint") if isinstance(params.get("button_hint"), dict) else None
             return solver_daemon.follow_download_sync(
                 target_url,
                 timeout_seconds=float(params.get("timeout", 150)),
                 initial_cookies=eff_auth.playwright_cookies(target_url) or None,
                 http_credentials=eff_auth.playwright_credentials(),
+                button_hint=button_hint,
             )
         if method == "resolve_chain":
             return [item.to_dict() for item in self.plugins.resolve_chain(_normalize_input_url(params["url"]), params.get("secrets"), int(params.get("max_hops", 8)))]
@@ -3106,8 +3409,18 @@ class EngineService:
                 raise KeyError("archive job not found")
             if job.state not in {"failed", "canceled", "needs_user"}:
                 raise ValueError(f"archive job in state {job.state} cannot be retried")
+            expected_revision = params.get("expected_revision")
+            if params.get("output_directory"):
+                # "Extract to another folder": e.g. a drive with room for the output.
+                validated = validate_directory(str(params["output_directory"]), self.data_dir, create=True)
+                if not validated.get("valid"):
+                    raise ValueError(str(validated.get("error", "invalid archive output directory")))
+                job.output_directory = str(Path(str(validated["path"])).resolve())
+                # The revision is checked here; the move bumps it before the transition.
+                job = self.store.update_archive_job(job, expected_revision=expected_revision)
+                expected_revision = None
             queued = self.store.transition_archive_job(
-                job_id, "queued", expected_revision=params.get("expected_revision"))
+                job_id, "queued", expected_revision=expected_revision)
             self._archive_controls.pop(job_id, None)
             self._archive_event("ArchiveQueued", queued, reason="explicit_retry")
             self._schedule_archive_job(job_id)
@@ -3223,7 +3536,12 @@ class EngineService:
                             return
                         cookies = (challenge.params or {}).get("cookies") if challenge else None
                         task_id = challenge.task_id if challenge else None
-                        res = solver_daemon.solve_challenge_sync(target_url, 90.0, cookies, task_id)
+                        if challenge is not None and bool((challenge.params or {}).get("provider_resume")):
+                            res = solver_daemon.solve_challenge_sync(
+                                target_url, 90.0, cookies, task_id, completion_mode="token",
+                            )
+                        else:
+                            res = solver_daemon.solve_challenge_sync(target_url, 90.0, cookies, task_id)
                         if res.get("success"):
                             token_val = res.get("turnstile_token") or (res.get("cookies") or {}).get("cf_clearance") or "cleared"
                             sol = {
@@ -3700,6 +4018,17 @@ class EngineService:
                     if task.size:
                         self._propagate_multipart_size(task)
             self.store.save(task)
+            capture_batch_id = str(params.get("capture_batch_id") or "").strip()
+            if capture_batch_id:
+                red_input = redacted_url(strip_tracking_params(input_url))
+                for (b_id, _cand_id), live_url in self._live_capture_urls.items():
+                    if b_id == capture_batch_id and redacted_url(strip_tracking_params(live_url)) == red_input:
+                        self._remember_live_url(self._live_task_urls, task.id, live_url, 512)
+                        break
+                batch = self.store.get_capture_batch(batch_id=capture_batch_id)
+                if batch:
+                    imported = list(batch.get("imported_task_ids") or []) + [task.id]
+                    self.store.update_capture_batch(capture_batch_id, state="imported", imported_task_ids=imported)
             self.events.emit("TaskCreated", task.id, task.to_dict(), f"created:{task.id}")
             result = task.to_dict()
             if idem:
@@ -3788,14 +4117,20 @@ class EngineService:
                 self._futures[task.id] = future
             return task.to_dict()
         if method == "pause_task":
-            control = self._controls.get(params["id"])
-            if control:
-                control.pause.set()
+            tid = params["id"]
+            control = self._controls.get(tid)
+            if control is None:
+                control = _TaskControl()
+                self._controls[tid] = control
+            control.pause.set()
             if hasattr(self, "captcha"):
-                self.captcha.cancel_challenges_for_task(params["id"])
-            self._stall_watchdog_state.pop(params["id"], None)
-            result = self._set_state(params["id"], "paused", params.get("expected_revision", params.get("revision")))
-            self.events.emit("TaskPaused", params["id"], result)
+                self.captcha.cancel_challenges_for_task(tid)
+            self._stall_watchdog_state.pop(tid, None)
+            self._queue_waits.pop(tid, None)
+            if self._live_progress.pop(tid, None) is not None:
+                self._live_progress_rev += 1
+            result = self._set_state(tid, "paused", params.get("expected_revision", params.get("revision")))
+            self.events.emit("TaskPaused", tid, result)
             return result
         if method == "resume_task":
             task = self._check_task_revision(params["id"], params.get("expected_revision", params.get("revision")))
@@ -3875,11 +4210,24 @@ class EngineService:
             result = []
             for task_id in ids:
                 task = self._check_task_revision(task_id, params.get("expected_revision") if method == "retry_task" else None)
-                # An explicit user retry overrides a stale host-pressure freeze:
-                # without this the retried task would sit behind the breaker cooldown.
-                retry_host = (urlsplit(task.source_url or "").hostname or "").lower()
-                if retry_host:
-                    concurrency_auditor.reset_breaker(retry_host, reason="manual_retry")
+                # An explicit user retry overrides a stale host-pressure freeze,
+                # resets the retry budget, and drops stale cached direct URLs or
+                # dead provider continuations so the task gets a genuinely fresh run.
+                retry_hosts = {(urlsplit(task.source_url or "").hostname or "").lower()}
+                for item in task.resolved or ():
+                    dh = (urlsplit(item.direct_url or "").hostname or "").lower()
+                    if dh:
+                        retry_hosts.add(dh)
+                for retry_host in retry_hosts:
+                    if retry_host:
+                        host_control.reset(retry_host, reason="manual_retry")
+                ctrl = self._controls.get(task.id)
+                if ctrl:
+                    ctrl.pause.clear()
+                    ctrl.cancel.clear()
+                self._live_task_urls.pop(task.id, None)
+                self._provider_continuations.pop(task.id, None)
+                task.retry_count = 0
                 task.state, task.error, task.paused_reason = "queued", None, None
                 expected_revision = params.get("expected_revision") if method == "retry_task" else None
                 if expected_revision is None:
@@ -3898,6 +4246,8 @@ class EngineService:
             if hasattr(self, "captcha"):
                 self.captcha.cancel_challenges_for_task(params["id"])
             self._stall_watchdog_state.pop(params["id"], None)
+            self._provider_continuations.pop(params["id"], None)
+            self._live_task_urls.pop(params["id"], None)
             result = self._set_state(params["id"], "canceled", params.get("expected_revision", params.get("revision")))
             self.events.emit("TaskCanceled", params["id"], result)
             return result
@@ -3927,6 +4277,14 @@ class EngineService:
                     control.cancel.set()
                 if hasattr(self, "captcha"):
                     self.captcha.cancel_challenges_for_task(tid)
+                for job in self.store.list_archive_jobs(task_id=tid):
+                    job_state = job.get("state") if isinstance(job, dict) else getattr(job, "state", None)
+                    job_id = job.get("id") if isinstance(job, dict) else getattr(job, "id", None)
+                    if job_id and job_state in {"queued", "running", "needs_user"}:
+                        try:
+                            self.dispatch("cancel_archive_job", {"job_id": job_id})
+                        except Exception:
+                            pass
                 self._stall_watchdog_state.pop(tid, None)
                 self._controls.pop(tid, None)
                 self._telemetry_samples.pop(tid, None)
@@ -3934,6 +4292,9 @@ class EngineService:
                 if self._live_progress.pop(tid, None) is not None:
                     self._live_progress_rev += 1
                 self._last_progress_save.pop(tid, None)
+                self._live_task_urls.pop(tid, None)
+                self._provider_continuations.pop(tid, None)
+                self._queue_waits.pop(tid, None)
                 fut = self._futures.pop(tid, None)
                 if fut and hasattr(fut, "cancel"):
                     try:
@@ -3944,6 +4305,10 @@ class EngineService:
                 self.store.delete(tid)
                 if is_mp and deleted_pkey:
                     self._prune_multipart_probe_state(deleted_pkey)
+                    if not any(self._task_multipart_info(other)[1] == deleted_pkey for other in self.store.list_multipart_tasks()):
+                        self._package_autosolve_armed.discard(deleted_pkey)
+                        self._package_solve_inflight.discard(deleted_pkey)
+                        self._multipart_transfer_events.pop(deleted_pkey, None)
                 if delete_files:
                     self._delete_task_files(task)
                 self.events.emit("TaskDeleted", tid, {"id": tid})
@@ -3981,8 +4346,8 @@ class EngineService:
                         pass
         return False
 
-    def _delete_task_files(self, task: DownloadTask) -> None:
-        """Thoroughly remove downloaded, partial, and temp files from disk."""
+    def _delete_task_files(self, task: DownloadTask, *, include_final: bool = True) -> None:
+        """Thoroughly remove partial/checkpoint caches and (when include_final) downloaded files from disk."""
         if not task.destination:
             return
         dest = Path(task.destination).expanduser().resolve()
@@ -4011,32 +4376,40 @@ class EngineService:
                 candidate_dirs.append(fp)
 
         all_targets: set[Path] = set()
+        cache_suffixes = (
+            ".part", ".part.ranges.json", ".part.ranges.json.tmp",
+            ".ranges.json", ".ranges.json.tmp",
+            ".crdownload", ".tmp", ".partial", ".meta", ".aria2",
+        )
         for f in candidate_files:
-            all_targets.add(f)
+            if include_final:
+                all_targets.add(f)
             parent = f.parent
             name = f.name
-            all_targets.add(parent / f"{name}.part")
-            all_targets.add(parent / f"{name}.crdownload")
-            all_targets.add(parent / f"{name}.tmp")
-            all_targets.add(parent / f"{name}.partial")
-            all_targets.add(f.with_suffix(f.suffix + ".part"))
-            all_targets.add(f.with_suffix(f.suffix + ".crdownload"))
-            all_targets.add(f.with_suffix(f.suffix + ".tmp"))
+            for ext in cache_suffixes:
+                all_targets.add(parent / f"{name}{ext}")
+            if f.suffix:
+                all_targets.add(f.with_suffix(f.suffix + ".part"))
+                all_targets.add(f.with_suffix(f.suffix + ".part.ranges.json"))
+                all_targets.add(f.with_suffix(f.suffix + ".part.ranges.json.tmp"))
+                all_targets.add(f.with_suffix(f.suffix + ".crdownload"))
+                all_targets.add(f.with_suffix(f.suffix + ".tmp"))
 
         for target in all_targets:
             self._safe_unlink(target)
 
-        for d in candidate_dirs:
-            dl_dir = self.store.get_setting("download_directory")
-            if dl_dir and d == Path(str(dl_dir)).expanduser().resolve():
-                continue
-            if d == self.data_dir or self.data_dir in d.parents or d in self.data_dir.parents:
-                continue
-            try:
-                if d.is_dir() and not any(d.iterdir()):
-                    d.rmdir()
-            except Exception:
-                pass
+        if include_final:
+            for d in candidate_dirs:
+                dl_dir = self.store.get_setting("download_directory")
+                if dl_dir and d == Path(str(dl_dir)).expanduser().resolve():
+                    continue
+                if d == self.data_dir or self.data_dir in d.parents or d in self.data_dir.parents:
+                    continue
+                try:
+                    if d.is_dir() and not any(d.iterdir()):
+                        d.rmdir()
+                except Exception:
+                    pass
 
 
     def _progress(self, task: DownloadTask, count: int, item_index: int | None = None, item_bytes: int | None = None) -> None:
@@ -4217,6 +4590,9 @@ class EngineService:
 
     def _transition(self, task: DownloadTask, state: str, event_type: str, error: str | None = None) -> None:
         if task.id in self._deleted_task_ids:
+            return
+        control = self._controls.get(task.id)
+        if control and control.pause.is_set() and state not in {"paused", "canceled", "completed"}:
             return
         previous = task.state
         if previous in _TERMINAL_TASK_STATES and state == previous:
@@ -4502,10 +4878,14 @@ class EngineService:
             host = (urlsplit(task.source_url or "").hostname or "").lower()
             if task.package_key and not (os.path.isabs(task.package_key) or ":\\" in task.package_key):
                 key = task.package_key
+            elif host:
+                # Always scope multipart package keys by host so sibling mirrors
+                # saved into the same game folder never collide into one package.
+                key = f"{host}:{info.base_name.lower()}"
             elif task.folder_path and Path(task.folder_path).name.lower() == info.base_name.lower():
                 key = task.folder_path
             else:
-                key = f"{host}:{info.base_name.lower()}" if host else info.base_name.lower()
+                key = info.base_name.lower()
             return True, key, info.part_number
         if task.package_key and not (os.path.isabs(task.package_key) or ":\\" in task.package_key):
             m = re.search(r"[._-]part(\d+)", name, re.IGNORECASE) if name else None
@@ -4515,11 +4895,13 @@ class EngineService:
             m = re.search(r"[._-]part(\d+)", name, re.IGNORECASE)
             if m:
                 clean_base = re.sub(r"[._-]part\d+.*$", "", name, flags=re.IGNORECASE)
-                if Path(task.folder_path).name.lower() == clean_base.lower():
+                host = (urlsplit(task.source_url or "").hostname or "").lower()
+                if host:
+                    key = f"{host}:{clean_base.lower()}"
+                elif Path(task.folder_path).name.lower() == clean_base.lower():
                     key = task.folder_path
                 else:
-                    host = (urlsplit(task.source_url or "").hostname or "").lower()
-                    key = f"{host}:{clean_base.lower()}" if host else clean_base.lower()
+                    key = clean_base.lower()
                 return True, key, int(m.group(1))
         return False, "", 1
 
@@ -4647,22 +5029,24 @@ class EngineService:
         if not package_key or not self._requires_atomic_package_preflight(task):
             return
         event = self._multipart_transfer_events.setdefault(package_key, asyncio.Event())
-        ready_states = {"preflight", "downloading", "verifying", "postprocessing", "completed"}
-        abandoned_states = {"failed", "canceled", "paused"}
-        # A sibling still held behind the sentinel is waiting for THIS task to
-        # advance, so it can never be waited ON: part 1 reaches preflight and
-        # waits for part 2, while part 2 is only released once part 1 is
-        # downloading. That circular wait deadlocked the package with every task
-        # stranded in preflight and no error anywhere.
-        deferred_states = {"pending_probe", "queued"}
-        deadline = time.monotonic() + _MULTIPART_ADMISSION_TIMEOUT_SECONDS
+        # The rules live in engine/multipart_gate.py (deferred states never block,
+        # a streaming sibling releases at once); host_control picks Python's or Rust's answer.
+        ready_states = multipart_gate.PLAN_READY_STATES
+        abandoned_states = multipart_gate.ABANDONED_STATES
+        deferred_states = multipart_gate.DEFERRED_STATES
+        admission_timeout = min(float(_MULTIPART_ADMISSION_TIMEOUT_SECONDS), 15.0)
+        deadline = time.monotonic() + admission_timeout
         logged_wait = False
         while True:
             members = self._package_members(package_key, host)
-            live = [member for member in members if member.state not in abandoned_states]
-            pending = [member for member in live
-                       if member.state not in ready_states and member.state not in deferred_states]
-            if not pending:
+            gate = host_control.package_payload(
+                package_key, task.id,
+                [multipart_gate.Member(m.id, self._task_multipart_info(m)[2], m.state) for m in members],
+                timed_out=False,
+            )
+            by_id = {member.id: member for member in members}
+            pending = [by_id[i] for i in gate.pending if i in by_id]
+            if gate.release:
                 self._log_task(task, "info", "multipart_admission",
                                "Package direct plans are ready; releasing payload transfer",
                                {"package_key": package_key, "members": len(members),
@@ -5079,8 +5463,15 @@ class EngineService:
                 )
                 return {"success": True, "started": False, "deduped": True, "group_id": canonical}
             inflight.add(solve_key)
+        target_challenge_owner_id = None
+        if challenge_id:
+            target_ch = self.captcha.get_challenge(challenge_id)
+            if target_ch is not None and target_ch.task_id:
+                target_challenge_owner_id = target_ch.task_id
         for member in members:
             if member.state != "needs_user" and not member.user_challenge:
+                continue
+            if target_challenge_owner_id and member.id != target_challenge_owner_id:
                 continue
             member.user_challenge = {
                 **(member.user_challenge or {}),
@@ -5262,8 +5653,13 @@ class EngineService:
             }
             self.captcha.register_challenge(challenge)
         fresh_members = members if members is not None else self._package_members(pkey, host)
+        failed_owner_id = challenge.task_id if challenge is not None else None
         for member in fresh_members:
             if member.state != "needs_user":
+                continue
+            # Scope solver_active=False to the specific challenge's owner so one
+            # failed sibling never clobbers another sibling's active Clearcote solve.
+            if failed_owner_id and member.id != failed_owner_id:
                 continue
             member.user_challenge = {
                 **(member.user_challenge or {}),
@@ -5371,16 +5767,27 @@ class EngineService:
                 self._prune_multipart_probe_state(pkey, members=ptasks)
                 continue
             part1_pnum = self._task_multipart_info(part1)[2]
-            other_parts = sorted(
-                [t for t in ptasks if self._task_multipart_info(t)[2] > part1_pnum],
-                key=lambda t: self._task_multipart_info(t)[2]
+            by_id = {t.id: t for t in ptasks}
+            has_active_transfer = any(t.state in multipart_gate.STREAMING_STATES for t in ptasks)
+            last_probe = self._last_multipart_probe.get(pkey, 0.0)
+            delay = self._multipart_probe_delays.get(pkey)
+            if delay is None:
+                delay = self._multipart_probe_stagger(has_active_transfer)
+                self._multipart_probe_delays[pkey] = delay
+            # The rules (hold behind part 1, then one release per stagger within three
+            # resolving lanes; a streamed sibling unlocks the package for good) live in
+            # engine/multipart_gate.py; host_control picks Python's or Rust's answer.
+            decision = host_control.package_siblings(
+                pkey,
+                [multipart_gate.Member(t.id, self._task_multipart_info(t)[2], t.state) for t in ptasks],
+                part1.id,
+                part1_proven=self._part1_proven(part1),
+                since_last_release=now - last_probe,
+                stagger=delay,
             )
-            # Parallel pre-resolution: up to 3 concurrent lanes (or fewer if total parts < 3)
-            max_resolve_lanes = min(3, len(ptasks))
-            active_resolving = sum(1 for t in ptasks if t.state in {"resolving", "preflight"})
-            part1_released = self._part1_proven(part1)
-            if not part1_released:
-                for other in other_parts:
+            active_resolving, max_resolve_lanes = decision.active_lanes, decision.max_lanes
+            if not decision.part1_released:
+                for other in (by_id[i] for i in decision.hold if i in by_id):
                     if other.state == "queued":
                         _, _, other_pnum = self._task_multipart_info(other)
                         critical_trace.mark(
@@ -5397,16 +5804,9 @@ class EngineService:
                                          f"Waiting for Part {part1_pnum} to start")
                         self.store.save(other)
                 continue
-            last_probe = self._last_multipart_probe.get(pkey, 0.0)
-            delay = self._multipart_probe_delays.get(pkey)
-            has_active_transfer = any(
-                t.state in {"downloading", "verifying", "postprocessing", "completed"} for t in ptasks)
-            if delay is None:
-                delay = self._multipart_probe_stagger(has_active_transfer)
-                self._multipart_probe_delays[pkey] = delay
-            if active_resolving < max_resolve_lanes and (now - last_probe >= delay):
-                next_pending = next((t for t in other_parts if t.state == "pending_probe"), None)
-                if next_pending:
+            if decision.release:
+                next_pending = by_id.get(decision.release)
+                if next_pending and next_pending.state == "pending_probe":
                     next_pnum = self._task_multipart_info(next_pending)[2]
                     self._last_multipart_probe[pkey] = now
                     self._multipart_probe_delays[pkey] = self._multipart_probe_stagger(has_active_transfer)
@@ -5484,15 +5884,27 @@ class EngineService:
                                 entry[0] += 1
                                 entry[1] += rem
                 self._origin_queue_counts = {h: (v[0], v[1]) for h, v in origin_counts.items()}
+                waits: dict[str, dict[str, Any]] = {}
+
+                def hold(task_id: str, code: str, label: str, until: float | None = None) -> None:
+                    waits[task_id] = {"code": code, "label": label, **({"until": int(round(until))} if until else {})}
+
+                if self._engine_paused or not auto_start:
+                    for task in tasks:
+                        if task.state == "queued":
+                            hold(task.id, "engine_paused" if self._engine_paused else "auto_start_off",
+                                 "All downloads paused" if self._engine_paused else "Waiting for you to start it")
                 if not self._engine_paused and auto_start:
                     # PIPE-01 & PIPE-04: Sentinel Part 1 Probe & Staggered Jitter Admission
                     pkg_map = self._multipart_package_map(tasks)
                     self._release_multipart_probe_lanes(pkg_map, now)
                     queues_by_id: dict[str, dict[str, Any] | None] = {}
+                    dispatched_resolving_by_host: dict[str, int] = {}
                     for task in tasks:
                         if task.state != "queued":
                             continue
                         if self._scheduler and self._scheduler.has_job(f"task:{task.id}"):
+                            hold(task.id, "download_slot", "Waiting for a download slot")
                             continue
                         if task.id in self._futures and not self._futures[task.id].done():
                             continue
@@ -5500,17 +5912,27 @@ class EngineService:
                         if qid not in queues_by_id:
                             queues_by_id[qid] = self.store.get_queue(qid)
                         queue = queues_by_id[qid]
-                        if not queue or not queue.get("enabled") or queue.get("paused") or not self._queue_in_window(queue):
+                        if not queue or not queue.get("enabled") or queue.get("paused"):
+                            hold(task.id, "queue_paused", f"Queue “{(queue or {}).get('name') or qid}” is paused")
+                            continue
+                        if not self._queue_in_window(queue):
+                            hold(task.id, "queue_window", f"Waiting for queue “{queue.get('name') or qid}” hours")
                             continue
                         if task.scheduled_at is not None and float(task.scheduled_at) > time.time():
+                            hold(task.id, "scheduled", "Scheduled", float(task.scheduled_at))
                             continue
                         host = (urlsplit(task.source_url or "").hostname or "").lower()
+                        has_direct_plan = bool(
+                            self._live_task_urls.get(task.id)
+                            or task.resolved
+                        )
                         if host:
-                            in_cd, remain, cd_reason = concurrency_auditor.is_host_in_cooldown(host)
+                            in_cd, remain, cd_reason = host_control.cooldown(host)
                             # Loopback fixture/services are local resources and
                             # must never inherit a persisted internet-host pressure
                             # cooldown from an earlier test or app run.
                             if in_cd and host not in {"localhost", "127.0.0.1", "::1"}:
+                                hold(task.id, "host_cooldown", f"{host} cooling down", now + max(0.0, float(remain)))
                                 last_warn = self._host_cooldown_warned.get(host, 0.0)
                                 if now - last_warn >= 30.0:
                                     self._host_cooldown_warned[host] = now
@@ -5524,85 +5946,87 @@ class EngineService:
                             # Host-level resolve concurrency limit: allow up to 3 concurrent
                             # resolutions on the same host (coordinated with BrowserSolverDaemon's
                             # 3-lane semaphore and 1.2s launch stagger).
-                            # If a challenge actually requires manual user intervention (needs_user),
-                            # halt further dispatches on that host until the challenge is cleared.
-                            needs_user_tasks = [
-                                candidate for candidate in tasks
-                                if candidate.id != task.id
-                                and candidate.state == "needs_user"
-                                and (urlsplit(candidate.source_url or "").hostname or "").lower() == host
-                            ]
-                            if needs_user_tasks:
-                                task_is_mp, task_package, _ = self._task_multipart_info(task)
-                                authorized_package_solve = bool(
-                                    task_is_mp
-                                    and task_package in self._armed_packages()
-                                    and all(
-                                        self._task_multipart_info(blocker)[1] == task_package
-                                        and bool((blocker.user_challenge or {}).get("solver_active"))
-                                        for blocker in needs_user_tasks
+                            # A task that already owns a valid direct URL needs no
+                            # challenge or resolve lane and must never be blocked behind
+                            # an unrelated needs_user sibling on the same host.
+                            if not has_direct_plan:
+                                needs_user_tasks = [
+                                    candidate for candidate in tasks
+                                    if candidate.id != task.id
+                                    and candidate.state == "needs_user"
+                                    and (urlsplit(candidate.source_url or "").hostname or "").lower() == host
+                                ]
+                                if needs_user_tasks:
+                                    task_is_mp, task_package, _ = self._task_multipart_info(task)
+                                    authorized_package_solve = bool(
+                                        task_is_mp
+                                        and task_package in self._armed_packages()
+                                        and all(
+                                            self._task_multipart_info(blocker)[1] == task_package
+                                            and bool((blocker.user_challenge or {}).get("solver_active"))
+                                            for blocker in needs_user_tasks
+                                        )
                                     )
-                                )
-                                # A solved host is not a blocked host. Once clearance
-                                # is cached, siblings resolve without challenging, so
-                                # holding the whole host hostage to one parked task is
-                                # what made a multipart package run strictly one part
-                                # at a time: every sibling challenged, so some task was
-                                # always `needs_user`, so nothing else could dispatch.
-                                from .http_client import clearance_cache
-                                cleared = clearance_cache.get_clearance(host) is not None
-                                if not cleared and not authorized_package_solve:
-                                    last_warn = self._host_cooldown_warned.get(f"needs_user:{host}", 0.0)
-                                    if now - last_warn >= 30.0:
-                                        self._host_cooldown_warned[f"needs_user:{host}"] = now
+                                    from .http_client import clearance_cache
+                                    cleared = clearance_cache.get_clearance(host) is not None
+                                    if not cleared and not authorized_package_solve:
+                                        hold(task.id, "captcha_lane", f"Waiting for the CAPTCHA on {host}")
+                                        last_warn = self._host_cooldown_warned.get(f"needs_user:{host}", 0.0)
+                                        if now - last_warn >= 30.0:
+                                            self._host_cooldown_warned[f"needs_user:{host}"] = now
+                                            telemetry_bus.record(
+                                                level="INFO",
+                                                subsystem="engine:queue",
+                                                message=f"Deferring task {task.id[:8]} dispatch: {host} has a pending user challenge",
+                                                context={"host": host, "task_id": task.id, "reason": "needs_user_on_host"},
+                                            )
+                                        continue
+                                    if authorized_package_solve:
                                         telemetry_bus.record(
-                                            level="INFO",
+                                            level="DEBUG",
                                             subsystem="engine:queue",
-                                            message=f"Deferring task {task.id[:8]} dispatch: {host} has a pending user challenge",
-                                            context={"host": host, "task_id": task.id, "reason": "needs_user_on_host"},
+                                            message=f"Dispatching {task.id[:8]} beside an authorized package solve",
+                                            context={
+                                                "host": host,
+                                                "task_id": task.id,
+                                                "package_key": task_package,
+                                                "reason": "authorized_package_solver_active",
+                                            },
+                                        )
+                                    telemetry_bus.record(
+                                        level="DEBUG",
+                                        subsystem="engine:queue",
+                                        message=(
+                                            f"Dispatching task {task.id[:8]} despite a parked challenge on {host}: "
+                                            f"cached clearance should resolve it without a new challenge"
+                                        ),
+                                        context={"host": host, "task_id": task.id, "reason": "host_clearance_cached"},
+                                    )
+
+                                resolving_on_host = sum(
+                                    1 for t in tasks
+                                    if t.id != task.id
+                                    and t.state in {"resolving", "preflight"}
+                                    and (urlsplit(t.source_url or "").hostname or "").lower() == host
+                                ) + dispatched_resolving_by_host.get(host, 0)
+                                if resolving_on_host >= 3 and host not in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}:
+                                    hold(task.id, "resolve_lane", f"Waiting for a {host} slot")
+                                    last_warn = self._host_cooldown_warned.get(f"resolve:{host}", 0.0)
+                                    if now - last_warn >= 30.0:
+                                        self._host_cooldown_warned[f"resolve:{host}"] = now
+                                        telemetry_bus.record(
+                                            level="DEBUG",
+                                            subsystem="engine:queue",
+                                            message=f"Deferring task {task.id[:8]} dispatch: {host} resolve lanes busy ({resolving_on_host})",
+                                            context={"host": host, "task_id": task.id, "reason": "resolve_lane_busy",
+                                                     "resolving_on_host": resolving_on_host},
                                         )
                                     continue
-                                if authorized_package_solve:
-                                    telemetry_bus.record(
-                                        level="DEBUG",
-                                        subsystem="engine:queue",
-                                        message=f"Dispatching {task.id[:8]} beside an authorized package solve",
-                                        context={
-                                            "host": host,
-                                            "task_id": task.id,
-                                            "package_key": task_package,
-                                            "reason": "authorized_package_solver_active",
-                                        },
-                                    )
-                                telemetry_bus.record(
-                                    level="DEBUG",
-                                    subsystem="engine:queue",
-                                    message=(
-                                        f"Dispatching task {task.id[:8]} despite a parked challenge on {host}: "
-                                        f"cached clearance should resolve it without a new challenge"
-                                    ),
-                                    context={"host": host, "task_id": task.id, "reason": "host_clearance_cached"},
-                                )
-
-                            resolving_on_host = sum(
-                                1 for t in tasks
-                                if t.id != task.id
-                                and t.state in {"resolving", "preflight"}
-                                and (urlsplit(t.source_url or "").hostname or "").lower() == host
-                            )
-                            if resolving_on_host >= 3 and host not in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}:
-                                last_warn = self._host_cooldown_warned.get(f"resolve:{host}", 0.0)
-                                if now - last_warn >= 30.0:
-                                    self._host_cooldown_warned[f"resolve:{host}"] = now
-                                    telemetry_bus.record(
-                                        level="DEBUG",
-                                        subsystem="engine:queue",
-                                        message=f"Deferring task {task.id[:8]} dispatch: {host} resolve lanes busy ({resolving_on_host})",
-                                        context={"host": host, "task_id": task.id, "reason": "resolve_lane_busy",
-                                                 "resolving_on_host": resolving_on_host},
-                                    )
-                                continue
+                                dispatched_resolving_by_host[host] = dispatched_resolving_by_host.get(host, 0) + 1
                         self.dispatch("download_task", {"id": task.id})
+                if waits != self._queue_waits:
+                    self._queue_waits = waits
+                    self._live_progress_rev += 1
 
                 # Startup & Stall Watchdog (checks every 2s, triggers warnings at >= 15s)
                 if now - last_watchdog_check >= 2.0:
@@ -5737,7 +6161,13 @@ class EngineService:
                 await asyncio.sleep(0.5)
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                telemetry_bus.record(
+                    level="WARN",
+                    subsystem="engine:queue",
+                    message=f"[PUMP_LOOP_ERROR] Scheduler pump tick failed: {exc}",
+                    context={"error": str(exc)[:300], "error_type": type(exc).__name__},
+                )
                 await asyncio.sleep(1)
 
 
@@ -5791,7 +6221,6 @@ class EngineService:
             route_http.bind_task_route(route_http.proxy_url_for(route_profile))
             self.routes.record_attempt(task.id, route_profile["id"], "selected", "task route selected")
             self._log_task(task, "info", "route", "Selected route profile", {"profile_id": route_profile["id"]})
-            await self.resources.reset_circuits()
             self._transition(task, "resolving", "TaskResolving")
             self._log_task(task, "info", "resolve", "Resolving source and intermediate links", {"max_hops": 8})
             def record_hop(hop: int, url: str, provider: str) -> None:
@@ -5802,8 +6231,9 @@ class EngineService:
                 self._log_task(task, "info", "shortlink", f"Visited resolution hop {hop}",
                                {"hop": hop, "provider": provider, "url": url})
 
-            url_to_resolve = task.source_url
-            skip_shortlink = bool(task.size and task.size > 0) or bool(task.resolved and any(item.direct_url for item in task.resolved))
+            live_url = self._live_task_urls.get(task.id)
+            url_to_resolve = live_url or task.source_url
+            skip_shortlink = bool(live_url) or bool(task.size and task.size > 0) or bool(task.resolved and any(item.direct_url for item in task.resolved))
             if not skip_shortlink:
                 try:
                     def on_resolver_hop(h: Any) -> None:
@@ -5854,7 +6284,12 @@ class EngineService:
                 )
                 target_host = (urlsplit(url_to_resolve).hostname or "").lower()
                 cached_session = self.get_host_session(target_host, task.route_profile_id) if target_host else {}
+                login_cookies, login_ua = self.get_browser_login_cookies(url_to_resolve) if url_to_resolve else ({}, None)
                 effective_secrets = {**cached_session, **secrets, "task_id": task.id}
+                if login_cookies:
+                    effective_secrets["cookies"] = {**login_cookies, **(effective_secrets.get("cookies") or {})}
+                if login_ua and not effective_secrets.get("user_agent"):
+                    effective_secrets["user_agent"] = login_ua
                 if self.rust_backend.available() and requested_backend in {None, "", "auto", "rust"}:
                     effective_secrets["allow_direct_fast_path"] = True
                 continuation = self._provider_continuations.get(task.id)
@@ -5911,13 +6346,27 @@ class EngineService:
                                     now = time.time()
                                     stagger_delay = self.resolve_stagger.delay(target_host)
                                     elapsed = now - last_ts
-                                    if elapsed < stagger_delay and last_ts > 0:
+                                    python_wait = stagger_delay - elapsed if (elapsed < stagger_delay and last_ts > 0) else 0.0
+                                    # host_control picks the pacer (engine/host_control.py). In rust
+                                    # mode a 0 means the grab is reserved, so ask again after waiting.
+                                    for _pace_round in range(8):
+                                        wait_s = host_control.resolve_pace(target_host, python_wait)
+                                        if wait_s <= 0:
+                                            break
                                         critical_trace.mark(
                                             "resolve.host_stagger", event="state",
                                             resource="resolve_host", resource_id=target_host,
-                                            wait_seconds=stagger_delay - elapsed,
+                                            wait_seconds=wait_s,
                                         )
-                                        await asyncio.sleep(stagger_delay - elapsed)
+                                        await asyncio.sleep(wait_s)
+                                        python_wait = 0.0  # Python's gap is satisfied after one wait
+                                    else:
+                                        telemetry_bus.record(
+                                            level="WARNING", subsystem="engine:host_control",
+                                            message=f"[RESOLVE_PACE_ROUNDS_EXHAUSTED] {target_host}: still asked to wait after 8 rounds; proceeding",
+                                            context={"host": target_host, "last_wait_seconds": wait_s},
+                                        )
+                                    host_control.resolve_started(target_host)
                                     self._domain_last_resolved[target_host] = time.time()
 
                     from .provider_wait import resolution_waits
@@ -6120,6 +6569,9 @@ class EngineService:
                                  {"task_id": task.id, "items": [self.store._persisted_item(item) for item in task.resolved]})
             task.backend = backend_name
             task.attempt_count = max(task.attempt_count, task.retry_count + 1)
+            source_host_ok = (urlsplit(task.source_url or "").hostname or "").lower()
+            if source_host_ok:
+                host_control.resolve_success(source_host_ok, task.id)
             self._transition(task, "downloading", "TaskResolved")
             self._propagate_multipart_size(task)
             self.events.emit("TaskAdmitted", task.id, {"expected_bytes": task.size, "provider": task.provider})
@@ -6260,9 +6712,10 @@ class EngineService:
                             self.store.save(task)
                             self.events.emit("TaskUpdated", task.id, {"user_challenge": task.user_challenge})
                         # Size lets the stall policy skip files too small to judge
-                        # and files already nearly done.
+                        # and files already nearly done. Start admitted=False so the
+                        # stall clock only starts after TRANSFER_ADMISSION_GRANTED.
                         self.storage_concurrency.register_stream(
-                            storage_host, stream_id, expected_bytes=int(item.size or 0))
+                            storage_host, stream_id, expected_bytes=int(item.size or 0), admitted=False)
                         try:
                             downloaded_path = await self._download_item_with_refresh(
                                 task, item_index, item, task.destination, item_progress, control,
@@ -6350,7 +6803,7 @@ class EngineService:
             host_for_task = (urlsplit(task.source_url).hostname or "").lower()
             if host_for_task:
                 prof = concurrency_auditor.get_profile(host_for_task)
-                in_cd, _, _ = concurrency_auditor.is_host_in_cooldown(host_for_task)
+                in_cd, _, _ = host_control.cooldown(host_for_task)
                 if in_cd:
                     effective_item_limit = max(1, prof.verified_ceiling)
                 elif prof.denied_at_ceiling is not None:
@@ -6369,13 +6822,13 @@ class EngineService:
                         effective_item_limit = 1
                         break
                     it_prof = concurrency_auditor.get_profile(it_host)
-                    in_cd, _, _ = concurrency_auditor.is_host_in_cooldown(it_host)
+                    in_cd, _, _ = host_control.cooldown(it_host)
                     if in_cd or (it_prof.denied_at_ceiling is not None and it_prof.verified_ceiling <= 1):
                         effective_item_limit = 1
                         break
 
             # Authoritative pressure-breaker ceiling for this host (if any).
-            breaker_limit = concurrency_auditor.breaker_admission_limit(host_for_task) if host_for_task else None
+            breaker_limit = host_control.admission_limit(host_for_task) if host_for_task else None
             if breaker_limit is not None:
                 effective_item_limit = max(1, min(effective_item_limit, breaker_limit))
 
@@ -6414,10 +6867,12 @@ class EngineService:
                                                 "state": snap.get("state")})
                                 break
                             await asyncio.sleep(wait_s)
+                    finished_ok = False
                     try:
                         await _download_single_item(idx, item_obj)
+                        finished_ok = True
                     finally:
-                        concurrency_auditor.record_stream_finished(host_nm, stream_key)
+                        host_control.transfer_finished(host_nm, stream_key, ok=finished_ok)
 
             await asyncio.gather(*[_worker(i, it) for i, it in enumerate(task.resolved)])
             integrity_states = [str(value.get("state", "unverifiable")) for value in task.integrity.values()]
@@ -6488,6 +6943,11 @@ class EngineService:
             if rejection_reason:
                 host_name = (urlsplit(task.source_url).hostname or "").lower()
                 next_delay = self.resolve_stagger.observe_rejection(
+                    host_name,
+                    status_code=int(rejection_status) if rejection_status is not None else None,
+                    reason=rejection_reason,
+                )
+                host_control.resolve_rejected(
                     host_name,
                     status_code=int(rejection_status) if rejection_status is not None else None,
                     reason=rejection_reason,
@@ -6722,6 +7182,11 @@ class EngineService:
             if task.id in self._deleted_task_ids:
                 return
 
+            # Any non-NeedsUser failure invalidates any suspended provider
+            # continuation so neither auto-retries nor subsequent resumes replay
+            # a poisoned continuation.
+            self._provider_continuations.pop(task.id, None)
+
             text = str(exc).lower()
             status = getattr(exc, "status_code", None) or getattr(exc, "code", None) or getattr(exc, "status", None)
             failure_class = classify_failure(exc, status)
@@ -6775,6 +7240,7 @@ class EngineService:
                             "checkpoint": "pre-transfer",
                             "canary": bool(canary_state),
                         })
+                        task.state = "queued"
                         task.error = None
                         self.store.save(task)
                         fallback_ctrl = _TaskControl() if control.cancel.is_set() else control
@@ -6790,16 +7256,32 @@ class EngineService:
             # idle/abort-after-partial-chunk) must reach the breaker even when
             # the quota path could also match; explicit quota types are excluded
             # because an account quota is not host pressure.
-            host_nm = (urlsplit(task.source_url).hostname or "").lower()
-            if host_nm:
+            source_host_nm = (urlsplit(task.source_url).hostname or "").lower()
+            # Attribute data-plane transfer errors to the actual storage CDN host
+            # rather than conflating CDN 429s onto the landing host.
+            transfer_host_nm = ""
+            if task.state in {"downloading", "verifying"} and task.resolved:
+                for resolved_it in task.resolved:
+                    dh = (urlsplit(resolved_it.direct_url or "").hostname or "").lower()
+                    if dh:
+                        transfer_host_nm = dh
+                        break
+            host_nm = transfer_host_nm or source_host_nm
+            if source_host_nm and not transfer_host_nm:
                 next_delay = self.resolve_stagger.observe_rejection(
-                    host_nm,
+                    source_host_nm,
                     status_code=int(status) if status is not None else None,
                     reason=str(getattr(exc, "category", "") or text[:128]),
                 )
+                host_control.resolve_rejected(
+                    source_host_nm,
+                    status_code=int(status) if status is not None else None,
+                    reason=str(getattr(exc, "category", "") or text[:128]),
+                    retry_after=float(getattr(exc, "retry_after", 0.0) or 0.0),
+                )
                 critical_trace.mark(
                     "resolve.host_stagger.feedback", event="state",
-                    resource="resolve_host", resource_id=host_nm,
+                    resource="resolve_host", resource_id=source_host_nm,
                     outcome="failure", status=int(status) if status is not None else None,
                     next_delay_seconds=next_delay,
                 )
@@ -6809,18 +7291,26 @@ class EngineService:
             )
             pressure_reason: str | None = None
             if host_nm and not quota_typed:
-                pressure_reason = concurrency_auditor.note_pressure_failure(
+                pressure_reason = host_control.pressure_failure(
                     host_nm, task.id,
+                    stage="data" if transfer_host_nm else "resolve",
                     status_code=int(status) if status is not None else None,
                     retry_after=float(getattr(exc, "retry_after", 0.0) or 0.0),
                     response_text=str(exc)[:512],
                     error_text=text[:512],
                     partial_chunks=int(getattr(exc, "partial_chunks", 0) or 0),
                 )
+            # Only lock permanent account/IP quota for explicit quota errors or
+            # unambiguous quota messages — never misclassify transient 429 rate
+            # limits ("too many requests", "download limit" under concurrency burst)
+            # as permanent account quota.
             is_quota = (
                 quota_typed or
-                any(marker in text for marker in ("quota", "bandwidth limit", "download limit", "traffic exhausted", "exceeded limit")) or
-                (status in {429, 509} and pressure_reason is None)
+                (
+                    status not in {429, 503}
+                    and pressure_reason is None
+                    and any(marker in text for marker in ("quota", "traffic exhausted", "daily limit", "account limit"))
+                )
             )
 
             if is_quota:
@@ -6863,9 +7353,9 @@ class EngineService:
                     task.error = None
                     self.store.save(task)
                     self._transition(task, "queued", "TaskQueued", "Failing over to alternate mirror after quota")
-                    asyncio.run_coroutine_threadsafe(
-                        self._enqueue_task(task.id, secrets, control, backend_name, (urlsplit(next_url).hostname or "unknown").lower()),
-                        self._loop,
+                    self._requeue_task_later(
+                        task.id, secrets, control, backend_name,
+                        (urlsplit(next_url).hostname or "unknown").lower(), delay=0.0,
                     )
                     return
 
@@ -6894,10 +7384,7 @@ class EngineService:
                     task.error = None
                     self.store.save(task)
                     self._transition(task, "queued", "TaskQueued", f"Retrying on new route {next_route.id}")
-                    asyncio.run_coroutine_threadsafe(
-                        self._enqueue_task(task.id, secrets, control, backend_name, group),
-                        self._loop,
-                    )
+                    self._requeue_task_later(task.id, secrets, control, backend_name, group, delay=0.0)
                     return
 
                 # 4. If no alternative mirror or route rotation is available, transition to needs_user with clear guidance
@@ -7012,6 +7499,19 @@ class EngineService:
             payload["reason"] = reason
         self.events.emit(event_type, job.task_id or None, payload,
                          f"archive:{job.id}:{event_type}:{job.revision}")
+        if event_type in {"ArchiveFailed", "ArchiveNeedsUser", "ArchiveCanceled"}:
+            # The event alone reached only the UI; engine.jsonl said nothing when a
+            # 47 GB extraction failed for lack of space, so the log read as a hang.
+            telemetry_bus.record(
+                level="INFO" if event_type == "ArchiveCanceled" else "WARN",
+                subsystem="engine:archive",
+                message=(f"[{_ARCHIVE_OUTCOME_CODES[event_type]}] {job.package_key or job.input_path}: "
+                         f"{payload['error'] or reason or job.state}"),
+                context={"job_id": job.id, "task_id": job.task_id, "package_key": job.package_key,
+                         "operation": job.operation, "output_directory": job.output_directory,
+                         "error": payload["error"], "reason": reason},
+                tier="engine",
+            )
         self._apply_archive_stage(event_type, job)
 
     def _archive_stage_target(self, job: ArchiveJob) -> DownloadTask | None:
@@ -7300,19 +7800,22 @@ class EngineService:
         if not by_package:
             return
         try:
-            jobs_by_package: dict[str, list[str]] = {}
+            jobs_by_package: dict[str, list[dict[str, Any]]] = {}
             for job in self.store.list_archive_jobs():
-                jobs_by_package.setdefault(str(job.get("package_key") or ""), []).append(
-                    str(job.get("state") or ""))
+                jobs_by_package.setdefault(str(job.get("package_key") or ""), []).append(job)
         except Exception as exc:
-            logger.debug("Archive reconciliation could not list jobs: %s", exc)
+            telemetry_bus.record(
+                level="WARN", subsystem="engine:archive",
+                message=f"[ARCHIVE_RECONCILE_SKIPPED] Could not list archive jobs: {exc}",
+                context={"error": str(exc)[:300]}, tier="engine")
             return
         retried = getattr(self, "_archive_retry_attempted", None)
         if retried is None:
             retried = set()
             self._archive_retry_attempted = retried
         for package_key, members in by_package.items():
-            states = jobs_by_package.get(package_key)
+            jobs = jobs_by_package.get(package_key) or []
+            states = [str(job.get("state") or "") for job in jobs]
             if states:
                 # A job that FAILED must not block the package forever. Observed
                 # live: an archive-worker crash left a `failed` job, and every
@@ -7330,6 +7833,11 @@ class EngineService:
                 continue
             if len(members) < 2:
                 continue
+            if jobs:
+                # `_on_download_completed` would only find this job again and leave
+                # it failed, so the once-per-session retry has to re-queue it here.
+                self._retry_stranded_archive_job(jobs[-1], len(members))
+                continue
             telemetry_bus.record(
                 level="WARNING",
                 subsystem="engine:archive",
@@ -7341,6 +7849,29 @@ class EngineService:
                 tier="engine",
             )
             await self._on_download_completed(members[-1])
+
+    def _retry_stranded_archive_job(self, job: dict[str, Any], parts: int) -> None:
+        """Re-queue a failed or canceled package job once per session, unless only the user can fix it."""
+        job_id, package_key = str(job.get("id") or ""), job.get("package_key")
+        error = str(job.get("error") or "")
+        context = {"job_id": job_id, "package_key": package_key, "state": job.get("state"),
+                   "error": error[:300], "parts": parts}
+        if job.get("state") == "failed" and error.casefold().startswith(_ARCHIVE_USER_FAILURE_PREFIXES):
+            telemetry_bus.record(
+                level="WARN", subsystem="engine:archive",
+                message=(f"[ARCHIVE_LEFT_FOR_USER] Package {package_key} is not re-extracted automatically: "
+                         f"{error}"),
+                context=context, tier="engine")
+            return
+        queued = self.store.transition_archive_job(job_id, "queued", recovery_reason="reconciled_retry")
+        telemetry_bus.record(
+            level="WARN", subsystem="engine:archive",
+            message=(f"[ARCHIVE_RECONCILED_RETRY] Package {package_key}'s {job.get('state')} extraction "
+                     f"is queued again ({parts} parts)"),
+            context=context, tier="engine")
+        self._archive_controls.pop(job_id, None)
+        self._archive_event("ArchiveQueued", queued, reason="reconciled_retry")
+        self._schedule_archive_job(job_id)
 
     async def _on_download_completed(self, task: DownloadTask) -> None:
         """Create at most one archive job for every completed multipart package."""
@@ -7391,9 +7922,16 @@ class EngineService:
             candidate = (Path(task.destination).resolve() / rel).resolve()
             destination = Path(task.destination).resolve()
             if candidate != destination and destination not in candidate.parents:
+                self._log_task(task, "warning", "archive",
+                               "[ARCHIVE_ITEM_OUTSIDE_DESTINATION] A downloaded item resolves outside the "
+                               "download folder; it is not considered for extraction",
+                               {"item": rel, "destination": str(destination), "resolved": str(candidate)})
                 continue
             info = MultiPartDetector.detect(candidate.name)
             if not info:
+                self._log_task(task, "debug", "archive",
+                               "[ARCHIVE_ITEM_NOT_MULTIPART] Item is not part of a multi-part archive",
+                               {"item": candidate.name})
                 continue
             complete, parts = MultiPartDetector.is_package_complete(candidate.parent, info.base_name, info.format_type)
             if complete and len(parts) > 1:
@@ -7451,6 +7989,14 @@ class EngineService:
                 self._archive_event("ArchiveQueued", persisted)
             if persisted.state == "queued":
                 self._schedule_archive_job(persisted.id)
+            elif not created:
+                # A job for this package already exists and is not waiting to run:
+                # finished, running, or failed and waiting for the user's retry.
+                self._log_task(task, "info", "archive",
+                               f"[ARCHIVE_JOB_EXISTS] Package already has a {persisted.state} archive job; "
+                               "not starting another",
+                               {"job_id": persisted.id, "package_key": package_key, "state": persisted.state,
+                                "error": persisted.error})
 
     async def _run_archive_job(self, job_id: str) -> None:
         job = self.store.get_archive_job(job_id)
@@ -7540,9 +8086,20 @@ class EngineService:
                     fresh_extract = False
                 else:
                     fresh_extract = True
+                    extracting_id = job.id
+
+                    def extraction_progress(staged_bytes: int) -> None:
+                        # Called from the worker's supervising thread every few seconds.
+                        current = self.store.get_archive_job(extracting_id)
+                        if not current or current.state != "extracting":
+                            return
+                        current.progress_bytes = staged_bytes
+                        self._archive_event("ArchiveProgress", self.store.update_archive_job(current),
+                                            reason="extracting")
+
                     result = await asyncio.to_thread(
                         self.archive_backend.extract, source, output, job.password_ref, job.policy, control,
-                        job_id=job.id)
+                        job_id=job.id, progress=extraction_progress)
                 if not isinstance(result, dict):
                     raise ValueError("archive worker returned an invalid result")
                 reported_output = result.get("output_directory")
@@ -7710,6 +8267,7 @@ class EngineService:
         )
         await host.acquire()
         success: bool | None = False
+        slot_started = time.monotonic()
         try:
             async with self.resources.item_slot(item):
                 if provider != "generic":
@@ -7738,6 +8296,10 @@ class EngineService:
                     },
                     tier="engine",
                 )
+                if task_id and target_host and getattr(self, "storage_concurrency", None) is not None:
+                    for active_stream_id in list(self.storage_concurrency._active_streams.get(target_host, {}).keys()):
+                        if active_stream_id == task_id or active_stream_id.startswith(f"{task_id}:"):
+                            self.storage_concurrency.mark_stream_admitted(target_host, active_stream_id)
                 result = await asyncio.to_thread(download, item, destination, progress, control)
                 success = True
                 return result
@@ -7746,7 +8308,9 @@ class EngineService:
             success = None if is_local_outcome(exc) else False
             raise
         finally:
-            await host.release(success)
+            # Whole-file transfer: its size over the slot's lifetime is the slot's throughput.
+            await host.release(success, bytes_transferred=int(item.size or 0) if success else 0,
+                               seconds=time.monotonic() - slot_started)
 
     async def _enqueue_task(
         self,
@@ -7759,10 +8323,14 @@ class EngineService:
         if self._scheduler is None:
             raise RuntimeError("transfer scheduler is not ready")
         task = self.store.get(task_id)
+        # Demote chronically retrying tasks into a penalty tier so a single
+        # flapping task cannot starve healthy sibling parts in the same group.
+        base_priority = -(int(task.priority or 0)) if task else 0
+        penalty_tier = min(4, int(task.retry_count or 0)) if task else 0
         await self._scheduler.submit(
             group,
             lambda: self._run_task_async(task_id, secrets, control, backend_name),
-            priority=-(task.priority if task else 0),
+            priority=base_priority + penalty_tier * 100,
             dedupe_key=f"task:{task_id}",
         )
 
@@ -7798,10 +8366,14 @@ class EngineService:
                         context={"task_id": task_id, "host": host, "planned": effective_delay,
                                  "cooldown_remaining": remaining, "state": snap.get("state")},
                     )
-                    effective_delay = min(remaining, 300.0)
+                    effective_delay = min(remaining, 90.0)
             try:
                 if effective_delay > 0:
                     await asyncio.sleep(effective_delay)
+                elif self._scheduler is not None:
+                    # Wait for the finishing worker's finally-block to clear
+                    # _inflight_keys so immediate requeues are never dropped by dedupe.
+                    await self._scheduler.wait_until_idle(f"task:{task_id}", timeout=2.0)
             except asyncio.CancelledError:
                 return
             if control.cancel.is_set() or task_id in self._deleted_task_ids:
@@ -7813,6 +8385,8 @@ class EngineService:
                     self.store.save(task)
                 return
             try:
+                if self._scheduler is not None:
+                    await self._scheduler.wait_until_idle(f"task:{task_id}", timeout=2.0)
                 await self._enqueue_task(task_id, secrets, control, backend_name, group)
             except Exception as exc:
                 task = self.store.get(task_id)
@@ -7826,6 +8400,20 @@ class EngineService:
     async def _run_transport(self, backend_name: str, task: DownloadTask, item, destination,
                              progress, control, route_profile):
         """Move one item's bytes through the named transport."""
+        live_url = getattr(self, "_live_task_urls", {}).get(task.id)
+        effective_direct = (
+            live_url
+            if (live_url and (not item.direct_url or item.direct_url == item.source_url))
+            else item.direct_url
+        )
+        target_url = effective_direct or item.source_url or ""
+        login_cookies, login_ua = self.get_browser_login_cookies(target_url) if target_url else ({}, None)
+        if login_cookies or login_ua or effective_direct != item.direct_url:
+            merged_cookies = {**login_cookies, **(item.cookies or {})}
+            merged_headers = dict(item.headers or {})
+            if login_ua and not any(k.lower() == "user-agent" for k in merged_headers):
+                merged_headers["User-Agent"] = login_ua
+            item = replace(item, direct_url=effective_direct, cookies=merged_cookies, headers=merged_headers)
         if backend_name == "rust":
             host = (urlsplit(item.direct_url or item.source_url or "").hostname or "").lower()
             origin_files, origin_bytes = getattr(self, "_origin_queue_counts", {}).get(
@@ -7852,6 +8440,11 @@ class EngineService:
                 sess_logger.streams_count = max(
                     1, int(getattr(self.rust_backend, "last_segments", 1) or 1))
             return outcome
+        custom_host = (urlsplit(item.direct_url or item.source_url or "").hostname or "").lower()
+        if task.id and custom_host and getattr(self, "storage_concurrency", None) is not None:
+            for active_stream_id in list(self.storage_concurrency._active_streams.get(custom_host, {}).keys()):
+                if active_stream_id == task.id or active_stream_id.startswith(f"{task.id}:"):
+                    self.storage_concurrency.mark_stream_admitted(custom_host, active_stream_id)
         return await self.custom_backend.download(item, destination, progress, control, route_profile)
 
     def _fallback_candidate(self, item, route_profile, primary: str) -> str | None:
@@ -7975,7 +8568,11 @@ class EngineService:
                 return await self._transfer_with_fallback(
                     task, item, destination, progress, control, route_profile, backend_name)
             except Exception as exc:
-                status = getattr(exc, "code", None) or getattr(exc, "status", None)
+                status = (
+                    getattr(exc, "status_code", None)
+                    or getattr(exc, "code", None)
+                    or getattr(exc, "status", None)
+                )
                 text = str(exc).lower()
                 expired = status in {401, 403, 410} and ("expired" in text or status in {403, 410})
                 if attempt or not expired:
@@ -8022,7 +8619,6 @@ class EngineService:
             is_shortlink=lambda target: is_catalogued(target, catalog),
             unwrap_shortlink=unwrap,
             probe=intake_analysis.probe_url,
-            crawl=self.crawl_page_matrix,
         )
 
     def _favicons(self):

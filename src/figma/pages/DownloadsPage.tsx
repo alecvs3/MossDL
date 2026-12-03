@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import type { DownloadWithHistory, Page } from "../types";
+import { stoppedExtraction, type DownloadWithHistory, type Page } from "../types";
 import {
   captchaBannerCopy,
   captchaTypeLabel,
@@ -10,12 +10,13 @@ import {
 import { ColumnHeader, TableScroll, useColumnLayout } from "../ui/ColumnHeader";
 import { DOWNLOAD_COLUMNS, DOWNLOAD_COLUMNS_KEY } from "../ui/downloadColumns";
 import { selectRange, toggleSelection } from "../../lib/rangeSelection";
-import { renameTask, type CaptchaChallenge } from "../../api";
+import { renameTask, retryArchiveJob, type CaptchaChallenge } from "../../api";
 import { Icon, ic } from "../icons";
 import { GroupHeader } from "../ui/GroupHeader";
 import { ActionMenu } from "../ui/ActionMenu";
 import { copyText } from "../ui/copyText";
 import { downloadMenu, type DownloadMenuAction } from "../components/downloadMenu";
+import { isFailedPart, isPausablePart, isRunningPart } from "../packageActions";
 import { DownloadSheet } from "../components/DownloadSheet";
 import { DownloadPackageRow } from "../components/DownloadPackageRow";
 import { DownloadRow } from "../components/DownloadRow";
@@ -189,7 +190,10 @@ export function DownloadsPage({
   const removeDl = (id: string) => {
     promptDelete([id]);
   };
-  const bulkPause = () => onBulkAction?.("pause", selectedIds);
+  const selectedTasks = () => selectedIds.flatMap((id) => taskById(id) ?? []);
+  const bulkPause = () => onBulkAction?.("pause", selectedTasks().filter(isPausablePart).map((t) => t.id));
+  const selectedFailedCount = selectedTasks().filter(isFailedPart).length;
+  const bulkRetryFailed = () => onBulkAction?.("restart", selectedTasks().filter(isFailedPart).map((t) => t.id));
   const bulkResume = () => onBulkAction?.("resume", selectedIds);
   const bulkRemove = () => {
     promptDelete(selectedIds);
@@ -226,19 +230,19 @@ export function DownloadsPage({
       }
       case "toggle":
         if (targetIds.length > 1) {
-          const anyRunning = targetIds.some(
-            (tid) => taskById(tid)?.status === "downloading"
-          );
-          onBulkAction?.(anyRunning ? "pause" : "resume", targetIds);
+          const targets = targetIds.flatMap((tid) => taskById(tid) ?? []);
+          if (targets.some(isRunningPart)) onBulkAction?.("pause", targets.filter(isPausablePart).map((t) => t.id));
+          else onBulkAction?.("resume", targetIds);
         } else {
           toggleDl(id);
         }
         break;
       case "retry": {
-        targetIds.forEach((tid) => {
-          const task = taskById(tid);
-          if (task) onTaskAction?.(task, "restart");
-        });
+        // One download retries as asked; several only restart those that failed.
+        const targets = targetIds.flatMap((tid) => taskById(tid) ?? []);
+        const retry = targets.length > 1 ? targets.filter(isFailedPart) : targets;
+        if (retry.length > 1 && onBulkAction) onBulkAction("restart", retry.map((t) => t.id));
+        else retry.forEach((task) => onTaskAction?.(task, "restart"));
         break;
       }
       case "rename": {
@@ -249,6 +253,18 @@ export function DownloadsPage({
       case "remove":
         promptDelete(targetIds);
         break;
+      case "retry-extract":
+      case "extract-elsewhere": {
+        // The engine owns the job; the row only names it (stage_detail.job_id).
+        const stopped = targetIds.flatMap((tid) => taskById(tid) ?? []).map(stoppedExtraction).find(Boolean);
+        if (!stopped) break;
+        if (action === "retry-extract") {
+          void retryArchiveJob(stopped.jobId);
+        } else {
+          void onPickDirectory?.().then((folder) => (folder ? retryArchiveJob(stopped.jobId, folder) : null));
+        }
+        break;
+      }
       default:
         break;
     }
@@ -685,6 +701,13 @@ export function DownloadsPage({
                 color: "var(--ink-60)",
                 bg: "rgba(255,255,255,0.07)",
               },
+              ...(selectedFailedCount > 0 ? [{
+                label: `Retry failed (${selectedFailedCount})`,
+                icon: ic.refreshCw,
+                onClick: bulkRetryFailed,
+                color: "var(--ink-60)",
+                bg: "rgba(255,255,255,0.07)",
+              }] : []),
             ].map((b) => (
               <button
                 key={b.label}

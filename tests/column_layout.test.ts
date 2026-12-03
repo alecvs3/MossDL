@@ -9,6 +9,7 @@ import {
   columnSize,
   defaultState,
   dropToWidth,
+  fitLayout,
   fitToWidth,
   gridTemplate,
   isDefaultState,
@@ -21,6 +22,13 @@ import {
   visibleColumns,
   type ColumnDef,
 } from "../src/lib/columnLayout.ts";
+import {
+  DOWNLOAD_COLUMNS,
+  EXPLORE_COLUMNS,
+  HISTORY_COLUMNS,
+  LOCATION_COLUMNS,
+  PROXY_COLUMNS,
+} from "../src/figma/ui/downloadColumns.ts";
 
 const defs: ColumnDef[] = [
   { id: "select", title: "", size: 36, minSize: 36, maxSize: 36, locked: true },
@@ -146,6 +154,43 @@ const droppable = defs.map((d) => (d.id === "speed" ? { ...d, dropOrder: 1 } : d
 assert.deepEqual(dropToWidth(droppable, base, 600).hidden, ["host"], "nothing drops while the minimums fit");
 assert.deepEqual(dropToWidth(droppable, base, 440).hidden, ["host", "speed"]);
 assert.deepEqual(base.hidden, ["host"], "the saved columns are untouched");
+
+// ── the app's real tables in the default 1180×780 window ──────────────────
+// Measured in the dev UI: Downloads, History, Captchas and Proxies get 986px
+// there, Explore beside its Filters panel 738px. None of them may scroll sideways, with
+// default widths or with widths dragged in a maximised window, and fitting
+// must never rewrite what was saved.
+const ROW_INSET = 24;
+const roomFor = (width: number) => () => width - ROW_INSET;
+const tables = { DOWNLOAD_COLUMNS, EXPLORE_COLUMNS, HISTORY_COLUMNS, PROXY_COLUMNS, LOCATION_COLUMNS };
+for (const [name, tableDefs] of Object.entries(tables)) {
+  const start = defaultState(tableDefs);
+  let maximised = start;
+  for (const def of tableDefs) {
+    if (canResize(def)) maximised = setColumnSize(tableDefs, maximised, def.id, (def.size ?? def.minSize ?? 150) * 2);
+  }
+  const savedSizing = { ...maximised.sizing };
+  for (const width of [986, 700]) {
+    for (const [label, saved] of [["default", start], ["maximised", maximised]] as const) {
+      const fitted = fitLayout(tableDefs, saved, roomFor(width));
+      assert.equal(fitted.overflows, false, `${name} (${label} widths) fits ${width}px without a horizontal scrollbar`);
+      assert.ok(fitted.columns.some((def) => def.flex), `${name} keeps its name column at ${width}px`);
+    }
+  }
+  assert.deepEqual(maximised.sizing, savedSizing, `${name}: fitting never rewrites the saved widths`);
+  assert.deepEqual(fitLayout(tableDefs, maximised, roomFor(6000)).state, maximised, `${name}: the saved widths return with the space`);
+}
+// While a column is dragged it keeps the width under the cursor; the others give way.
+const everySized = DOWNLOAD_COLUMNS.reduce(
+  (state, def) => (canResize(def) && !def.flex ? setColumnSize(DOWNLOAD_COLUMNS, state, def.id, (def.size ?? 100) * 2) : state),
+  setColumnSize(DOWNLOAD_COLUMNS, defaultState(DOWNLOAD_COLUMNS), "name", 260),
+);
+const dragging = setColumnSize(DOWNLOAD_COLUMNS, everySized, "status", 300);
+const held = fitLayout(DOWNLOAD_COLUMNS, dragging, roomFor(986), "status");
+assert.equal(held.state.sizing.status, 300, "the dragged column follows the cursor");
+assert.equal(held.overflows, false, "and the rest still fit");
+assert.ok(fitLayout(DOWNLOAD_COLUMNS, dragging, roomFor(986)).state.sizing.status < 300,
+  "without the hold it would have been squeezed with the others");
 
 assert.equal(isDefaultState(defs, base), true);
 assert.equal(isDefaultState(defs, setColumnSize(defs, base, "name", 200)), false);

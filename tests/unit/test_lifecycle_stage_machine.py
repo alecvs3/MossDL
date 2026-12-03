@@ -248,15 +248,28 @@ class TestArchiveStageMapping(unittest.TestCase):
         self.assertEqual(self.task.stage, "completed")
         self.assertEqual(self.task.stage_detail["cleanup_deleted_files"], 4)
 
-    def test_archive_failed_refreshes_detail_not_silent(self):
+    def test_archive_failed_leaves_extracting_with_its_reason(self):
+        """Observed live: a failed extraction showed "Extracting" for 3.5 hours."""
         self.task.stage = "unraring_extracting"
-        self.service.store.save_with_event.reset_mock()
         self.job.state = "failed"
+        self.job.error = "not enough free space to extract: the archive unpacks to 43.9 GB"
         self.service._apply_archive_stage("ArchiveFailed", self.job)
-        self.assertEqual(self.task.stage, "unraring_extracting")
+        self.assertEqual(self.task.stage, "archive_failed")
         self.assertEqual(self.task.stage_detail["state"], "failed")
-        self.service.store.save_progress.assert_called_once()
-        self.service.store.save_with_event.assert_not_called()
+        self.assertIn("not enough free space", self.task.stage_detail["error"])
+        self.assertEqual(self.task.stage_detail["job_id"], self.job.id, "the UI retries the job from the row")
+
+    def test_archive_needs_user_and_cancel_also_leave_extracting(self):
+        for event, stage in (("ArchiveNeedsUser", "archive_needs_user"), ("ArchiveCanceled", "completed")):
+            with self.subTest(event=event):
+                self.task.stage = "unraring_extracting"
+                self.service._apply_archive_stage(event, self.job)
+                self.assertEqual(self.task.stage, stage)
+
+    def test_a_failed_extraction_can_be_retried(self):
+        self.task.stage = "archive_failed"
+        self.service._apply_archive_stage("ArchiveQueued", self.job)
+        self.assertEqual(self.task.stage, "unraring_pending")
 
     def test_orphan_archive_event_logs_structured(self):
         self.service.store.get = MagicMock(return_value=None)

@@ -869,9 +869,33 @@ def orchestrate_explore(
 
     if adblock is not None:
         adblock.strip_page(cleaner, final_url)
-    scored_elements = ElementScorer.score_all(cleaner.elements, source_url=final_url)
+    scored_elements = ElementScorer.score_all(
+        cleaner.elements, source_url=final_url, page_title=cleaner.page_title or "",
+    )
     if favicons is not None:
         favicons.remember_hint(final_url, cleaner.favicon_url)
+
+    best_elem = next((e for e in scored_elements if getattr(e, "is_best", False)), None)
+    telemetry_bus.record(
+        level="INFO",
+        subsystem="engine:explore",
+        message=(
+            f"[EXPLORE_RANKED] {final_url}: {len(scored_elements)} elements, "
+            f"winner={best_elem.package_name or best_elem.filename_hint or best_elem.text if best_elem else 'none'} "
+            f"host={best_elem.mirror_host or best_elem.host if best_elem else 'none'}"
+        ),
+        context={
+            "url": final_url,
+            "page_title": (cleaner.page_title or "")[:120],
+            "total_elements": len(scored_elements),
+            "high_utility": sum(1 for e in scored_elements if e.category == "high_utility"),
+            "chrome_demoted": sum(1 for e in scored_elements if getattr(e, "is_chrome", False)),
+            "winner_package": best_elem.package_name if best_elem else "",
+            "winner_host": (best_elem.mirror_host or best_elem.host) if best_elem else "",
+            "winner_role": getattr(best_elem, "payload_role", "") if best_elem else "",
+        },
+        tier="engine",
+    )
 
     has_actionable = any(e.followable or e.file_kind != "other" for e in scored_elements)
     terminal = len(scored_elements) == 0 or not has_actionable

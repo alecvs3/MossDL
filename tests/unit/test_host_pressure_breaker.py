@@ -83,7 +83,8 @@ class HostPressureBreakerTests(unittest.TestCase):
         self.assertEqual(reason, "retry_after")
         self.assertEqual(profile.breaker.state, BREAKER_FROZEN)
         self.assertEqual(profile.verified_ceiling, 1)
-        self.assertGreaterEqual(profile.breaker.cooldown_until - time.time(), 295.0)
+        # Retry-After (120s) is honored up to the bounded max cooldown (90s), no 300s blackout.
+        self.assertAlmostEqual(profile.breaker.cooldown_until - time.time(), 90.0, delta=3.0)
         self.assertTrue(self.auditor.is_host_in_cooldown(host))
 
         allowed, target, because = self.auditor.admission_decision(host, "task-2", active=0)
@@ -92,7 +93,7 @@ class HostPressureBreakerTests(unittest.TestCase):
         self.assertIn("frozen", because.lower())
         self.assertIn("BREAKER_TRIPPED", self.events())
 
-    def test_repeat_trips_double_cooldown_capped_at_900(self):
+    def test_repeat_trips_double_cooldown_capped_at_90(self):
         host = "escalate.example.com"
         profile = self.auditor.get_profile(host)
 
@@ -105,11 +106,11 @@ class HostPressureBreakerTests(unittest.TestCase):
         self.auditor.note_pressure_failure(host, "t4", status_code=429)
         fourth = profile.breaker.cooldown_until - time.time()
 
-        self.assertAlmostEqual(first, 300.0, delta=5.0)
-        self.assertAlmostEqual(second, 600.0, delta=5.0)
-        self.assertAlmostEqual(third, 900.0, delta=5.0)
-        self.assertAlmostEqual(fourth, 900.0, delta=5.0)
-        self.assertEqual(profile.breaker.consecutive_trips, 3)
+        self.assertAlmostEqual(first, 5.0, delta=1.5)
+        self.assertAlmostEqual(second, 10.0, delta=1.5)
+        self.assertAlmostEqual(third, 20.0, delta=1.5)
+        self.assertAlmostEqual(fourth, 40.0, delta=1.5)
+        self.assertEqual(profile.breaker.consecutive_trips, 4)
 
     def test_retry_after_header_trips_breaker_and_keeps_header_cooldown(self):
         host = "header.example.com"
@@ -119,7 +120,7 @@ class HostPressureBreakerTests(unittest.TestCase):
         profile = self.auditor.get_profile(host)
         self.assertAlmostEqual(profile.cooldown_until, now + 45.0, delta=3.0)
         self.assertEqual(profile.breaker.state, BREAKER_FROZEN)
-        self.assertGreaterEqual(profile.breaker.cooldown_until - now, 295.0)
+        self.assertAlmostEqual(profile.breaker.cooldown_until - now, 45.0, delta=3.0)
         self.assertTrue(self.auditor.is_host_in_cooldown(host))
 
     def test_freeze_clamps_ladder_and_adaptive_window(self):
@@ -219,8 +220,8 @@ class HostPressureBreakerTests(unittest.TestCase):
         self.assertEqual(profile.breaker.state, BREAKER_FROZEN)
         self.assertEqual(profile.breaker.consecutive_trips, 2)
         remaining = profile.breaker.cooldown_until - time.time()
-        self.assertGreater(remaining, 550.0)
-        self.assertLessEqual(remaining, 601.0)
+        self.assertGreater(remaining, 8.0)
+        self.assertLessEqual(remaining, 11.0)
 
     def test_sticky_clamp_regression_reopens_after_cooldown(self):
         host = "sticky.example.com"
@@ -272,7 +273,7 @@ class HostPressureBreakerTests(unittest.TestCase):
             reloaded.load_persisted_profiles()
             profile = reloaded.get_profile(host)
             self.assertEqual(profile.breaker.state, BREAKER_FROZEN)
-            self.assertGreaterEqual(profile.breaker.cooldown_until - time.time(), 250.0)
+            self.assertGreaterEqual(profile.breaker.cooldown_until - time.time(), 2.0)
             allowed, target, _ = reloaded.admission_decision(host, None, active=0)
             self.assertFalse(allowed)
             self.assertEqual(target, 1)

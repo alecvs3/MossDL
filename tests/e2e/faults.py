@@ -284,6 +284,9 @@ def isolated_auditor(workdir: Path, host: str) -> Iterator[Any]:
         if previous_profile is not None:
             auditor._profiles[host.lower()] = previous_profile
         auditor.log_path, auditor.profiles_path, auditor.store = saved
+        # reset_breaker above logs to the scenario file after the engine closed it,
+        # reopening a handle that would keep the temp folder locked on Windows.
+        auditor.close()
 
 
 def expire_breaker_cooldown(host: str) -> float:

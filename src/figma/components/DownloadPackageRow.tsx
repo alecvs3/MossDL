@@ -10,10 +10,12 @@ import {
   packageProgress,
   packageStageCarrier,
   pct,
+  stoppedExtraction,
 } from "../types";
 import { ColumnCells, type ColumnLayout } from "../ui/ColumnHeader";
 import { Icon, ic } from "../icons";
 import { StatusBadge } from "../ui/StatusBadge";
+import { isFailedPart, isPausablePart, isResumablePart, isRunningPart } from "../packageActions";
 import { TypeChip } from "../ui/TypeChip";
 
 interface DownloadPackageRowProps {
@@ -99,8 +101,14 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
   const anyError = overallStatus === "error";
   const activeTask = sortedTasks.find((t) => isGenuinelyDownloading(t));
   const archiveTask = sortedTasks.find((t) => isArchiveDrivenStage(t) || t.rawState === "postprocessing");
-  const packageComplete = sortedTasks.every((t) => t.status === "completed") && !archiveTask;
+  // An extraction that failed or waits for input: the reason is the package's status.
+  const stoppedTask = sortedTasks.find((t) => stoppedExtraction(t));
+  const packageComplete = sortedTasks.every((t) => t.status === "completed") && !archiveTask && !stoppedTask;
   const genuinelyDownloading = !!activeTask;
+  const failedParts = sortedTasks.filter(isFailedPart);
+  // Pause also covers parts still resolving, in a hoster timer or at a CAPTCHA:
+  // keying it on streaming parts made the button a no-op until bytes flowed.
+  const canPause = sortedTasks.some(isRunningPart);
 
 
   // Aggregate ETA: only meaningful while parts are genuinely downloading.
@@ -121,32 +129,22 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
     onSelectAllPackage(sortedTasks, !isAllSelected);
   };
 
-  const handleTogglePackage = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (overallStatus === "downloading") {
-      const targets = sortedTasks.filter((t) => isGenuinelyDownloading(t));
-      if (onBulkAction && targets.length > 0) {
-        onBulkAction("pause", targets.map((t) => t.id));
-      } else {
-        targets.forEach((t) => onTaskAction?.(t, "pause"));
-      }
-    } else if (overallStatus === "error") {
-      const targets = sortedTasks.filter((t) => t.status === "error" || t.status === "cancelled");
-      if (onBulkAction && targets.length > 0) {
-        onBulkAction("restart", targets.map((t) => t.id));
-      } else {
-        targets.forEach((t) => onTaskAction?.(t, "restart"));
-      }
-    } else {
-      const targets = sortedTasks.filter((t) => t.status === "paused" || t.status === "queued");
-      if (onBulkAction && targets.length > 0) {
-        onBulkAction("resume", targets.map((t) => t.id));
-      } else {
-        targets.forEach((t) => onTaskAction?.(t, "resume"));
-      }
-    }
+  const runBulk = (action: "pause" | "resume" | "restart", targets: DownloadWithHistory[]) => {
+    if (!targets.length) return;
+    if (onBulkAction) onBulkAction(action, targets.map((t) => t.id));
+    else targets.forEach((t) => onTaskAction?.(t, action));
   };
 
+  const handleTogglePackage = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (canPause) runBulk("pause", sortedTasks.filter(isPausablePart));
+    else if (sortedTasks.some(isResumablePart)) runBulk("resume", sortedTasks.filter(isResumablePart));
+    else runBulk("restart", failedParts);
+  };
+  const toggleRetries = !canPause && !sortedTasks.some(isResumablePart) && failedParts.length > 0;
+
+  // The engine's reason the next part is held back (cooldown, CAPTCHA lane, slot).
+  const waitingPart = sortedTasks.find((t) => t.waitCode);
   const resolvingTask = sortedTasks.find((t) =>
     (t.stage && ["resolving_metadata", "hoster_wait_timer", "captcha_challenge_detected", "captcha_solving", "captcha_verifying", "direct_link_acquired"].includes(t.stage)) ||
     t.rawState === "resolving"
@@ -167,13 +165,17 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
           : archiveTask.stage === "archive_cleanup"
           ? "Cleaning up archives"
           : "Waiting for archive parts"))
+    : stoppedTask
+    ? stoppedTask.detailedStatus || "Extraction failed"
     : packageComplete
     ? "All Parts Completed"
     : anyPaused
     ? "Paused"
     : anyError
     ? "Error in Part"
-    : "Queued";
+    : waitingPart?.detailedStatus || "Queued";
+  // A failed part stays visible on the collapsed header while its siblings run.
+  const headerDetail = failedParts.length && !anyError ? `${statusDetail} · ${failedParts.length} failed` : statusDetail;
   // Canonical lifecycle stage surfaced on the package header. A running hoster
   // countdown outranks an active transfer: it is transient, time-critical and
   // shown nowhere else on a collapsed package, whereas "Downloading" is already
@@ -186,25 +188,10 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
   const activeStageEnteredAt = stageCarrier?.stageEnteredAt;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", marginBottom: "3px" }}>
+    <div className="dl-pkg">
       {/* â”€â”€ Package Header Row â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
       <div
-        className={`dl-row group${isAllSelected ? " selected" : ""}`}
-        style={{
-          background: isAllSelected
-            ? "rgba(0, 120, 212, 0.14)"
-            : isPartiallySelected
-            ? "rgba(0, 120, 212, 0.07)"
-            : "rgba(255, 255, 255, 0.035)",
-          border: isAllSelected
-            ? "1px solid rgba(0, 120, 212, 0.4)"
-            : isPartiallySelected
-            ? "1px solid rgba(0, 120, 212, 0.25)"
-            : "1px solid rgba(255, 255, 255, 0.07)",
-          borderRadius: collapsed ? "5px" : "5px 5px 0 0",
-          cursor: "pointer",
-          userSelect: "none",
-        }}
+        className={`dl-row dl-row-pkg group${isAllSelected ? " selected" : ""}${isPartiallySelected ? " partial-selected" : ""}${collapsed ? "" : " open"}`}
         onClick={(e) => {
           e.stopPropagation();
           if (e.shiftKey) {
@@ -281,8 +268,9 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
             status: (
               <StatusBadge
                 status={overallStatus as any}
-                rawState={stageCarrier?.rawState}
-                detailedStatus={statusDetail}
+                rawState={stageCarrier?.rawState ?? waitingPart?.rawState}
+                detailedStatus={headerDetail}
+                waitUntil={stageCarrier ? undefined : waitingPart?.waitUntil}
                 stage={activeStage}
                 stageDetail={activeStageDetail}
                 stageEnteredAt={activeStageEnteredAt}
@@ -318,10 +306,22 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                 <button
                   onClick={handleTogglePackage}
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                  title={genuinelyDownloading ? "Pause all parts" : "Resume all parts"}
+                  title={canPause ? "Pause all parts" : toggleRetries ? `Retry failed parts (${failedParts.length})` : "Resume all parts"}
+                  aria-label={canPause ? `Pause ${packageName}` : toggleRetries ? `Retry failed parts of ${packageName}` : `Resume ${packageName}`}
                 >
-                  <Icon d={genuinelyDownloading ? ic.pause : ic.play} size={9} />
+                  <Icon d={canPause ? ic.pause : toggleRetries ? ic.refreshCw : ic.play} size={9} />
                 </button>
+                {failedParts.length > 0 && !toggleRetries && (
+                  <button
+                    onClick={() => runBulk("restart", failedParts)}
+                    className="w-5 h-5 rounded flex items-center justify-center row-action-btn"
+                    style={{ color: "var(--danger)" }}
+                    title={`Retry failed parts (${failedParts.length})`}
+                    aria-label={`Retry failed parts of ${packageName}`}
+                  >
+                    <Icon d={ic.refreshCw} size={9} />
+                  </button>
+                )}
                 <button
                   onClick={() => onRemovePackage(sortedTasks)}
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-danger"
@@ -337,17 +337,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
 
       {/* â”€â”€ Subordinate Part Files (Compact Small Rows) â”€â”€â”€â”€â”€â”€â”€ */}
       {!collapsed && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            background: "rgba(0, 0, 0, 0.15)",
-            boxShadow: "inset 2px 0 0 rgba(0, 120, 212, 0.35), inset -1px -1px 0 var(--line-05)",
-            borderRadius: "0 0 5px 5px",
-            padding: "2px 0 3px",
-            gap: "1px",
-          }}
-        >
+        <div className="dl-pkg-parts">
           {sortedTasks.map((d, idx) => {
             const p = pct(d);
             const isSelected = selectedIds.includes(d.id);
@@ -361,7 +351,6 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                 className={`dl-row-small group${isSelected ? " selected" : ""}${isFocused ? " focused" : ""}`}
                 role="row"
                 aria-selected={isSelected}
-                style={{ borderRadius: "3px", userSelect: "none" }}
                 onClick={(e) => {
                   e.stopPropagation();
                   e.ctrlKey || e.metaKey || e.shiftKey ? onSelectRow(e, d.id) : onFocusRow(d.id);
@@ -438,6 +427,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                         stageEnteredAt={d.stageEnteredAt}
                         error={d.error}
                         pausedReason={d.pausedReason}
+                        waitUntil={d.waitUntil}
                       />
                     ),
                     type: <TypeChip type={d.type} />,

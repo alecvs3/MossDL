@@ -18,7 +18,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .dom_cleaner import CleanedElement
-from .element_scorer import ElementScorer
+from .element_scorer import ElementScorer, _SOCIAL_FOLLOW_RE
+from .shortlink_resolver import _SOCIAL_MEDIA_HOSTS
 from .telemetry import telemetry_bus
 
 MIN_SCORE = 30
@@ -26,9 +27,14 @@ MIN_SCORE = 30
 # the file and scores these low (no file-like URL, often no URL at all); on a
 # step page they are exactly the way forward.
 STEP_BONUS = 30
-_STEP_WORDS = re.compile(r"\b(continue|proceed|get (the )?link|generate( download)? link|create download link|"
-                         r"free download|slow download|regular download|go to (the )?download|download (now|file)|"
-                         r"download from|mirror \d*|click here to download)\b", re.I)
+_STEP_WORDS = re.compile(
+    r"(?:^\s*download(?:\s+(?:link|game|here|free|zip|rar|apk|exe|installer|setup))?\s*$|"
+    r"\b(?:continue|proceed|get (?:the )?link|generate(?: download)? link|create download link|"
+    r"free download|slow download|regular download|direct download|fast download|start download|"
+    r"go to (?:the )?download|download (?:now|file|game|link)|"
+    r"download from|mirror \d*|click here to download)\b)",
+    re.I,
+)
 MAX_STEPS = 6
 COUNTDOWN_WAIT = 45.0
 _COUNTDOWN_TEXT = re.compile(r"(please wait|wait \d+|\d+\s*(s|sec|secs|seconds)\b|generating (your )?link|countdown)", re.I)
@@ -99,6 +105,74 @@ def is_file_response(headers: dict[str, str]) -> str | None:
     return None
 
 
+def _is_social_candidate(cand: dict[str, Any]) -> bool:
+    text = (cand.get("text") or "").strip()
+    if text and _SOCIAL_FOLLOW_RE.search(text):
+        return True
+    href = (cand.get("href") or "").strip()
+    if href:
+        host = ElementScorer.extract_host(href)
+        if any(host == sh or host.endswith("." + sh) for sh in _SOCIAL_MEDIA_HOSTS):
+            return True
+    return False
+
+
+def _rejection_sort_key(entry: dict[str, Any]) -> tuple[int, int]:
+    """Order rejections so visible, highest-scored near-misses appear first in telemetry."""
+    reason = str(entry.get("reason") or "")
+    if reason == "hidden":
+        return (2, 0)
+    match = re.search(r"(?:outscored \(|score )(\d+)", reason)
+    if match:
+        return (0, -int(match.group(1)))
+    return (1, 0)
+
+
+def _match_hint(
+    candidates: list[dict[str, Any]],
+    hint: dict[str, Any] | None,
+    tried: set[str],
+    blocked: set[str],
+) -> dict[str, Any] | None:
+    """Locate the specific button the user clicked in Explore before falling back to heuristic scoring."""
+    if not hint:
+        return None
+    hint_id = str(hint.get("element_id") or "").strip()
+    hint_text = re.sub(r"\s+", " ", str(hint.get("text") or "")).strip().lower()
+    hint_tag = str(hint.get("tag") or "").strip().lower()
+    hint_classes = {str(c).strip() for c in (hint.get("classes") or []) if str(c).strip()}
+
+    eligible = [
+        c for c in candidates
+        if c.get("visible")
+        and f"{c['href']}|{c['text']}" not in tried
+        and not (c["href"] and c["href"] in blocked)
+    ]
+    if hint_id:
+        for cand in eligible:
+            if cand.get("id") == hint_id:
+                cand["_key"] = f"{cand['href']}|{cand['text']}"
+                return cand
+    if not hint_text:
+        return None
+
+    best_match: dict[str, Any] | None = None
+    best_rank = (-1, -1, -1.0)
+    for cand in eligible:
+        cand_text = re.sub(r"\s+", " ", str(cand.get("text") or "")).strip().lower()
+        if cand_text != hint_text:
+            continue
+        tag_ok = 1 if (hint_tag and cand.get("tag") == hint_tag) else 0
+        class_overlap = len(hint_classes.intersection(cand.get("classes") or []))
+        rank = (tag_ok, class_overlap, float(cand.get("area") or 0.0))
+        if rank > best_rank:
+            best_rank = rank
+            best_match = cand
+    if best_match is not None:
+        best_match["_key"] = f"{best_match['href']}|{best_match['text']}"
+    return best_match
+
+
 def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], blocked: set[str]) -> tuple[dict | None, list[dict]]:
     """The best candidate to click, and every other one with why it was passed over."""
     best, best_key, rejected = None, (-1, 0.0), []
@@ -111,6 +185,8 @@ def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], block
             reason = "already clicked"
         elif cand["href"] and cand["href"] in blocked:
             reason = "ad (filter lists)"
+        elif _is_social_candidate(cand):
+            reason = "social/community link"
         else:
             element = CleanedElement(tag=cand["tag"] if cand["tag"] in {"a", "button"} else "button", text=cand["text"],
                                      target_url=cand["href"], element_id=cand["id"], element_classes=cand["classes"])
@@ -129,6 +205,7 @@ def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], block
                     rejected.append({"text": label[:60], "url": cand["href"], "reason": f"outscored ({score} < {best_key[0]})"})
                 continue
         rejected.append({"text": label[:60], "url": cand["href"], "reason": reason})
+    rejected.sort(key=_rejection_sort_key)
     return best, rejected
 
 
@@ -182,7 +259,14 @@ def _leaf(url: str) -> str | None:
     return urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]) or None
 
 
-async def follow(page: Any, start_url: str, blocker: Any = None, *, max_steps: int = MAX_STEPS) -> FollowResult:
+async def follow(
+    page: Any,
+    start_url: str,
+    blocker: Any = None,
+    *,
+    max_steps: int = MAX_STEPS,
+    button_hint: dict[str, Any] | None = None,
+) -> FollowResult:
     """Click through from `start_url` until a navigation leads to a file."""
     from .browser_solver import hide_ads, list_verdicts
 
@@ -223,7 +307,7 @@ async def follow(page: Any, start_url: str, blocker: Any = None, *, max_steps: i
     await page.goto(start_url, wait_until="domcontentloaded")
     started = True
     tried: set[str] = set()
-    for _ in range(max_steps):
+    for step_idx in range(max_steps):
         if found:
             break
         if await _has_captcha(page):
@@ -236,12 +320,35 @@ async def follow(page: Any, start_url: str, blocker: Any = None, *, max_steps: i
         candidates = await page.evaluate(_CANDIDATES)
         hrefs = [c["href"] for c in candidates if c["href"]]
         blocked = await asyncio.to_thread(blocker.blocked_urls, hrefs) if blocker is not None and hrefs else set()
-        best, rejected = pick(candidates, page.url, tried, blocked)
+        hint_used = False
+        best: dict[str, Any] | None = None
+        rejected: list[dict[str, Any]] = []
+        if step_idx == 0 and button_hint:
+            best = _match_hint(candidates, button_hint, tried, blocked)
+            if best is not None:
+                hint_used = True
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:button_follower",
+                    message=f"[FOLLOW_HINT_MATCHED] {page.url} -> {best['text'][:40] or best['id'] or best['tag']}",
+                    context={"page": page.url, "hint": button_hint, "matched_index": best["index"]},
+                    tier="engine",
+                )
+            else:
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:button_follower",
+                    message=f"[FOLLOW_HINT_MISSED] {page.url} (falling back to heuristic pick)",
+                    context={"page": page.url, "hint": button_hint, "candidates": len(candidates)},
+                    tier="engine",
+                )
+        if best is None:
+            best, rejected = pick(candidates, page.url, tried, blocked)
         result.rejected.extend(r | {"page": page.url} for r in rejected[:40])
         telemetry_bus.record(level="INFO", subsystem="engine:button_follower",
                              message=f"[FOLLOW_STEP] {page.url} -> {best['text'][:40] if best else 'nothing to click'}",
-                             context={"page": page.url, "chosen": best and best["text"], "candidates": len(candidates),
-                                      "rejected": rejected[:20]}, tier="engine")
+                             context={"page": page.url, "chosen": best and best["text"], "hint_used": hint_used,
+                                      "candidates": len(candidates), "rejected": rejected[:20]}, tier="engine")
         if best is None:
             result.error = "no download button left on the page"
             break

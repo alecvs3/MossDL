@@ -33,7 +33,8 @@ class _MockArchiveWorkerBackend:
         return True
 
     def extract(self, path: str | Path, output_directory: str | Path, password_ref: str | None = None,
-                policy: dict[str, Any] | None = None, control: Any = None, job_id: str | None = None) -> dict[str, Any]:
+                policy: dict[str, Any] | None = None, control: Any = None, job_id: str | None = None,
+                progress: Any = None) -> dict[str, Any]:
         self.calls += 1
         out = Path(output_directory)
         out.mkdir(parents=True, exist_ok=True)

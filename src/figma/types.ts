@@ -55,6 +55,9 @@ export interface Download {
   stageEnteredAt?: number;
   error?: string;
   pausedReason?: string;
+  /** Engine reason a queued task is held back, and when that wait ends (unix seconds). */
+  waitCode?: string;
+  waitUntil?: number;
   user_action?: string;
   user_challenge?: Record<string, unknown>;
 }
@@ -115,6 +118,7 @@ export interface ArchiveDownloadOptions {
   packageSubfolder?: boolean;
   deleteArchivesAfterExtract?: boolean;
   subfolderApplied?: boolean;
+  captureBatchId?: string;
 }
 
 export interface AppSettings {
@@ -136,6 +140,8 @@ export interface AppSettings {
   retryCount: string;
   packageSubfolder?: boolean;
   deleteArchivesAfterExtract?: boolean;
+  /** Which breaker decides when a host is cooling down (engine/host_control.py). */
+  hostControl?: "python" | "shadow" | "rust";
   acrylic: boolean;
   rowSize: "small" | "medium" | "large";
   showSpeeds: boolean;
@@ -282,6 +288,22 @@ export const ACTIVE_STAGES = [
 /** Archive pipeline stages (post-download continuation of a multipart package). */
 export const ARCHIVE_STAGES = ["unraring_pending", "unraring_extracting", "archive_cleanup"] as const;
 
+/**
+ * An extraction that stopped and waits for the user: failed (e.g. not enough
+ * space) or blocked (e.g. a password). Not active work, so the package leaves
+ * Transferring, and the stage detail carries the job id for Retry extraction.
+ */
+export function stoppedExtraction(d: Pick<Download, "stage" | "stageDetail">): { jobId: string; error?: string; needsUser: boolean } | null {
+  if (d.stage !== "archive_failed" && d.stage !== "archive_needs_user") return null;
+  const detail = (d.stageDetail || {}) as Record<string, unknown>;
+  if (typeof detail.job_id !== "string") return null;
+  return {
+    jobId: detail.job_id,
+    error: typeof detail.error === "string" ? detail.error : undefined,
+    needsUser: d.stage === "archive_needs_user",
+  };
+}
+
 /** Stages whose `stage_detail` carries byte progress for the carrier task. */
 const PROGRESS_STAGES = ["verifying_integrity", "unraring_pending", "unraring_extracting", "archive_cleanup"] as const;
 
@@ -349,6 +371,8 @@ export function stageProgressBytes(d: Pick<Download, "stage" | "stageDetail">): 
 
 export function downloadBucket(d: Download): StatusBucket {
   if (d.status === "needs_user" || d.rawState === "needs_user") return "waiting";
+  if (d.stage === "archive_needs_user") return "waiting";
+  if (d.stage === "archive_failed") return "failed";
   if (d.status === "downloading" || isActiveStage(d.stage)) return "transferring";
   if (d.status === "completed") return "completed";
   if (d.status === "error" || d.status === "cancelled") return "failed";
@@ -374,6 +398,9 @@ export function aggregatePackageStatus(tasks: Download[]): DownloadStatus {
       t.rawState === "retrying"
   );
   if (active) return "downloading";
+  // The parts are downloaded but the package is unusable until extraction succeeds.
+  if (tasks.some((t) => t.stage === "archive_needs_user")) return "needs_user";
+  if (tasks.some((t) => t.stage === "archive_failed")) return "error";
   if (tasks.every((t) => t.status === "completed")) return "completed";
   if (tasks.some((t) => t.status === "paused")) return "paused";
   if (tasks.some((t) => t.status === "error" || t.status === "cancelled")) return "error";
@@ -397,7 +424,8 @@ export function packageStageCarrier(tasks: Download[]): Download | undefined {
     tasks.find((task) => isGenuinelyDownloading(task)) ||
     tasks.find((task) => task.rawState === "resolving" || task.rawState === "preflight") ||
     tasks.find((task) => task.rawState === "needs_user") ||
-    tasks.find((task) => isArchiveDrivenStage(task) || task.rawState === "postprocessing")
+    tasks.find((task) => isArchiveDrivenStage(task) || task.rawState === "postprocessing") ||
+    tasks.find((task) => stoppedExtraction(task))
   );
 }
 

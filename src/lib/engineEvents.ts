@@ -47,6 +47,9 @@ const ARCHIVE_EVENT_STAGE: Record<string, string> = {
   ArchiveVerifying: "verifying_integrity",
   ArchiveCleanupPending: "archive_cleanup",
   ArchiveCompleted: "archive_cleanup",
+  ArchiveFailed: "archive_failed",
+  ArchiveNeedsUser: "archive_needs_user",
+  ArchiveCanceled: "completed",
 };
 
 const STAGE_ORDER: Record<string, number> = {
@@ -62,7 +65,12 @@ const STAGE_ORDER: Record<string, number> = {
   unraring_extracting: 10,
   archive_cleanup: 11,
   completed: 12,
+  archive_failed: 13,
+  archive_needs_user: 13,
 };
+
+/** A failed or blocked extraction that a retry sends back into the archive stages. */
+const ARCHIVE_STOPPED = new Set(["archive_failed", "archive_needs_user"]);
 
 function stageRank(stage?: string | null): number {
   return (stage && STAGE_ORDER[stage]) || 0;
@@ -98,10 +106,12 @@ function applyArchivePayload(
     source: "archive",
     event: eventType,
   };
-  for (const key of ["operation", "state", "progress_bytes", "expected_size", "observed_size", "error"]) {
+  for (const key of ["operation", "state", "progress_bytes", "expected_size", "observed_size", "error", "job_id"]) {
     if (key in payload && payload[key] !== undefined && payload[key] !== null) detail[key] = payload[key];
   }
-  const canAdvance = !!targetStage && stageRank(targetStage) >= Math.max(stageRank(task.stage), 7);
+  const canAdvance =
+    !!targetStage &&
+    (ARCHIVE_STOPPED.has(task.stage ?? "") || stageRank(targetStage) >= Math.max(stageRank(task.stage), 7));
   const next: Task = { ...task, stage_detail: detail };
   if (canAdvance && task.stage !== targetStage) {
     next.stage = targetStage;

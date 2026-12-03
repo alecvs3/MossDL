@@ -73,6 +73,15 @@ console.log("--- Running Multipart UI State Tests ---");
 
   // Check canonical state transitions
   assert.equal(taskToFigmaDownload(makeTask("queued")).detailedStatus, "Starting");
+  {
+    // An engine-reported hold names its reason and deadline instead of "Starting".
+    const held = taskToFigmaDownload({ ...makeTask("queued"), queue_wait: { code: "host_cooldown", label: "datanodes.to cooling down", until: 1_900_000_000 } });
+    assert.equal(held.detailedStatus, "datanodes.to cooling down");
+    assert.equal(held.waitCode, "host_cooldown");
+    assert.equal(held.waitUntil, 1_900_000_000);
+    const resolving = taskToFigmaDownload({ ...makeTask("resolving"), queue_wait: { code: "host_cooldown", label: "stale" } });
+    assert.equal(resolving.waitCode, undefined, "a wait only applies while the task is queued");
+  }
   assert.equal(taskToFigmaDownload(makeTask("pending_probe")).detailedStatus, "Waiting for Part 1");
   assert.equal(taskToFigmaDownload(makeTask("resolving")).detailedStatus, "Getting metadata");
   assert.equal(taskToFigmaDownload(makeTask("preflight")).detailedStatus, "Preparing");

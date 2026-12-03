@@ -14,8 +14,13 @@ const SECRET_HEADERS = new Set([
   "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key",
 ]);
 const SAFE_HEADERS = new Set(["accept", "accept-language", "content-type", "range", "referer", "user-agent"]);
-const MEDIA_TYPES = new Set(["media", "object", "xmlhttprequest"]);
+const MEDIA_TYPES = new Set(["media", "object"]);
 const MEDIA_MIME_PREFIXES = ["audio/", "video/"];
+const MEDIA_EXACT_MIMES = new Set([
+  "application/vnd.apple.mpegurl",
+  "application/x-mpegurl",
+  "application/dash+xml",
+]);
 const MEDIA_SUFFIXES = [".m3u8", ".mpd", ".mp4", ".webm", ".m4a", ".mp3", ".aac", ".ts", ".m4s"];
 
 export function redactUrl(rawUrl: string): string {
@@ -43,11 +48,19 @@ export function safeHeaders(rawHeaders: unknown): Record<string, string> {
   return result;
 }
 
+export function isMediaMime(rawMime: unknown): boolean {
+  const mime = String(rawMime ?? "").split(";")[0].trim().toLowerCase();
+  if (!mime) return false;
+  return MEDIA_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix)) || MEDIA_EXACT_MIMES.has(mime);
+}
+
 export function isMediaCandidate(details: Record<string, unknown>): boolean {
-  const mime = String(details.mimeType ?? details.mime ?? "").toLowerCase();
-  const url = String(details.url ?? "").toLowerCase().split("?")[0];
+  const rawUrl = String(details.url ?? "");
+  if (!/^https?:/i.test(rawUrl)) return false;
+  const mime = details.mimeType ?? details.mime;
+  const url = rawUrl.toLowerCase().split("?")[0];
   return MEDIA_TYPES.has(String(details.type ?? "").toLowerCase())
-    || MEDIA_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix))
+    || isMediaMime(mime)
     || MEDIA_SUFFIXES.some((suffix) => url.endsWith(suffix));
 }
 
@@ -70,14 +83,18 @@ export function normalizeCandidate(details: Record<string, unknown>, sessionRef:
   const url = redactUrl(String(details.url ?? ""));
   const pageUrl = String(details.documentUrl ?? details.originUrl ?? details.pageUrl ?? "");
   const filename = String(details.filename ?? details.displayName ?? "").trim() || undefined;
+  const rawSize = details.size ?? details.fileSize ?? details.totalBytes;
+  const numSize = typeof rawSize === "number" ? rawSize : Number(rawSize);
+  const size = rawSize !== undefined && rawSize !== null && Number.isFinite(numSize) && numSize > 0 ? numSize : undefined;
+  const rawReferrer = details.referrer ?? details.referer;
   return {
     url,
     method: String(details.method ?? "GET").toUpperCase(),
     headers: safeHeaders(details.headers),
     filename,
     mime: details.mimeType ?? details.mime,
-    size: Number.isFinite(Number(details.size)) ? Number(details.size) : undefined,
-    referrer: typeof details.referrer === "string" ? redactUrl(details.referrer) : undefined,
+    size,
+    referrer: typeof rawReferrer === "string" && rawReferrer ? redactUrl(rawReferrer) : undefined,
     page_url: pageUrl ? redactUrl(pageUrl) : undefined,
     page_origin: pageUrl ? (() => { try { return new URL(pageUrl).origin; } catch { return ""; } })() : undefined,
     session_ref: sessionRef,

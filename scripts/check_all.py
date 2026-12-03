@@ -112,6 +112,21 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
     fe_typecheck = CheckSpec("frontend-typecheck", [npm, "run", "typecheck"], timeout=90)
     fe_tests = CheckSpec("frontend-tests", ["node", "scripts/run_frontend_tests.mjs"], timeout=90)
     fe_build = CheckSpec("frontend-build", [npm, "run", "build"], timeout=150)
+    ext_bundle_freshness = CheckSpec(
+        "extension-bundle-freshness",
+        [
+            python, "-c",
+            "import hashlib, pathlib, sys; "
+            "src = pathlib.Path('browser_extension/src'); "
+            "d = hashlib.sha256(); "
+            "[d.update(p.name.encode()) or d.update(p.read_bytes()) for p in sorted(src.glob('*.ts'))]; "
+            "hash_file = pathlib.Path('browser_extension/build/common/source.sha256'); "
+            "actual = hash_file.read_text(encoding='utf-8').strip() if hash_file.is_file() else ''; "
+            "(print('Stale browser_extension/build/common bundle; run npm run build --prefix browser_extension'), sys.exit(1)) "
+            "if actual != d.hexdigest() else print('Extension bundles match source.sha256')",
+        ],
+        timeout=30,
+    )
     ext_tests = CheckSpec(
         "extension-tests",
         ["node", "scripts/test.mjs"],
@@ -179,15 +194,17 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
                     selected.append(py_tests)
             if touched_fe:
                 selected.extend([fe_typecheck, fe_tests])
-            if touched_ext and has_ext_deps:
-                selected.append(ext_tests)
+            if touched_ext:
+                selected.append(ext_bundle_freshness)
+                if has_ext_deps:
+                    selected.append(ext_tests)
             if touched_rust:
                 selected.append(rust_tests)
             if len(selected) > 1:
                 return selected
 
     if profile == "fast":
-        checks = [root_hygiene, contract_scanner, fe_typecheck, fe_tests, py_tests, rust_check]
+        checks = [root_hygiene, contract_scanner, ext_bundle_freshness, fe_typecheck, fe_tests, py_tests, rust_check]
         if has_ext_deps:
             checks.append(ext_tests)
         return checks
@@ -197,6 +214,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
         duplication,
         dead_py,
         contract_scanner,
+        ext_bundle_freshness,
         dead_fe,
         py_tests,
         fe_tests,

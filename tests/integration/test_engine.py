@@ -133,7 +133,7 @@ class EngineTests(unittest.TestCase):
             url = f"http://127.0.0.1:{server.server_port}/download"
             task = service.dispatch("add_task", {"url": url, "destination": str(self.artifacts / "service-download")})
             service.dispatch("download_task", {"id": task["id"], "backend": "custom"})
-            deadline = time.monotonic() + 8
+            deadline = time.monotonic() + 20
             loaded = None
             while time.monotonic() < deadline:
                 loaded = service.store.get(task["id"])

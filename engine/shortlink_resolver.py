@@ -45,11 +45,18 @@ _KNOWN_STORAGE_HOSTS = {
     "streamable.com", "sendvid.com", "whyp.it", "buzzheavier.com",
     "pillowcase.su", "pillowcase.zip", "pillows.su", "mixdrop.co", "mixdrop.to", "mixdrop.sx",
     "doodstream.com", "dood.so", "dood.to", "streamtape.com", "streamtape.to", "voe.sx",
-    "fuckingfast.co", "webmshare.com", "send.now", "giphy.com", "clyp.it", "bandcamp.com", "vipr.im",
+    "fuckingfast.co", "datanodes.to", "filekeeper.net", "filecrypt.cc", "filecrypt.co",
+    "multiup.io", "multiup.org", "webmshare.com", "send.now", "giphy.com", "clyp.it", "bandcamp.com", "vipr.im",
     "wetransfer.com", "we.tl", "cloud.mail.ru", "disk.yandex.com", "disk.yandex.ru", "disk.yandex.com.tr", "yadi.sk",
     "rootz.so", "gupload.xyz", "gupload.to", "archive.org", "nova.storage", "flickr.com", "vsco.co",
+    "odysee.com", "rumble.com", "dailymotion.com", "dai.ly"
+}
+# Social/community platforms: valid terminal targets when a shortlink explicitly redirects
+# to a post/video, but never a generic file-storage hoster (so "Follow us on TikTok" links
+# on game pages do not receive the +40 storage-hoster bonus in ElementScorer).
+_SOCIAL_MEDIA_HOSTS = {
     "twitter.com", "x.com", "fxtwitter.com", "vxtwitter.com", "tiktok.com", "pinterest.com", "pin.it",
-    "odysee.com", "rumble.com", "dailymotion.com", "dai.ly", "twitch.tv"
+    "twitch.tv",
 }
 _DIRECT_FILE_EXTENSIONS = {
     ".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2", ".iso", ".bin", ".exe", ".dmg",
@@ -557,7 +564,7 @@ class RecursiveShortlinkResolver:
         # 1. Prefer known storage hosts
         for link in candidate_links:
             host = urllib.parse.urlsplit(link).hostname or ""
-            if any(known in host.lower() for known in _KNOWN_STORAGE_HOSTS):
+            if any(known in host.lower() for known in (_KNOWN_STORAGE_HOSTS | _SOCIAL_MEDIA_HOSTS)):
                 return link
 
         # 2. Prefer direct file extensions
@@ -580,7 +587,7 @@ class RecursiveShortlinkResolver:
         host = (parsed.hostname or "").lower()
         if host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}:
             return True
-        if any(known in host for known in _KNOWN_STORAGE_HOSTS):
+        if any(known in host for known in (_KNOWN_STORAGE_HOSTS | _SOCIAL_MEDIA_HOSTS)):
             return True
         if host.startswith(("dl.", "cdn.", "storage.", "direct.", "downloads.")):
             return True

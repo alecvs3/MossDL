@@ -159,6 +159,10 @@ class CleanedElement:
     is_ad: bool = False
     filter_reason: str = ""
     context_hint: str = ""
+    dom_region: str = ""
+    section_heading: str = ""
+    spoiler_depth: int = 0
+    is_image: bool = False
 
 
 class DomCleaner(HTMLParser):
@@ -187,6 +191,11 @@ class DomCleaner(HTMLParser):
         self._tag_stack: list[dict[str, Any]] = []
         self._ad_depth = 0
         self._countdown_depth = 0
+        self._region_stack: list[str] = []
+        self._spoiler_depth = 0
+        self._in_heading = False
+        self._heading_chunks: list[str] = []
+        self._current_heading = ""
 
         # Current active interactive element collectors
         self._current_anchor: dict[str, Any] | None = None
@@ -219,12 +228,35 @@ class DomCleaner(HTMLParser):
             any("countdown" in c.lower() or "timer" in c.lower() for c in classes)
             or "countdown" in element_id.lower()
         )
+        cls_joined = " ".join(classes).lower()
+        id_lower = element_id.lower()
+        region_tag = ""
+        if tag_lower in ("aside", "nav", "header", "footer", "main", "article"):
+            region_tag = tag_lower
+        elif any(tok in cls_joined or tok in id_lower for tok in ("sidebar", "widget-area", "site-footer", "site-header", "related-posts", "comments-area")):
+            region_tag = "aside"
+        elif any(tok in cls_joined or tok in id_lower for tok in ("entry-content", "post-content", "article-content")):
+            region_tag = "article"
+        if region_tag:
+            self._region_stack.append(region_tag)
+
+        is_spoiler = tag_lower == "details" or "su-spoiler" in cls_joined
+        if is_spoiler:
+            self._spoiler_depth += 1
+
+        is_heading_tag = tag_lower in ("h1", "h2", "h3", "h4", "h5", "h6", "summary") or "su-spoiler-title" in cls_joined
+        if is_heading_tag:
+            self._in_heading = True
+            self._heading_chunks = []
 
         self._tag_stack.append({
             "tag": tag_lower,
             "is_ad": is_ad_element,
             "attrs": attrs,
             "countdown": is_countdown_container,
+            "region": region_tag,
+            "spoiler": is_spoiler,
+            "heading": is_heading_tag,
         })
 
         if is_countdown_container:
@@ -300,6 +332,9 @@ class DomCleaner(HTMLParser):
                 "is_ad": self._ad_depth > 0 or is_ad_domain(target_url),
                 "reason": reason or ("ad_network_domain" if is_ad_domain(target_url) else ("ad_container_child" if self._ad_depth > 0 else "")),
                 "context_hint": self._line_context,
+                "dom_region": self._effective_region(),
+                "section_heading": self._current_heading,
+                "spoiler_depth": self._spoiler_depth,
             }
             return
 
@@ -375,6 +410,10 @@ class DomCleaner(HTMLParser):
                                 element_classes=list(classes) if isinstance(classes, list) else (classes.split() if classes else []),
                                 attributes=attrs,
                                 context_hint=self._line_context,
+                                dom_region=self._effective_region(),
+                                section_heading=self._current_heading,
+                                spoiler_depth=self._spoiler_depth,
+                                is_image=True,
                             )
                         )
             return
@@ -407,6 +446,8 @@ class DomCleaner(HTMLParser):
         if self._in_title:
             self._title_chunks.append(text)
             return
+        if self._in_heading:
+            self._heading_chunks.append(text)
 
         # Check for countdown timers in text
         match = _COUNTDOWN_RE.search(text)
@@ -438,6 +479,13 @@ class DomCleaner(HTMLParser):
         if self._current_form:
             self._current_form["text_chunks"].append(text)
 
+    def _effective_region(self) -> str:
+        """Return the most specific semantic DOM region (chrome wins if nested inside chrome)."""
+        for reg in reversed(self._region_stack):
+            if reg in ("aside", "nav", "header", "footer"):
+                return reg
+        return self._region_stack[-1] if self._region_stack else ""
+
     def handle_endtag(self, tag: str) -> None:
         tag_lower = tag.lower()
 
@@ -455,6 +503,16 @@ class DomCleaner(HTMLParser):
                 self._countdown_depth = max(0, self._countdown_depth - 1)
                 if self._countdown_depth == 0 and self.countdown_seconds is None:
                     self._emit_countdown_parse_miss()
+            if item.get("region") and self._region_stack:
+                self._region_stack.pop()
+            if item.get("spoiler"):
+                self._spoiler_depth = max(0, self._spoiler_depth - 1)
+            if item.get("heading"):
+                self._in_heading = False
+                heading_text = " ".join(self._heading_chunks).strip()[:160]
+                if heading_text:
+                    self._current_heading = heading_text
+                self._heading_chunks = []
 
         # Finalize anchor
         if tag_lower == "a" and self._current_anchor:
@@ -485,6 +543,9 @@ class DomCleaner(HTMLParser):
                 is_ad=is_ad,
                 filter_reason=reason,
                 context_hint=data.get("context_hint", ""),
+                dom_region=data.get("dom_region", ""),
+                section_heading=data.get("section_heading", ""),
+                spoiler_depth=int(data.get("spoiler_depth", 0)),
             )
 
             if is_ad:
@@ -525,6 +586,9 @@ class DomCleaner(HTMLParser):
                 is_ad=is_ad,
                 filter_reason=reason,
                 context_hint=data.get("context_hint", ""),
+                dom_region=data.get("dom_region", ""),
+                section_heading=data.get("section_heading", ""),
+                spoiler_depth=int(data.get("spoiler_depth", 0)),
             )
 
             if is_ad:
@@ -562,6 +626,9 @@ class DomCleaner(HTMLParser):
                 is_ad=is_ad,
                 filter_reason=reason,
                 context_hint=data.get("context_hint", ""),
+                dom_region=data.get("dom_region", ""),
+                section_heading=data.get("section_heading", ""),
+                spoiler_depth=int(data.get("spoiler_depth", 0)),
             )
 
             if is_ad:

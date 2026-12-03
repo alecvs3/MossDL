@@ -318,6 +318,37 @@ export default function App() {
               console.warn("[App] Failed to surface window on Click'N'Load batch:", err);
             });
           }
+          const captureEvents = events.filter((e) => e.event_type === "CaptureBatchReceived");
+          if (captureEvents.length > 0) {
+            const totalCaptured = captureEvents.reduce(
+              (sum, e) => sum + Number((e.payload as Record<string, unknown> | undefined)?.candidate_count || 0),
+              0,
+            );
+            const label = totalCaptured === 1 ? "1 link" : `${totalCaptured} links`;
+            toast(`Captured ${label} from browser`, {
+              tone: "ok",
+              duration: 5000,
+              action: { label: "View", run: () => setPage("explore") },
+            });
+            if (totalCaptured > 1) {
+              setPage("explore");
+            }
+            void windowAction("show").catch((err) => {
+              console.warn("[App] Failed to surface window on browser capture:", err);
+            });
+          }
+          const sessionEvents = events.filter((e) => e.event_type === "BrowserSessionSynced");
+          for (const ev of sessionEvents) {
+            const payload = (ev.payload || {}) as Record<string, unknown>;
+            const domain = String(payload.domain || "").trim();
+            const count = Number(payload.cookie_count || 0);
+            if (domain) {
+              toast(`Shared ${count} login cookie${count === 1 ? "" : "s"} for ${domain}`, {
+                tone: "ok",
+                duration: 4500,
+              });
+            }
+          }
           const eventIdsToAck = events.map((e) => e.id);
           void acknowledgeEvent(eventIdsToAck).catch((err) => {
             console.warn("[App] Failed to acknowledge engine events; they will replay on next refresh:", err);
@@ -530,6 +561,7 @@ export default function App() {
       packageSubfolder?: boolean;
       deleteArchivesAfterExtract?: boolean;
       subfolderApplied?: boolean;
+      captureBatchId?: string;
     }
   ) {
     setBusy(true);
@@ -548,6 +580,7 @@ export default function App() {
           packageSubfolder: useSubfolder,
           deleteArchivesAfterExtract: deleteAfterExtract,
           subfolderApplied: archiveOptions?.subfolderApplied,
+          captureBatchId: archiveOptions?.captureBatchId,
         }
       );
       await startTask(task);

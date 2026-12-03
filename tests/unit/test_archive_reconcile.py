@@ -45,6 +45,11 @@ class ReconcileStrandedArchiveTests(unittest.TestCase):
             self.queued.append(task)
 
         self.service._on_download_completed = _fake_completed
+        # A failed job is re-queued in place (see _retry_stranded_archive_job).
+        self.service._archive_controls = {}
+        self.service._archive_event = MagicMock()
+        self.service._schedule_archive_job = MagicMock()
+        self.service.store.transition_archive_job.side_effect = lambda job_id, state, **_: MagicMock(id=job_id, state=state)
 
     def _run(self) -> None:
         asyncio.run(self.service._reconcile_stranded_archives())
@@ -82,19 +87,34 @@ class ReconcileStrandedArchiveTests(unittest.TestCase):
         """
         self.service.store.list.return_value = [_part(1), _part(2)]
         self.service.store.list_archive_jobs.return_value = [
-            {"package_key": PKEY, "state": "failed"}]
+            {"id": "job-1", "package_key": PKEY, "state": "failed", "error": "archive-worker exited with code 3"}]
         self._run()
-        self.assertEqual(len(self.queued), 1, "a failed archive job blocked the package permanently")
+        # Handing it to _on_download_completed only found the failed job again and
+        # left it failed, so the retry never happened. It must be re-queued itself.
+        self.service.store.transition_archive_job.assert_called_once_with(
+            "job-1", "queued", recovery_reason="reconciled_retry")
+        self.service._schedule_archive_job.assert_called_once_with("job-1")
+        self.assertEqual(self.queued, [], "no second job is created for the package")
+
+    def test_failure_only_the_user_can_fix_is_not_retried(self) -> None:
+        """A full disk fails again at once; it waits for Retry / Extract to another folder."""
+        self.service.store.list.return_value = [_part(1), _part(2)]
+        self.service.store.list_archive_jobs.return_value = [
+            {"id": "job-1", "package_key": PKEY, "state": "failed",
+             "error": "not enough free space to extract: the archive unpacks to 43.9 GB, which needs 54.9 GB free"}]
+        self._run()
+        self.service.store.transition_archive_job.assert_not_called()
+        self.service._schedule_archive_job.assert_not_called()
 
     def test_failed_job_is_retried_only_once_per_run(self) -> None:
         """Retry, but never in a loop: the sweep runs every couple of seconds."""
         self.service.store.list.return_value = [_part(1), _part(2)]
         self.service.store.list_archive_jobs.return_value = [
-            {"package_key": PKEY, "state": "failed"}]
+            {"id": "job-1", "package_key": PKEY, "state": "failed", "error": "worker crashed"}]
         self._run()
         self._run()
         self._run()
-        self.assertEqual(len(self.queued), 1, "a failed job was retried on every sweep")
+        self.assertEqual(self.service._schedule_archive_job.call_count, 1, "a failed job was retried on every sweep")
 
     def test_unfinished_package_is_left_alone(self) -> None:
         self.service.store.list.return_value = [_part(1), _part(2, state="downloading")]

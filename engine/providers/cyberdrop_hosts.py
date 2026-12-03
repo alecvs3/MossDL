@@ -1194,6 +1194,13 @@ class DatanodesProvider(HostedProvider):
             return [res_item]
 
         # 2. Fast dead-link probe (curl_cffi Chrome impersonation with urllib fallback)
+        # Always isolate the HTTP cookie jar per file_code so concurrent DataNodes
+        # parts never contaminate each other's pending download session.
+        jar_key = f"datanodes:{file_code}"
+        _cookie_attrs = frozenset({
+            "path", "domain", "expires", "max-age", "samesite",
+            "secure", "httponly", "priority", "partitioned",
+        })
         t_start = time.time()
         probe_cookies: dict[str, str] = {}
         text = ""
@@ -1201,13 +1208,13 @@ class DatanodesProvider(HostedProvider):
             from .. import http_client
             from ..critical_trace import span
             with span("provider.datanodes.landing_get", resource="http", resource_id="datanodes.to"):
-                r = http_client.get(url, headers=_headers(secrets), timeout=15)
+                r = http_client.get(url, headers=_headers(secrets), timeout=15, session_key=jar_key)
             if r.status == 404:
                 raise ProviderMappedError("DataNodes: File not found (HTTP 404)", "not_found", 404)
             text = r.read(2 * 1024 * 1024).decode("utf-8", "replace")
             set_cookie = r.headers.get("set-cookie", "") if r.headers else ""
             cookie_match = re.findall(r"(?:^|[,; ])\s*([A-Za-z0-9_-]+)=([^;]+)", set_cookie)
-            probe_cookies = {key: value for key, value in cookie_match}
+            probe_cookies = {key: value for key, value in cookie_match if key.lower() not in _cookie_attrs}
             if r.status >= 400:
                 logger.warning("DataNodes probe returned HTTP %s for %s", r.status, file_code)
         except ProviderMappedError:
@@ -1302,11 +1309,18 @@ class DatanodesProvider(HostedProvider):
                 from .. import http_client
                 from ..critical_trace import span
                 with span("provider.datanodes.step1_post", resource="http", resource_id="datanodes.to"):
-                    r_step1 = http_client.post("https://datanodes.to/download", data=step1_data, headers=step1_headers, timeout=15)
+                    r_step1 = http_client.post(
+                        "https://datanodes.to/download",
+                        data=step1_data,
+                        headers=step1_headers,
+                        timeout=15,
+                        session_key=jar_key,
+                    )
                 step2_html = r_step1.read(2 * 1024 * 1024).decode("utf-8", "replace")
                 set_cookie_2 = r_step1.headers.get("set-cookie", "") if r_step1.headers else ""
                 for k, v in re.findall(r"(?:^|[,; ])\s*([A-Za-z0-9_-]+)=([^;]+)", set_cookie_2):
-                    probe_cookies[k] = v
+                    if k.lower() not in _cookie_attrs:
+                        probe_cookies[k] = v
                 if step2_html and ("download-countdown" in step2_html or "challenges.cloudflare.com" in step2_html or "dl-token" in step2_html):
                     text = step2_html
             except Exception as exc:
@@ -1527,6 +1541,7 @@ class DatanodesProvider(HostedProvider):
                         data=post_data,
                         headers=post_headers,
                         timeout=15,
+                        session_key=jar_key,
                     )
                 post_observation["status"] = int(r_post.status)
                 post_observation["final_url"] = r_post.geturl()

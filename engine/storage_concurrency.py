@@ -66,6 +66,8 @@ class ActiveStream:
     last_update_at: float = field(default_factory=time.time)
     speed_bps: float = 0.0
     expected_bytes: int = 0
+    # False while waiting for host/provider admission slot; stall clock starts only once admitted.
+    admitted: bool = True
     # Rolling window, so a momentary dip cannot be mistaken for a dead stream.
     window_started_at: float = field(default_factory=time.time)
     window_start_bytes: int = 0
@@ -202,7 +204,7 @@ class StorageHostConcurrencyManager:
         self.default_limit = max(1, int(limit))
         for host, sem in list(self._semaphores.items()):
             if host not in self._profiles:
-                sem.set_limit(self.get_limit(host))
+                sem.resize(self.get_limit(host))
 
     def _auditor_ref(self):
         if self._auditor is not None:
@@ -212,6 +214,9 @@ class StorageHostConcurrencyManager:
 
     def _breaker_limit(self, storage_host: str) -> int | None:
         try:
+            if self._auditor is None:
+                from .host_control import host_control
+                return host_control.admission_limit(storage_host)
             return self._auditor_ref().breaker_admission_limit(storage_host)
         except Exception as err:
             logger.warning("storage breaker admission lookup failed for %s: %s", storage_host, err)
@@ -286,6 +291,9 @@ class StorageHostConcurrencyManager:
                 limit = max(limit, int(probe_limit))
             else:
                 self._probe_allowance.pop(clean, None)
+        if self._auditor is None:
+            from .host_control import host_control
+            limit = host_control.storage_limit(clean, limit)
         breaker_limit = self._breaker_limit(clean)
         if breaker_limit is not None:
             limit = max(1, min(limit, breaker_limit))
@@ -300,6 +308,14 @@ class StorageHostConcurrencyManager:
         host calibrated to 1 stayed at 1 indefinitely while parts queued behind
         it. Called from the engine's periodic loop.
         """
+        if self._auditor is None:
+            from .host_control import host_control
+            if host_control.mode() == "rust":
+                # Rust's width controller decides; just carry its current answer
+                # (and the breaker cap) into each server's semaphore.
+                for host, sem in list(self._semaphores.items()):
+                    sem.resize(self.get_limit(host))
+                return
         auditor = self._auditor_ref() if self._auditor_ref is not None else None
         if auditor is None or not hasattr(auditor, "probe_allowance"):
             return
@@ -382,13 +398,29 @@ class StorageHostConcurrencyManager:
             sem.resize(limit)
         return sem
 
-    def register_stream(self, storage_host: str, task_id: str, expected_bytes: int = 0) -> None:
+    def register_stream(self, storage_host: str, task_id: str, expected_bytes: int = 0,
+                        *, admitted: bool = True) -> None:
         clean = storage_host.lower().strip()
         streams = self._active_streams.setdefault(clean, {})
         streams[task_id] = ActiveStream(
-            task_id=task_id, storage_host=clean, expected_bytes=max(0, int(expected_bytes or 0)))
+            task_id=task_id, storage_host=clean, expected_bytes=max(0, int(expected_bytes or 0)),
+            admitted=bool(admitted))
         stream = streams[task_id]
         stream.window_samples.append((stream.window_started_at, 0))
+
+    def mark_stream_admitted(self, storage_host: str, task_id: str) -> None:
+        """Start the stall grace clock once transport admission is actually granted."""
+        clean = storage_host.lower().strip()
+        stream = self._active_streams.get(clean, {}).get(task_id)
+        if stream is not None:
+            now = time.time()
+            stream.admitted = True
+            stream.started_at = now
+            stream.last_update_at = now
+            stream.window_started_at = now
+            stream.window_start_bytes = stream.total_bytes
+            stream.window_samples.clear()
+            stream.window_samples.append((now, stream.total_bytes))
 
     def update_stream(self, storage_host: str, task_id: str, bytes_transferred: int, speed: float = 0.0,
                       expected_bytes: int = 0) -> None:
@@ -461,6 +493,8 @@ class StorageHostConcurrencyManager:
         grace = max(float(stall_threshold or 0.0), _STALL_GRACE_SECONDS)
         stalled_task_ids: list[str] = []
         for task_id, s in streams.items():
+            if not s.admitted:
+                continue  # waiting for host/provider admission slot, not a dead network stream
             if self._stall_kills.get(task_id, 0) >= _STALL_MAX_KILLS:
                 continue  # already given one chance; let it run to completion
             if now - s.started_at < grace:
@@ -492,6 +526,8 @@ class StorageHostConcurrencyManager:
         now = time.time()
         dead = 0
         for s in self._active_streams.get(clean, {}).values():
+            if not s.admitted:
+                continue
             if now - s.started_at < _STALL_GRACE_SECONDS:
                 continue
             rate, window = s.window_rate_bps(now)

@@ -1138,6 +1138,15 @@ html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237
 .dl-row:not(:hover, :focus-within) > [data-pin-end]::after,
 .dl-row-small:not(:hover, :focus-within) > [data-pin-end]::before,
 .dl-row-small:not(:hover, :focus-within) > [data-pin-end]::after { opacity: 0; }
+/* The cell itself also inherits the row's translucent tint; painted over the row's
+   own tint it showed as a lighter box with a hard edge on every resting row. */
+.dt-scroll[data-overflows] .dl-row:not(:hover, :focus-within) > [data-pin-end],
+.dt-scroll[data-overflows] .dl-row-small:not(:hover, :focus-within) > [data-pin-end] { background: none; }
+/* On a glass window an opaque cover is a solid slab: frost it like the header. */
+html.window-glass .dt-scroll[data-overflows] [data-pin-end]::before {
+  background: color-mix(in srgb, var(--app-bg) 70%, transparent);
+  backdrop-filter: blur(14px);
+}
 /* The header's pinned cell is untitled, so any fill there is only an empty box over
    the last column titles. On a glass window its inherited translucent tint stacks
    on the header's own tint and shows as a darker block. */
@@ -1484,6 +1493,31 @@ html.window-glass .dl-find[data-active] {
 }
 .dl-row-small:hover { background: rgba(255,255,255,0.044); border-color: rgba(255,255,255,0.08); }
 .dl-row-large { height: 60px; }
+/* Multi-part package: a header row over its compact part rows. Classes rather than
+   inline colours, so hover, selection and the daylight theme apply to it as well. */
+.dl-pkg { display: flex; flex-direction: column; margin-bottom: 3px; }
+.dl-row-pkg {
+  background: rgba(255,255,255,0.035);
+  border-color: rgba(255,255,255,0.07);
+  border-radius: 5px;
+  cursor: pointer;
+  user-select: none;
+}
+.dl-row-pkg.open { border-radius: 5px 5px 0 0; }
+.dl-row-pkg.partial-selected {
+  background: color-mix(in srgb, var(--accent-soft) 50%, transparent);
+  border-color: color-mix(in srgb, var(--accent-line) 60%, transparent);
+}
+.dl-pkg-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0 3px;
+  border-radius: 0 0 5px 5px;
+  background: rgba(0,0,0,0.15);
+  box-shadow: inset 2px 0 0 rgba(0,120,212,0.35), inset -1px -1px 0 var(--line-05);
+}
+.dl-pkg-parts > .dl-row-small { border-radius: 3px; user-select: none; }
 .dl-row.selected, .dl-row-small.selected {
   background: var(--accent-soft);
   border-color: var(--accent-line);
@@ -2237,6 +2271,17 @@ html.window-glass .dl-find[data-active] {
 .figma-shell[data-theme="daylight"] .grab-asset-row:hover {
   background: var(--surface-2);
   border-color: var(--border-strong);
+}
+/* The theme's row surface above outranks `.selected`, which left selected rows
+   looking unselected in daylight. */
+.figma-shell[data-theme="daylight"] .dl-row.selected,
+.figma-shell[data-theme="daylight"] .dl-row-small.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.figma-shell[data-theme="daylight"] .dl-row-pkg.partial-selected {
+  background: color-mix(in srgb, var(--accent-soft) 50%, transparent);
+  border-color: color-mix(in srgb, var(--accent-line) 60%, transparent);
 }
 .figma-shell[data-theme="daylight"] .figma-shell,
 .figma-shell[data-theme="daylight"] .figma-page,

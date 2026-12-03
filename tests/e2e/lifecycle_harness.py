@@ -294,7 +294,8 @@ class _FakeArchiveBackend:
         return True
 
     def extract(self, path: Any, output_directory: Any, password_ref: Any = None,
-                policy: Any = None, control: Any = None, job_id: str | None = None) -> dict[str, Any]:
+                policy: Any = None, control: Any = None, job_id: str | None = None,
+                progress: Any = None) -> dict[str, Any]:
         self.calls += 1
         # A real extractor cannot join a package with a hole in it; refusing
         # here is what keeps an incomplete set from being "extracted" and then
@@ -522,7 +523,9 @@ def run_scenario(scenario: Scenario, workdir: Path, artifact_root: Path | None =
         retry_after=scenario.throttle_retry_after,
     ) if scenario.throttle_requests else None
     unlink_fault = UnlinkFault(
-        match=lambda path: path.suffix.lower() == ".rar" and path.parent == destination,
+        # Packages land in a per-package subfolder by default (packageSubfolder),
+        # so a source volume is any .rar under the destination, not only beside it.
+        match=lambda path: path.suffix.lower() == ".rar" and destination in path.parents,
         failures=scenario.cleanup_lock_failures,
         permanent=scenario.cleanup_lock_permanent,
     ) if (scenario.cleanup_lock_failures or scenario.cleanup_lock_permanent) else None
@@ -596,10 +599,11 @@ def run_scenario(scenario: Scenario, workdir: Path, artifact_root: Path | None =
             }
         result.events = [e for e in service.events.events_since(0, 5000)]
         result.archive_jobs = service.store.list_archive_jobs()
-        result.destination_files = sorted(p.name for p in destination.iterdir()) if destination.exists() else []
-        result.fault["destination_sizes"] = {
-            p.name: p.stat().st_size for p in destination.iterdir() if p.is_file()
-        } if destination.exists() else {}
+        # Every file the run left behind, including inside the package subfolder.
+        files = [p for p in destination.rglob("*") if p.is_file()] if destination.exists() else []
+        result.destination_files = sorted(p.name for p in files)
+        result.fault["destination_tree"] = sorted(p.relative_to(destination).as_posix() for p in files)
+        result.fault["destination_sizes"] = {p.name: p.stat().st_size for p in files}
         if throttle is not None:
             result.fault["throttle"] = throttle.summary()
             result.fault["throttle_windows"] = [

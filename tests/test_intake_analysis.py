@@ -12,21 +12,22 @@ def _inspect(mapping):
     return inspect
 
 
-def analyze(url, *, providers=None, shortlinks=(), unwrap=None, probe=None, crawl=None):
+def _fail(*_args):
+    raise AssertionError("should not be called")
+
+
+def analyze(url, *, providers=None, shortlinks=(), unwrap=None, probe=None, videos=()):
     providers = providers or {"datanodes.to": "datanodes", "gofile.io": "gofile"}
     inspect = _inspect(providers)
-
-    def fail(*_args):
-        raise AssertionError("should not be called")
-
     return ia.analyze_link(
         url,
         inspect=inspect,
-        provider_for=lambda target: inspect(target)["provider_id"],
         is_shortlink=lambda target: any(host in target for host in shortlinks),
-        unwrap_shortlink=unwrap or fail,
-        probe=probe or fail,
-        crawl=crawl or fail,
+        unwrap_shortlink=unwrap or _fail,
+        probe=probe or _fail,
+        media_can_handle=lambda target: any(host in target for host in videos),
+        # Still passed by the engine; page links must never be annotated here.
+        provider_for=_fail,
     )
 
 
@@ -47,21 +48,26 @@ class TestAnalyzeLink(unittest.TestCase):
         self.assertEqual(result["kind"], "file")
         self.assertEqual(result["file"], {"name": "f.zip", "size": 42, "mime": "application/zip"})
 
-    def test_page_is_crawled_and_download_links_get_providers(self):
-        crawl = lambda url: {"title": "Game: Deluxe?", "elements": [
-            {"id": "1", "category": "high_utility", "target_url": "https://datanodes.to/x/a.part1.rar"},
-            {"id": "2", "category": "secondary", "target_url": "https://site.example/about"},
-            {"id": "3", "category": "secondary", "target_url": "magnet:?xt=urn:btih:abc"},
-        ]}
-        result = analyze("https://site.example/game/", crawl=crawl, probe=lambda url: {
-            "ok": True, "final_url": url, "is_page": True, "content_type": "text/html"})
+    def test_page_is_offered_as_html_without_crawling(self):
+        result = analyze("https://site.example/game/", probe=lambda url: {
+            "ok": True, "final_url": url, "is_page": True, "content_type": "text/html",
+            "title": "Game: Deluxe?"})
         self.assertEqual(result["kind"], "page")
-        elements = {element["id"]: element for element in result["page"]["elements"]}
-        self.assertEqual(elements["1"]["provider_id"], "datanodes")
-        self.assertNotIn("provider_id", elements["2"])
-        self.assertTrue(elements["3"]["unsupported"])
+        self.assertEqual(result["page"]["elements"], [])
+        self.assertEqual(result["page"]["title"], "Game: Deluxe?")
         # Page titles become safe file names for "save the page itself".
         self.assertEqual(result["page"]["save_as"], "Game  Deluxe.html")
+
+    def test_ytdlp_video_pages_download_as_video(self):
+        result = analyze("https://www.youtube.com/watch?v=abc", videos=("youtube.com",))
+        self.assertEqual(result["kind"], "hoster")
+        self.assertEqual(result["provider_id"], "media")
+
+    def test_redirect_onto_a_ytdlp_page_downloads_the_video(self):
+        result = analyze("https://go.example/v", videos=("vimeo.com",), probe=lambda url: {
+            "ok": True, "final_url": "https://vimeo.com/123", "is_page": True})
+        self.assertEqual((result["kind"], result["url"]), ("hoster", "https://vimeo.com/123"))
+        self.assertEqual(result["redirected_from"], "https://go.example/v")
 
     def test_redirect_onto_a_file_host_uses_its_provider(self):
         result = analyze("https://redirect.example/go", probe=lambda url: {
@@ -88,17 +94,19 @@ class TestAnalyzeLink(unittest.TestCase):
         self.assertEqual(result["kind"], "unknown")
         self.assertIn("no route", result["message"])
 
-    def test_crawl_failure_still_offers_saving_the_page(self):
-        def crawl(_url):
-            raise RuntimeError("blocked")
-        result = analyze("https://site.example/", crawl=crawl, probe=lambda url: {
-            "ok": True, "final_url": url, "is_page": True})
-        self.assertEqual(result["kind"], "page")
-        self.assertEqual(result["page"]["elements"], [])
+    def test_untitled_page_is_named_after_its_host(self):
+        result = analyze("https://site.example/", probe=lambda url: {
+            "ok": True, "final_url": url, "is_page": True, "title": None})
+        self.assertEqual(result["page"]["title"], "site.example")
         self.assertEqual(result["page"]["save_as"], "site.example.html")
 
 
 class TestHeaderParsing(unittest.TestCase):
+    def test_title_is_read_and_unescaped(self):
+        body = b"<html><head><TITLE lang=en>\n  Tom &amp; Jerry\n</TITLE></head>"
+        self.assertEqual(ia._title_from(body, None), "Tom & Jerry")
+        self.assertIsNone(ia._title_from(b"<html><body>no title</body>", "utf-8"))
+
     def test_content_disposition_wins_over_url(self):
         headers = Message()
         headers["Content-Disposition"] = 'attachment; filename="Real Name.zip"'

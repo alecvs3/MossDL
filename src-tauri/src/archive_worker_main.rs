@@ -223,10 +223,82 @@ fn entry_key(path: &Path) -> String {
     }
 }
 
+/// Prefix of the error for a disk too full to extract to. The supervisor keys
+/// on the `ARCHIVE_NO_SPACE` code (see `response_err`), not on this text.
+const NO_SPACE: &str = "not enough free space to extract";
+
+fn format_bytes(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.1} GB", value / GIB)
+    } else {
+        format!("{:.0} MB", (value / MIB).ceil())
+    }
+}
+
+/// The folder whose drive receives the output: extraction stages next to the
+/// output directory (see `staging_directory`) and then renames into it. The
+/// archive's own folder is only the fallback for `list`/`probe`, which have no
+/// output; measuring it for an extraction to another drive checked the wrong disk.
+fn space_root(params: &ArchiveParams, archive: &Path) -> PathBuf {
+    let start = params
+        .output_directory
+        .as_deref()
+        .map(PathBuf::from)
+        .and_then(|output| output.parent().map(Path::to_path_buf))
+        .or_else(|| archive.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut current = start.as_path();
+    loop {
+        if current.exists() {
+            return current.to_path_buf();
+        }
+        match current.parent() {
+            Some(parent) => current = parent,
+            None => return start,
+        }
+    }
+}
+
+/// The output must fit the configured limit and leave headroom on the drive:
+/// at most 80% of the free space, and never below the configured floor.
+fn check_output_budget(
+    expanded: u64,
+    free: Option<u64>,
+    policy: &ArchivePolicy,
+    root: &Path,
+) -> Result<(), String> {
+    if expanded > policy.max_output_bytes {
+        return Err(format!(
+            "archive would extract to {}, over the {} output limit",
+            format_bytes(expanded),
+            format_bytes(policy.max_output_bytes)
+        ));
+    }
+    let Some(free) = free else {
+        return Ok(());
+    };
+    let needed = expanded
+        .saturating_add(expanded / 4)
+        .max(expanded.saturating_add(policy.minimum_free_space));
+    if free < needed {
+        return Err(format!(
+            "{NO_SPACE}: the archive unpacks to {}, which needs {} free on {} ({} available)",
+            format_bytes(expanded),
+            format_bytes(needed),
+            root.display(),
+            format_bytes(free)
+        ));
+    }
+    Ok(())
+}
+
 fn validate_entries(
     entries: &[ArchiveEntrySummary],
     policy: &ArchivePolicy,
-    archive: &Path,
+    space_root: &Path,
 ) -> Result<u64, String> {
     if entries.len() as u64 > policy.max_file_count {
         return Err("archive file-count limit exceeded".into());
@@ -248,18 +320,7 @@ fn validate_entries(
             .checked_add(entry.size)
             .ok_or_else(|| "expanded size overflow".to_string())?;
     }
-    let free = fs::metadata(archive)
-        .ok()
-        .and_then(|_| fs2_free(archive.parent().unwrap_or(Path::new("."))).ok())
-        .unwrap_or(u64::MAX);
-    let free_budget = free.saturating_mul(8) / 10;
-    let allowed = policy.max_output_bytes.min(free_budget);
-    if expanded > allowed {
-        return Err(format!("archive output exceeds policy: {expanded} bytes"));
-    }
-    if free != u64::MAX && free < expanded.saturating_add(policy.minimum_free_space) {
-        return Err("not enough free space for archive extraction".into());
-    }
+    check_output_budget(expanded, fs2_free(space_root).ok(), policy, space_root)?;
     Ok(expanded)
 }
 
@@ -417,7 +478,7 @@ fn list_entries(params: &ArchiveParams) -> Result<ArchiveSummary, String> {
         "gzip" => gzip_entries(path),
         _ => return Err("unsupported archive format".into()),
     };
-    let expanded = validate_entries(&entries, &params.policy, path)?;
+    let expanded = validate_entries(&entries, &params.policy, &space_root(params, path))?;
     Ok(ArchiveSummary {
         format,
         encrypted: entries.iter().any(|entry| entry.encrypted),
@@ -983,14 +1044,16 @@ fn response_ok(id: serde_json::Value, result: serde_json::Value) -> RpcResponse 
     }
 }
 fn response_err(id: serde_json::Value, message: String) -> RpcResponse {
+    let code = if message.starts_with(NO_SPACE) {
+        "ARCHIVE_NO_SPACE"
+    } else {
+        "ARCHIVE_FAILED"
+    };
     RpcResponse {
         jsonrpc: "2.0",
         id,
         result: None,
-        error: Some(RpcError {
-            code: "ARCHIVE_FAILED",
-            message,
-        }),
+        error: Some(RpcError { code, message }),
     }
 }
 
@@ -1069,5 +1132,56 @@ fn main() {
     }
     for job in jobs {
         let _ = job.join();
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn policy() -> ArchivePolicy {
+        ArchivePolicy {
+            max_output_bytes: 500 * 1024 * 1024 * 1024,
+            minimum_free_space: 256 * 1024 * 1024,
+            ..ArchivePolicy::default()
+        }
+    }
+
+    #[test]
+    fn a_full_disk_says_how_much_space_is_needed() {
+        let gib = 1024 * 1024 * 1024;
+        let error = check_output_budget(44 * gib, Some(12 * gib), &policy(), Path::new(r"N:\dl")).unwrap_err();
+        assert!(error.starts_with(NO_SPACE), "{error}");
+        assert!(error.contains("44.0 GB") && error.contains("55.0 GB") && error.contains("12.0 GB available"), "{error}");
+        let response = response_err(serde_json::Value::from(1), error);
+        assert_eq!(response.error.unwrap().code, "ARCHIVE_NO_SPACE");
+    }
+
+    #[test]
+    fn the_output_limit_is_reported_separately_from_disk_space() {
+        let gib = 1024 * 1024 * 1024;
+        let error = check_output_budget(600 * gib, Some(4000 * gib), &policy(), Path::new(".")).unwrap_err();
+        assert!(error.contains("over the 500.0 GB output limit"), "{error}");
+        assert_eq!(response_err(serde_json::Value::from(1), error).error.unwrap().code, "ARCHIVE_FAILED");
+    }
+
+    #[test]
+    fn room_to_spare_passes_and_unknown_space_is_not_guessed() {
+        let gib = 1024 * 1024 * 1024;
+        assert!(check_output_budget(10 * gib, Some(13 * gib), &policy(), Path::new(".")).is_ok());
+        assert!(check_output_budget(10 * gib, None, &policy(), Path::new(".")).is_ok());
+    }
+
+    #[test]
+    fn space_is_measured_beside_the_output_not_the_archive() {
+        let temp = std::env::temp_dir();
+        let params = ArchiveParams {
+            path: "Z:/nowhere/a.part1.rar".into(),
+            output_directory: Some(temp.join("missing-a").join("missing-b").display().to_string()),
+            password_ref: None,
+            job_id: None,
+            policy: policy(),
+        };
+        assert_eq!(space_root(&params, Path::new("Z:/nowhere/a.part1.rar")), temp);
     }
 }

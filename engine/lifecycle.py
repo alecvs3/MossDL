@@ -19,7 +19,8 @@ TaskStage = Literal[
     "resolving_metadata", "hoster_wait_timer", "captcha_challenge_detected",
     "captcha_solving", "captcha_verifying", "direct_link_acquired",
     "downloading", "verifying_integrity", "unraring_pending",
-    "unraring_extracting", "archive_cleanup", "completed", "failed",
+    "unraring_extracting", "archive_cleanup", "archive_failed", "archive_needs_user",
+    "completed", "failed",
 ]
 
 STAGE_LABELS: dict[str, str] = {
@@ -34,6 +35,8 @@ STAGE_LABELS: dict[str, str] = {
     "unraring_pending": "Waiting for archive parts",
     "unraring_extracting": "Extracting archive",
     "archive_cleanup": "Cleaning up archives",
+    "archive_failed": "Extraction failed",
+    "archive_needs_user": "Extraction needs input",
     "completed": "Completed",
     "failed": "Failed",
 }
@@ -55,7 +58,7 @@ STAGE_TRANSITIONS: dict[str, set[str]] = {
     # path the task actually took.
     "captcha_challenge_detected": {"resolving_metadata", "captcha_solving", "captcha_verifying",
                                    "direct_link_acquired", "downloading", "failed"},
-    "captcha_solving": {"resolving_metadata", "captcha_verifying", "direct_link_acquired",
+    "captcha_solving": {"resolving_metadata", "hoster_wait_timer", "captcha_verifying", "direct_link_acquired",
                         "downloading", "failed"},
     "captcha_verifying": {"resolving_metadata", "hoster_wait_timer", "captcha_challenge_detected",
                           "captcha_solving", "direct_link_acquired", "downloading", "failed"},
@@ -63,14 +66,23 @@ STAGE_TRANSITIONS: dict[str, set[str]] = {
     "downloading": {"verifying_integrity", "unraring_pending", "unraring_extracting",
                     "archive_cleanup", "completed", "failed"},
     "verifying_integrity": {"downloading", "unraring_pending", "unraring_extracting",
-                            "archive_cleanup", "completed", "failed"},
-    "unraring_pending": {"unraring_extracting", "archive_cleanup", "completed", "failed"},
-    "unraring_extracting": {"verifying_integrity", "archive_cleanup", "completed", "failed"},
-    "archive_cleanup": {"completed", "failed"},
+                            "archive_cleanup", "archive_failed", "archive_needs_user", "completed", "failed"},
+    "unraring_pending": {"unraring_extracting", "archive_cleanup", "archive_failed", "archive_needs_user",
+                         "completed", "failed"},
+    "unraring_extracting": {"verifying_integrity", "archive_cleanup", "archive_failed", "archive_needs_user",
+                            "completed", "failed"},
+    "archive_cleanup": {"archive_failed", "completed", "failed"},
     # ``archive_cleanup`` belongs here for the same reason as the other archive
     # stages: source cleanup is a post-completion continuation of the package.
     "completed": {"unraring_pending", "unraring_extracting", "verifying_integrity",
-                  "archive_cleanup", "failed"},
+                  "archive_cleanup", "archive_failed", "archive_needs_user", "failed"},
+    # A failed or blocked extraction is the end of the line until the user acts:
+    # it shows the reason instead of "Extracting" forever. Retrying re-queues the
+    # job; a part re-downloaded after it sends the package through again.
+    "archive_failed": {"unraring_pending", "unraring_extracting", "archive_needs_user", "completed",
+                       "resolving_metadata", "downloading", "failed"},
+    "archive_needs_user": {"unraring_pending", "unraring_extracting", "archive_failed", "completed",
+                           "resolving_metadata", "downloading", "failed"},
     "failed": {"resolving_metadata", "hoster_wait_timer", "captcha_challenge_detected",
                "captcha_solving", "captcha_verifying", "direct_link_acquired",
                "downloading", "verifying_integrity"},
@@ -138,9 +150,12 @@ ARCHIVE_EVENT_STAGE_MAP: dict[str, str | None] = {
     "ArchiveVerifying": "verifying_integrity",
     "ArchiveCleanupPending": "archive_cleanup",
     "ArchiveCompleted": "archive_cleanup",
-    "ArchiveFailed": None,
-    "ArchiveNeedsUser": None,
-    "ArchiveCanceled": None,
+    # Terminal outcomes move the stage: mapping them to None left a failed
+    # package showing "Extracting" with no end (observed live for 3.5 hours).
+    "ArchiveFailed": "archive_failed",
+    "ArchiveNeedsUser": "archive_needs_user",
+    # The parts are still downloaded; only the extraction stopped.
+    "ArchiveCanceled": "completed",
 }
 
 MAX_STAGE_HISTORY = 50
@@ -198,7 +213,11 @@ def solver_stage_detail(stage: str, data: dict[str, Any]) -> dict[str, Any]:
 
 def archive_event_detail(event_type: str, job_dict: dict[str, Any]) -> dict[str, Any]:
     detail: dict[str, Any] = {"source": "archive", "event": event_type}
-    for key in ("operation", "state", "progress_bytes", "expected_size", "observed_size", "error"):
+    for key in ("operation", "state", "progress_bytes", "expected_size", "observed_size", "error",
+                "output_directory"):
         if key in job_dict and job_dict[key] is not None:
             detail[key] = job_dict[key]
+    # The UI retries or redirects the job from the task row, so it needs the id.
+    if job_dict.get("id"):
+        detail["job_id"] = job_dict["id"]
     return detail

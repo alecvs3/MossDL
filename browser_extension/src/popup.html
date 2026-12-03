@@ -20,6 +20,11 @@
       </button>
     </header>
 
+    <div class="notice" id="notice-banner" hidden>
+      <span id="notice-text"></span>
+      <button type="button" class="notice-btn" id="notice-action" hidden>Grant access</button>
+    </div>
+
     <section class="page" aria-label="This page">
       <div class="page-head">
         <span class="kicker">This page</span>
@@ -40,6 +45,13 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M18 8a6 6 0 0 1-7.74 5.74L9 15H7v2H3v-4l4.26-4.26A6 6 0 1 1 18 8Zm-6-3a1 1 0 1 0 0 2 1 1 0 0 1 1 1 1 1 0 1 0 2 0 3 3 0 0 0-3-3Z"/></svg>
           <span class="label"><b>Share this site's login</b></span>
         </button>
+      </div>
+      <div class="confirm-bar" id="confirm-bar" hidden>
+        <p id="confirm-text"></p>
+        <div class="confirm-actions">
+          <button type="button" class="confirm-yes" id="confirm-yes">Share login</button>
+          <button type="button" class="confirm-no" id="confirm-no">Cancel</button>
+        </div>
       </div>
     </section>
 
@@ -72,4 +84,3 @@
   <script src="popup.js"></script>
 </body>
 </html>
-

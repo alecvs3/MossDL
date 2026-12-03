@@ -40,6 +40,7 @@ class AdBlocker:
         self._lock = threading.Lock()
         self._loaded_generation: int | None = None
         self._updating = False
+        self._last_unavailable_warn: dict[str, float] = {}
 
     # ── lists ────────────────────────────────────────────────────────────
 
@@ -107,6 +108,12 @@ class AdBlocker:
 
     # ── engine ───────────────────────────────────────────────────────────
 
+    def _warn_unavailable(self, key: str, message: str) -> None:
+        now = time.monotonic()
+        if now - self._last_unavailable_warn.get(key, 0.0) >= 30.0:
+            self._last_unavailable_warn[key] = now
+            _record("WARN", message)
+
     def _ensure_loaded(self) -> rust_session.CoreSession:
         session = rust_session.session()
         with self._lock:
@@ -116,28 +123,40 @@ class AdBlocker:
                 "adblock_load", {"lists": [str(p) for p in self.lists()], "cache": str(self.dir / "engine.dat")},
                 timeout=60.0)
             self._loaded_generation = generation
+            self._last_unavailable_warn.clear()
         _record("INFO", f"[ADBLOCK_LOADED] {'cache' if result.get('from_cache') else 'compiled'} in {result.get('ms')} ms",
                 **result)
         return session
+
+    def _request_with_reload(self, method: str, params: dict[str, Any], timeout: float = 20.0) -> dict[str, Any]:
+        try:
+            result, _ = self._ensure_loaded().request(method, params, timeout=timeout)
+            return result
+        except Exception as exc:
+            if "not loaded" not in str(exc).lower():
+                raise
+            with self._lock:
+                self._loaded_generation = None
+            result, _ = self._ensure_loaded().request(method, params, timeout=timeout)
+            return result
 
     def check(self, requests: list[dict[str, str]]) -> list[bool] | None:
         """Blocked or not, per request; None when the engine cannot answer."""
         if not requests:
             return []
         try:
-            result, _ = self._ensure_loaded().request("adblock_check", {"requests": requests}, timeout=20.0)
+            result = self._request_with_reload("adblock_check", {"requests": requests}, timeout=20.0)
             return [bool(r.get("blocked")) for r in result["results"]]
         except Exception as exc:
-            _record("WARN", f"[ADBLOCK_UNAVAILABLE] falling back to the built-in ad domain list: {exc}")
+            self._warn_unavailable("check", f"[ADBLOCK_UNAVAILABLE] falling back to the built-in ad domain list: {exc}")
             return None
 
     def cosmetic(self, url: str, classes: list[str] | None = None, ids: list[str] | None = None) -> dict[str, Any] | None:
         try:
-            result, _ = self._ensure_loaded().request(
+            return self._request_with_reload(
                 "adblock_cosmetic", {"url": url, "classes": classes or [], "ids": ids or []}, timeout=20.0)
-            return result
         except Exception as exc:
-            _record("WARN", f"[ADBLOCK_UNAVAILABLE] no cosmetic rules for {url}: {exc}")
+            self._warn_unavailable("cosmetic", f"[ADBLOCK_UNAVAILABLE] no cosmetic rules for {url}: {exc}")
             return None
 
     # ── consumers ────────────────────────────────────────────────────────

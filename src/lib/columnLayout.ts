@@ -215,12 +215,13 @@ const FLEX_COMFORT = 260;
  * far as it goes before the next: a dragged flexible column down to a readable
  * width, columns at their default size, columns the user sized, and only then
  * the flexible column's last bit. Widths dragged in a maximised window used to
- * push the last columns off the edge of a smaller one.
+ * push the last columns off the edge of a smaller one. `hold` is the column
+ * being dragged: it never gives way, so it follows the cursor 1:1.
  */
-export function fitToWidth(defs: ColumnDef[], state: ColumnState, available: number): ColumnState {
+export function fitToWidth(defs: ColumnDef[], state: ColumnState, available: number, hold?: string): ColumnState {
   const min = (def: ColumnDef) => def.minSize ?? DEFAULT_MIN_SIZE;
   const comfort = (def: ColumnDef) => Math.max(min(def), Math.min(FLEX_COMFORT, columnSize(def, state)));
-  const visible = visibleColumns(defs, state).filter(canResize);
+  const visible = visibleColumns(defs, state).filter((def) => canResize(def) && def.id !== hold);
   const flexing = visible.find((def) => isFlexing(def, state));
   // A flexing column has no width of its own to give up, only room to ask for.
   let over = minTableWidth(defs, state) - available + (flexing ? Math.max(0, FLEX_COMFORT - min(flexing)) : 0);
@@ -261,6 +262,21 @@ export function dropToWidth(defs: ColumnDef[], state: ColumnState, available: nu
     if (!next.hidden.includes(def.id)) next = { ...next, hidden: [...next.hidden, def.id] };
   }
   return next;
+}
+
+/**
+ * The layout a table renders at a given width: low-priority columns leave
+ * first, then the rest shrink. `room(count)` is the width left for `count`
+ * columns once the gaps between them are taken, since each dropped column
+ * frees one gap. The saved state is not changed. `hold` is the column being
+ * dragged (see `fitToWidth`).
+ */
+export function fitLayout(defs: ColumnDef[], state: ColumnState, room: (count: number) => number, hold?: string) {
+  const kept = dropToWidth(defs, state, room(visibleColumns(defs, state).length));
+  const columns = visibleColumns(defs, kept);
+  const available = room(columns.length);
+  const fitted = fitToWidth(defs, kept, available, hold);
+  return { columns, state: fitted, available, overflows: minTableWidth(defs, fitted) > available };
 }
 
 export function loadColumnState(key: string, defs: ColumnDef[]): ColumnState {

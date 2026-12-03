@@ -110,9 +110,14 @@ export function ExplorePage(props: ExplorePageProps) {
     }
   });
 
+  const lastInitialUrlRef = useRef<string | null>(null);
   // A URL handed over from the Add URL window explores immediately.
   useEffect(() => {
-    if (props.initialUrl) { setUrl(props.initialUrl); exploreUrl(props.initialUrl); }
+    if (props.initialUrl && props.initialUrl !== lastInitialUrlRef.current) {
+      lastInitialUrlRef.current = props.initialUrl;
+      setUrl(props.initialUrl);
+      exploreUrl(props.initialUrl);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.initialUrl]);
 
@@ -176,10 +181,27 @@ export function ExplorePage(props: ExplorePageProps) {
     Boolean(props.onMediaPlan && props.onMediaImport) && n.origin.kind === "capture" && isEligibleMediaCandidate(n.origin.candidate);
 
   const primary = (n: ExploreNode) => {
-    if (isDownloadable(n)) void download([n]);
-    else if (n.followable) void data.follow(n, false, activeAuth);
-    else if (n.children.length) toggleOpen(n);
-    else if (n.type !== "group" && n.type !== "site" && n.type !== "source") {
+    if (isDownloadable(n)) {
+      void download([n]);
+    } else if (n.type === "site" || n.type === "source") {
+      // "Download best match" downloads the starred hoster mirror / best file
+      // under this page rather than only toggling collapse.
+      let bestNode: ExploreNode | null = null;
+      walk([n], (child) => {
+        if (!bestNode && child !== n && child.best) bestNode = child;
+      });
+      const bestFiles = bestNode ? filesUnder(bestNode, view) : [];
+      if (bestFiles.length) void download(bestFiles);
+      else {
+        const fallback = filesUnder(n, view);
+        if (fallback.length) void download(fallback);
+        else toggleOpen(n);
+      }
+    } else if (n.followable) {
+      void data.follow(n, false, activeAuth);
+    } else if (n.children.length) {
+      toggleOpen(n);
+    } else if (n.type !== "group") {
       data.showBanner(`“${n.label}” is the final item — ${n.terminalReason || "there are no further links to follow."}`);
     }
   };

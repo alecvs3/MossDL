@@ -1,4 +1,4 @@
-import { pauseTask, restartTask, resumeTask, startTask, stopTask, type Task, type TaskAction } from "../api";
+import { pauseTask, restartTask, resumeTask, startTask, type Task, type TaskAction } from "../api";
 
 export async function performTaskAction(task: Task, action: TaskAction): Promise<Task> {
   switch (action) {
@@ -13,7 +13,8 @@ export async function performTaskAction(task: Task, action: TaskAction): Promise
       }
       return resumeTask(task);
     case "stop":
-      return stopTask(task);
+      // Stop is concrete: pause the transfer cleanly without discarding progress.
+      return pauseTask(task);
     case "restart":
       return restartTask(task);
   }

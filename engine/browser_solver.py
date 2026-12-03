@@ -1218,6 +1218,7 @@ class BrowserSolverDaemon:
         timeout_seconds: float = 150.0,
         initial_cookies: list[dict[str, Any]] | None = None,
         http_credentials: dict[str, str] | None = None,
+        button_hint: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Click through from `url` to the file it leads to (see button_follower)."""
         route_proxy = route_http.active_proxy()  # captured here, where the caller's route is bound
@@ -1225,7 +1226,13 @@ class BrowserSolverDaemon:
         if not self._loop or not self._loop.is_running():
             raise RuntimeError("BrowserSolver actor event loop is not running")
         future = asyncio.run_coroutine_threadsafe(
-            self._async_follow(url, route_proxy, initial_cookies=initial_cookies, http_credentials=http_credentials),
+            self._async_follow(
+                url,
+                route_proxy,
+                initial_cookies=initial_cookies,
+                http_credentials=http_credentials,
+                button_hint=button_hint,
+            ),
             self._loop,
         )
         try:
@@ -1241,6 +1248,7 @@ class BrowserSolverDaemon:
         route_proxy: str | None,
         initial_cookies: list[dict[str, Any]] | None = None,
         http_credentials: dict[str, str] | None = None,
+        button_hint: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         from .button_follower import follow
         from .host_capability import host_capability_cache
@@ -1277,7 +1285,7 @@ class BrowserSolverDaemon:
             blocker = _ad_blocker()
             # Pop-ups on file hosts are ads; the real next step opens in place.
             ctx.on("page", lambda popup: asyncio.ensure_future(popup.close()) if popup != page else None)
-            return (await follow(page, url, blocker)).to_dict()
+            return (await follow(page, url, blocker, button_hint=button_hint)).to_dict()
         finally:
             await ctx.close()
 

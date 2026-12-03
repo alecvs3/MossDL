@@ -2,22 +2,27 @@
 //!
 //! Speaks Chrome/Firefox Native Messaging (4-byte little-endian length-prefixed JSON on
 //! stdin/stdout) and forwards frames to the running MossDL engine over its authenticated
-//! loopback bridge (`<data_dir>/browser_bridge.json`). Starts in <10 ms and ~2 MiB RAM
-//! instead of spawning a second frozen Python interpreter per browser connection.
+//! loopback bridge (`<data_dir>/browser_bridge.json`). Starts in <10 ms and ~2 MiB RAM.
+
+mod native_host;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PROTOCOL_VERSION: &str = "browser-capture/1";
 const BRIDGE_INFO_FILENAME: &str = "browser_bridge.json";
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LOG_BYTES: u64 = 512 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -25,6 +30,27 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(3);
 struct BridgeInfo {
     port: u16,
     token: String,
+}
+
+fn log_diag(data_dir: &Path, message: &str) {
+    let logs_dir = data_dir.join("logs");
+    if fs::create_dir_all(&logs_dir).is_err() {
+        return;
+    }
+    let log_path = logs_dir.join("native_host.log");
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() > MAX_LOG_BYTES {
+            let rotated = logs_dir.join("native_host.log.1");
+            let _ = fs::rename(&log_path, rotated);
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+        let _ = writeln!(file, "[epoch {ts}] {message}");
+    }
 }
 
 fn read_frame<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
@@ -83,21 +109,16 @@ fn resolve_data_dir(args: &[String]) -> PathBuf {
     {
         if let Ok(appdata) = env::var("APPDATA") {
             let candidate = PathBuf::from(appdata).join("ai.transfer.manager");
-            if candidate.exists() {
-                return candidate;
-            }
+            return candidate;
         }
     }
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = env::var("HOME") {
-            let candidate = PathBuf::from(home)
+            return PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
                 .join("ai.transfer.manager");
-            if candidate.exists() {
-                return candidate;
-            }
         }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -113,12 +134,16 @@ fn resolve_data_dir(args: &[String]) -> PathBuf {
             if candidate.exists() {
                 return candidate;
             }
+            if let Some(ref h) = home {
+                let legacy = h.join(".config").join("ai.transfer.manager");
+                if legacy.exists() {
+                    return legacy;
+                }
+            }
+            return candidate;
         }
         if let Some(h) = home {
-            let candidate = h.join(".config").join("ai.transfer.manager");
-            if candidate.exists() {
-                return candidate;
-            }
+            return h.join(".config").join("ai.transfer.manager");
         }
     }
     env::current_dir()
@@ -126,58 +151,86 @@ fn resolve_data_dir(args: &[String]) -> PathBuf {
         .join(".transfer-manager")
 }
 
-fn connect_bridge(data_dir: &Path) -> io::Result<TcpStream> {
+fn connect_bridge(data_dir: &Path) -> Result<(TcpStream, u16), String> {
     let info_path = data_dir.join(BRIDGE_INFO_FILENAME);
-    let raw = fs::read_to_string(&info_path)?;
+    let raw = fs::read_to_string(&info_path)
+        .map_err(|e| format!("bridge info unavailable ({}): {e}", info_path.display()))?;
     let info: BridgeInfo = serde_json::from_str(&raw)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        .map_err(|e| format!("bridge info malformed: {e}"))?;
     let addr: SocketAddr = ([127, 0, 0, 1], info.port).into();
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
+    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .map_err(|e| format!("TCP connect to 127.0.0.1:{} failed: {e}", info.port))?;
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(AUTH_TIMEOUT));
     let _ = stream.set_write_timeout(Some(AUTH_TIMEOUT));
 
     let auth_bytes = serde_json::to_vec(&json!({ "auth": info.token }))
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    write_frame(&mut stream, &auth_bytes)?;
+        .map_err(|e| format!("auth serialization failed: {e}"))?;
+    write_frame(&mut stream, &auth_bytes)
+        .map_err(|e| format!("bridge auth write failed on port {}: {e}", info.port))?;
 
-    let reply_bytes = read_frame(&mut stream)?.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::UnexpectedEof, "bridge closed during auth")
-    })?;
+    let reply_bytes = read_frame(&mut stream)
+        .map_err(|e| format!("bridge auth read failed on port {}: {e}", info.port))?
+        .ok_or_else(|| format!("bridge closed during auth on port {}", info.port))?;
     let reply: Value = serde_json::from_slice(&reply_bytes)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        .map_err(|e| format!("bridge auth reply invalid JSON: {e}"))?;
     if reply.get("ok").and_then(Value::as_bool) != Some(true) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "bridge rejected auth token",
-        ));
+        return Err(format!("bridge rejected auth token on port {}", info.port));
     }
 
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(None);
-    Ok(stream)
+    Ok((stream, info.port))
 }
 
-fn bridge_stdio(stream: TcpStream) -> io::Result<()> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut in_reader = BufReader::new(stdin.lock());
-    let mut out_writer = BufWriter::new(stdout.lock());
-    let mut sock_reader = BufReader::new(stream.try_clone()?);
-    let mut sock_writer = BufWriter::new(stream);
+fn bridge_stdio(stream: TcpStream, data_dir: &Path) -> io::Result<()> {
+    let reader_stream = stream.try_clone()?;
+    let writer_stream = stream;
+    let browser_closed = Arc::new(AtomicBool::new(false));
+    let browser_closed_reader = Arc::clone(&browser_closed);
+    let log_dir = data_dir.to_path_buf();
 
-    while let Some(frame) = read_frame(&mut in_reader)? {
-        write_frame(&mut sock_writer, &frame)?;
-        match read_frame(&mut sock_reader)? {
-            Some(reply) => write_frame(&mut out_writer, &reply)?,
-            None => {
-                let err = offline_error_payload(&frame, "MossDL desktop engine disconnected");
-                write_frame(&mut out_writer, &err)?;
-                break;
+    // Thread A continuously pumps bridge -> browser stdout so MossDL shutting
+    // down or restarting immediately tears down the native messaging port.
+    let pump_out = thread::spawn(move || {
+        let stdout = io::stdout();
+        let mut out_writer = BufWriter::new(stdout.lock());
+        let mut sock_reader = BufReader::new(reader_stream);
+        loop {
+            match read_frame(&mut sock_reader) {
+                Ok(Some(reply)) => {
+                    if write_frame(&mut out_writer, &reply).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    if !browser_closed_reader.load(Ordering::Acquire) {
+                        log_diag(&log_dir, "bridge disconnected while browser port was open; exiting");
+                        let _ = out_writer.flush();
+                        std::process::exit(0);
+                    }
+                    break;
+                }
             }
         }
+    });
+
+    let stdin = io::stdin();
+    let mut in_reader = BufReader::new(stdin.lock());
+    let mut sock_writer = BufWriter::new(writer_stream.try_clone()?);
+    let mut write_res = Ok(());
+    while let Ok(Some(frame)) = read_frame(&mut in_reader) {
+        if let Err(err) = write_frame(&mut sock_writer, &frame) {
+            write_res = Err(err);
+            break;
+        }
     }
-    Ok(())
+    let _ = sock_writer.flush();
+    browser_closed.store(true, Ordering::Release);
+    // Shut down only the write half so pending replies still drain to stdout.
+    let _ = writer_stream.shutdown(Shutdown::Write);
+    let _ = pump_out.join();
+    write_res
 }
 
 fn fallback_engine_path() -> Option<PathBuf> {
@@ -223,9 +276,13 @@ fn offline_error_payload(request_bytes: &[u8], message: &str) -> Vec<u8> {
         "request_id": request_id,
         "code": "engine_offline",
         "message": message,
+        "error": {
+            "code": "engine_offline",
+            "message": message,
+        },
     });
     serde_json::to_vec(&payload).unwrap_or_else(|_| {
-        b"{\"version\":\"browser-capture/1\",\"type\":\"error\",\"code\":\"engine_offline\",\"message\":\"MossDL desktop app is not running\"}".to_vec()
+        b"{\"version\":\"browser-capture/1\",\"type\":\"error\",\"code\":\"engine_offline\",\"message\":\"MossDL is not running\",\"error\":{\"code\":\"engine_offline\",\"message\":\"MossDL is not running\"}}".to_vec()
     })
 }
 
@@ -235,26 +292,110 @@ fn serve_offline_errors() -> io::Result<()> {
     let mut in_reader = BufReader::new(stdin.lock());
     let mut out_writer = BufWriter::new(stdout.lock());
     while let Some(frame) = read_frame(&mut in_reader)? {
-        let err = offline_error_payload(&frame, "MossDL desktop app is not running");
+        let err = offline_error_payload(&frame, "MossDL is not running. Open MossDL and reconnect.");
         write_frame(&mut out_writer, &err)?;
     }
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
-    let no_fallback = args.iter().any(|a| a == "--no-fallback");
-    let data_dir = resolve_data_dir(&args);
+fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2)
+        .find(|pair| pair[0] == flag && !pair[1].is_empty())
+        .map(|pair| pair[1].clone())
+}
 
-    if let Ok(stream) = connect_bridge(&data_dir) {
-        return match bridge_stdio(stream) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
+fn arg_values(args: &[String], flag: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|pair| pair[0] == flag && !pair[1].is_empty())
+        .map(|pair| pair[1].clone())
+        .collect()
+}
+
+fn run_cli_command(args: &[String], data_dir: &Path) -> Option<ExitCode> {
+    let reg_root = arg_value(args, "--registration-root")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir.join("browser-registration"));
+    let host_path = arg_value(args, "--host-path")
+        .map(PathBuf::from)
+        .or_else(|| env::current_exe().ok());
+
+    if args.iter().any(|a| a == "--register") {
+        let Some(host) = host_path else {
+            eprintln!("could not resolve native host executable path");
+            return Some(ExitCode::FAILURE);
+        };
+        let extra_ids = arg_values(args, "--extra-id");
+        let register_system = !args.iter().any(|a| a == "--no-system");
+        return match native_host::install(&reg_root, &host, &extra_ids, register_system) {
+            Ok(val) => {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                Some(ExitCode::SUCCESS)
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                Some(ExitCode::FAILURE)
+            }
         };
     }
 
-    if !no_fallback {
+    if args.iter().any(|a| a == "--status") {
+        let val = native_host::status(&reg_root, host_path.as_deref(), Some(data_dir));
+        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        return Some(ExitCode::SUCCESS);
+    }
+
+    if args.iter().any(|a| a == "--unregister") {
+        let unregister_system = !args.iter().any(|a| a == "--no-system");
+        return match native_host::uninstall(&reg_root, unregister_system) {
+            Ok(val) => {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                Some(ExitCode::SUCCESS)
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                Some(ExitCode::FAILURE)
+            }
+        };
+    }
+
+    None
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().collect();
+    let data_dir = resolve_data_dir(&args);
+    if let Some(code) = run_cli_command(&args, &data_dir) {
+        return code;
+    }
+
+    let allow_fallback = args.iter().any(|a| a == "--allow-fallback")
+        && !args.iter().any(|a| a == "--no-fallback");
+
+    match connect_bridge(&data_dir) {
+        Ok((stream, port)) => {
+            log_diag(
+                &data_dir,
+                &format!("connected to bridge on 127.0.0.1:{port} (data_dir={})", data_dir.display()),
+            );
+            return match bridge_stdio(stream, &data_dir) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    log_diag(&data_dir, &format!("bridge stdio ended with error: {err}"));
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Err(reason) => {
+            log_diag(
+                &data_dir,
+                &format!("bridge unavailable (data_dir={}): {reason}", data_dir.display()),
+            );
+        }
+    }
+
+    if allow_fallback {
         if let Some(engine_path) = fallback_engine_path() {
+            log_diag(&data_dir, "spawning explicit fallback engine");
             if let Ok(code) = spawn_fallback_engine(&engine_path, &data_dir) {
                 return ExitCode::from(code as u8);
             }
@@ -303,13 +444,16 @@ mod tests {
     }
 
     #[test]
-    fn offline_error_preserves_request_id() {
+    fn offline_error_includes_nested_and_legacy_fields() {
         let req = br#"{"version":"browser-capture/1","type":"hello","request_id":"req-42"}"#;
-        let out = offline_error_payload(req, "offline");
+        let out = offline_error_payload(req, "MossDL is not running");
         let parsed: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(parsed["version"], PROTOCOL_VERSION);
         assert_eq!(parsed["type"], "error");
         assert_eq!(parsed["code"], "engine_offline");
+        assert_eq!(parsed["message"], "MossDL is not running");
+        assert_eq!(parsed["error"]["code"], "engine_offline");
+        assert_eq!(parsed["error"]["message"], "MossDL is not running");
         assert_eq!(parsed["request_id"], "req-42");
     }
 }

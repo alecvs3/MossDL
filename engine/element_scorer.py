@@ -11,6 +11,7 @@ from .dom_cleaner import CleanedElement, is_ad_domain
 from .file_classifier import classify_file
 from .shortlink_resolver import _DIRECT_FILE_EXTENSIONS, _KNOWN_STORAGE_HOSTS
 from .title_scorer import RE_SITE_TAG
+from .telemetry import telemetry_bus
 
 _HIGH_INTENT_KEYWORDS = {
     "download", "direct download", "mirror", "direct link", "get file",
@@ -25,6 +26,7 @@ _SECONDARY_KEYWORDS = {
 
 # A site's own file server ("cloud.site.com", "dl.site.com") linked with download wording.
 _FILE_SERVER_LABELS = {"cloud", "dl", "download", "downloads", "files", "file", "cdn", "storage", "mirror", "get"}
+_PAYLOAD_FILE_ROLES = frozenset({"core_payload", "selective_language", "optional_bonus", "update_patch"})
 
 # "Share this post" links: never the download, however download-like the post title in them is.
 _SHARE_LINK_RE = re.compile(
@@ -67,6 +69,12 @@ _STORAGE_BRAND_DOMAINS = {
     "buzzheavier": "buzzheavier.com",
     "qiwi": "qiwi.gg",
     "akira": "akira.to",
+    "fuckingfast": "fuckingfast.co",
+    "filekeeper": "filekeeper.net",
+    "filekeeper.net": "filekeeper.net",
+    "filecrypt": "filecrypt.cc",
+    "multiup": "multiup.io",
+    "onedrive": "onedrive.live.com",
 }
 
 
@@ -115,6 +123,16 @@ class MatrixElement:
     # Appended: optional media extractor metadata (e.g. yt-dlp format selection).
     format_id: str | None = None
     media_extractor: str | None = None
+    # Appended: Rust explore_ranker structural grouping & role metadata.
+    payload_role: str = ""
+    logical_group_id: str = ""
+    mirror_host: str = ""
+    is_best: bool = False
+    dom_region: str = ""
+    is_chrome: bool = False
+    # Appended: DOM identity hints so follow_download clicks the exact button the user chose.
+    element_id: str = ""
+    element_classes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -150,6 +168,13 @@ _UI_CHROME_BUTTON_RE = re.compile(
     r"^(?:open menu|expand user menu|close|menu|share|reply|replies|\d+\s+more\s+repl(?:y|ies)|"
     r"log\s*in|sign\s*(?:in|up)|register|cancel|back|next|previous|collapse|expand|settings|"
     r"search|home|about|help|report|save|hide|award|upvote|downvote|vote|comment|comments)$",
+    re.I,
+)
+
+# Social/community follow & promotion links: never the file download.
+_SOCIAL_FOLLOW_RE = re.compile(
+    r"\b(?:follow\s+us|join\s+(?:our|us)|subscribe|discord|telegram|tiktok|twitter|instagram|"
+    r"facebook|patreon|ko-fi|donate|support\s+us|share\s+on)\b",
     re.I,
 )
 
@@ -208,7 +233,9 @@ class ElementScorer:
     @classmethod
     def score_element(cls, elem: CleanedElement, source_url: str = "") -> MatrixElement:
         host = cls.extract_host(elem.target_url)
-        target_path = urllib.parse.urlsplit(elem.target_url).path if elem.target_url else ""
+        parsed_target = urllib.parse.urlsplit(elem.target_url) if elem.target_url else None
+        target_path = parsed_target.path if parsed_target else ""
+        target_fragment = urllib.parse.unquote(parsed_target.fragment).strip() if (parsed_target and parsed_target.fragment) else ""
         text_lower = (elem.text or "").lower()
         combined_text = f"{elem.text} {elem.target_url} {getattr(elem, 'context_hint', '')}".strip()
 
@@ -223,7 +250,15 @@ class ElementScorer:
             host = detected_brand_domain
 
         score = 0
+        # Pre-extract filename_hint (including URL #fragment filenames such as
+        # fuckingfast.co/<id>#Cyberpunk_2077...part01.rar) BEFORE classify_file().
         filename_hint = ""
+        if target_fragment and "." in target_fragment:
+            filename_hint = target_fragment
+        else:
+            pre_fn = _FILENAME_RE.search(combined_text)
+            if pre_fn:
+                filename_hint = pre_fn.group(1)
         size_hint = ""
 
         # 1. Hoster / Direct File / Classified Media Match
@@ -238,7 +273,10 @@ class ElementScorer:
                     break
 
         is_storage = cls.is_storage_host(host) or bool(detected_brand_domain)
-        is_direct_file = any(target_path.lower().endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
+        is_direct_file = (
+            any(target_path.lower().endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
+            or any(target_fragment.lower().endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
+        )
         prelim_classification = classify_file(
             mime=mime_hint,
             filename=filename_hint or None,
@@ -266,9 +304,17 @@ class ElementScorer:
                 elif leaf_clean:
                     filename_hint = f"{leaf_clean[:60]}{ext}" if ext else leaf_clean[:60]
 
-        # Penalize generic UI chrome buttons with no target URL so they never dominate results.
-        if elem.tag != "a" and not elem.target_url and _UI_CHROME_BUTTON_RE.match((elem.text or "").strip()):
+        # Penalize generic UI chrome buttons or empty URL-less controls so they never dominate results.
+        raw_text = (elem.text or "").strip()
+        if elem.tag != "a" and not elem.target_url and _UI_CHROME_BUTTON_RE.match(raw_text):
             score -= 40
+        if not raw_text and not elem.target_url and not elem.form_inputs:
+            score -= 20
+
+        # Penalize social/community follow links (e.g. "Follow us on TikTok") when not a direct file.
+        is_social_follow = not is_direct_file and bool(_SOCIAL_FOLLOW_RE.search(raw_text))
+        if is_social_follow:
+            score -= 45
 
         # 2. Button / Keyword Anchor (+25 pts for high-intent, +10 for secondary)
         high_intent = any(keyword in text_lower for keyword in _HIGH_INTENT_KEYWORDS)
@@ -276,6 +322,19 @@ class ElementScorer:
             score += 25
         elif any(keyword in text_lower for keyword in _SECONDARY_KEYWORDS):
             score += 10
+        # Script-driven download buttons (no href, non-chrome, main content) deserve candidate weight
+        # so game/release pages with JS download triggers don't stay stuck at 25% ("winner=none").
+        dom_region = str(getattr(elem, "dom_region", "") or "").lower()
+        if (
+            elem.tag != "a"
+            and not elem.target_url
+            and high_intent
+            and bool(raw_text)
+            and not is_social_follow
+            and not _UI_CHROME_BUTTON_RE.match(raw_text)
+            and dom_region not in ("nav", "header", "footer", "aside")
+        ):
+            score += 25
         if high_intent and host.split(".")[0] in _FILE_SERVER_LABELS and len(host.split(".")) > 2:
             score += 25
         if _SHARE_LINK_RE.match(elem.target_url or ""):
@@ -299,6 +358,7 @@ class ElementScorer:
         mp_info = None
         target_leaf = urllib.parse.unquote(target_path.split("/")[-1]) if target_path else ""
         candidates = [
+            target_fragment,
             target_leaf,
             re.sub(r'[\u2010-\u2015\u2212\ufffd]+', '-', elem.text or ''),
             re.sub(r'[\u2010-\u2015\u2212\ufffd]+', '-', getattr(elem, "context_hint", "")),
@@ -370,10 +430,15 @@ class ElementScorer:
                 elem.tag, elem.target_url, source_url=source_url, method=elem.method
             )
 
+        fallback_label = host or (
+            elem.element_id or elem.tag or "Button"
+            if (elem.tag != "a" and not elem.target_url)
+            else "Download Link"
+        )
         return MatrixElement(
             id=elem_id,
             tag=elem.tag,
-            text=elem.text or (host or "Download Link"),
+            text=elem.text or fallback_label,
             target_url=elem.target_url,
             host=host,
             score=score,
@@ -390,10 +455,18 @@ class ElementScorer:
             file_kind=final_file_kind,
             followable=followable,
             unfollowable_reason=unfollowable_reason,
+            dom_region=getattr(elem, "dom_region", "") or "",
+            element_id=getattr(elem, "element_id", "") or "",
+            element_classes=list(getattr(elem, "element_classes", None) or []),
         )
 
     @classmethod
-    def score_all(cls, elements: list[CleanedElement], source_url: str = "") -> list[MatrixElement]:
+    def score_all(
+        cls,
+        elements: list[CleanedElement],
+        source_url: str = "",
+        page_title: str = "",
+    ) -> list[MatrixElement]:
         # 1. Deduplicate exact duplicate elements (target_url, method, text)
         unique_elements: list[CleanedElement] = []
         seen_exact: set[tuple[str, str, str]] = set()
@@ -430,12 +503,11 @@ class ElementScorer:
                 for it in items:
                     it.multipart_total = total_parts
                     it.package_name = pkg_name
-                    # Multi-part archive packages get a priority boost
+                    it.mirror_host = host
                     it.score = min(100, it.score + 15)
                     if it.score >= 70:
                         it.category = "high_utility"
             else:
-                # Reset solitary items to non-multipart
                 for it in items:
                     it.is_multipart = False
                     it.multipart_base = ""
@@ -444,6 +516,170 @@ class ElementScorer:
                     it.multipart_format = ""
                     it.package_name = ""
 
-        # Sort descending by score, high_utility first
-        results.sort(key=lambda item: item.score, reverse=True)
+        # 4. Rust-native structural ranking, archive-set clustering & cross-host
+        # mirror entity resolution (falls back to pure-Python parity helper when
+        # transfer-core binary is unavailable).
+        cls._apply_structural_ranking(unique_elements, results, source_url=source_url, page_title=page_title)
+
+        # Sort descending: starred core payload first, then score, then part order.
+        results.sort(
+            key=lambda item: (
+                1 if item.is_best else 0,
+                1 if item.payload_role == "core_payload" else 0,
+                item.score,
+                -(item.multipart_part or 0),
+            ),
+            reverse=True,
+        )
         return results
+
+    @classmethod
+    def _apply_structural_ranking(
+        cls,
+        raw_elements: list[CleanedElement],
+        results: list[MatrixElement],
+        *,
+        source_url: str,
+        page_title: str,
+    ) -> None:
+        if not results:
+            return
+        from .rust_orchestrator import rust_explore_rank
+
+        payload_elems: list[dict[str, Any]] = []
+        for raw, item in zip(raw_elements, results):
+            payload_elems.append({
+                "id": item.id,
+                "url": item.target_url,
+                "text": item.text,
+                "host": item.host,
+                "filename_hint": item.filename_hint,
+                "file_kind": item.file_kind,
+                "dom_region": getattr(raw, "dom_region", "") or item.dom_region or "",
+                "section_heading": getattr(raw, "section_heading", "") or "",
+                "spoiler_depth": int(getattr(raw, "spoiler_depth", 0) or 0),
+                "is_image": bool(getattr(raw, "is_image", False)),
+                "is_direct_file": any(
+                    (item.filename_hint or item.target_url).lower().endswith(ext)
+                    for ext in _DIRECT_FILE_EXTENSIONS
+                ),
+                "is_known_hoster": cls.is_storage_host(item.host),
+                "size_bytes": None,
+                "base_score": float(item.score),
+            })
+
+        ranked = rust_explore_rank(
+            page_title=page_title or "",
+            source_url=source_url or "",
+            elements=payload_elems,
+        )
+        if ranked is None:
+            ranked = cls._python_structural_fallback(payload_elems, page_title=page_title or "")
+
+        annotations = {ann["id"]: ann for ann in (ranked.get("element_annotations") or []) if isinstance(ann, dict)}
+        page_has_real = bool(ranked.get("page_has_real_downloads"))
+        for item in results:
+            ann = annotations.get(item.id)
+            if not ann:
+                continue
+            # The ranker caps and demotes (role caps, chrome, weaker mirror sets); it
+            # never lifts a link above what its own wording and URL earned.
+            item.score = min(item.score, int(ann.get("score", item.score)))
+            item.payload_role = str(ann.get("role") or "")
+            item.is_chrome = bool(ann.get("is_chrome", False))
+            item.is_best = bool(ann.get("is_best", False))
+            if ann.get("logical_group_id"):
+                item.logical_group_id = str(ann["logical_group_id"])
+            if ann.get("package_name") and item.is_multipart:
+                item.package_name = str(ann["package_name"])
+            if ann.get("mirror_host"):
+                item.mirror_host = str(ann["mirror_host"])
+            # A release's payload or optional packs (FitGirl `fg-*.bin`) are installer
+            # data the classifier cannot name by extension; they are still files to fetch.
+            if item.file_kind == "other" and item.payload_role in _PAYLOAD_FILE_ROLES:
+                item.file_kind = "archives"
+            # Demote chrome (<aside>/<nav>/<footer>) and incidental page images
+            # when real downloads exist so they never flood "Detected downloads".
+            if item.is_chrome or (page_has_real and item.payload_role == "page_media"):
+                item.category = "secondary"
+            elif item.score >= 70:
+                item.category = "high_utility"
+            elif item.score >= 40:
+                item.category = "candidate"
+            else:
+                item.category = "secondary"
+
+        # A star on a set that scores below another real download would mislead;
+        # drop it and let the UI star the top score instead.
+        starred = [item for item in results if item.is_best]
+        if starred:
+            top_other = max((item.score for item in results if not item.is_best and not item.is_chrome), default=0)
+            if max(item.score for item in starred) < top_other:
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:explore",
+                    message="[EXPLORE_STAR_DROPPED] ranker winner scored below another download",
+                    context={"starred_score": max(item.score for item in starred), "top_other_score": top_other},
+                    tier="engine",
+                )
+                for item in starred:
+                    item.is_best = False
+
+    @staticmethod
+    def _python_structural_fallback(elements: list[dict[str, Any]], *, page_title: str) -> dict[str, Any]:
+        """Lightweight pure-Python parity fallback when transfer-core binary is absent."""
+        chrome_regions = {"aside", "nav", "header", "footer", "sidebar", "comments", "related"}
+        page_has_real = any(
+            (e.get("dom_region", "").lower() not in chrome_regions)
+            and not e.get("is_image")
+            and (e.get("file_kind") in {"archives", "applications", "disk_images"} or e.get("is_known_hoster"))
+            for e in elements
+        )
+        annotations: list[dict[str, Any]] = []
+        best_core_idx = -1
+        best_core_score = -1
+        title_words = {w for w in re.findall(r"[a-z0-9]{2,}", page_title.lower()) if w not in {"the", "and", "fitgirl", "repacks"}}
+        for idx, e in enumerate(elements):
+            is_chrome = (e.get("dom_region", "").lower() in chrome_regions)
+            fn = (e.get("filename_hint") or e.get("text") or "").lower()
+            url_l = (e.get("url") or "").lower()
+            if is_chrome or e.get("is_image") or e.get("file_kind") == "pictures" or any(
+                m in url_l for m in ("i0.wp.com", "riotpixels.net", "torrent-stats.info", "microtrailer")
+            ):
+                role = "page_media"
+                score = min(int(e.get("base_score", 0)), 15 if is_chrome else (35 if page_has_real else 85))
+            elif any(k in fn for k in ("fg-selective-", "selective-", "-vo.bin", "-vo.", "voiceover")):
+                role = "selective_language"
+                score = min(int(e.get("base_score", 0)), 72)
+            elif any(k in fn for k in ("fg-optional-", "optional-", "bonus-content", "credits.bin", "soundtrack")):
+                role = "optional_bonus"
+                score = min(int(e.get("base_score", 0)), 68)
+            elif any(k in fn for k in ("hotfix", "crackfix", "update-only")):
+                role = "update_patch"
+                score = min(int(e.get("base_score", 0)), 78)
+            elif e.get("file_kind") in {"archives", "applications", "disk_images"} or e.get("is_known_hoster"):
+                role = "core_payload"
+                fn_words = set(re.findall(r"[a-z0-9]{2,}", fn))
+                overlap = len(fn_words & title_words)
+                score = min(100, max(int(e.get("base_score", 70)), 85 + min(15, overlap * 5)))
+                if score > best_core_score:
+                    best_core_score = score
+                    best_core_idx = idx
+            else:
+                role = "other"
+                score = min(int(e.get("base_score", 0)), 65)
+            annotations.append({
+                "id": e["id"],
+                "score": score,
+                "role": role,
+                "is_chrome": is_chrome,
+                "mirror_host": e.get("host") or "",
+                "is_best": False,
+            })
+        if best_core_idx >= 0:
+            annotations[best_core_idx]["is_best"] = True
+        return {
+            "payload_groups": [],
+            "element_annotations": annotations,
+            "page_has_real_downloads": page_has_real,
+        }

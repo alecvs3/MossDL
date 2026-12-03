@@ -485,7 +485,7 @@ class PluginRegistry:
                 permit.finish(True)
         except NeedsUser:
             if permit:
-                permit.finish(False)
+                permit.abandon()
             raise
         except ProviderMappedError as exc:
             # A classified provider response (expired URL, quota, not-found,

@@ -242,7 +242,7 @@ class HttpResponseAdapter:
     drop-in compatibility across existing engine downloaders and providers.
     """
 
-    def __init__(self, content: bytes, status_code: int, url: str, headers: dict[str, str]) -> None:
+    def __init__(self, content: bytes, status_code: int, url: str, headers: dict[str, str] | list[tuple[str, str]]) -> None:
         self._content = content
         self._status = status_code
         self._url = url
@@ -251,11 +251,18 @@ class HttpResponseAdapter:
         self.status = status_code
 
         self.headers = HTTPMessage()
-        for k, v in headers.items():
-            self.headers[k] = v
-        prefix = content[:65536] if is_inspectable_text(headers) else b""
+        header_dict: dict[str, str] = {}
+        if isinstance(headers, dict):
+            for k, v in headers.items():
+                self.headers[k] = v
+                header_dict[k] = v
+        else:
+            for k, v in headers:
+                self.headers.add_header(str(k), str(v))
+                header_dict[str(k)] = str(v)
+        prefix = content[:65536] if is_inspectable_text(header_dict) else b""
         self.challenge_verdict: ChallengeVerdict = observe_received_response(
-            source="http_client.response", status=status_code, headers=headers, final_url=url, body_prefix=prefix,
+            source="http_client.response", status=status_code, headers=header_dict, final_url=url, body_prefix=prefix,
         )
 
     def read(self, amt: Optional[int] = None) -> bytes:
@@ -434,7 +441,12 @@ def request(
 
             if stream:
                 return HttpStreamAdapter(resp, resp.url or url)
-            return HttpResponseAdapter(resp.content, resp.status_code, resp.url or url, dict(resp.headers))
+            raw_headers = (
+                list(resp.headers.multi_items())
+                if hasattr(resp.headers, "multi_items")
+                else dict(resp.headers)
+            )
+            return HttpResponseAdapter(resp.content, resp.status_code, resp.url or url, raw_headers)
 
         except Exception as exc:
             telemetry_bus.record(

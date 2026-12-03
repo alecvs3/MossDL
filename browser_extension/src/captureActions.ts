@@ -1,11 +1,13 @@
 import {callApi} from './browserApi.ts';
 import {CaptureController} from './controller.ts';
 import {report} from './diagnostics.ts';
+
 export async function notify(controller:CaptureController,message:string):Promise<void> {
   const api=controller.adapter;
   try {await callApi(api,api.notifications,'create',{type:'basic',iconUrl:api.runtime.getURL('icons/icon-48.png'),title:'MossDL',message});}
   catch {report('notification_failed','browser_denied');}
 }
+
 export async function shareSession(controller:CaptureController,pageUrl:string,storeId?:string) {
   const url=new URL(pageUrl);
   if(!['http:','https:'].includes(url.protocol)) throw new Error('Session sharing is available only on web pages.');
@@ -15,9 +17,10 @@ export async function shareSession(controller:CaptureController,pageUrl:string,s
     const domain=String(cookie.domain).replace(/^\./,'').toLowerCase();
     return url.hostname===domain || url.hostname.endsWith('.'+domain);
   }).map((c:any)=>({name:c.name,value:c.value,domain:c.domain,path:c.path,secure:c.secure,httpOnly:c.httpOnly,expirationDate:c.expirationDate}));
-  await controller.syncSession({domain:url.hostname,page_url:pageUrl,cookies:scoped});
-  return {success:true,count:scoped.length,domain:url.hostname};
+  const result=await controller.syncSession({domain:url.hostname,page_url:pageUrl,cookies:scoped});
+  return {success:true,count:Number(result?.cookie_count ?? scoped.length),domain:String(result?.domain ?? url.hostname)};
 }
+
 export async function sendToTab(controller:CaptureController,tab:any,type:string) {
   if(typeof tab?.id!=='number' || !/^https?:/.test(String(tab.url))) throw new Error('Open a regular web page and try again.');
   try {
@@ -26,19 +29,27 @@ export async function sendToTab(controller:CaptureController,tab:any,type:string
     return response;
   } catch(error) {throw new Error(error instanceof Error?error.message:'Reload the page to enable MossDL capture.');}
 }
+
 export function registerMenus(controller:CaptureController):void {
   const api=controller.adapter;
+  if(!api.contextMenus) return;
+  const safeCreate=(opts:Record<string,unknown>)=>{
+    try {
+      api.contextMenus.create(opts,()=>{void api.runtime?.lastError;});
+    } catch {report('menu_item_failed',String(opts.id || 'unknown'));}
+  };
   void callApi(api,api.contextMenus,'removeAll').then(()=> {
-    api.contextMenus.create({id:'tm-parent',title:'MossDL',contexts:['all']});
+    safeCreate({id:'tm-parent',title:'MossDL',contexts:['all']});
     for(const [id,title,contexts] of [
       ['tm-download-link','Send link to MossDL',['link']],
       ['tm-download-selection','Send selected links',['selection']],
       ['tm-capture-all-links','Find downloads on this page',['page']],
       ['tm-capture-media','Grab media',['page','video','audio','image']],
       ['tm-capture-cookies',"Share this site's login with MossDL",['page','action']],
-    ] as const) api.contextMenus.create({id,parentId:'tm-parent',title,contexts:[...contexts]});
+    ] as const) safeCreate({id,parentId:'tm-parent',title,contexts:[...contexts]});
   }).catch(()=>report('menu_registration_failed','browser_api'));
 }
+
 export async function menuAction(controller:CaptureController,info:any,tab:any) {
   const api=controller.adapter;
   switch(info.menuItemId) {
@@ -57,7 +68,8 @@ export async function menuAction(controller:CaptureController,info:any,tab:any) 
       // Explicit in-page confirmation also explains that cookies grant session access.
       const res=await callApi(api,api.tabs,'sendMessage',tab.id,{type:'confirm_session_share'},{frameId:0});
       if(!res?.confirmed) return 'Session sharing cancelled.';
-      await shareSession(controller,tab.url,tab.cookieStoreId);return 'Site session accepted by MossDL.';
+      const result=await shareSession(controller,tab.url,tab.cookieStoreId);
+      return `Shared ${result.count} cookies for ${result.domain} with MossDL.`;
     }
     default: throw new Error('Unknown MossDL action.');
   }

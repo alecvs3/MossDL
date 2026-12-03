@@ -96,10 +96,12 @@ export function ColumnHeader({
     const startSize = cell?.offsetWidth || rendered || columnSize(def, renderedState);
     const scale = rendered > 0 && startSize > 0 ? rendered / startSize : 1;
 
-    // Freeze any currently-flexing column at its rendered pixel width so
-    // dragging a divider to its right moves 1:1 with the cursor instead of
-    // shrinking the flex column behind your back (Windows File Explorer model).
-    let base = state;
+    // Start from the layout on screen, which may be fitted to the window, so
+    // nothing jumps when the drag begins. Freeze any currently-flexing column
+    // at its rendered pixel width so dragging a divider to its right moves 1:1
+    // with the cursor instead of shrinking the flex column behind your back
+    // (Windows File Explorer model).
+    let base = renderedState;
     for (const col of columns) {
       if (col.id !== def.id && isFlexing(col, base)) {
         const flexEl = headerRef.current?.querySelector<HTMLElement>(
@@ -118,8 +120,8 @@ export function ColumnHeader({
 
     const paint = () => {
       frame = null;
-      latest = latestX === startX ? base : setColumnSize(defs, base, def.id, startSize + (latestX - startX) / scale);
-      preview(latest);
+      const next = latestX === startX ? base : setColumnSize(defs, base, def.id, startSize + (latestX - startX) / scale);
+      latest = preview(next, def.id) ?? next;
     };
     const onMove = (move: PointerEvent) => {
       latestX = move.clientX;
@@ -128,7 +130,9 @@ export function ColumnHeader({
     const onUp = () => {
       if (frame !== null) cancelAnimationFrame(frame);
       paint();
-      setState(latest);
+      // Keep the widths as painted, so nothing moves on release. Columns the
+      // fit only dropped for space are not saved as hidden.
+      setState({ ...latest, hidden: state.hidden });
       setResizingId(null);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);

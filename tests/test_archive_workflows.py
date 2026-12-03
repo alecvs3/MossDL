@@ -22,7 +22,8 @@ class _FakeArchiveBackend:
         self.cancellable = cancellable
         self.calls = 0
 
-    def extract(self, path, output_directory, password_ref=None, policy=None, control=None, job_id=None):
+    def extract(self, path, output_directory, password_ref=None, policy=None, control=None, job_id=None,
+                progress=None):
         self.calls += 1
         if self.needs_user:
             raise NeedsUser("archive password is required", action="archive_password")
@@ -39,7 +40,8 @@ class _FakeArchiveBackend:
 class _EmptyArchiveBackend:
     """Simulates a worker that reports success but produced no files on disk."""
 
-    def extract(self, path, output_directory, password_ref=None, policy=None, control=None, job_id=None):
+    def extract(self, path, output_directory, password_ref=None, policy=None, control=None, job_id=None,
+                progress=None):
         output = Path(output_directory)
         output.mkdir(parents=True, exist_ok=True)
         return {"output_directory": str(output), "files": 0, "bytes": 0}

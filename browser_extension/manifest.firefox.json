@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "MossDL Capture",
-  "version": "0.1.0",
-  "description": "Send download links and media to the MossDL desktop app. Requires MossDL for Windows.",
+  "version": "0.3.3",
+  "description": "Send download links and media to the MossDL desktop app. Requires MossDL.",
   "permissions": [
     "nativeMessaging",
     "storage",

@@ -207,18 +207,20 @@ class CustomAsyncBackend:
         # 2. Check HostConcurrencyAuditor profiles & breaker
         try:
             from .concurrency_auditor import concurrency_auditor
+            from .host_control import host_control
             prof = concurrency_auditor.get_profile(clean_host)
             if prof:
-                in_cd, _, _ = concurrency_auditor.is_host_in_cooldown(clean_host)
+                in_cd, _, _ = host_control.cooldown(clean_host)
                 if in_cd or (prof.denied_at_ceiling is not None and prof.verified_ceiling <= 1):
                     limit = min(limit, 1)
                 elif prof.denied_at_ceiling is not None:
                     limit = min(limit, prof.verified_ceiling)
-            breaker_limit = concurrency_auditor.breaker_admission_limit(clean_host)
+            breaker_limit = host_control.admission_limit(clean_host)
             if breaker_limit is not None:
                 limit = min(limit, breaker_limit)
-        except Exception:
-            pass
+        except Exception as exc:
+            # Keep the limits computed so far, but never silently.
+            logger.warning("host breaker lookup failed for %s: %s", clean_host, exc)
 
         return max(1, limit)
 
@@ -447,6 +449,8 @@ class CustomAsyncBackend:
                     success = False
                     circuit = None
                     sleep_for: float | None = None
+                    slot_bytes = 0
+                    slot_started = time.monotonic()
                     try:
                         circuit = await self.resources.circuit_for(item.direct_url)
                         await circuit.before()
@@ -471,6 +475,7 @@ class CustomAsyncBackend:
                             fetch_args.append(transform)
                         started = time.monotonic()
                         written = await asyncio.to_thread(self._fetch_range_stealer, *fetch_args)
+                        slot_bytes = int(written or 0)
                         planner.observe(written, time.monotonic() - started)
                         success = seg.status == "completed" or seg.done >= seg.expected
                         await circuit.record(True)
@@ -524,7 +529,8 @@ class CustomAsyncBackend:
                     finally:
                         leaving = sys.exc_info()[1]
                         local = leaving is not None and is_local_outcome(leaving)
-                        await host.release(None if local else success)
+                        await host.release(None if local else success, bytes_transferred=slot_bytes,
+                                           seconds=time.monotonic() - slot_started)
                         self.resources.active_segments.release()
                     if sleep_for is not None:
                         # Admission permits are already released, so a throttled
@@ -634,7 +640,21 @@ class CustomAsyncBackend:
                     item.size = wire_len + (offset if resumed else 0)
                 expected_wire = item.size - offset if resumed else item.size
                 if wire_len != expected_wire:
-                    raise IOError(f"response length mismatch: expected {expected_wire}, got {content_length}")
+                    # On a fresh transfer, providers often scrape approximate
+                    # HTML labels (e.g. "2 GB" -> 2147483648 vs actual 2097152000).
+                    # Adopt the authoritative Content-Length (matching Rust's
+                    # REMOTE_SIZE_CORRECTED) instead of hard-failing.
+                    if not resumed and offset == 0 and wire_len > 0:
+                        telemetry_bus.record(
+                            level="INFO",
+                            subsystem="engine:transfer",
+                            message=f"[REMOTE_SIZE_CORRECTED] Updating declared size {item.size} -> {wire_len}",
+                            context={"declared_size": item.size, "actual_size": wire_len, "item": item.display_name},
+                        )
+                        item.size = wire_len
+                        expected_wire = wire_len
+                    else:
+                        raise IOError(f"response length mismatch: expected {expected_wire}, got {content_length}")
             elif item.size is not None:
                 expected_wire = item.size - offset if resumed else item.size
             mode = "ab" if resumed else "wb"

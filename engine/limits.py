@@ -425,16 +425,28 @@ class AdaptiveHostWindow:
         if not self.host:
             return None
         try:
+            if self._auditor is None:
+                from .host_control import host_control
+                return host_control.admission_limit(self.host)
             return self._auditor_ref().breaker_admission_limit(self.host)
         except Exception as err:
             logger.warning("breaker admission lookup failed for %s: %s", self.host, err)
             return None
 
+    def _width(self) -> int:
+        """This host's throughput-driven width: Python's AIMD window, or Rust's
+        (engine/host_control.py) when the engine runs in that mode."""
+        if self._auditor is not None or not self.host:
+            return self.window
+        from .host_control import host_control
+        return max(1, min(self.ceiling, host_control.window_width(self.host, self.window)))
+
     def effective_window(self) -> int:
+        width = self._width()
         limit = self.frozen_limit()
         if limit is None:
-            return self.window
-        return max(1, min(self.window, limit))
+            return width
+        return max(1, min(width, limit))
 
     async def acquire(self) -> None:
         async with self._condition:
@@ -463,9 +475,16 @@ class AdaptiveHostWindow:
         status_code: int | None = None,
         retry_after: float | None = None,
         throttle: bool = False,
+        bytes_transferred: int = 0,
+        seconds: float = 0.0,
     ) -> None:
-        """Return a slot. `None` means the host had no part in the outcome."""
+        """Return a slot. `None` means the host had no part in the outcome.
+
+        ``bytes_transferred`` and ``seconds`` describe the finished slot so the
+        Rust width controller can judge whether the extra stream paid off.
+        """
         async with self._condition:
+            active_width = self.in_flight
             self.in_flight = max(0, self.in_flight - 1)
             if success is None:
                 self._condition.notify_all()
@@ -479,7 +498,14 @@ class AdaptiveHostWindow:
                 self.window = max(1, (self.window + 1) // 2)
                 self.successes = 0
             self._condition.notify_all()
-        if not success and (throttle or status_code == 429 or bool(retry_after and retry_after > 0)):
+        severe = throttle or status_code == 429 or bool(retry_after and retry_after > 0)
+        if self._auditor is None and self.host:
+            from .host_control import host_control
+            host_control.window_sample(
+                self.host, ok=bool(success), severe=severe, bytes_transferred=int(bytes_transferred or 0),
+                seconds=float(seconds or 0.0), active_width=active_width, ceiling=self.ceiling,
+            )
+        if not success and severe:
             circuit = self.circuit
             if circuit is not None:
                 await circuit.record(False)
@@ -644,7 +670,8 @@ class ResourceManager:
             concurrency_auditor.get_profile(target_host).verified_ceiling
             if target_host else None
         )
-        breaker_limit = concurrency_auditor.breaker_admission_limit(target_host) if target_host else None
+        from .host_control import host_control
+        breaker_limit = host_control.admission_limit(target_host) if target_host else None
         limit = item_admission_limit(static_limit, verified_ceiling, breaker_limit)
         async with self._provider_lock:
             width = max(1, limit)

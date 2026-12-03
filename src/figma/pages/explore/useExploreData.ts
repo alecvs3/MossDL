@@ -1,7 +1,15 @@
 // Engine work behind Explore: page crawls and following links further.
 // Results are kept exactly as the engine returned them; the tree is derived.
 import { useCallback, useRef, useState } from "react";
-import { crawlPageMatrix, followDownload, resolveShortlink, type ExploreAuthPayload, type ShortlinkResolutionResult } from "../../../api";
+import {
+  crawlPageMatrix,
+  followDownload,
+  resolveShortlink,
+  type CrawlPageMatrixResponse,
+  type ExploreAuthPayload,
+  type FollowButtonHint,
+  type ShortlinkResolutionResult,
+} from "../../../api";
 import { emitLog } from "../../../lib/telemetry";
 import type { CrawlRecord, ExploreNode } from "./exploreModel";
 
@@ -48,10 +56,16 @@ export function useExploreData() {
   // Mirror of `crawls` so explore() can decide the id synchronously.
   const crawlsRef = useRef<CrawlRecord[]>([]);
   crawlsRef.current = crawls;
+  const inflightCrawlsRef = useRef<Map<string, Promise<CrawlPageMatrixResponse | null>>>(new Map());
 
   /** Explores a page. Exploring the same URL from the same place refreshes it in place. */
   const explore = useCallback((url: string, options: { headless?: boolean; parentId?: string; auth?: ExploreAuthPayload } = {}) => {
     const headless = Boolean(options.headless);
+    const dedupeKey = `${options.parentId ?? ""}::${url}::${headless ? 1 : 0}`;
+    const inflight = inflightCrawlsRef.current.get(dedupeKey);
+    if (inflight) {
+      return inflight;
+    }
     const existing = crawlsRef.current.find((c) => c.url === url && c.parentId === options.parentId);
     const id = existing?.id ?? `x${++seq.current}`;
     const record: CrawlRecord = { id, url, parentId: options.parentId, loading: true, headless, startedAt: Date.now() };
@@ -60,7 +74,11 @@ export function useExploreData() {
       : [...crawlsRef.current, record];
     crawlsRef.current = next;
     setCrawls(next);
-    return runCrawl(id, url, headless, options.auth);
+    const promise = runCrawl(id, url, headless, options.auth).finally(() => {
+      inflightCrawlsRef.current.delete(dedupeKey);
+    });
+    inflightCrawlsRef.current.set(dedupeKey, promise);
+    return promise;
   }, [runCrawl]);
 
   const removeCrawl = useCallback((crawlId: string) => {
@@ -112,8 +130,16 @@ export function useExploreData() {
     }
     setResolving((s) => new Set(s).add(n.id));
     try {
+      const buttonHint: FollowButtonHint | undefined = viaBrowser && el
+        ? {
+            text: el.text || n.label,
+            ...(el.element_id ? { element_id: el.element_id } : {}),
+            tag: el.tag,
+            ...(el.element_classes && el.element_classes.length > 0 ? { classes: el.element_classes } : {}),
+          }
+        : undefined;
       const result: ShortlinkResolutionResult = viaBrowser
-        ? await followDownload(target, auth)
+        ? await followDownload(target, auth, buttonHint)
         : await resolveShortlink(isFinalChild ? target : el!.target_url, undefined, isFinalChild ? "GET" : el!.method, isFinalChild ? undefined : el!.form_data);
       if (result.captcha) {
         const verificationUrl = result.final_url || target;
@@ -124,13 +150,18 @@ export function useExploreData() {
         setBanner({ text: "Complete verification in your browser, then retry Explore with the verified session.", tone: "warn", verificationUrl });
         return;
       }
+      if (!result.direct_url && !result.filename && result.error) {
+        setResolveErrors((all) => ({ ...all, [n.id]: result.error! }));
+        setBanner({ text: `Could not follow “${n.label}” — ${result.error}`, tone: "warn" });
+        return;
+      }
       const reachedDeadEnd =
         !result.direct_url &&
         !result.filename &&
         !result.captcha &&
-        (normalizeUrl(result.final_url) === normalizeUrl(target) || Boolean(result.error));
+        normalizeUrl(result.final_url) === normalizeUrl(target);
       if (reachedDeadEnd) {
-        markTerminal(n.id, n.label, result.error || "no further links or downloads found.");
+        markTerminal(n.id, n.label, "no further links or downloads found.");
       } else {
         setResolutions((all) => ({ ...all, [n.id]: result }));
         setResolveErrors(({ [n.id]: _cleared, ...rest }) => rest);

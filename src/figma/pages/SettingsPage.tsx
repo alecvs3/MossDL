@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useContext, useEffect, useMemo } from "react";
 import type { AppSettings, Page, SettingsTab } from "../types";
-import type { RouteProfile, CaptchaChallenge, ProviderAccount, CnlStatus } from "../../api";
+import type { RouteProfile, CaptchaChallenge, ProviderAccount, CnlStatus, BrowserBridgeStatus, BrowserSessionRecord } from "../../api";
 import {
   listAccounts,
   createAccount,
@@ -8,6 +8,10 @@ import {
   getGoogleOAuthUrl,
   getCnlStatus,
   retryCnlBind,
+  getBrowserBridgeStatus,
+  repairBrowserBridge,
+  listBrowserSessions,
+  clearBrowserSession,
   openPath,
 } from "../../api";
 import { Icon, ic, ProviderPresentationContext } from "../icons";
@@ -88,6 +92,9 @@ export function SettingsPage({
   const [accountSuccess, setAccountSuccess] = useState<string | null>(null);
   const [cnlStatus, setCnlStatus] = useState<CnlStatus | null>(null);
   const [cnlBusy, setCnlBusy] = useState(false);
+  const [bridgeStatus, setBridgeStatus] = useState<BrowserBridgeStatus | null>(null);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [sharedSessions, setSharedSessions] = useState<BrowserSessionRecord[]>([]);
 
   const refreshCnlStatus = useCallback(async () => {
     try {
@@ -98,10 +105,24 @@ export function SettingsPage({
     }
   }, []);
 
+  const refreshBridgeStatus = useCallback(async () => {
+    try {
+      const [status, sessions] = await Promise.all([
+        getBrowserBridgeStatus().catch(() => null),
+        listBrowserSessions().catch(() => []),
+      ]);
+      if (status) setBridgeStatus(status);
+      setSharedSessions(sessions);
+    } catch (error) {
+      console.warn("[Settings] Failed to read browser bridge status", error);
+    }
+  }, []);
+
   useEffect(() => {
     if (tab !== "general") return;
     void refreshCnlStatus();
-  }, [tab, settings.clickNLoad, refreshCnlStatus]);
+    void refreshBridgeStatus();
+  }, [tab, settings.clickNLoad, refreshCnlStatus, refreshBridgeStatus]);
 
   const openLink = (url: string) => void openPath(url).catch((error: unknown) => toast(`Couldn't open: ${String(error)}`, { tone: "danger" }));
 
@@ -407,8 +428,62 @@ export function SettingsPage({
                 )}
               </div>
             </SettingRow>
-            <SettingRow label="Browser Extension" sub="MossDL Capture for Chrome, Edge, and Firefox">
-              <div className="flex items-center gap-2">
+            <SettingRow
+              label="Browser Extension"
+              sub={
+                bridgeStatus?.issues?.length
+                  ? `Bridge needs repair: ${bridgeStatus.issues[0]}`
+                  : bridgeStatus?.installed
+                    ? `MossDL Capture connected for ${Object.entries(bridgeStatus.browsers || {}).filter(([, ok]) => ok).map(([name]) => name).join(", ")}`
+                    : "MossDL Capture for Chrome, Edge, Brave, and Firefox"
+              }
+            >
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {bridgeStatus && (
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
+                      bridgeStatus.installed && bridgeStatus.host_exists !== false
+                        ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/25"
+                        : "text-amber-300 bg-amber-500/10 border-amber-500/25"
+                    }`}
+                    title={
+                      bridgeStatus.issues?.length
+                        ? bridgeStatus.issues.join("\n")
+                        : Object.entries(bridgeStatus.browsers || {})
+                            .map(([b, ok]) => `${b}: ${ok ? "ready" : "missing"}`)
+                            .join(", ")
+                    }
+                  >
+                    {bridgeStatus.installed && bridgeStatus.host_exists !== false
+                      ? (bridgeStatus.bridge_active ? "Connected" : "Registered")
+                      : "Needs repair"}
+                  </span>
+                )}
+                {bridgeStatus && (
+                  <button
+                    type="button"
+                    disabled={bridgeBusy}
+                    className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors disabled:opacity-50"
+                    onClick={async () => {
+                      setBridgeBusy(true);
+                      try {
+                        const updated = await repairBrowserBridge();
+                        if (updated) setBridgeStatus(updated);
+                        if (updated?.installed) {
+                          toast("Browser extension bridge repaired", { tone: "ok" });
+                        } else {
+                          toast(`Repair incomplete: ${updated?.issues?.[0] || "check registration"}`, { tone: "danger" });
+                        }
+                      } catch (error) {
+                        toast(`Repair failed: ${String(error)}`, { tone: "danger" });
+                      } finally {
+                        setBridgeBusy(false);
+                      }
+                    }}
+                  >
+                    {bridgeBusy ? "Repairing…" : "Repair browser connection"}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5"
@@ -425,6 +500,39 @@ export function SettingsPage({
                 </button>
               </div>
             </SettingRow>
+            {sharedSessions.length > 0 && (
+              <SettingRow
+                label="Shared site logins"
+                sub="Browser cookies shared with MossDL (stored in OS keyring)"
+              >
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  {sharedSessions.map((session) => (
+                    <span
+                      key={session.domain}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] bg-[var(--surface-06)] border border-[var(--line-09)] text-[var(--ink-85)]"
+                    >
+                      <span>{session.domain} · {session.cookie_count}</span>
+                      <button
+                        type="button"
+                        className="text-[var(--ink-60)] hover:text-white transition-colors"
+                        title={`Clear shared login for ${session.domain}`}
+                        onClick={async () => {
+                          try {
+                            await clearBrowserSession(session.domain);
+                            setSharedSessions((prev) => prev.filter((item) => item.domain !== session.domain));
+                            toast(`Cleared shared login for ${session.domain}`, { tone: "ok" });
+                          } catch (error) {
+                            toast(`Could not clear session: ${String(error)}`, { tone: "danger" });
+                          }
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </SettingRow>
+            )}
             <SectionLabel title="Storage" />
             <SettingRow label="Default save location" sub="Where files are saved by default">
               <div className="flex items-center gap-1.5">
@@ -507,6 +615,20 @@ export function SettingsPage({
                 on={settings.deleteArchivesAfterExtract ?? true}
                 onToggle={() => set("deleteArchivesAfterExtract", !(settings.deleteArchivesAfterExtract ?? true))}
               />
+            </SettingRow>
+            <SettingRow
+              label="Host cooldown decisions"
+              sub="Which engine decides when a busy site needs a break. Compare runs both and logs where they differ."
+            >
+              <select
+                className="win-select"
+                value={settings.hostControl ?? "shadow"}
+                onChange={(e) => set("hostControl", e.target.value)}
+              >
+                <option value="python">Python</option>
+                <option value="shadow">Python, compared with Rust</option>
+                <option value="rust">Rust</option>
+              </select>
             </SettingRow>
           </>
         )}

@@ -20,12 +20,16 @@ mod checkpoint;
 mod checksum;
 #[path = "transfer_core/dns.rs"]
 mod dns;
+#[path = "transfer_core/explore_ranker.rs"]
+mod explore_ranker;
 #[path = "transfer_core/hosts.rs"]
 mod hosts;
 #[path = "transfer_core/limiter.rs"]
 mod limiter;
 #[path = "transfer_core/mega.rs"]
 mod mega;
+#[path = "transfer_core/orchestrator/mod.rs"]
+mod orchestrator;
 #[path = "transfer_core/pace.rs"]
 mod pace;
 #[path = "transfer_core/planner.rs"]
@@ -1156,7 +1160,7 @@ async fn download_single(
                     .await?;
                 continue;
             }
-            return Err(error);
+            return Err(format!("RETRYABLE:body_read_error: {error}"));
         }
         if let Some(expected) = effective_size {
             if total != expected {
@@ -1166,7 +1170,7 @@ async fn download_single(
                         .await?;
                     continue;
                 }
-                return Err(format!("size mismatch: expected {expected}, got {total}"));
+                return Err(format!("RETRYABLE:size_mismatch: expected {expected}, got {total}"));
             }
         }
         let html_checked = html_sniffer.finish()?;
@@ -1707,6 +1711,7 @@ async fn async_main() {
     let shared = Arc::new(Shared::default());
     let tunnels = Arc::new(tunnel::Tunnels::default());
     let blocker = Arc::new(adblock::Blocker::default());
+    let orch = Arc::new(orchestrator::Orchestrator::default());
 
     // stdin blocks, so it is drained on its own thread and requests arrive here
     // as messages. That keeps the runtime free to serve transfers already in
@@ -1829,6 +1834,32 @@ async fn async_main() {
                         Ok(result) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": result}),
                         Err(message) => error_response(request.id, "TUNNEL_FAILED", &message),
                     });
+                });
+            }
+            "orchestrator_configure"
+            | "orchestrator_sync_task"
+            | "orchestrator_remove_task"
+            | "orchestrator_reconcile"
+            | "orchestrator_acquire_ctrl"
+            | "orchestrator_report_outcome"
+            | "orchestrator_reset_host"
+            | "orchestrator_host_signal"
+            | "orchestrator_host_status"
+            | "orchestrator_host_width_sample"
+            | "orchestrator_host_pace"
+            | "orchestrator_package_gate"
+            | "orchestrator_snapshot" => {
+                let result = orch.request(&request.method, &request.params);
+                session::emit(&match result {
+                    Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
+                    Err(message) => error_response(request.id, "ORCHESTRATOR_FAILED", &message),
+                });
+            }
+            "explore_rank" => {
+                let result = explore_ranker::handle_request(&request.params);
+                session::emit(&match result {
+                    Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
+                    Err(message) => error_response(request.id, "EXPLORE_RANK_FAILED", &message),
                 });
             }
             other => {

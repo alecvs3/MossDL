@@ -179,4 +179,41 @@ assert.deepEqual(twoHosts.sort(), ["movie.mkv", "v.mp4"]);
   assert.equal(isOpen(posts, initialView), true);
 }
 
+// Option A: a release mirrored on several hosters nests as Release / <Host>, in ranked
+// order, with only the ranker's winner starred; optional packs and page chrome stay out.
+{
+  const stem = "Cyberpunk_2077_--_fitgirl-repacks.site_--_";
+  const parts = (host: string, n: number, extra: Record<string, unknown> = {}) =>
+    Array.from({ length: n }, (_, i) => el(`${host}-${i + 1}`, {
+      target_url: `https://${host}/f${i}`, host, mirror_host: host, filename_hint: `${stem}.part${String(i + 1).padStart(2, "0")}.rar`,
+      file_kind: "archives", is_multipart: true, package_name: stem, logical_group_id: "g-core", payload_role: "core_payload",
+      category: "high_utility", score: 90, ...extra,
+    }));
+  const optional = (host: string) => el(`${host}-es`, {
+    target_url: `https://${host}/es`, host, mirror_host: host, filename_hint: "fg-selective-spanish-vo.bin",
+    file_kind: "archives", payload_role: "selective_language", category: "high_utility", score: 100,
+  });
+  const fg = buildTree({ ...data, batches: [], crawls: [{ id: "fg", url: "https://fitgirl-repacks.site/cyberpunk-2077/", loading: false, headless: false, startedAt: 1,
+    response: { url: "https://fitgirl-repacks.site/cyberpunk-2077/", title: "Cyberpunk 2077", total_elements: 0, ads_stripped: 0, used_headless: false, has_countdown_timer: false, elements: [
+      optional("datanodes.to"), optional("fuckingfast.co"),
+      ...parts("datanodes.to", 3), ...parts("fuckingfast.co", 3, { score: 95 }).map((e, i) => (i === 0 ? { ...e, is_best: true } : e)),
+      ...parts("filekeeper.net", 2, { package_name: "Cyberpunk_2077_-_fitgirl-repacks.site_-_" }),
+      el("rdr2", { tag: "img", target_url: "https://fitgirl-repacks.site/rdr2.jpg", file_kind: "images", dom_region: "aside", is_chrome: true, category: "high_utility", score: 95 }),
+    ] } as never }] });
+  const det = fg[0].children.find((g) => g.label === "Detected downloads")!;
+  assert.equal(det.children.length, 1, "three mirrors of one release make one folder; sidebar covers are not detected");
+  const release = det.children[0];
+  assert.deepEqual(release.children.map((m) => m.label), ["fuckingfast.co", "datanodes.to", "filekeeper.net"], "winner first, never reversed");
+  assert.deepEqual(release.children.map((m) => m.children.length), [3, 3, 2], "parts stay with their own hoster");
+  const starred: string[] = [];
+  walk(fg, (n) => { if (n.best) starred.push(n.id); });
+  assert.deepEqual(starred.filter((id) => id.includes("/pkg:")), ["fg/pkg:g-core/fuckingfast.co"], "only the top core mirror is starred");
+  assert.ok(!starred.some((id) => id.includes("-es")), "a language pack is never the best match");
+  const opt = fg[0].children.find((g) => g.label === "Optional & Language Packs")!;
+  assert.equal(isOpen(opt, initialView), false, "optional packs start collapsed");
+  assert.deepEqual(opt.children.map((f) => f.label).sort(), ["datanodes.to", "fuckingfast.co"], "one subfolder per hoster");
+  assert.ok(!fg[0].children.filter((g) => g.label !== "Other links").flatMap((g) => g.children).some((n) => n.label.includes("rdr2")),
+    "sidebar chrome is only in Other links");
+}
+
 console.log("Explore model tests passed");

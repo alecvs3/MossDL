@@ -41,19 +41,31 @@ class ResolveStaggerController:
                 state.clean_successes = 0
             return state.delay_seconds
 
+    @staticmethod
+    def classify_rejection(status_code: int | None = None, reason: str = "") -> str | None:
+        """``"rate"``, ``"challenge"`` or ``None`` (not attributable to pacing).
+
+        Shared with the Rust pacer feed in ``engine/host_control.py`` so both
+        pacers react to exactly the same rejections.
+        """
+        normalized = reason.lower()
+        if status_code in {429, 509} or "rate" in normalized or "wait" in normalized:
+            return "rate"
+        if any(marker in normalized for marker in (
+            "continuation_rejected", "provider_challenge_after_token", "solver_rejected",
+        )):
+            return "challenge"
+        return None
+
     def observe_rejection(self, host: str, *, status_code: int | None = None,
                           reason: str = "") -> float:
         """Apply feedback only for an attributable rate/challenge rejection."""
-        normalized = reason.lower()
-        is_rate = status_code in {429, 509} or "rate" in normalized or "wait" in normalized
-        is_challenge_rejection = any(marker in normalized for marker in (
-            "continuation_rejected", "provider_challenge_after_token", "solver_rejected",
-        ))
-        if not is_rate and not is_challenge_rejection:
+        kind = self.classify_rejection(status_code, reason)
+        if kind is None:
             return self.delay(host)
         with self._lock:
             state = self._states.setdefault(host.lower(), _HostState(self.initial))
-            multiplier = 1.75 if is_rate else 1.35
+            multiplier = 1.75 if kind == "rate" else 1.35
             state.delay_seconds = min(self.ceiling, max(self.initial, state.delay_seconds * multiplier))
             state.clean_successes = 0
             state.rejections += 1

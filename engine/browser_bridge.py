@@ -224,32 +224,37 @@ class NativeProtocolSession:
             session_data = envelope.get("session", {})
             domain = str(session_data.get("domain", "")).lower().strip()
             cookies = session_data.get("cookies", [])
+            user_agent = session_data.get("user_agent") or None
             ref = f"browser-session:{domain}"
             broker = getattr(getattr(self.dispatch, "__self__", None), "session_broker", None)
             if broker is not None:
                 broker.register(ref, domain, account_ref=f"browser:{domain}")
             service = getattr(self.dispatch, "__self__", None)
-            cookie_dict: dict[str, str] = {}
+            stored_count = 0
             if service is not None:
-                cookie_dict = {
-                    str(c.get("name")): str(c.get("value"))
-                    for c in cookies
-                    if isinstance(c, dict) and c.get("name") and c.get("value")
-                }
-                if hasattr(service, "set_host_session"):
-                    # Through the allowlist: only clearance cookies are kept, bound to
-                    # the browser's own (direct) network identity.
-                    service.set_host_session(domain, {
-                        "cookies": cookie_dict,
-                        "cf_clearance": cookie_dict.get("cf_clearance"),
-                        "user_agent": session_data.get("user_agent") or None,
-                        "route_profile_id": "direct",
-                    }, ttl=86400.0)
+                if hasattr(service, "save_browser_login_session"):
+                    saved = service.save_browser_login_session(domain, cookies, user_agent=user_agent)
+                    stored_count = int(saved.get("cookie_count", 0))
+                    ref = str(saved.get("reference") or ref)
+                else:
+                    cookie_dict = {
+                        str(c.get("name")): str(c.get("value"))
+                        for c in cookies
+                        if isinstance(c, dict) and c.get("name") and c.get("value") is not None
+                    }
+                    stored_count = len(cookie_dict)
+                    if hasattr(service, "set_host_session"):
+                        service.set_host_session(domain, {
+                            "cookies": cookie_dict,
+                            "cf_clearance": cookie_dict.get("cf_clearance"),
+                            "user_agent": user_agent,
+                            "route_profile_id": "direct",
+                        }, ttl=86400.0)
                 events = getattr(service, "events", None)
                 if events is not None:
                     events.emit("BrowserSessionSynced", None, {
                         "domain": domain,
-                        "cookie_count": len(cookie_dict),
+                        "cookie_count": stored_count,
                         "reference": ref,
                     })
             return {
@@ -258,7 +263,7 @@ class NativeProtocolSession:
                 "request_id": envelope["request_id"],
                 "connection_id": self.connection_id,
                 "status": "accepted",
-                "result": {"domain": domain, "cookie_count": len(cookie_dict), "reference": ref},
+                "result": {"domain": domain, "cookie_count": stored_count, "reference": ref},
             }
         identity = (envelope["batch_id"], envelope["request_id"])
         if identity in self.acknowledged:

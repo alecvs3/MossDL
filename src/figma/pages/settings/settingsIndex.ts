@@ -37,6 +37,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Startup", label: "Click'N'Load (CNL2)", sub: "Listen on 127.0.0.1:9666 for browser Click'N'Load links into LinkGrabber", words: "cnl cnl2 jdownloader 9666 filecrypt flashgot", toggle: "clickNLoad" },
   { tab: G, section: "Startup", label: "Setup Wizard", sub: "Launch the initial configuration wizard", words: "onboarding welcome first run" },
   { tab: G, section: "Startup", label: "Browser Extension", sub: "MossDL Capture for Chrome, Edge, and Firefox", words: "addon capture integration brave opera" },
+  { tab: G, section: "Startup", label: "Shared site logins", sub: "Browser cookies shared with MossDL (stored in OS keyring)", words: "cookies session browser auth login keyring", under: "Browser Extension" },
   { tab: G, section: "Storage", label: "Default save location", sub: "Where files are saved by default", words: "folder directory path destination download" },
   { tab: G, section: "Storage", label: "Clear history on exit", sub: "Remove completed items on close", words: "privacy delete", toggle: "clearOnExit" },
   { tab: G, section: "Storage", label: "Confirm before clearing", sub: "Ask before removing finished downloads from the list", words: "warning prompt dialog ask clear finished", toggle: "confirmClear" },
@@ -46,6 +47,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Downloads", label: "Retry attempts", sub: "Attempts before giving up", words: "count tries", under: "Retry failed downloads" },
   { tab: G, section: "Downloads", label: "Keep multi-part archives in their own folder", sub: "Save, extract, and group multi-part archive files inside a single package folder", words: "rar zip package subfolder extract group", toggle: "packageSubfolder" },
   { tab: G, section: "Downloads", label: "Delete archive parts after extraction", sub: "Remove .rar and split archive part files once extraction succeeds", words: "rar zip cleanup remove part files archive", toggle: "deleteArchivesAfterExtract" },
+  { tab: G, section: "Downloads", label: "Host cooldown decisions", sub: "Which engine decides when a busy site needs a break", words: "rust python breaker cooldown rate limit 429 throttle shadow compare" },
 
   { tab: N, section: "Speed", label: "Limit download speed", sub: "Cap bandwidth used by MossDL", words: "throttle slow rate", toggle: "speedLimit" },
   { tab: N, section: "Speed", label: "Speed cap", sub: "Maximum download speed", words: "limit mb/s bandwidth throttle", under: "Limit download speed" },

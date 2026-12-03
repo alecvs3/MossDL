@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "extension_version": "0.1.0",
+  "extension_version": "0.3.3",
   "protocol_version": "browser-capture/1",
   "native_host_name": "ai.transfer.manager.browser",
   "extension_ids": {
     "chrome": "dknlgnaknfaoflbmobdknjfjdagieccm",
-    "edge": "",
+    "edge": "dknlgnaknfaoflbmobdknjfjdagieccm",
     "firefox": "capture@mossdl.com"
   },
   "allowed_origins": [

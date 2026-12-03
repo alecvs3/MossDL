@@ -51,19 +51,49 @@ def _identity(url: str) -> tuple[str, str]:
     return parts[0], name
 
 
+_COOKIE_ATTRS = frozenset({
+    "path", "domain", "expires", "max-age", "samesite", "secure",
+    "httponly", "priority", "partitioned", "version", "comment",
+})
+
+
 def _headers(secrets: dict[str, Any]) -> dict[str, str]:
-    headers = {"User-Agent": str(secrets.get("user_agent") or _UA), "Accept": "*/*"}
+    clearance = secrets.get("clearance")
+    clearance_ua = clearance.get("user_agent") if isinstance(clearance, dict) else None
+    ua = str(secrets.get("user_agent") or clearance_ua or _UA)
+    headers = {"User-Agent": ua, "Accept": "*/*"}
     supplied = secrets.get("headers")
     if isinstance(supplied, dict):
         headers.update({str(key): str(value) for key, value in supplied.items()})
     return headers
 
 
+def _cookies_from_headers(headers: Any) -> dict[str, str]:
+    if not headers:
+        return {}
+    raw_values: list[str] = []
+    if hasattr(headers, "get_all"):
+        raw_values.extend(str(v) for v in (headers.get_all("set-cookie") or []) if v)
+    if not raw_values:
+        single = headers.get("set-cookie", "") if hasattr(headers, "get") else ""
+        if single:
+            raw_values.append(str(single))
+    parsed: dict[str, str] = {}
+    for header in raw_values:
+        for segment in re.split(r",(?=\s*[A-Za-z0-9_-]+=)", header):
+            first = segment.split(";", 1)[0].strip()
+            if "=" not in first:
+                continue
+            key, value = first.split("=", 1)
+            key = key.strip()
+            if not key or key.lower() in _COOKIE_ATTRS:
+                continue
+            parsed[key] = value.strip()
+    return parsed
+
+
 def _cookies(set_cookie: str) -> dict[str, str]:
-    return {
-        key: value
-        for key, value in re.findall(r"(?:^|[,; ])\s*([A-Za-z0-9_-]+)=([^;]+)", set_cookie or "")
-    }
+    return _cookies_from_headers({"set-cookie": set_cookie or ""})
 
 
 def _item(url: str, code: str, name: str, direct: str, size: int | None,
@@ -161,9 +191,13 @@ def resolve(url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedIte
     visible = re.sub(r"<a\b[^>]*>.*?</a>|<[^>]+>", " ", visible, flags=re.I | re.S)
     if response.status == 404 or _OFFLINE.search(visible):
         raise ProviderMappedError("DataNodes: File not found or deleted", "not_found", 404)
+    if response.status in {429, 509}:
+        raise ProviderMappedError(f"DataNodes landing rate limited (HTTP {response.status})", "rate_limited", int(response.status))
+    if response.status >= 500:
+        raise ProviderMappedError(f"DataNodes landing transient error (HTTP {response.status})", "transient_network", int(response.status))
     if response.status >= 400:
         raise ProviderUnavailable(f"DataNodes landing request failed with HTTP {response.status}")
-    cookies = _cookies(response.headers.get("set-cookie", "") if response.headers else "")
+    cookies = _cookies_from_headers(response.headers)
     discovered_size = _size(body)
 
     is_step1 = any(marker in body for marker in ('name="op" value="download1"', 'id="method_free"', 'name="method_free"'))
@@ -188,7 +222,11 @@ def resolve(url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedIte
             response = http_client.post("https://datanodes.to/download", data=form, headers=step_headers,
                                         timeout=15, session_key=jar)
         body = response.read(2 * 1024 * 1024).decode("utf-8", "replace")
-        cookies.update(_cookies(response.headers.get("set-cookie", "") if response.headers else ""))
+        cookies.update(_cookies_from_headers(response.headers))
+        if response.status in {429, 509}:
+            raise ProviderMappedError(f"DataNodes step one rate limited (HTTP {response.status})", "rate_limited", int(response.status))
+        if response.status >= 500:
+            raise ProviderMappedError(f"DataNodes step one transient error (HTTP {response.status})", "transient_network", int(response.status))
         if response.status >= 400:
             raise ProviderUnavailable(f"DataNodes step one failed with HTTP {response.status}")
 

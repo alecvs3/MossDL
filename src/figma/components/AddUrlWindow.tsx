@@ -1,6 +1,8 @@
 // The one place links come in. Paste anything — a file-host link, a direct
-// file, a folder, a shortlink, a release page, or a pile of links — and the
-// window works out what it is and shows the matching choices.
+// file, a folder, a shortlink, a video page, any other web page, or a pile of
+// links — and the window works out what it is and shows the matching choices.
+// A web page no plugin or yt-dlp handles is saved as HTML by default; finding
+// the links on it is Explore's job, one click away.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   analyzeLink,
@@ -14,7 +16,7 @@ import { ProviderTreePicker } from "./DownloadModal";
 import { SiteIcon } from "../ui/SiteIcon";
 import { allFileIds, buildPickerTree } from "../../treePicker";
 import { detectMultiPart } from "../../lib/multipart";
-import { groupPageLinks, linkFileName, splitPastedLinks, type LinkGroup, type PageLink } from "../../lib/pageLinks";
+import { splitPastedLinks } from "../../lib/pageLinks";
 
 type AddFn = (
   url: string,
@@ -212,222 +214,23 @@ function SingleFileView({
   );
 }
 
-function MirrorPicker({ group, value, onChange }: { group: LinkGroup; value: string; onChange: (host: string) => void }) {
-  if (group.mirrors.length < 2) {
-    return <span style={{ fontSize: "10px", color: "var(--ink-40)" }}>{group.mirrors[0]?.host}</span>;
-  }
-  return (
-    <div className="flex items-center gap-1 flex-wrap" role="radiogroup" aria-label={`Mirror for ${group.name}`}>
-      {group.mirrors.map((mirror) => {
-        const active = mirror.host === value;
-        return (
-          <button
-            key={mirror.host}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            onClick={(event) => {
-              event.stopPropagation();
-              onChange(mirror.host);
-            }}
-            className="flex items-center gap-1 px-1.5 py-0.5 rounded-md transition-colors"
-            style={{
-              fontSize: "10px",
-              background: active ? "var(--accent-soft)" : "var(--surface-05)",
-              border: `1px solid ${active ? "var(--accent-line)" : "var(--line-07)"}`,
-              color: active ? "var(--accent-light)" : "var(--ink-55)",
-            }}
-            title={mirror.providerId && mirror.providerId !== "generic" ? `${mirror.host} (supported host)` : mirror.host}
-          >
-            <ProviderIcon provider={detectProvider(mirror.links[0]?.target_url || "", mirror.providerId)} size={11} />
-            {mirror.host}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function PageView({
-  analysis,
-  mode,
-  onMode,
-  selected,
-  onToggleGroup,
-  mirrors,
-  onMirror,
-  otherSelected,
-  onToggleOther,
-  autoExtract,
-  onAutoExtract,
-  packageSubfolder,
-  onPackageSubfolder,
-  deleteArchivesAfterExtract,
-  onDeleteArchivesAfterExtract,
-}: {
-  analysis: IntakeAnalysis;
-  mode: "links" | "page";
-  onMode: (mode: "links" | "page") => void;
-  selected: Set<string>;
-  onToggleGroup: (key: string) => void;
-  mirrors: Record<string, string>;
-  onMirror: (key: string, host: string) => void;
-  otherSelected: Set<string>;
-  onToggleOther: (id: string) => void;
-  autoExtract: boolean;
-  onAutoExtract: (value: boolean) => void;
-  packageSubfolder: boolean;
-  onPackageSubfolder: (value: boolean) => void;
-  deleteArchivesAfterExtract: boolean;
-  onDeleteArchivesAfterExtract: (value: boolean) => void;
-}) {
+/** A web page: saved as HTML unless the user takes it to Explore. */
+function PageView({ analysis, canExplore }: { analysis: IntakeAnalysis; canExplore: boolean }) {
   const page = analysis.page!;
-  const grouped = useMemo(() => groupPageLinks(page.elements as PageLink[]), [page.elements]);
-  const [showOther, setShowOther] = useState(false);
-  const hasPackages = grouped.groups.some((group) => group.isPackage);
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="rounded-xl p-3 flex items-center gap-3" style={{ background: "var(--surface-03)", border: "1px solid var(--line-07)" }}>
         {/* Through the engine's favicon cache: a remote <img> would load outside the selected route. */}
         <SiteIcon url={page.url} />
         <div className="min-w-0 flex-1">
           <p className="truncate" style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-90)" }} title={page.title}>{page.title}</p>
-          <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-35)" }}>
-            Web page · {grouped.groups.length} download{grouped.groups.length === 1 ? "" : "s"} found · {hostOf(page.url)}
-          </p>
+          <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-35)" }}>Web page · {hostOf(page.url)}</p>
         </div>
       </div>
-
-      <div className="grid grid-cols-2 gap-1 p-1 rounded-lg" style={{ background: "var(--surface-04)" }} role="tablist">
-        {([
-          ["links", "Download the files on this page"],
-          ["page", "Save the page itself (.html)"],
-        ] as const).map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={mode === value}
-            onClick={() => onMode(value)}
-            className="px-2 py-1.5 transition-colors"
-            style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              borderRadius: "var(--radius-control)",
-              background: mode === value ? "var(--accent-soft)" : "transparent",
-              border: `1px solid ${mode === value ? "var(--accent-line)" : "transparent"}`,
-              color: mode === value ? "var(--accent-light)" : "var(--ink-50)",
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {mode === "page" ? (
-        <Notice tone="info">
-          Saves this page as <span style={{ fontFamily: "'JetBrains Mono',monospace" }}>{page.save_as}</span> instead of downloading what it links to.
-        </Notice>
-      ) : (
-        <>
-          {page.error && <Notice tone="warn">Couldn't read this page's links ({page.error}). You can still save the page itself.</Notice>}
-          {!page.error && grouped.groups.length === 0 && (
-            <Notice tone="warn">No downloads found on this page. Pick links below, or save the page itself.</Notice>
-          )}
-          {grouped.groups.length > 0 && (
-            <Section title="Downloads">
-              <div className="space-y-1.5">
-                {grouped.groups.map((group) => {
-                  const host = mirrors[group.key] ?? group.defaultMirror;
-                  const mirror = group.mirrors.find((item) => item.host === host) ?? group.mirrors[0];
-                  const checked = selected.has(group.key);
-                  return (
-                    <div
-                      key={group.key}
-                      className="rounded-lg px-3 py-2 cursor-pointer transition-colors"
-                      onClick={() => onToggleGroup(group.key)}
-                      style={{
-                        background: checked ? "var(--accent-soft)" : "var(--surface-03)",
-                        border: `1px solid ${checked ? "var(--accent-line)" : "var(--line-06)"}`,
-                      }}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <input type="checkbox" checked={checked} readOnly className="accent-blue-400 pointer-events-none" aria-label={group.name} />
-                        {group.isPackage && (
-                          <span className="px-1.5 rounded shrink-0" style={{ fontSize: "8.5px", fontWeight: 700, background: "rgba(192,132,252,0.15)", color: "#d8b4fe" }}>
-                            {mirror.links.length} PARTS
-                          </span>
-                        )}
-                        {group.optional && (
-                          <span className="px-1.5 rounded shrink-0" style={{ fontSize: "8.5px", fontWeight: 700, background: "rgba(148,163,184,0.15)", color: "#cbd5e1" }}>
-                            OPTIONAL
-                          </span>
-                        )}
-                        <span className="truncate flex-1" style={{ fontSize: "11.5px", fontWeight: 500, color: "var(--ink-90)" }} title={group.name}>
-                          {group.name}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 mt-1.5 ml-5">
-                        <span style={{ fontSize: "9.5px", color: "var(--ink-35)" }}>
-                          {group.mirrors.length > 1 ? `${group.mirrors.length} mirrors:` : "From"}
-                        </span>
-                        <MirrorPicker group={group} value={mirror.host} onChange={(next) => onMirror(group.key, next)} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </Section>
-          )}
-          {hasPackages && (
-            <ArchiveOptionsPanel
-              autoExtract={autoExtract}
-              onAutoExtract={onAutoExtract}
-              packageSubfolder={packageSubfolder}
-              onPackageSubfolder={onPackageSubfolder}
-              deleteArchivesAfterExtract={deleteArchivesAfterExtract}
-              onDeleteArchivesAfterExtract={onDeleteArchivesAfterExtract}
-              extractLabel="Extract multi-part archives automatically once every part is in"
-            />
-          )}
-          {grouped.other.length > 0 && (
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowOther((value) => !value)}
-                className="flex items-center gap-1"
-                style={{ fontSize: "10.5px", color: "var(--ink-45)" }}
-                aria-expanded={showOther}
-              >
-                <Icon d={showOther ? ic.chevronDown : ic.chevronRight} size={11} />
-                Other links on this page ({grouped.other.length})
-              </button>
-              {showOther && (
-                <div className="mt-1.5 max-h-48 overflow-y-auto rounded-lg" style={{ border: "1px solid var(--line-06)" }}>
-                  {grouped.other.map((link) => (
-                    <label
-                      key={link.id}
-                      className="flex items-center gap-2 px-2.5 py-1.5 cursor-pointer hover:bg-white/[0.03]"
-                      style={{ opacity: link.unsupported ? 0.45 : 1 }}
-                      title={link.unsupported ? "Magnet and torrent links aren't supported" : link.target_url}
-                    >
-                      <input
-                        type="checkbox"
-                        disabled={link.unsupported}
-                        checked={otherSelected.has(link.id)}
-                        onChange={() => onToggleOther(link.id)}
-                        className="accent-blue-400"
-                      />
-                      <span className="truncate flex-1" style={{ fontSize: "10.5px", color: "var(--ink-80)" }}>{link.text || link.target_url}</span>
-                      <span className="shrink-0" style={{ fontSize: "9.5px", color: "var(--ink-30)" }}>{link.host || "magnet"}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </>
-      )}
+      <Notice tone="info">
+        Saves this page as <span style={{ fontFamily: "'JetBrains Mono',monospace" }}>{page.save_as}</span>.
+        {canExplore && " To download the images, videos or files it links to, open it in Explore."}
+      </Notice>
     </div>
   );
 }
@@ -446,7 +249,6 @@ function BatchView({ entries, unchecked, onToggle, onOpen }: {
           const blocked = analysis?.kind === "unsupported" || analysis?.kind === "page";
           const checked = !blocked && entry.state !== "error" && !unchecked.has(entry.url);
           const provider = detectProvider(analysis?.url || entry.url, analysis?.provider_id);
-          const pageCount = analysis?.page ? groupPageLinks(analysis.page.elements as PageLink[]).groups.length : 0;
           return (
             <div key={entry.url} className="flex items-center gap-2 px-2.5 py-2">
               <input
@@ -472,7 +274,7 @@ function BatchView({ entries, unchecked, onToggle, onOpen }: {
                     : entry.state === "error"
                     ? entry.error
                     : analysis?.kind === "page"
-                    ? `Web page · ${pageCount} download${pageCount === 1 ? "" : "s"} found`
+                    ? "Web page · review it to save or explore"
                     : analysis?.kind === "unsupported"
                     ? analysis.message
                     : `${analysis?.kind === "hoster" ? analysis.provider_name : KIND_LABEL[analysis!.kind]} · ${hostOf(analysis!.url)}`}
@@ -515,10 +317,6 @@ export function AddUrlWindow({
   const [autoExtract, setAutoExtract] = useState(autoExtractDefault);
   const [packageSubfolder, setPackageSubfolder] = useState(packageSubfolderDefault);
   const [deleteArchivesAfterExtract, setDeleteArchivesAfterExtract] = useState(deleteArchivesAfterExtractDefault);
-  const [pageMode, setPageMode] = useState<"links" | "page">("links");
-  const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set());
-  const [mirrorChoice, setMirrorChoice] = useState<Record<string, string>>({});
-  const [otherSelected, setOtherSelected] = useState<Set<string>>(new Set());
   const [unchecked, setUnchecked] = useState<Set<string>>(new Set());
   const [treeItems, setTreeItems] = useState<ProviderTreeItem[]>([]);
   const [treeSelected, setTreeSelected] = useState<string[]>([]);
@@ -581,10 +379,6 @@ export function AddUrlWindow({
     const request = ++requestRef.current;
     setName("");
     setNameEdited(false);
-    setPageMode("links");
-    setSelectedGroups(new Set());
-    setMirrorChoice({});
-    setOtherSelected(new Set());
     setUnchecked(new Set());
     setTreeItems([]);
     setTreeSelected([]);
@@ -617,12 +411,6 @@ export function AddUrlWindow({
   // Defaults once a single link has been understood.
   useEffect(() => {
     if (!analysis) return;
-    if (analysis.kind === "page" && analysis.page) {
-      const grouped = groupPageLinks(analysis.page.elements as PageLink[]);
-      setSelectedGroups(new Set(grouped.groups.filter((group) => !group.optional).map((group) => group.key)));
-      // A web page goes to Explore by default (the primary button); saving its
-      // HTML is only ever an explicit choice in the page view.
-    }
     if (!nameEdited) setName(analysis.file?.name || leafName(analysis.url) || "");
     if (analysis.kind === "folder") {
       const request = requestRef.current;
@@ -658,63 +446,30 @@ export function AddUrlWindow({
       case "folder":
         if (treeItems.length && !treeSelected.length) return [];
         return [{ url: analysis.url, selectedItemIds: treeItems.length ? treeSelected : undefined, autoExtract }];
-      case "page": {
-        const page = analysis.page!;
-        if (pageMode === "page") return [{ url: page.url, displayName: page.save_as }];
-        const grouped = groupPageLinks(page.elements as PageLink[]);
-        const adds: PlannedAdd[] = [];
-        for (const group of grouped.groups) {
-          if (!selectedGroups.has(group.key)) continue;
-          const host = mirrorChoice[group.key] ?? group.defaultMirror;
-          const mirror = group.mirrors.find((item) => item.host === host) ?? group.mirrors[0];
-          for (const link of mirror.links) adds.push({ url: link.target_url, displayName: linkFileName(link), autoExtract });
-        }
-        for (const link of grouped.other) {
-          if (otherSelected.has(link.id)) adds.push({ url: link.target_url, displayName: linkFileName(link) });
-        }
-        return adds;
-      }
+      case "page":
+        // The page itself, as HTML. Its links are Explore's job.
+        return analysis.page ? [{ url: analysis.page.url, displayName: analysis.page.save_as, autoExtract: false }] : [];
       default:
         // Only override the engine's filename when the user typed one.
         return [{ url: analysis.url, displayName: nameEdited && name.trim() ? name.trim() : undefined, autoExtract }];
     }
-  }, [entries, unchecked, analysis, single, treeItems.length, treeSelected, pageMode, selectedGroups, mirrorChoice, otherSelected, name, nameEdited, autoExtract]);
+  }, [entries, unchecked, analysis, single, treeItems.length, treeSelected, name, nameEdited, autoExtract]);
 
   const checking = entries.some((entry) => entry.state === "checking");
   const actionLabel = (() => {
-    if (analysis?.kind === "page" && pageMode === "page") return "Save page";
+    if (analysis?.kind === "page") return "Download HTML";
     if (plan.length > 1) return `Download ${plan.length} files`;
     if (single?.state === "error") return "Add anyway";
     return "Download";
   })();
 
-  // A web page that is not a file, a file host or a shortlink to one: offer both Explore and Download HTML.
+  // A web page that is not a file, a file host, a video or a shortlink to one:
+  // Download HTML is the default, Explore the alternative.
   const explorePage = Boolean(onExplore && analysis?.kind === "page" && analysis.page);
   const bringToExplore = () => {
     if (!analysis?.page || !onExplore) return;
     onExplore(analysis.page.url);
     onClose();
-  };
-  const downloadPageHtml = async () => {
-    if (!analysis?.page || submitting || !savePath.trim()) return;
-    setSubmitting(true);
-    try {
-      await onAdd(
-        analysis.page.url,
-        savePath,
-        undefined,
-        undefined,
-        analysis.page.save_as,
-        false,
-        true,
-        { packageSubfolder, deleteArchivesAfterExtract }
-      );
-      onDismissCaptured?.();
-      onAdded?.(1);
-      onClose();
-    } finally {
-      setSubmitting(false);
-    }
   };
 
   const submit = async () => {
@@ -732,7 +487,7 @@ export function AddUrlWindow({
           item.displayName,
           item.autoExtract,
           isLast,
-          { packageSubfolder, deleteArchivesAfterExtract }
+          { packageSubfolder, deleteArchivesAfterExtract, ...(captureBatchId ? { captureBatchId } : {}) }
         );
       }
       onDismissCaptured?.();
@@ -754,7 +509,7 @@ export function AddUrlWindow({
           </span>
           <div className="flex-1 min-w-0">
             <h2 className="dlg-title">{lockedUrl ? "Review Captured Download" : "Add download"}</h2>
-            <p className="dlg-subtitle">{lockedUrl ? "Review items, folder tree, and destination before queuing" : "Links, file hosts, folders and release pages"}</p>
+            <p className="dlg-subtitle">{lockedUrl ? "Review items, folder tree, and destination before queuing" : "Links, file hosts, folders, videos and web pages"}</p>
           </div>
           <button type="button" onClick={onClose} title="Close (Esc)" aria-label="Close" className="dlg-close">
             <Icon d={ic.close} size={15} />
@@ -781,16 +536,13 @@ export function AddUrlWindow({
             value={text}
             onChange={(event) => !lockedUrl && setText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && explorePage && !checking) {
-                event.preventDefault();
-                bringToExplore();
-              } else if (event.key === "Enter" && !event.shiftKey && plan.length && !checking) {
+              if (event.key === "Enter" && !event.shiftKey && plan.length && !checking) {
                 event.preventDefault();
                 void submit();
               }
             }}
             rows={links.length > 1 ? 4 : 2}
-            placeholder={lockedUrl ? "Captured download link" : "Paste a link, several links, or a page with downloads on it"}
+            placeholder={lockedUrl ? "Captured download link" : "Paste a link or several links"}
             className="dlg-input"
             spellCheck={false}
             aria-label="Links to download"
@@ -833,7 +585,7 @@ export function AddUrlWindow({
             <div className="dlg-card">
               {[
                 [ic.download, "File hosts", "DataNodes, Mega, Gofile, Pixeldrain… one file or a whole folder"],
-                [ic.globe, "Release pages", "Multi-part releases: finds every part and picks one mirror"],
+                [ic.globe, "Videos and web pages", "Video sites download the video; other pages save as HTML or open in Explore"],
                 [ic.link, "Direct files and shortlinks", "Shortlinks are unwrapped before anything downloads"],
                 [ic.clipboardList, "Many links at once", "Paste a list and add them all in one go"],
               ].map(([icon, title, body]) => (
@@ -898,37 +650,7 @@ export function AddUrlWindow({
           )}
 
           {analysis?.kind === "page" && analysis.page && (
-            <PageView
-              analysis={analysis}
-              mode={pageMode}
-              onMode={setPageMode}
-              selected={selectedGroups}
-              onToggleGroup={(key) =>
-                setSelectedGroups((current) => {
-                  const next = new Set(current);
-                  if (next.has(key)) next.delete(key);
-                  else next.add(key);
-                  return next;
-                })
-              }
-              mirrors={mirrorChoice}
-              onMirror={(key, host) => setMirrorChoice((current) => ({ ...current, [key]: host }))}
-              otherSelected={otherSelected}
-              onToggleOther={(id) =>
-                setOtherSelected((current) => {
-                  const next = new Set(current);
-                  if (next.has(id)) next.delete(id);
-                  else next.add(id);
-                  return next;
-                })
-              }
-              autoExtract={autoExtract}
-              onAutoExtract={setAutoExtract}
-              packageSubfolder={packageSubfolder}
-              onPackageSubfolder={setPackageSubfolder}
-              deleteArchivesAfterExtract={deleteArchivesAfterExtract}
-              onDeleteArchivesAfterExtract={setDeleteArchivesAfterExtract}
-            />
+            <PageView analysis={analysis} canExplore={explorePage} />
           )}
 
           {entries.length > 1 && (
@@ -992,38 +714,25 @@ export function AddUrlWindow({
             <button type="button" onClick={onClose} className="dlg-button">
               Cancel
             </button>
-            {explorePage ? (
-              <>
-                {plan.length > 0 ? (
-                  <button type="button" onClick={() => void submit()} disabled={checking || submitting || !savePath.trim()} className="dlg-button">
-                    {submitting ? "Adding…" : actionLabel}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void downloadPageHtml()}
-                    disabled={checking || submitting || !savePath.trim()}
-                    className="dlg-button"
-                    title="Download the page itself as an HTML file"
-                  >
-                    {submitting ? "Adding…" : "Download HTML"}
-                  </button>
-                )}
-                <button type="button" onClick={bringToExplore} className="dlg-button primary"
-                  title="Open in Explore to find images, videos, links, and download buttons on this page">
-                  Explore for media &amp; links
-                </button>
-              </>
-            ) : (
+            {explorePage && (
               <button
                 type="button"
-                onClick={() => void submit()}
-                disabled={!plan.length || checking || submitting || !savePath.trim()}
-                className="dlg-button primary"
+                onClick={bringToExplore}
+                className="dlg-button"
+                title="Open in Explore to find images, videos, links, and download buttons on this page"
               >
-                {submitting ? "Adding…" : checking ? "Checking…" : actionLabel}
+                Open in Explore
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={!plan.length || checking || submitting || !savePath.trim()}
+              className="dlg-button primary"
+              title={analysis?.kind === "page" ? "Download the page itself as an HTML file" : undefined}
+            >
+              {submitting ? "Adding…" : checking ? "Checking…" : actionLabel}
+            </button>
           </div>
         </div>
       </div>

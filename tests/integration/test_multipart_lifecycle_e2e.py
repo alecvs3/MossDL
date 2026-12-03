@@ -37,6 +37,7 @@ class _MockArchiveWorkerBackend:
         policy: dict[str, Any] | None = None,
         control: Any = None,
         job_id: str | None = None,
+        progress: Any = None,
     ) -> dict[str, Any]:
         self.calls += 1
         out = Path(output_directory)

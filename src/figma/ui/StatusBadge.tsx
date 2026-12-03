@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { stageCountdownRemaining, type DownloadStatus, type HistoryStatus } from "../types";
 import type { TaskState } from "../../api";
+import { formatDuration } from "../../lib/format";
 
 interface StatusBadgeProps {
   status: DownloadStatus | HistoryStatus;
@@ -11,6 +12,8 @@ interface StatusBadgeProps {
   stageEnteredAt?: number;
   error?: string;
   pausedReason?: string;
+  /** Unix seconds when an engine-reported queue wait (cooldown, schedule) ends. */
+  waitUntil?: number;
 }
 
 // Canonical lifecycle stage presentation. Colors key off the engine-owned
@@ -27,14 +30,17 @@ const STAGE_STYLE: Record<string, { c: string; bg: string; dot: boolean }> = {
   unraring_pending: { c: "#c084fc", bg: "rgba(192, 132, 252, 0.18)", dot: true },
   unraring_extracting: { c: "#c084fc", bg: "rgba(192, 132, 252, 0.18)", dot: true },
   archive_cleanup: { c: "#c084fc", bg: "rgba(192, 132, 252, 0.18)", dot: true },
+  archive_failed: { c: "var(--danger)", bg: "rgba(239,68,68,0.16)", dot: false },
+  archive_needs_user: { c: "#fbbf24", bg: "rgba(251, 191, 36, 0.18)", dot: false },
   completed: { c: "var(--success)", bg: "rgba(20,174,92,0.14)", dot: false },
   failed: { c: "var(--danger)", bg: "rgba(239,68,68,0.16)", dot: false },
 };
 
-export function StatusBadge({ status, rawState, detailedStatus, stage, stageDetail, stageEnteredAt, error, pausedReason }: StatusBadgeProps) {
-  // Tick once per second only while projecting the engine-timed wait stage.
+export function StatusBadge({ status, rawState, detailedStatus, stage, stageDetail, stageEnteredAt, error, pausedReason, waitUntil }: StatusBadgeProps) {
+  // Tick once per second only while projecting an engine-timed wait.
   const [clock, setClock] = useState(() => Date.now() / 1000);
-  const countingDown = !!rawState && stage === "hoster_wait_timer";
+  const queuedWait = rawState === "queued" && typeof waitUntil === "number" && waitUntil > clock;
+  const countingDown = (!!rawState && stage === "hoster_wait_timer") || queuedWait;
   useEffect(() => {
     if (!countingDown) return;
     const timer = window.setInterval(() => setClock(Date.now() / 1000), 1000);
@@ -83,7 +89,9 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
         case "queued":
           c = "var(--ink-45)";
           bg = "var(--surface-08)";
-          label = detailedStatus || "Starting";
+          label = queuedWait
+            ? `${detailedStatus || "Waiting"} (${formatDuration(waitUntil! - clock)})`
+            : detailedStatus || "Starting";
           dot = false;
           break;
         case "downloading":

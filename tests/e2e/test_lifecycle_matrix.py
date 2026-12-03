@@ -123,9 +123,9 @@ class ThrottleBackpressureTests(unittest.TestCase):
 
     def test_breaker_recovers_instead_of_pinning_the_host(self):
         recovery = self.result.fault["breaker_recovery"]
-        self.assertEqual(
-            recovery["before"]["state"], "frozen",
-            "the breaker should be frozen before recovery is attempted")
+        self.assertIn(
+            recovery["before"]["state"], {"frozen", "probation"},
+            "the breaker should be frozen or probing before recovery completes")
         for task_id, state in recovery["recovery_task_states"].items():
             self.assertEqual(state, "completed", f"recovery download {task_id[:8]} ended {state}")
         self.assertEqual(

@@ -42,14 +42,14 @@ BREAKER_FROZEN = "frozen"
 BREAKER_PROBATION = "probation"
 
 _BREAKER_BASELINE = 1
-_BREAKER_MIN_COOLDOWN = 300.0
-_BREAKER_MAX_COOLDOWN = 900.0
+_BREAKER_MIN_COOLDOWN = 5.0
+_BREAKER_MAX_COOLDOWN = 90.0
 _BREAKER_K_SUCCESSES = 5
 _BREAKER_SUCCESS_SPAN_SECONDS = 10.0
 _BREAKER_RANGE_COMPLETIONS = 3
 _BREAKER_DECAY_SECONDS = 24 * 60 * 60.0
 _BREAKER_DECAY_CAP = 8
-_BREAKER_MAX_TRIP_STEPS = 3
+_BREAKER_MAX_TRIP_STEPS = 4
 _BREAKER_STATE_PREFIX = "__breaker__:"
 # Upward probing on a CLOSED breaker: one extra stream at a time, at most this
 # often, never beyond this cap.
@@ -853,8 +853,15 @@ class HostConcurrencyAuditor:
             breaker.consecutive_trips = min(
                 max(1, breaker.consecutive_trips) + 1, _BREAKER_MAX_TRIP_STEPS
             )
-        base = max(float(retry_after or 0.0), _BREAKER_MIN_COOLDOWN)
-        cooldown = min(base * (2 ** (breaker.consecutive_trips - 1)), _BREAKER_MAX_COOLDOWN)
+        if retry_after and float(retry_after) > 0.0:
+            # Honor server-provided Retry-After directly (bounded) instead of
+            # overriding short Retry-After values with a multi-minute floor.
+            cooldown = min(max(1.0, float(retry_after)), _BREAKER_MAX_COOLDOWN)
+        else:
+            cooldown = min(
+                _BREAKER_MIN_COOLDOWN * (2 ** (breaker.consecutive_trips - 1)),
+                _BREAKER_MAX_COOLDOWN,
+            )
         breaker.state = BREAKER_FROZEN
         breaker.baseline = _BREAKER_BASELINE
         breaker.cooldown_until = now + cooldown
@@ -1033,6 +1040,34 @@ class HostConcurrencyAuditor:
             ),
         })
         return True
+
+    def record_resolve_success(self, host: str, task_id: str = "") -> bool:
+        """Advance or close a control-plane host breaker when resolution succeeds.
+
+        Landing hosts (e.g. ``datanodes.to``) hand byte transfer off to separate
+        storage CDN hosts (e.g. ``tunnel5.dlproxy.uk``), so they never receive
+        byte-stream progress events. Reporting clean resolve completions lets
+        their probation breaker close instead of stranding in PROBATION forever.
+        """
+        clean = (host or "").lower().strip()
+        if not clean:
+            return False
+        now = time.time()
+        recovered = False
+        with self._lock:
+            prof = self._profiles.get(clean)
+            if not prof:
+                return False
+            if prof.breaker.state == BREAKER_FROZEN and prof.breaker.cooldown_until <= now:
+                prof.breaker.state = BREAKER_PROBATION
+                prof.breaker.probe_started_at = now
+            if prof.breaker.state == BREAKER_PROBATION:
+                recovered = self._advance_probation_locked(
+                    prof, task_id or "resolve", now, bytes_delta=0, completed_range=True,
+                )
+        if recovered:
+            self.save_profile(clean)
+        return recovered
 
     def reset_breaker(self, host: str, reason: str = "manual_reset") -> bool:
         """Administratively close a breaker; returns True when a non-closed state was cleared."""

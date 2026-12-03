@@ -3,10 +3,13 @@
 One entry point, :func:`analyze_link`, answers "what should the Add window
 show for this URL?":
 
-* ``hoster``   a file-host link a dedicated provider understands (single file)
+* ``hoster``   a file-host link a dedicated provider understands (single file),
+               or a video page yt-dlp has a dedicated extractor for
 * ``folder``   a file-host folder that can be browsed and picked from
 * ``file``     a plain URL that serves a file directly
-* ``page``     a web page; its download links are extracted and grouped
+* ``page``     any other web page; it is saved as HTML unless the user takes
+               it to Explore. The page is never crawled here: crawling is
+               Explore's job and could take long enough to stall the window.
 * ``shortlink`` a link shortener that could not be unwrapped right now
 * ``unsupported`` something the engine cannot download (e.g. magnet links)
 * ``unknown``  the link could not be checked; it can still be added as-is
@@ -16,6 +19,7 @@ Network access and provider lookups are injected so the logic is testable.
 
 from __future__ import annotations
 
+import html
 import re
 import socket
 import urllib.error
@@ -31,8 +35,10 @@ _BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 )
 _PAGE_TYPES = {"text/html", "application/xhtml+xml"}
-# Page elements worth annotating with a provider; the rest are navigation.
-_DOWNLOAD_CATEGORIES = {"high_utility", "candidate"}
+# Enough of a page to reach its <title>; the rest is never read.
+_TITLE_READ_BYTES = 64 * 1024
+_TITLE_RE = re.compile(rb"<title[^>]*>(.*?)</title", re.I | re.S)
+_VIDEO_PROVIDER = {"provider_id": "media", "provider_name": "Video"}
 
 
 def _filename_from_headers(headers: Message, url: str) -> str | None:
@@ -45,8 +51,33 @@ def _filename_from_headers(headers: Message, url: str) -> str | None:
     return leaf if "." in leaf else None
 
 
+def _title_from(body: bytes, charset: str | None) -> str | None:
+    match = _TITLE_RE.search(body)
+    if not match:
+        return None
+    text = match.group(1).decode(charset or "utf-8", errors="replace")
+    return re.sub(r"\s+", " ", html.unescape(text)).strip() or None
+
+
+def _read_title(response: Any) -> str | None:
+    charset = response.headers.get_content_charset() if hasattr(response.headers, "get_content_charset") else None
+    return _title_from(response.read(_TITLE_READ_BYTES), charset)
+
+
+def _fetch_title(url: str, timeout: float) -> str | None:
+    """A plain GET of the page's first bytes, for servers that honoured the probe's Range."""
+    request = urllib.request.Request(url, headers={
+        "User-Agent": _BROWSER_UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+    try:
+        with route_http.urlopen(request, timeout=timeout) as response:
+            return _read_title(response)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        # The title only names the saved file; the host name stands in for it.
+        return None
+
+
 def probe_url(url: str, timeout: float = 12.0) -> dict[str, Any]:
-    """Fetch response headers only, to tell a file from a web page."""
+    """Fetch response headers, to tell a file from a web page, and a page's title."""
     request = urllib.request.Request(url, headers={
         "User-Agent": _BROWSER_UA,
         "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
@@ -75,14 +106,21 @@ def probe_url(url: str, timeout: float = 12.0) -> dict[str, Any]:
         elif (headers.get("Content-Length") or "").isdigit() and getattr(response, "status", None) != 206:
             size = int(headers["Content-Length"])
         attachment = "attachment" in (headers.get("Content-Disposition") or "").lower()
+        status = getattr(response, "status", None) or getattr(response, "code", None)
+        is_page = content_type in _PAGE_TYPES and not attachment
+        title = None
+        if is_page:
+            # A server that honoured the Range sent one byte; ask again for the head.
+            title = _fetch_title(final_url, timeout) if status == 206 else _read_title(response)
         return {
             "ok": True,
-            "status": getattr(response, "status", None) or getattr(response, "code", None),
+            "status": status,
             "final_url": final_url,
             "content_type": content_type,
             "size": size,
             "filename": _filename_from_headers(headers, final_url),
-            "is_page": content_type in _PAGE_TYPES and not attachment,
+            "is_page": is_page,
+            "title": title,
         }
     finally:
         response.close()
@@ -99,13 +137,17 @@ def analyze_link(
     url: str,
     *,
     inspect: Callable[[str], dict[str, Any]],
-    provider_for: Callable[[str], str],
     is_shortlink: Callable[[str], bool],
     unwrap_shortlink: Callable[[str], tuple[str, list[dict[str, Any]]]],
     probe: Callable[[str], dict[str, Any]],
-    crawl: Callable[[str], dict[str, Any]],
+    media_can_handle: Callable[[str], bool] | None = None,
+    provider_for: Callable[[str], str] | None = None,
     _depth: int = 0,
 ) -> dict[str, Any]:
+    # `provider_for` is still accepted from the engine, but a page's links are
+    # no longer crawled and annotated here (see the module docstring).
+    del provider_for
+    can_handle_media = media_can_handle or _ytdlp_can_handle
     url = strip_tracking_params(url.strip())
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme == "magnet":
@@ -128,12 +170,16 @@ def analyze_link(
             return {**base, "kind": "shortlink",
                     "message": f"Couldn't unwrap this shortlink right now ({exc}). It will be unwrapped when the download starts."}
         if final_url and final_url != url:
-            result = analyze_link(final_url, inspect=inspect, provider_for=provider_for,
+            result = analyze_link(final_url, inspect=inspect,
                                   is_shortlink=is_shortlink, unwrap_shortlink=unwrap_shortlink,
-                                  probe=probe, crawl=crawl, _depth=_depth + 1)
+                                  probe=probe, media_can_handle=can_handle_media, _depth=_depth + 1)
             return {**result, "via_shortlink": {"url": url, "hops": len(hops)}}
         return {**base, "kind": "shortlink",
                 "message": "This shortlink didn't lead anywhere yet. It will be unwrapped when the download starts."}
+
+    if can_handle_media(url):
+        # yt-dlp has a dedicated extractor (YouTube, Vimeo, ...): download the video.
+        return {**base, **_VIDEO_PROVIDER, "kind": "hoster"}
 
     probed = probe(url)
     if not probed.get("ok"):
@@ -156,36 +202,25 @@ def analyze_link(
             "mime": probed.get("content_type") or None,
         }}
 
-    try:
-        page = crawl(final_url)
-    except Exception as exc:
-        return {**base, "kind": "page", "page": {
-            "url": final_url, "title": urllib.parse.urlsplit(final_url).hostname or final_url,
-            "elements": [], "total_elements": 0, "error": str(exc),
-            "save_as": _page_filename("", final_url),
-        }}
-    elements = []
-    for element in page.get("elements", []):
-        element = dict(element)
-        target = strip_tracking_params(str(element.get("target_url") or ""))
-        if target:
-            element["target_url"] = target
-        if element.get("category") in _DOWNLOAD_CATEGORIES and target.startswith(("http://", "https://")):
-            try:
-                element["provider_id"] = provider_for(target)
-            except Exception:
-                element["provider_id"] = None
-        if target.lower().startswith("magnet:"):
-            element["unsupported"] = True
-        elements.append(element)
+    if final_url != url and can_handle_media(final_url):
+        return {**base, **_VIDEO_PROVIDER, "url": final_url, "kind": "hoster", "redirected_from": url}
+    title = probed.get("title") or ""
     return {**base, "kind": "page", "page": {
         "url": final_url,
-        "title": page.get("title") or final_url,
-        "favicon": page.get("favicon"),
-        "total_elements": page.get("total_elements", len(elements)),
-        "ads_stripped": page.get("ads_stripped", 0),
-        "used_headless": page.get("used_headless", False),
-        "has_countdown_timer": page.get("has_countdown_timer", False),
-        "elements": elements,
-        "save_as": _page_filename(page.get("title") or "", final_url),
+        "title": title or urllib.parse.urlsplit(final_url).hostname or final_url,
+        "elements": [],
+        "total_elements": 0,
+        "save_as": _page_filename(title, final_url),
     }}
+
+
+_MEDIA_EXTRACTOR: Any = None
+
+
+def _ytdlp_can_handle(url: str) -> bool:
+    """yt-dlp's own extractor match, built once per engine."""
+    global _MEDIA_EXTRACTOR
+    if _MEDIA_EXTRACTOR is None:
+        from .media_extractor import MediaExtractor
+        _MEDIA_EXTRACTOR = MediaExtractor()
+    return _MEDIA_EXTRACTOR.can_handle(url)

@@ -270,7 +270,7 @@ class HeadlessWorkflowTests(unittest.TestCase):
             exit_code = cli_main([
                 "--data-dir", str(self.root), "rpc", "archive_status",
                 "--params-file", str(archive_req_file),
-                "--token", self.token,
+                f"--token={self.token}",
             ])
         self.assertEqual(exit_code, 0)
         cli_out = json.loads(out_buf.getvalue())

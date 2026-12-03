@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .errors import DownloadCanceled, NeedsUser
 from .platform import subprocess_creationflags
@@ -25,6 +25,36 @@ def _sanitize_job_id(job_id: str) -> str:
 def completion_sentinel_path(output_directory: str | Path, job_id: str) -> Path:
     """Sentinel written by archive-worker only after a fully successful promote."""
     return Path(output_directory) / f"{ARCHIVE_COMPLETE_PREFIX}{_sanitize_job_id(job_id)}"
+
+
+def staging_directory_path(output_directory: str | Path, job_id: str) -> Path:
+    """Where archive-worker writes before promoting: beside the output directory
+    (mirrors `staging_directory` in src-tauri/src/archive_worker_main.rs)."""
+    return Path(output_directory).parent / f"{ARCHIVE_STAGING_PREFIX}{_sanitize_job_id(job_id)}"
+
+
+class ArchiveNoSpace(RuntimeError):
+    """The output drive cannot hold the extracted files (worker code ARCHIVE_NO_SPACE)."""
+
+
+class ArchiveStalled(TimeoutError):
+    """The worker wrote nothing for longer than the stall timeout."""
+
+
+def _format_bytes(size: int) -> str:
+    return f"{size / 1024**3:.1f} GB" if size >= 1024**3 else f"{size / 1024**2:.0f} MB"
+
+
+def _tree_bytes(root: Path) -> int:
+    """Bytes under `root` right now. Files the worker renames away mid-walk are skipped."""
+    total = 0
+    for directory, _dirs, files in os.walk(root):
+        for name in files:
+            try:
+                total += os.stat(os.path.join(directory, name)).st_size
+            except OSError:
+                continue  # promoted between the listing and the stat: counted again in the output
+    return total
 
 
 def find_archive_worker() -> Path | None:
@@ -46,7 +76,12 @@ class ArchiveBackend:
     """Supervises the isolated Rust archive worker over JSON-RPC."""
 
     def __init__(self) -> None:
+        # A call that writes nothing watchable (probe, list) must answer in this time.
         self.call_timeout: float = float(os.environ.get("ARCHIVE_WORKER_TIMEOUT", "3600"))
+        # An extraction has no fixed limit (47 GB on a hard drive takes hours); it
+        # fails only when its staged output stops changing for this long.
+        self.stall_timeout: float = float(os.environ.get("ARCHIVE_WORKER_STALL_TIMEOUT", "600"))
+        self.progress_interval: float = float(os.environ.get("ARCHIVE_WORKER_PROGRESS_INTERVAL", "3"))
         self.cancel_grace: float = float(os.environ.get("ARCHIVE_WORKER_CANCEL_GRACE", "5"))
         self.release_timeout: float = float(os.environ.get("ARCHIVE_WORKER_RELEASE_TIMEOUT", "5"))
 
@@ -151,7 +186,15 @@ class ArchiveBackend:
     def available(self) -> bool:
         return find_archive_worker() is not None
 
-    def call(self, method: str, params: dict[str, Any], control=None) -> dict[str, Any]:
+    def call(self, method: str, params: dict[str, Any], control=None, *,
+             watch: Path | None = None, progress: Callable[[int], None] | None = None) -> dict[str, Any]:
+        """Run one worker request.
+
+        With `watch` (the staging folder of an extraction) the call has no fixed
+        deadline: it is alive while the folder keeps changing, reports its size
+        to `progress`, and is stopped as stalled after `stall_timeout` without
+        change. Without it, `call_timeout` bounds the whole call.
+        """
         worker = find_archive_worker()
         if worker is None:
             raise RuntimeError("archive-worker binary is unavailable")
@@ -191,13 +234,28 @@ class ArchiveBackend:
             out_reader.start()
             err_reader.start()
             deadline = time.time() + self.call_timeout
+            last_size, last_change, next_probe = -1, time.monotonic(), 0.0
             while not response_ready.is_set() and process.poll() is None:
                 if control and control.cancel.is_set():
                     # The worker owns staging cleanup and file handles; give it a
                     # chance to unwind before the supervisor forces termination.
                     self._cancel_worker(process, params, method)
                     raise DownloadCanceled()
-                if time.time() > deadline:
+                if watch is not None:
+                    now = time.monotonic()
+                    if now >= next_probe:
+                        next_probe = now + self.progress_interval
+                        size = _tree_bytes(watch) if watch.exists() else 0
+                        if size != last_size:
+                            last_size, last_change = size, now
+                            if progress is not None and size > 0:
+                                progress(size)
+                        elif now - last_change > self.stall_timeout:
+                            self._terminate_process_tree(process)
+                            raise ArchiveStalled(
+                                f"extraction stalled: nothing new written for {self.stall_timeout / 60:.0f} min "
+                                f"({_format_bytes(max(0, last_size))} extracted)")
+                elif time.time() > deadline:
                     self._terminate_process_tree(process)
                     raise TimeoutError(f"archive-worker did not respond within {self.call_timeout:.0f}s")
                 response_ready.wait(0.05)
@@ -226,7 +284,10 @@ class ArchiveBackend:
         stdout = "".join(stdout_chunks)
         stderr = "".join(stderr_chunks)
         if process.returncode != 0:
-            raise RuntimeError(stderr.strip() or "archive-worker exited unsuccessfully")
+            # A crash prints nothing; its exit code (an NTSTATUS on Windows) is the only clue.
+            code = process.returncode
+            raise RuntimeError(stderr.strip() or
+                               f"archive-worker exited with code {code} (0x{code & 0xFFFFFFFF:08X}) and no error output")
         lines = [line for line in stdout.splitlines() if line.strip()]
         if not lines:
             raise RuntimeError("archive-worker returned no response")
@@ -235,6 +296,8 @@ class ArchiveBackend:
             message = str(response["error"].get("message", "archive operation failed"))
             if stderr.strip():
                 logger.warning("archive-worker %s reported an error: %s", method, stderr.strip())
+            if response["error"].get("code") == "ARCHIVE_NO_SPACE":
+                raise ArchiveNoSpace(message)
             lowered = message.casefold()
             if any(marker in lowered for marker in ("password", "encrypted archive", "encrypted zip", "requires a supervisor-resolved secret")):
                 raise NeedsUser("archive password is required", action="archive_password")
@@ -276,17 +339,22 @@ class ArchiveBackend:
         policy: dict[str, Any] | None = None,
         control=None,
         job_id: str | None = None,
+        progress: Callable[[int], None] | None = None,
     ) -> dict[str, Any]:
         # job_id is append-only: durable jobs pass their store id so the worker's
         # completion sentinel is addressable across restarts.
+        output = Path(output_directory).resolve()
+        job_id = job_id or f"extract-{os.getpid()}-{time.time_ns()}"
         return self.call(
             "extract",
             self._params(
                 path,
-                output_directory=str(Path(output_directory).resolve()),
+                output_directory=str(output),
                 password_ref=password_ref,
-                job_id=job_id or f"extract-{os.getpid()}-{time.time_ns()}",
+                job_id=job_id,
                 policy=self._archive_policy(policy),
             ),
             control,
+            watch=staging_directory_path(output, job_id),
+            progress=progress,
         )

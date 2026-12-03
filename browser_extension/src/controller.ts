@@ -2,22 +2,33 @@ import {PROTOCOL_VERSION,MAX_CANDIDATES,createOpaqueRef,createRequestId,createBa
 import {createBrowserAdapter,detectBrowserTarget,callApi} from './browserApi.ts';
 import {cleanTrackingUrl,loadPreferences} from './preferences.ts';
 import {report} from './diagnostics.ts';
+
 export type ConnectionState = 'disconnected'|'reconnecting'|'connected';
+
+export class ControllerError extends Error {
+  constructor(message:string, readonly code='') {
+    super(message);
+  }
+}
+
 type Pending = {resolve:(value:any)=>void;reject:(reason:Error)=>void;timer:ReturnType<typeof setTimeout>;type:string};
+
 export class CaptureController {
   readonly sessionRef=createOpaqueRef('session');
   state:ConnectionState='disconnected';
-  lastError='Open MossDL and enable its browser connection.';
+  lastError='Open MossDL to connect.';
+  lastErrorCode='';
   private port:any;
   private connecting:Promise<void>|undefined;
   private pending=new Map<string,Pending>();
   private statsTail:Promise<void>=Promise.resolve();
+
   constructor(readonly adapter=createBrowserAdapter(detectBrowserTarget()),private hostName='ai.transfer.manager.browser') {}
 
   private publish(state:ConnectionState):void {
     this.state=state;
     // A closed popup is expected; never overwrite the actual native-host error.
-    void callApi(this.adapter,this.adapter.runtime,'sendMessage',{type:'capture_state',state})
+    void callApi(this.adapter,this.adapter.runtime,'sendMessage',{type:'capture_state',state,lastError:this.lastError,lastErrorCode:this.lastErrorCode})
       .catch(()=>report('state_notification_unavailable','popup_closed'));
   }
 
@@ -28,6 +39,7 @@ export class CaptureController {
     this.connecting=this.open();
     try {await this.connecting;} finally {this.connecting=undefined;}
   }
+
   private async open():Promise<void> {
     try {
       const port=this.adapter.connectNative(this.hostName);
@@ -36,44 +48,58 @@ export class CaptureController {
       this.adapter.addListener(port.onDisconnect,()=> {
         const error=this.adapter.runtime?.lastError;
         if(this.port!==port) return;
-        this.disconnect(error?.message || 'MossDL disconnected. Open the app and try again.');
+        const raw=error?.message || 'MossDL disconnected. Open the app and try again.';
+        const code=/forbidden/i.test(raw) ? 'host_forbidden' : /not found/i.test(raw) ? 'host_not_found' : 'disconnected';
+        this.disconnect(raw,code);
       });
       await this.request(frameHello(this.adapter.extensionOrigin(),'',this.sessionRef),'hello_ack');
-      this.lastError=''; this.publish('connected');
+      this.lastError=''; this.lastErrorCode=''; this.publish('connected');
     } catch(error) {
-      this.disconnect(error instanceof Error ? error.message : 'Could not connect to MossDL.');
-      throw new Error(this.lastError);
+      const message=error instanceof Error ? error.message : 'Could not connect to MossDL.';
+      const code=error instanceof ControllerError ? error.code : this.lastErrorCode;
+      this.disconnect(message,code);
+      throw new ControllerError(this.lastError,this.lastErrorCode);
     }
   }
-  private disconnect(reason:string):void {
-    const port=this.port; this.port=undefined; this.lastError=reason;
-    for(const pending of this.pending.values()) {clearTimeout(pending.timer);pending.reject(new Error(reason));}
+
+  private disconnect(reason:string,code=''):void {
+    const port=this.port; this.port=undefined; this.lastError=reason; this.lastErrorCode=code;
+    for(const pending of this.pending.values()) {clearTimeout(pending.timer);pending.reject(new ControllerError(reason,code));}
     this.pending.clear();
     try {port?.disconnect();} catch {report('port_cleanup_failed','already_disconnected');}
     this.publish('disconnected');
   }
+
   private request(frame:Record<string,unknown>,type:string):Promise<any> {
     return new Promise((resolve,reject)=> {
-      if(!this.port) {reject(new Error('MossDL is not connected.'));return;}
-      if(this.pending.size>=64) {reject(new Error('MossDL is busy. Wait for current requests to finish.'));return;}
+      if(!this.port) {reject(new ControllerError('MossDL is not connected.','disconnected'));return;}
+      if(this.pending.size>=64) {reject(new ControllerError('MossDL is busy. Wait for current requests to finish.','busy'));return;}
       const id=String(frame.request_id);
       // Bounded acknowledgement deadline, not a delay used to guess readiness.
-      const timer=setTimeout(()=> {this.pending.delete(id);reject(new Error('MossDL did not acknowledge the request. Try again in the app.'));},10000);
+      const timer=setTimeout(()=> {this.pending.delete(id);reject(new ControllerError('MossDL did not acknowledge the request. Try again in the app.','timeout'));},10000);
       this.pending.set(id,{resolve,reject,timer,type});
       try {this.port.postMessage(frame);} catch(error) {
         clearTimeout(timer);this.pending.delete(id);reject(error);
       }
     });
   }
+
   private receive(message:any):void {
     if(message?.version!==PROTOCOL_VERSION) {report('native_message_rejected','protocol_version');return;}
     const pending=this.pending.get(String(message.request_id));
     if(!pending) {report('native_message_ignored','unknown_request');return;}
     if(message.type!==pending.type && message.type!=='error') {report('native_message_rejected','unexpected_response_type');return;}
     clearTimeout(pending.timer);this.pending.delete(String(message.request_id));
-    if(message.type==='error') pending.reject(new Error('MossDL rejected the request. Check the application for details.'));
-    else pending.resolve(message);
+    if(message.type==='error') {
+      const code=String(message.error?.code ?? message.code ?? 'rejected');
+      const detail=String(message.error?.message ?? message.message ?? 'MossDL rejected the request. Check the application for details.');
+      pending.reject(new ControllerError(detail,code));
+      if(code==='engine_offline') this.disconnect(detail,code);
+    } else {
+      pending.resolve(message);
+    }
   }
+
   async captureMany(items:Record<string,unknown>[]):Promise<number> {
     if(items.length>2048) throw new Error('Select fewer than 2,049 links at a time.');
     const prefs=await loadPreferences(this.adapter);
@@ -106,12 +132,15 @@ export class CaptureController {
     await this.statsTail;
     return count;
   }
-  async syncSession(session:{domain:string;page_url:string;cookies:Record<string,unknown>[]}):Promise<void> {
+
+  async syncSession(session:{domain:string;page_url:string;cookies:Record<string,unknown>[]}):Promise<Record<string,any>> {
     await this.connect();
-    await this.request({version:PROTOCOL_VERSION,type:'session_sync',request_id:createRequestId(),
+    const ack=await this.request({version:PROTOCOL_VERSION,type:'session_sync',request_id:createRequestId(),
       origin:{extension_origin:this.adapter.extensionOrigin(),page_origin:new URL(session.page_url).origin},
       session:{...session,user_agent:globalThis.navigator?.userAgent || ''}},'session_sync_ack');
+    return ack?.result ?? {domain:session.domain,cookie_count:session.cookies.length};
   }
+
   async returnChallenge(handoff:Record<string,unknown>):Promise<void> {
     await this.connect();
     const ack=await this.request({version:PROTOCOL_VERSION,type:'challenge_return',request_id:createRequestId(),handoff},'challenge_return_ack');

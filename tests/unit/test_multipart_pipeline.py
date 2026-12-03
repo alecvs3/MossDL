@@ -40,7 +40,7 @@ class TestMultipartPipeline(unittest.TestCase):
         is_mp, pkey, pnum = self.service._task_multipart_info(t1)
         self.assertTrue(is_mp)
         self.assertEqual(pnum, 1)
-        self.assertEqual(pkey, "/tmp/Game")
+        self.assertEqual(pkey, "datanodes.to:game")
 
         t2 = DownloadTask(
             source_url="https://datanodes.to/def/Game.part02.rar",
@@ -51,7 +51,7 @@ class TestMultipartPipeline(unittest.TestCase):
         is_mp, pkey, pnum = self.service._task_multipart_info(t2)
         self.assertTrue(is_mp)
         self.assertEqual(pnum, 2)
-        self.assertEqual(pkey, "/tmp/Game")
+        self.assertEqual(pkey, "datanodes.to:game")
 
         # Non-multipart
         t_single = DownloadTask(
@@ -254,7 +254,7 @@ class TestMultipartPipeline(unittest.TestCase):
         self.assertTrue(cascade_suppressed, "Headless cascade must be suppressed for multipart")
         self.assertEqual(t1.state, "needs_user")
         self.service.events.emit.assert_called_with("CaptchaChallengeRequired", t1.id, {
-            "groupId": "/tmp/App",
+            "groupId": "datanodes.to:app",
             "displayName": "App.part1.rar",
             "host": "datanodes.to",
             "pageUrl": "https://datanodes.to/1/App.part1.rar",
@@ -298,7 +298,7 @@ class TestMultipartPipeline(unittest.TestCase):
         self.service.dispatch = mock_dispatch
 
         # Run resumption loop as in solve_multipart_captcha
-        group_id = "/tmp/App"
+        group_id = "datanodes.to:app"
         solve_secrets = {"cf_clearance": "cf123", "user_agent": "UA123"}
         for t in self.service.store.list():
             is_mp, pkey, _ = self.service._task_multipart_info(t)

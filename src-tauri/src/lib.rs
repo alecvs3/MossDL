@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use tauri::{path::BaseDirectory, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
+mod native_host;
 mod tray;
 mod updates;
 
@@ -599,75 +600,105 @@ fn engine_restart(
     Ok(true)
 }
 
-fn browser_script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+fn resolve_workspace_root(app: &tauri::AppHandle) -> PathBuf {
+    let resource_dir = app.path().resource_dir().ok();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()));
+    let manifest_workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .ok_or("workspace path unavailable")?;
-    let development = workspace.join("scripts").join("build_browser_extension.py");
-    if development.is_file() {
-        return Ok(development);
-    }
-    if let Ok(resolved) = app.path().resolve("../scripts/build_browser_extension.py", BaseDirectory::Resource) {
-        if resolved.is_file() {
-            return Ok(resolved);
+        .map(|p| p.to_path_buf());
+    manifest_workspace
+        .filter(|p| p.is_dir())
+        .or_else(|| resource_dir.filter(|p| p.is_dir()))
+        .or_else(|| exe_dir.filter(|p| p.is_dir()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn active_data_dir(app: &tauri::AppHandle) -> Result<(PathBuf, bool), String> {
+    #[cfg(debug_assertions)]
+    {
+        if let Some(override_dir) = std::env::var_os("MOSSDL_DEV_DATA_DIR").filter(|v| !v.is_empty()) {
+            return Ok((PathBuf::from(override_dir), true));
         }
     }
-    app.path()
-        .resource_dir()
-        .map(|dir| dir.join("scripts").join("build_browser_extension.py"))
-        .map_err(|error| error.to_string())
-        .and_then(|path| if path.is_file() { Ok(path) } else { Err("browser build helper is not packaged".into()) })
+    let dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    Ok((dir, false))
 }
 
 fn browser_host_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let shim_name = if cfg!(target_os = "windows") { "mossdl-native-host.exe" } else { "mossdl-native-host" };
-    let engine_name = if cfg!(target_os = "windows") { "transfer-engine.exe" } else { "transfer-engine" };
-    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
-    for candidate in [
-        resource_dir.join("resources").join("native-host").join(shim_name),
-        resource_dir.join(shim_name),
-        resource_dir.join("resources").join("transfer-engine").join(engine_name),
-        resource_dir.join(engine_name),
-    ] {
-        if candidate.is_file() {
-            return Ok(candidate);
+    let shim_name = if cfg!(target_os = "windows") {
+        "mossdl-native-host.exe"
+    } else {
+        "mossdl-native-host"
+    };
+    let engine_name = if cfg!(target_os = "windows") {
+        "transfer-engine.exe"
+    } else {
+        "transfer-engine"
+    };
+    let resource_dir = app.path().resource_dir().ok();
+    let workspace = resolve_workspace_root(app);
+    if let Some(path) = resolve_helper_binary(resource_dir.as_ref(), &workspace, "native-host", shim_name) {
+        return Ok(path);
+    }
+    if let Some(dir) = resource_dir.as_ref() {
+        for candidate in [
+            dir.join("resources").join("transfer-engine").join(engine_name),
+            dir.join(engine_name),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
     Err("the packaged native host or transfer engine is required before browser capture installation".into())
 }
 
-fn browser_lifecycle(app: &tauri::AppHandle, action: &str, registration_root: Option<String>) -> Result<Value, String> {
-    let script = browser_script_path(app)?;
-    let output_dir = app.path().app_data_dir().map_err(|error| error.to_string())?.join("browser-extension");
-    let python = if cfg!(target_os = "windows") { "python" } else { "python3" };
-    let mut command = Command::new(python);
-    command.arg(script).arg(action).arg("--output").arg(output_dir);
-    if let Some(root) = registration_root {
-        command.arg("--registration-root").arg(root);
-    }
-    if action == "install" {
-        command.arg("--host-path").arg(browser_host_path(app)?);
-    }
-    let output = apply_no_window(&mut command).output().map_err(|error| format!("could not run browser lifecycle helper: {error}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    serde_json::from_slice(&output.stdout).map_err(|error| format!("invalid browser lifecycle response: {error}"))
+fn default_registration_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("browser-registration")
 }
 
 #[tauri::command]
-fn browser_install(app: tauri::AppHandle, registration_root: Option<String>) -> Result<Value, String> {
-    browser_lifecycle(&app, "install", registration_root)
+fn browser_install(
+    app: tauri::AppHandle,
+    registration_root: Option<String>,
+    extra_extension_ids: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let (data_dir, sandboxed) = active_data_dir(&app)?;
+    let root = registration_root
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_registration_root(&data_dir));
+    let host = browser_host_path(&app)?;
+    let extras = extra_extension_ids.unwrap_or_default();
+    native_host::install(&root, &host, &extras, !sandboxed)
 }
 
 #[tauri::command]
-fn browser_status(app: tauri::AppHandle, registration_root: Option<String>) -> Result<Value, String> {
-    browser_lifecycle(&app, "status", registration_root)
+fn browser_status(
+    app: tauri::AppHandle,
+    registration_root: Option<String>,
+) -> Result<Value, String> {
+    let (data_dir, _) = active_data_dir(&app)?;
+    let root = registration_root
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_registration_root(&data_dir));
+    let expected_host = browser_host_path(&app).ok();
+    Ok(native_host::status(&root, expected_host.as_deref(), Some(&data_dir)))
 }
 
 #[tauri::command]
-fn browser_uninstall(app: tauri::AppHandle, registration_root: Option<String>) -> Result<Value, String> {
-    browser_lifecycle(&app, "uninstall", registration_root)
+fn browser_uninstall(
+    app: tauri::AppHandle,
+    registration_root: Option<String>,
+    unregister_system: Option<bool>,
+) -> Result<Value, String> {
+    let (data_dir, sandboxed) = active_data_dir(&app)?;
+    let root = registration_root
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_registration_root(&data_dir));
+    let should_unregister = unregister_system.unwrap_or(true) && !sandboxed;
+    native_host::uninstall(&root, should_unregister)
 }
 
 /// Applies a Windows backdrop material, falling back through the materials the
@@ -1014,6 +1045,22 @@ pub fn run() {
             if let Err(e) = tray::create(app) {
                 eprintln!("[Tray] System tray unavailable (continuing without tray): {e}");
             }
+            // Auto-register native messaging manifests for Chrome, Edge, Brave,
+            // Chromium, Vivaldi, Opera, and Firefox idempotently on launch.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                match (active_data_dir(&handle), browser_host_path(&handle)) {
+                    (Ok((data_dir, sandboxed)), Ok(host)) => {
+                        let root = default_registration_root(&data_dir);
+                        if let Err(err) = native_host::install(&root, &host, &[], !sandboxed) {
+                            eprintln!("[BrowserBridge] Auto-registration skipped/failed: {err}");
+                        }
+                    }
+                    (Err(err), _) | (_, Err(err)) => {
+                        eprintln!("[BrowserBridge] Auto-registration unavailable: {err}");
+                    }
+                }
+            });
             window.set_title("MossDL").map_err(|e| format!("could not set main window title: {e}"))?;
             // Windows draws its own material behind the transparent window; the
             // UI then tints it. Failure is never fatal: the app simply stays opaque.

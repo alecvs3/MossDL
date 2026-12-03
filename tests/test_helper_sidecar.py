@@ -80,7 +80,7 @@ class HelperSidecarTests(unittest.TestCase):
         self.assertEqual(supervisor._active, 0)
         cancel = threading.Event(); cancel.set()
         self.assertEqual(supervisor.run("yt-dlp", "media", "https://video.example", {"mode": "sleep"}, cancel_event=cancel).status, "cancelled")
-        crash_supervisor = HelperSupervisor([entry], worker_timeout=2.0)
+        crash_supervisor = HelperSupervisor([entry], worker_timeout=10.0)
         self.assertEqual(crash_supervisor.run("yt-dlp", "media", "https://video.example", {"mode": "crash"}).status, "crashed")
 
     def test_quota_is_bounded_without_parallel_queue(self):

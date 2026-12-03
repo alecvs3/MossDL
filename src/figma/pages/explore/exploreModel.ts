@@ -203,67 +203,182 @@ function isPostLink(el: MatrixElement, site: string): boolean {
   }
 }
 
+const OPTIONAL_ROLES = new Set(["selective_language", "optional_bonus", "update_patch"]);
+
+function isOptionalRole(el: MatrixElement): boolean {
+  if (el.payload_role && OPTIONAL_ROLES.has(el.payload_role)) return true;
+  const sig = `${el.package_name || ""} ${el.filename_hint || ""} ${el.text || ""}`.toLowerCase();
+  return /(?:^|[._\s-])(?:fg-selective|fg-optional|selective-|optional-|voiceover|\w+-vo\.bin)/i.test(sig);
+}
+
+/** Optional single files (language packs, bonus content) mirrored on several hosts sit in one subfolder per host. */
+function byMirrorHost(crawlId: string, items: ExploreNode[]): ExploreNode[] {
+  const hostKey = (n: ExploreNode) => {
+    const origin = n.origin.kind === "matrix" ? n.origin.element : undefined;
+    return (origin?.mirror_host || n.host || "other").toLowerCase();
+  };
+  const hosts = new Map<string, ExploreNode[]>();
+  for (const n of items) hosts.set(hostKey(n), [...(hosts.get(hostKey(n)) ?? []), n]);
+  if (hosts.size < 2) return items;
+  return [...hosts.entries()]
+    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+    .map(([host, files]) => node(`${crawlId}/opt:${host}`, "folder", host, { kind: "none" }, {
+      host, sub: plural(files.length, "file"), match: Math.max(...files.map((f) => f.match ?? 0)), children: files,
+    }));
+}
+
 function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   const res = crawl.response;
   if (!res) return [];
   const detected: ExploreNode[] = [];
+  const optionalItems: ExploreNode[] = [];
   const buttons: ExploreNode[] = [];
   const posts: ExploreNode[] = [];
   const other: ExploreNode[] = [];
-  const packages = new Map<string, ExploreNode>();
+
+  // Option A nested grouping: payloadKey -> hostKey -> { files, optional, hasBest }
+  type MirrorBucket = { host: string; children: ExploreNode[]; hasBest: boolean; maxMatch: number };
+  type PayloadBucket = {
+    key: string;
+    label: string;
+    kind?: string;
+    optional: boolean;
+    mirrors: Map<string, MirrorBucket>;
+  };
+  const payloads = new Map<string, PayloadBucket>();
   const site = siteOf(crawl.url);
 
   for (const el of res.elements) {
     const n = elementNode(el, crawl, data);
+    if (el.is_best) n.best = true;
+    const opt = isOptionalRole(el);
     if (el.is_multipart && (el.package_name || el.multipart_base)) {
-      const key = el.package_name || el.multipart_base!;
-      const pkg = packages.get(key) ?? node(`${crawl.id}/pkg:${key}`, "folder", key, { kind: "none" }, { kind: displayKind(el.file_kind) });
-      pkg.children.push(n);
-      packages.set(key, pkg);
+      // The Rust ranker's logical group joins mirrors whose stems differ (`_--_` vs `_-_`).
+      const label = el.package_name || el.multipart_base!;
+      const key = el.logical_group_id || label;
+      const mHost = (el.mirror_host || el.host || hostOf(el.target_url) || "mirror").toLowerCase();
+      let payload = payloads.get(key);
+      if (!payload) {
+        payload = { key, label, kind: displayKind(el.file_kind), optional: opt, mirrors: new Map() };
+        payloads.set(key, payload);
+      }
+      if (!opt) payload.optional = false;
+      let mirror = payload.mirrors.get(mHost);
+      if (!mirror) {
+        mirror = { host: mHost, children: [], hasBest: false, maxMatch: 0 };
+        payload.mirrors.set(mHost, mirror);
+      }
+      if (el.is_best) mirror.hasBest = true;
+      mirror.maxMatch = Math.max(mirror.maxMatch, n.match ?? 0);
+      mirror.children.push(n);
       continue;
     }
-    // Detected = the engine rated it highly, or it is a real file the engine scored as likely.
-    const useful = el.category === "high_utility" || (n.type === "file" && el.category !== "secondary" && el.score >= 60);
-    if (useful) detected.push(n);
-    else if (n.type === "button" || el.is_shortlink || el.category === "candidate") buttons.push(n);
-    else if (isPostLink(el, site)) {
-      // Index pages link each post twice (thumbnail and title): keep one, with the longer name.
+    // Detected = engine rated it highly (and not chrome noise), or real non-secondary file.
+    const useful = !el.is_chrome && (el.category === "high_utility" || (n.type === "file" && el.category !== "secondary" && el.score >= 60));
+    if (useful) {
+      if (opt) optionalItems.push(n);
+      else detected.push(n);
+    } else if (!el.is_chrome && (n.type === "button" || el.is_shortlink || el.category === "candidate")) {
+      buttons.push(n);
+    } else if (!el.is_chrome && isPostLink(el, site)) {
       const twin = posts.findIndex((p) => p.url === n.url);
       if (twin < 0) posts.push(n);
       else if (n.label.length > posts[twin].label.length) posts[twin] = n;
+    } else {
+      other.push({ ...n, low: true });
     }
-    else other.push({ ...n, low: true });
   }
-  for (const pkg of packages.values()) {
-    pkg.sub = plural(pkg.children.length, "part");
-    pkg.match = Math.max(...pkg.children.map((c) => c.match ?? 0));
-    detected.unshift(pkg);
+
+  // Materialize Option A folders in ranked order (never unshift/reverse!).
+  const coreFolders: ExploreNode[] = [];
+  const optFolders: ExploreNode[] = [];
+  for (const payload of payloads.values()) {
+    const mirrorList = [...payload.mirrors.values()].sort((a, b) => {
+      if (a.hasBest !== b.hasBest) return a.hasBest ? -1 : 1;
+      if (b.maxMatch !== a.maxMatch) return b.maxMatch - a.maxMatch;
+      if (b.children.length !== a.children.length) return b.children.length - a.children.length;
+      return a.host.localeCompare(b.host);
+    });
+
+    let folderNode: ExploreNode;
+    if (mirrorList.length === 1) {
+      // Single hoster: keep direct part children under the package folder.
+      const only = mirrorList[0];
+      folderNode = node(`${crawl.id}/pkg:${payload.key}`, "folder", payload.label, { kind: "none" }, {
+        kind: payload.kind,
+        host: only.host,
+        sub: plural(only.children.length, "part"),
+        match: only.maxMatch,
+        best: only.hasBest && !payload.optional,
+        children: only.children,
+      });
+    } else {
+      // Multi-hoster Option A: Payload folder -> one subfolder per file hoster!
+      const mirrorFolders = mirrorList.map((m) =>
+        node(`${crawl.id}/pkg:${payload.key}/${m.host}`, "folder", m.host, { kind: "none" }, {
+          kind: payload.kind,
+          host: m.host,
+          sub: plural(m.children.length, "part"),
+          match: m.maxMatch,
+          best: m.hasBest && !payload.optional,
+          tag: m.hasBest && !payload.optional ? { tone: "ok", text: "recommended mirror" } : undefined,
+          children: m.children,
+        }));
+      const topMirror = mirrorList[0];
+      folderNode = node(`${crawl.id}/pkg:${payload.key}`, "folder", payload.label, { kind: "none" }, {
+        kind: payload.kind,
+        sub: `${plural(mirrorList.length, "mirror")} · ${plural(topMirror.children.length, "part")}`,
+        match: Math.max(...mirrorList.map((m) => m.maxMatch)),
+        openByDefault: !payload.optional,
+        hot: !payload.optional,
+        children: mirrorFolders,
+      });
+    }
+
+    if (payload.optional) optFolders.push(folderNode);
+    else coreFolders.push(folderNode);
   }
+
+  // Sort core folders & files descending without reversing engine order.
+  coreFolders.sort((a, b) => {
+    const aBest = a.best || a.children.some((c) => c.best) ? 1 : 0;
+    const bBest = b.best || b.children.some((c) => c.best) ? 1 : 0;
+    if (bBest !== aBest) return bBest - aBest;
+    return (b.match ?? 0) - (a.match ?? 0);
+  });
+  optFolders.sort((a, b) => (b.match ?? 0) - (a.match ?? 0));
+
+  const detectedOrdered = [...coreFolders, ...detected];
+  const optionalOrdered = [...optFolders, ...byMirrorHost(crawl.id, optionalItems)];
 
   // High-confidence matches (>= PROMISING_MATCH) stay expanded and starred;
-  // low-confidence buttons and noise groups start collapsed out of the way.
+  // only star a fallback item when Rust ranker did not already mark a winner.
   const PROMISING_MATCH = 65;
-  const ranked = [...detected, ...buttons].sort((a, b) => (b.match ?? 0) - (a.match ?? 0));
-  if (ranked[0] && (ranked[0].match ?? 0) >= PROMISING_MATCH) ranked[0].best = true;
+  const alreadyStarred = detectedOrdered.some((n) => n.best || n.children.some((c) => c.best));
+  if (!alreadyStarred) {
+    const ranked = [...detectedOrdered, ...buttons].sort((a, b) => (b.match ?? 0) - (a.match ?? 0));
+    if (ranked[0] && (ranked[0].match ?? 0) >= PROMISING_MATCH) ranked[0].best = true;
+  }
 
-  const primaryItems = detected.length ? detected : buttons.slice(0, 5);
+  const primaryItems = detectedOrdered.length ? detectedOrdered : buttons.slice(0, 5);
   const primaryTopMatch = primaryItems.reduce((m, item) => Math.max(m, item.match ?? 0), 0);
-  const primaryPromising = detected.length > 0 || primaryTopMatch >= PROMISING_MATCH;
-  const secondaryButtons = detected.length ? buttons : buttons.slice(5);
+  const primaryPromising = detectedOrdered.length > 0 || primaryTopMatch >= PROMISING_MATCH;
+  const secondaryButtons = detectedOrdered.length ? buttons : buttons.slice(5);
 
   const group = (key: string, label: string, items: ExploreNode[], extra: Partial<ExploreNode> = {}) =>
     items.length ? [node(`${crawl.id}/g:${key}`, "group", label, { kind: "none" }, { children: items, ...extra })] : [];
   return [
-    ...group("detected", detected.length ? "Detected downloads" : "Most promising", primaryItems, {
+    ...group("detected", detectedOrdered.length ? "Detected downloads" : "Most promising", primaryItems, {
       openByDefault: primaryPromising,
       hot: primaryPromising,
       low: !primaryPromising,
     }),
+    ...group("optional", "Optional & Language Packs", optionalOrdered, { low: true, openByDefault: false }),
     ...group("buttons", "Possible buttons", secondaryButtons, { low: true, openByDefault: false }),
     // An index or listing page has no downloads of its own, only posts that do:
     // show those open so the next step (double-click to explore one) is obvious.
-    ...group("posts", detected.length || buttons.length ? "Pages on this site" : "Pages on this site — open one to find its downloads", posts,
-      { openByDefault: !detected.length && !primaryPromising, low: detected.length > 0 || primaryPromising }),
+    ...group("posts", detectedOrdered.length || buttons.length ? "Pages on this site" : "Pages on this site — open one to find its downloads", posts,
+      { openByDefault: !detectedOrdered.length && !primaryPromising, low: detectedOrdered.length > 0 || primaryPromising }),
     ...group("other", "Other links", other, { low: true, openByDefault: false }),
   ];
 }

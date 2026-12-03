@@ -40,6 +40,10 @@ class FairAsyncScheduler:
         self._on_error: Callable[[BaseException], None] | None = None
         self._queued_keys: set[str] = set()
         self._inflight_keys: set[str] = set()
+        # Per-group consecutive-run tracker for anti-starvation penalty demotion:
+        # prevents a flapping high-priority job from monopolizing its host group
+        # ahead of healthy waiting siblings.
+        self._last_group_token: dict[str, tuple[str, int]] = {}
 
     def set_error_handler(self, handler: Callable[[BaseException], None]) -> None:
         self._on_error = handler
@@ -69,6 +73,22 @@ class FairAsyncScheduler:
             return False
         return dedupe_key in self._queued_keys or dedupe_key in self._inflight_keys
 
+    async def wait_until_idle(self, dedupe_key: str | None, timeout: float = 2.0) -> bool:
+        """Wait for an in-flight job with ``dedupe_key`` to finish its worker finally-block."""
+        if not dedupe_key:
+            return True
+        deadline = asyncio.get_running_loop().time() + max(0.0, float(timeout))
+        async with self._condition:
+            while dedupe_key in self._inflight_keys:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return False
+                try:
+                    await asyncio.wait_for(self._condition.wait(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    return dedupe_key not in self._inflight_keys
+            return True
+
     async def submit(
         self,
         group: str,
@@ -86,7 +106,13 @@ class FairAsyncScheduler:
                 self._reject_duplicate(group, dedupe_key)
                 return
             self._sequence += 1
-            job = _Job(priority, self._sequence, work, completion, dedupe_key=dedupe_key)
+            job_token = dedupe_key or f"fn:{id(work)}"
+            effective_priority = int(priority)
+            last_tok, streak = self._last_group_token.get(group, ("", 0))
+            if last_tok == job_token and streak >= 1:
+                # Demote a repeatedly re-submitted job behind waiting healthy siblings.
+                effective_priority += min(streak, 8) * 10
+            job = _Job(effective_priority, self._sequence, work, completion, dedupe_key=dedupe_key)
             queue = self._groups.setdefault(group, [])
             heapq.heappush(queue, (job.priority, job.sequence, job))
             if group not in self._rotation:
@@ -134,6 +160,9 @@ class FairAsyncScheduler:
             group = self._rotation.popleft()
             queue = self._groups[group]
             job = heapq.heappop(queue)[2]
+            job_token = job.dedupe_key or f"fn:{id(job.work)}"
+            last_tok, streak = self._last_group_token.get(group, ("", 0))
+            self._last_group_token[group] = (job_token, streak + 1 if last_tok == job_token else 1)
             if queue:
                 self._rotation.append(group)
             else:
@@ -175,3 +204,4 @@ class FairAsyncScheduler:
                 if job.dedupe_key:
                     async with self._condition:
                         self._inflight_keys.discard(job.dedupe_key)
+                        self._condition.notify_all()

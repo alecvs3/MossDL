@@ -18,7 +18,7 @@ export const DOWNLOAD_COLUMNS: ColumnDef[] = [
   { id: "type", dropOrder: 3, title: "Type", size: 64, minSize: 56, maxSize: 240, align: "center", hiddenByDefault: true },
   { id: "added", dropOrder: 1, title: "Added", size: 116, minSize: 76, maxSize: 360, hiddenByDefault: true, description: "When the download was added" },
   { id: "folder", dropOrder: 2, title: "Saved to", size: 220, minSize: 110, maxSize: 720, hiddenByDefault: true, description: "Destination folder" },
-  { id: "actions", title: "", size: 64, minSize: 64, maxSize: 64, align: "right", locked: true, pinEnd: true, description: "Row actions" },
+  { id: "actions", title: "", size: 72, minSize: 72, maxSize: 72, align: "right", locked: true, pinEnd: true, description: "Row actions" },
 ];
 
 export const EXPLORE_COLUMNS_KEY = "nexload.columns.explore.v2";
@@ -26,7 +26,7 @@ export const EXPLORE_COLUMNS_KEY = "nexload.columns.explore.v2";
 export const EXPLORE_COLUMNS: ColumnDef[] = [
   { id: "select", title: "", size: 30, minSize: 30, maxSize: 30, locked: true, description: "Select" },
   { id: "name", title: "Name", minSize: 200, flex: true, sortKey: "name" },
-  { id: "kind", title: "Type", size: 58, minSize: 44, maxSize: 110, sortKey: "kind", description: "File type" },
+  { id: "kind", title: "Type", size: 58, minSize: 52, maxSize: 110, sortKey: "kind", description: "File type" },
   { id: "size", title: "Size", size: 76, minSize: 56, maxSize: 160, align: "right", sortKey: "size" },
   { id: "host", dropOrder: 3, title: "Host", size: 150, minSize: 80, maxSize: 320, sortKey: "host", description: "Where the file is hosted" },
   { id: "match", dropOrder: 4, title: "Match", size: 96, minSize: 70, maxSize: 160, sortKey: "match", description: "How likely this is the download you want" },

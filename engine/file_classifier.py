@@ -71,8 +71,20 @@ class FileClassification:
 def _extension(value: str | None) -> str | None:
     if not value:
         return None
-    path = urlsplit(value).path if "://" in value else value
-    name = PureWindowsPath(path).name or PurePosixPath(path).name
+    if "://" in value:
+        parts = urlsplit(value)
+        path_name = PureWindowsPath(parts.path).name or PurePosixPath(parts.path).name
+        suffix = PurePosixPath(path_name).suffix.lower()
+        if suffix:
+            return suffix
+        frag = (parts.fragment or "").strip()
+        if frag and "." in frag:
+            frag_name = PureWindowsPath(frag).name or PurePosixPath(frag).name
+            frag_suffix = PurePosixPath(frag_name).suffix.lower()
+            if frag_suffix:
+                return frag_suffix
+        return None
+    name = PureWindowsPath(value).name or PurePosixPath(value).name
     suffix = PurePosixPath(name).suffix.lower()
     return suffix or None
 

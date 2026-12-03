@@ -256,6 +256,7 @@ export function DownloadSheet({
                         stageEnteredAt={d.stageEnteredAt}
                         error={d.error}
                         pausedReason={d.pausedReason}
+                        waitUntil={d.waitUntil}
                       />
                     ) : (
                       row.v

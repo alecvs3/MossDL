@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -22,6 +23,125 @@ ARCHIVE_ACTIVE_STATES: tuple[str, ...] = ("running", "verifying", "extracting", 
 
 class RevisionConflict(RuntimeError):
     """Raised when a caller tries to write an obsolete resource revision."""
+
+
+class EngineInstanceLockedError(RuntimeError):
+    """Raised when another active engine instance already holds the data-dir lock."""
+
+
+class EngineInstanceLock:
+    """Non-blocking exclusive OS file lock guarding a MossDL data directory.
+
+    Prevents a second MossDL OS process (e.g., dev workspace alongside an
+    installed release) from opening the same SQLite database, racing active
+    downloads, or running startup crash-recovery over live tasks.
+
+    Within the *same* OS process (e.g., in-process CLI RPC helpers sharing a
+    running daemon's data directory), acquisition is reference-counted and
+    returns ``False`` to indicate a secondary handle that must not run
+    destructive startup crash-recovery over the primary instance's live tasks.
+    """
+
+    _proc_guard = threading.Lock()
+    _proc_handles: dict[Path, tuple[int, int]] = {}  # resolved lock path -> (fd, refcount)
+
+    def __init__(self, lock_path: str | Path) -> None:
+        self.path = Path(lock_path).resolve()
+        self._acquired = False
+        self.is_primary = False
+
+    def acquire(self) -> bool:
+        """Acquire the lock; returns True if primary owner in this process."""
+        if self._acquired:
+            return self.is_primary
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._proc_guard:
+            existing = self._proc_handles.get(self.path)
+            if existing is not None:
+                fd, count = existing
+                self._proc_handles[self.path] = (fd, count + 1)
+                self._acquired = True
+                self.is_primary = False
+                return False
+            flags = os.O_CREAT | os.O_RDWR
+            fd = os.open(str(self.path), flags, 0o600)
+            try:
+                self._lock_fd(fd)
+            except OSError as exc:
+                holder = self._read_holder_info()
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                detail = f" (held by {holder})" if holder else ""
+                raise EngineInstanceLockedError(
+                    f"Another MossDL engine instance already owns {self.path.parent}{detail}"
+                ) from exc
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.ftruncate(fd, 0)
+                payload = json.dumps({"pid": os.getpid(), "started_at": time.time()}).encode("utf-8")
+                os.write(fd, payload)
+            except OSError:
+                pass
+            self._proc_handles[self.path] = (fd, 1)
+            self._acquired = True
+            self.is_primary = True
+            return True
+
+    @staticmethod
+    def _lock_fd(fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @staticmethod
+    def _unlock_fd(fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+
+    def _read_holder_info(self) -> str:
+        try:
+            raw = self.path.read_text(encoding="utf-8", errors="ignore").strip()
+            if not raw:
+                return ""
+            data = json.loads(raw)
+            pid = data.get("pid")
+            return f"PID {pid}" if pid else ""
+        except Exception:
+            return ""
+
+    def release(self) -> None:
+        if not self._acquired:
+            return
+        self._acquired = False
+        self.is_primary = False
+        with self._proc_guard:
+            existing = self._proc_handles.get(self.path)
+            if existing is None:
+                return
+            fd, count = existing
+            if count > 1:
+                self._proc_handles[self.path] = (fd, count - 1)
+                return
+            del self._proc_handles[self.path]
+        try:
+            self._unlock_fd(fd)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 class TaskStore:
@@ -393,7 +513,10 @@ class TaskStore:
 
     def close(self) -> None:
         with self._lock:
-            self.db.close()
+            try:
+                self.db.close()
+            except Exception:
+                pass
         try:
             from .telemetry import telemetry_bus
             telemetry_bus.record(
@@ -1369,6 +1492,16 @@ class TaskStore:
     def delete(self, task_id: str) -> None:
         with self._lock:
             self._deleted_task_ids.add(str(task_id))
+            row = self.db.execute("SELECT source_url FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            source_url = row["source_url"] if row else None
+            self.db.execute(
+                "DELETE FROM archive_jobs WHERE task_id = ? AND state IN ('queued', 'running', 'needs_user')",
+                (task_id,),
+            )
+            self.db.execute("DELETE FROM event_outbox WHERE task_id = ?", (task_id,))
+            self.db.execute("DELETE FROM captcha_challenges WHERE task_id = ?", (task_id,))
+            if source_url:
+                self.db.execute("DELETE FROM resolution_cache WHERE source_url = ?", (source_url,))
             self.db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             self.db.commit()
             self._tasks_rev += 1
@@ -1519,6 +1652,16 @@ class TaskStore:
             cur = self.db.execute(
                 "UPDATE transfer_leases SET released_at=? WHERE released_at IS NULL AND expires_at<=?",
                 (time.time(), now if now is not None else time.time()))
+            self.db.commit()
+            return cur.rowcount
+
+    def release_all_active_leases(self) -> int:
+        """Release every open transfer lease left behind by a previous process."""
+        with self._lock:
+            cur = self.db.execute(
+                "UPDATE transfer_leases SET released_at=? WHERE released_at IS NULL",
+                (time.time(),),
+            )
             self.db.commit()
             return cur.rowcount
 
@@ -2159,11 +2302,3 @@ class TaskStore:
                 }
                 for row in rows
             ]
-
-    def close(self) -> None:
-        """Close SQLite database connection safely."""
-        with self._lock:
-            try:
-                self.db.close()
-            except Exception:
-                pass

@@ -605,7 +605,17 @@ class AutomatedBrowserSolver(CaptchaSolver):
         # challenge expires.  Keeping the full 90s challenge lifetime here
         # made a stalled headless Turnstile indistinguishable from a dead UI.
         browser_timeout = min(float(challenge.timeout_seconds or 35.0), 45.0)
-        result = await asyncio.to_thread(solver_daemon.solve_challenge_sync, target_url, browser_timeout, initial_cookies, challenge.task_id)
+        if bool(params.get("provider_resume")):
+            result = await asyncio.to_thread(
+                solver_daemon.solve_challenge_sync,
+                target_url, browser_timeout, initial_cookies, challenge.task_id,
+                completion_mode="token",
+            )
+        else:
+            result = await asyncio.to_thread(
+                solver_daemon.solve_challenge_sync,
+                target_url, browser_timeout, initial_cookies, challenge.task_id,
+            )
         if result.get("success"):
             cookies = result.get("cookies", {})
             token_val = result.get("turnstile_token") or cookies.get("cf_clearance") or "cleared"

@@ -23,6 +23,8 @@ export type Task = {
   user_action?: string;
   user_challenge?: Record<string, unknown>;
   paused_reason?: string;
+  /** Why the engine is holding a queued task back this tick (engine/service.py `_pump`). */
+  queue_wait?: { code: string; label: string; until?: number } | null;
   selected_item_ids?: string[] | null;
   account_ref?: string | null;
   revision?: number;
@@ -609,6 +611,7 @@ export async function addTask(
     packageSubfolder?: boolean;
     deleteArchivesAfterExtract?: boolean;
     subfolderApplied?: boolean;
+    captureBatchId?: string;
   }
 ): Promise<Task> {
   return engine<Task>("add_task", {
@@ -623,6 +626,7 @@ export async function addTask(
       ? { delete_archives_after_extract: archiveOptions.deleteArchivesAfterExtract }
       : {}),
     ...(archiveOptions?.subfolderApplied !== undefined ? { subfolder_applied: archiveOptions.subfolderApplied } : {}),
+    ...(archiveOptions?.captureBatchId ? { capture_batch_id: archiveOptions.captureBatchId } : {}),
   });
 }
 
@@ -1474,6 +1478,14 @@ export async function listArchiveJobs(taskId?: string): Promise<ArchiveJob[]> {
   return engine<ArchiveJob[]>("list_archive_jobs", taskId ? { task_id: taskId } : {});
 }
 
+/** Run a failed, canceled or blocked extraction again, optionally into another folder. */
+export async function retryArchiveJob(jobId: string, outputDirectory?: string): Promise<ArchiveJob> {
+  return engine<ArchiveJob>("retry_archive_job", {
+    job_id: jobId,
+    ...(outputDirectory ? { output_directory: outputDirectory } : {}),
+  });
+}
+
 export type PythonEnvironmentStatus = {
   installed: boolean;
   version: string | null;
@@ -1514,6 +1526,16 @@ export type MatrixElement = {
   package_name?: string;
   /** What the target file is (engine file category), separate from `category`'s usefulness tier. */
   file_kind?: FileCategory;
+  /** Rust explore_ranker structural grouping & semantic role metadata. */
+  payload_role?: string;
+  logical_group_id?: string;
+  mirror_host?: string;
+  is_best?: boolean;
+  dom_region?: string;
+  /** DOM identity hints so follow_download clicks the exact button the user chose. */
+  element_id?: string;
+  element_classes?: string[];
+  is_chrome?: boolean;
   /** Engine-qualified followability (true if this element can be followed further). */
   followable?: boolean;
   /** Human-readable reason when `followable` is false. */
@@ -1576,11 +1598,23 @@ export type ShortlinkResolutionResult = {
   error?: string | null;
 };
 
+export type FollowButtonHint = {
+  text?: string;
+  element_id?: string;
+  tag?: string;
+  classes?: string[];
+};
+
 /** Clicks through from a page or button, in the browser with ads blocked, to the file it leads to. */
-export async function followDownload(url: string, auth?: ExploreAuthPayload): Promise<ShortlinkResolutionResult> {
+export async function followDownload(
+  url: string,
+  auth?: ExploreAuthPayload,
+  buttonHint?: FollowButtonHint,
+): Promise<ShortlinkResolutionResult> {
   return engine<ShortlinkResolutionResult>("follow_download", {
     url,
     ...(auth ? { auth } : {}),
+    ...(buttonHint ? { button_hint: buttonHint } : {}),
   });
 }
 
@@ -1634,4 +1668,49 @@ export async function getCnlStatus(): Promise<CnlStatus> {
 
 export async function retryCnlBind(): Promise<CnlStatus> {
   return engine<CnlStatus>("cnl_retry_bind", {});
+}
+
+export type BrowserBridgeStatus = {
+  installed: boolean;
+  local_files_installed?: boolean;
+  host_path?: string | null;
+  host_exists?: boolean;
+  bridge_active?: boolean;
+  registration_root?: string;
+  native_host_name?: string;
+  protocol_version?: string;
+  browsers: Record<string, boolean>;
+  allowed_origins?: string[];
+  allowed_extensions?: string[];
+  issues?: string[];
+};
+
+export type BrowserSessionRecord = {
+  domain: string;
+  cookie_count: number;
+  updated_at?: number;
+};
+
+export async function getBrowserBridgeStatus(): Promise<BrowserBridgeStatus | null> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    return null;
+  }
+  return invoke<BrowserBridgeStatus>("browser_status");
+}
+
+export async function repairBrowserBridge(extraExtensionIds?: string[]): Promise<BrowserBridgeStatus | null> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    return null;
+  }
+  await invoke("browser_install", extraExtensionIds?.length ? { extraExtensionIds } : {});
+  return invoke<BrowserBridgeStatus>("browser_status");
+}
+
+export async function listBrowserSessions(): Promise<BrowserSessionRecord[]> {
+  const res = await engine<{ sessions?: BrowserSessionRecord[] }>("browser_sessions_list", {});
+  return Array.isArray(res?.sessions) ? res.sessions : [];
+}
+
+export async function clearBrowserSession(domain: string): Promise<{ cleared: boolean; domain: string }> {
+  return engine<{ cleared: boolean; domain: string }>("browser_session_clear", { domain });
 }

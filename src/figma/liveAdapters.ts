@@ -3,6 +3,7 @@ import type { DownloadStatus, DownloadWithHistory } from "./FigmaApp";
 import { getMultiPartFolder } from "../lib/multipart.ts";
 import { stageProgressBytes } from "./types.ts";
 import { bestTitle, extractUrlCandidates } from "../lib/titleScorer.ts";
+import { formatBytes } from "../lib/format.ts";
 
 const mb = (bytes?: number | null) => (bytes && bytes > 0 ? bytes / (1024 * 1024) : 0);
 
@@ -35,6 +36,8 @@ const STAGE_LABELS: Record<string, string> = {
   unraring_pending: "Waiting for archive parts",
   unraring_extracting: "Extracting",
   archive_cleanup: "Cleaning up archives",
+  archive_failed: "Extraction failed",
+  archive_needs_user: "Extraction needs input",
   completed: "Completed",
   failed: "Failed",
 };
@@ -74,7 +77,15 @@ function stageDetailLabel(stage: string, detail: Record<string, unknown> | undef
     return "CAPTCHA — action needed";
   }
   if (stage === "verifying_integrity") return `Verifying${progressSuffix(stage, detail)}`;
-  if (stage === "unraring_extracting") return `Extracting${progressSuffix(stage, detail)}`;
+  if (stage === "unraring_extracting") {
+    // An extraction reports bytes written so far, not a ratio (see stageProgressBytes).
+    const written = detail?.operation === "extract" && typeof detail.progress_bytes === "number" ? detail.progress_bytes : 0;
+    return written > 0 ? `Extracting (${formatBytes(written)} so far)` : `Extracting${progressSuffix(stage, detail)}`;
+  }
+  if (stage === "archive_failed" || stage === "archive_needs_user") {
+    const reason = typeof detail?.error === "string" ? detail.error : "";
+    return reason ? `${STAGE_LABELS[stage]}: ${reason}` : STAGE_LABELS[stage];
+  }
   if (stage === "archive_cleanup") return "Cleaning up archives";
   return undefined;
 }
@@ -133,7 +144,9 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
   const stageDerived = stageDetailedStatus(task, state);
   let detailedStatus: string | undefined;
   if (stageDerived) detailedStatus = stageDerived;
-  else if (state === "queued") detailedStatus = task.user_challenge?.primed ? "Primed (Ready)" : "Starting";
+  else if (state === "queued") {
+    detailedStatus = task.user_challenge?.primed ? "Primed (Ready)" : task.queue_wait?.label || "Starting";
+  }
   else if (state === "downloading") detailedStatus = task.user_challenge?.waiting_storage_slot ? "Primed (Waiting for slot)" : "Downloading";
   else if (state === "preflight") detailedStatus = "Preparing";
   else if (state === "verifying") detailedStatus = "Verifying";
@@ -179,6 +192,8 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
     stageEnteredAt: task.stage_entered_at ?? undefined,
     error: task.error,
     pausedReason: task.paused_reason,
+    waitCode: state === "queued" ? task.queue_wait?.code : undefined,
+    waitUntil: state === "queued" ? task.queue_wait?.until : undefined,
     user_action: task.user_action,
     user_challenge: task.user_challenge,
   };

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import random
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -222,9 +223,21 @@ def classify_failure(error: BaseException | str, status_code: int | None = None)
     return failure
 
 
+def _extract_embedded_http_status(text: str) -> int | None:
+    """Extract an HTTP status code from flat error strings like 'HTTP 429' or 'HTTP 503'."""
+    match = re.search(r"\bhttp(?:/\d(?:\.\d)?)?\s+(\d{3})\b", text, re.IGNORECASE)
+    if match:
+        code = int(match.group(1))
+        if 400 <= code <= 599:
+            return code
+    return None
+
+
 def _classify_failure_text(error: BaseException | str, status_code: int | None = None) -> FailureClass:
     text = str(error).lower()
     status = status_code or getattr(error, "status_code", None) or getattr(error, "code", None)
+    if status is None:
+        status = _extract_embedded_http_status(text)
     category = getattr(error, "category", None)
     if category in {"provider_rejected", "not_found"} or status == 404 or any(x in text for x in ("provider rejected", "not found", "file not found", "file was deleted", "file expired", "no such file", "removed", "dmca", "taken down")):
         return FailureClass.PROVIDER_REJECTED
@@ -232,23 +245,34 @@ def _classify_failure_text(error: BaseException | str, status_code: int | None =
         return FailureClass.TRANSIENT_NETWORK
     if category == "authentication":
         return FailureClass.AUTHENTICATION
-    if category in {"quota", "rate_limited"} or status in {429, 509} or any(x in text for x in ("quota", "bandwidth limit", "traffic exhausted", "too many users")):
+    if category in {"quota", "rate_limited"} or status in {429, 509} or any(x in text for x in ("quota", "bandwidth limit", "traffic exhausted", "too many users", "too many requests", "rate limit", "rate-limit")):
         return FailureClass.QUOTA if category == "quota" or "quota" in text or "too many users" in text else FailureClass.RATE_LIMITED
     if status in {401} or any(x in text for x in ("unauthorized", "authentication", "login required", "invalid token")):
         return FailureClass.AUTHENTICATION
-    if (status in {403, 410} or any(x in text for x in ("url expired", "link expired", "signature", "signed url"))) and any(x in text for x in ("signature", "signed", "url", "link")):
-        return FailureClass.EXPIRED_URL
-    if any(x in text for x in ("session expired", "browser session", "cookie expired")):
+    if any(x in text for x in ("continuation is expired", "continuation expired", "session expired", "browser session", "cookie expired")):
         return FailureClass.EXPIRED_SESSION
+    if status in {403, 410} and not any(x in text for x in ("private", "premium required", "dmca", "banned", "account suspended")):
+        return FailureClass.EXPIRED_URL
+    if any(x in text for x in ("url expired", "link expired", "signature", "signed url")):
+        return FailureClass.EXPIRED_URL
     if any(x in text for x in ("unsupported", "drm", "encrypted")):
         return FailureClass.UNSUPPORTED
-    if any(x in text for x in ("content-type", "html response", "checksum", "corrupt", "truncated")):
+    if any(x in text for x in (
+        "content-type", "html response", "html error page", "checksum",
+        "corrupt", "truncated", "observed size does not match",
+        "size mismatch", "response length mismatch",
+    )):
         return FailureClass.INVALID_CONTENT
     if any(x in text for x in ("no space", "destination", "permission denied", "filename")):
         return FailureClass.DESTINATION
     if status is not None and int(status) >= 500:
         return FailureClass.TRANSIENT_NETWORK
-    if any(x in text for x in ("timed out", "timeout", "connection reset", "temporarily", "network")):
+    if any(x in text for x in (
+        "timed out", "timeout", "connection reset", "temporarily", "network",
+        "error reading a body", "broken pipe", "reset by peer", "incomplete read",
+        "unexpected eof", "connection aborted", "exited unexpectedly",
+        "returned no direct link",
+    )):
         return FailureClass.TRANSIENT_NETWORK
     if any(x in text for x in ("provider rejected", "private", "forbidden")):
         return FailureClass.PROVIDER_REJECTED
@@ -264,10 +288,18 @@ def decide_retry(error: BaseException | str, attempt: int, policy: RetryPolicy |
                  FailureClass.INVALID_CONTENT}
     if failure in {FailureClass.AUTHENTICATION, FailureClass.QUOTA}:
         retryable.add(failure)
-    if attempt >= max(1, policy.max_attempts) or failure not in retryable:
+    # Rate-limited responses (HTTP 429/509) are transient host backpressure, not
+    # fatal file defects: allow a generous bounded retry budget instead of
+    # permanently failing the task after 3-4 attempts.
+    effective_max_attempts = (
+        max(20, int(policy.max_attempts))
+        if failure == FailureClass.RATE_LIMITED
+        else max(1, int(policy.max_attempts))
+    )
+    if attempt >= effective_max_attempts or failure not in retryable:
         return RetryDecision(failure, False, reason="failure is terminal or retry budget is exhausted")
     delay = float(retry_after) if retry_after is not None else min(
-        policy.max_delay_seconds, policy.base_delay_seconds * (2 ** max(0, attempt)))
+        policy.max_delay_seconds, policy.base_delay_seconds * (2 ** max(0, min(attempt, 8))))
     if retry_after is None and delay > 0 and policy.jitter_ratio:
         delay *= 1.0 + random.uniform(-policy.jitter_ratio, policy.jitter_ratio)
     delay = min(policy.max_delay_seconds, max(0.0, delay))

@@ -2,7 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   checkCamoufoxStatus,
   checkClearcoteStatus,
+  getBrowserBridgeStatus,
+  repairBrowserBridge,
   openPath,
+  type BrowserBridgeStatus,
   type CamoufoxInstall,
   type CamoufoxStatus,
   type ClearcoteStatus,
@@ -101,12 +104,23 @@ export function WelcomeWizard({
   const [selectedAcrylic, setSelectedAcrylic] = useState(acrylic);
   const [adblockLists, setAdblockLists] = useState(true);
   const [linkError, setLinkError] = useState("");
+  const [bridgeStatus, setBridgeStatus] = useState<BrowserBridgeStatus | null>(null);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
+
+  useEffect(() => {
+    if (sandboxMode) return;
+    let active = true;
+    void getBrowserBridgeStatus()
+      .then((status) => { if (active && status) setBridgeStatus(status); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [sandboxMode]);
 
   useEffect(() => {
     let active = true;
@@ -290,7 +304,32 @@ export function WelcomeWizard({
           <>
             <section className="setup-card">
               <h3>MossDL Capture</h3>
-              <p>Send links and media to MossDL from your browser. You can also turn on automatic download capture and share site sessions with MossDL.</p>
+              <p>Send links and media to MossDL from your browser. MossDL automatically registers its native bridge on startup for Chrome, Edge, Brave, Chromium, Vivaldi, Opera, and Firefox.</p>
+              {bridgeStatus && (
+                <div style={{ marginTop: 8, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <span className={bridgeStatus.installed ? "setup-success" : "setup-error"}>
+                    {bridgeStatus.installed
+                      ? "Native bridge registered for Chrome, Edge, Brave, and Firefox"
+                      : (bridgeStatus.issues?.[0] || "Native bridge needs repair")}
+                  </span>
+                  {!bridgeStatus.installed && (
+                    <button
+                      type="button"
+                      className="ui-btn"
+                      disabled={bridgeBusy}
+                      onClick={() => {
+                        setBridgeBusy(true);
+                        void repairBrowserBridge()
+                          .then((updated) => { if (updated) setBridgeStatus(updated); })
+                          .catch((err) => setLinkError(`Could not repair bridge: ${String(err)}`))
+                          .finally(() => setBridgeBusy(false));
+                      }}
+                    >
+                      {bridgeBusy ? "Repairing…" : "Repair connection"}
+                    </button>
+                  )}
+                </div>
+              )}
             </section>
 
             <section aria-labelledby="setup-stores">

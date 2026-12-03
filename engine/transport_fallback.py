@@ -52,12 +52,15 @@ def classify_failure(error: BaseException) -> FallbackDecision:
     if isinstance(error, (DownloadCanceled, DownloadPaused)):
         return FallbackDecision(False, "transfer was paused or canceled by the user")
 
+    text = str(error).lower()
+    if any(marker in text for marker in ("canceled before", "cancelled before", "transfer canceled", "transfer cancelled")):
+        return FallbackDecision(False, "transfer was canceled before transport started")
+
     category = str(getattr(error, "category", "") or "").lower()
     if category in _PROVIDER_OWNED_CATEGORIES:
         return FallbackDecision(False, f"{category} is the server's answer, not a transport defect")
 
     status = getattr(error, "status_code", None)
-    text = str(error).lower()
     if status in {401, 403, 410} or any(marker in text for marker in _EXPIRED_MARKERS):
         return FallbackDecision(False, "expired or unauthorized source; refreshing the URL is the fix")
 

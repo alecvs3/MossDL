@@ -51,6 +51,37 @@ def _direct_url(body: str) -> str | None:
     return match.group(0) if match else None
 
 
+def _json_rejection(body: str) -> tuple[bool, bool, str]:
+    """Return (is_rejected, requires_reload, message) for JSON rejection payloads.
+
+    DataNodes returns HTTP 200 with a ~90-byte JSON body such as:
+      {"error":"The robot check did not go through. The page reloads for a new one.","reload":1}
+    when a Turnstile token is rejected or expired. When ``reload`` is truthy,
+    the old ``rand``/continuation is spent and MUST be discarded instead of replayed.
+    """
+    stripped = body.strip()
+    if not (stripped.startswith("{") and stripped.endswith("}")):
+        return False, False, ""
+    try:
+        payload = json.loads(stripped)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False, False, ""
+    if not isinstance(payload, dict):
+        return False, False, ""
+    err_msg = str(payload.get("error") or payload.get("message") or "").strip()
+    reload_flag = bool(payload.get("reload"))
+    lower = err_msg.lower()
+    is_challenge = reload_flag or any(
+        marker in lower for marker in (
+            "robot check", "captcha", "turnstile", "verify you are human",
+            "bot check", "challenge", "reload",
+        )
+    )
+    if is_challenge:
+        return True, reload_flag, err_msg
+    return False, False, err_msg
+
+
 def validate_continuation(state: Any, *, url: str, file_code: str) -> tuple[bool, str]:
     if not isinstance(state, dict):
         return False, "missing"
@@ -73,10 +104,25 @@ def resume(*, url: str, file_code: str, file_name: str, secrets: Mapping[str, An
         trace("continuation_invalid", level="WARN", reason=reason)
         raise ProviderUnavailable(f"DataNodes continuation is {reason.replace('_', ' ')}")
 
+    host = "datanodes.to"
+    turnstile_token = str(secrets.get("turnstile_token") or secrets.get("cf-turnstile-response") or "").strip()
+    if not turnstile_token:
+        # Never POST step 2 with an empty cf-turnstile-response="" — that wastes
+        # the single-use server session and triggers a 90-byte reload rejection.
+        # Keep the valid unspent continuation for a fresh Turnstile solve.
+        trace("continuation_missing_token", level="WARN")
+        raise NeedsUser("DataNodes step two requires a Turnstile verification token", "turnstile", {
+            "url": url,
+            "host": host,
+            "page_url": url,
+            "site_key": state.get("site_key"),
+            "response_reason": "missing_turnstile_token",
+            CONTINUATION_KEY: dict(state),
+        })
+
     from ..critical_trace import mark, span
     from ..timer_scheduler import timer_scheduler
 
-    host = "datanodes.to"
     timer_ctx = {"task_id": secrets.get("task_id"), "host": host, "file_code": file_code}
     remaining = max(0.0, (int(state["timer_deadline_unix_ns"]) - time.time_ns()) / 1_000_000_000)
     if remaining:
@@ -90,7 +136,7 @@ def resume(*, url: str, file_code: str, file_name: str, secrets: Mapping[str, An
     post_data = {
         "op": "download2", "id": file_code, "rand": str(state["rand"]),
         "referer": "", "method_free": "", "method_premium": "", "g_captch__a": "1",
-        "cf-turnstile-response": str(secrets.get("turnstile_token") or secrets.get("cf-turnstile-response") or ""),
+        "cf-turnstile-response": turnstile_token,
     }
     if state.get("dl_token"):
         post_data["dl_token"] = str(state["dl_token"])
@@ -135,6 +181,33 @@ def resume(*, url: str, file_code: str, file_name: str, secrets: Mapping[str, An
         return direct, cookie_map, state.get("discovered_size")
     if int(response.status) in {429, 509}:
         raise ProviderMappedError("DataNodes: resumed operation was rate limited", "rate_limited", int(response.status))
+    if int(response.status) >= 500:
+        raise ProviderMappedError(
+            f"DataNodes: resumed step two returned transient HTTP {response.status}",
+            "transient_network",
+            int(response.status),
+        )
+    json_rejected, requires_reload, json_err = _json_rejection(body)
+    if json_rejected:
+        challenge_params: dict[str, Any] = {
+            "url": url,
+            "host": host,
+            "page_url": url,
+            "site_key": state.get("site_key"),
+            "response_status": int(response.status),
+            "response_reason": "robot_check_reload" if requires_reload else "continuation_rejected",
+            "provider_error": json_err[:240],
+        }
+        # Only preserve the continuation when the host did NOT ask to reload.
+        # When reload=1, the server already invalidated rand/session state;
+        # omitting CONTINUATION_KEY forces a clean landing+step1+fresh solve.
+        if not requires_reload:
+            challenge_params[CONTINUATION_KEY] = dict(state)
+        raise NeedsUser(
+            json_err or "DataNodes rejected the Turnstile check; a fresh verification is required",
+            "turnstile",
+            challenge_params,
+        )
     if any(marker in body.lower() for marker in (
         "cf-turnstile", "challenges.cloudflare.com", "verify you are human",
         "download-countdown", 'id="method_free"', 'name="op" value="download1"',

@@ -5,16 +5,20 @@ import type { DownloadWithHistory } from "../types";
 import { fmtBytes, pct } from "../types";
 import { Icon, ic, detectProvider, providerLabel } from "../icons";
 import { shouldRenderNowPlaying } from "../../lib/layout";
+import { partitionMultiPartItems } from "../../lib/multipart";
 import { canPerformTransferAction, normalizeTaskStatus } from "../commands";
+import { isPausablePart, isResumablePart, isRunningPart } from "../packageActions";
 
 export function NowPlayingBar({
   downloads,
   onTaskAction,
+  onBulkAction,
   onOpenSheet,
   statusText,
 }: {
   downloads: DownloadWithHistory[];
   onTaskAction?: (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => void;
+  onBulkAction?: (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => void;
   onOpenSheet: (id: string) => void;
   statusText?: string;
 }) {
@@ -80,21 +84,37 @@ export function NowPlayingBar({
   const provider = detectProvider(focused.url, focused.provider);
   const canExpand = active.length > 1;
   const commandStatus = normalizeTaskStatus(focused.status);
-  const canPause = canPerformTransferAction(commandStatus, "pause");
-  const canResume = canPerformTransferAction(commandStatus, "resume");
+  const focusedPackage = partitionMultiPartItems(downloads).packages.find((pkg) =>
+    pkg.items.some((t) => t.id === focused.id)
+  );
+  const packagePeers = focusedPackage ? focusedPackage.items : [focused];
+  const pausablePeers = packagePeers.filter(isPausablePart);
+  const resumablePeers = packagePeers.filter(isResumablePart);
+  const canPause = packagePeers.some(isRunningPart) || canPerformTransferAction(commandStatus, "pause");
+  const canResume = (!canPause && resumablePeers.length > 0) || canPerformTransferAction(commandStatus, "resume");
   const showRestart = recentlyStopped?.id === focused.id && canPerformTransferAction(commandStatus, "restart");
 
+  const runForFocusedScope = (action: "pause" | "resume", targets: DownloadWithHistory[]) => {
+    if (targets.length > 1 && onBulkAction) {
+      onBulkAction(action, targets.map((t) => t.id));
+    } else if (targets.length === 1) {
+      onTaskAction?.(targets[0], action);
+    } else {
+      onTaskAction?.(focused, action);
+    }
+  };
+
   const toggleFocused = () => {
-    const action = canPause ? "pause" : canResume ? "resume" : null;
-    if (action) onTaskAction?.(focused, action);
+    if (canPause) {
+      runForFocusedScope("pause", pausablePeers);
+    } else if (canResume) {
+      runForFocusedScope("resume", resumablePeers);
+    }
   };
   const stopFocused = () => {
-    // Track only that a stop was requested for this task; the rendered status
-    // comes from engine state, never a locally fabricated "cancelled".
-    setRecentlyStopped({ ...focused });
-    if (timeoutRef.current) window.clearTimeout(timeoutRef.current);
-    timeoutRef.current = window.setTimeout(() => setRecentlyStopped(null), 8000);
-    onTaskAction?.(focused, "stop");
+    // Stop concretely pauses the transfer (or every active/queued part of a multi-part package).
+    setRecentlyStopped(null);
+    runForFocusedScope("pause", pausablePeers);
   };
   const runRestart = () => {
     setRecentlyStopped(null);

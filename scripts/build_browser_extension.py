@@ -17,11 +17,12 @@ HOST_NAME = "ai.transfer.manager.browser"
 BROWSERS = ("chrome", "edge", "firefox")
 DEFAULT_CONFIG = {
     "schema": 1,
+    "extension_version": "0.3.3",
     "protocol_version": PROTOCOL_VERSION,
     "native_host_name": HOST_NAME,
     "extension_ids": {
-        "chrome": "",
-        "edge": "",
+        "chrome": "dknlgnaknfaoflbmobdknjfjdagieccm",
+        "edge": "dknlgnaknfaoflbmobdknjfjdagieccm",
         "firefox": "capture@mossdl.com",
     },
     "allowed_origins": ["http://*/*", "https://*/*"],
@@ -297,23 +298,35 @@ def _registration_paths(registration_root: Path, browser: str, host_name: str) -
     return registration_root / browser / f"{host_name}.json"
 
 
+_WINDOWS_REG_KEYS: dict[str, tuple[str, ...]] = {
+    "chrome": (
+        r"Software\Google\Chrome\NativeMessagingHosts",
+        r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts",
+        r"Software\Chromium\NativeMessagingHosts",
+        r"Software\Vivaldi\NativeMessagingHosts",
+        r"Software\Opera Software\NativeMessagingHosts",
+    ),
+    "edge": (r"Software\Microsoft\Edge\NativeMessagingHosts",),
+    "firefox": (r"Software\Mozilla\NativeMessagingHosts",),
+}
+
+
 def _register_windows_registry(browser: str, host_name: str, manifest_path: Path) -> bool:
     if sys.platform != "win32":
         return False
+    subkeys = _WINDOWS_REG_KEYS.get(browser)
+    if not subkeys:
+        return False
     try:
         import winreg
-        reg_keys = {
-            "chrome": r"Software\Google\Chrome\NativeMessagingHosts",
-            "edge": r"Software\Microsoft\Edge\NativeMessagingHosts",
-            "firefox": r"Software\Mozilla\NativeMessagingHosts",
-        }
-        subkey = reg_keys.get(browser)
-        if not subkey:
-            return False
-        full_key = f"{subkey}\\{host_name}"
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, full_key) as key:
-            winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest_path.resolve()))
-        return True
+        resolved = str(manifest_path.resolve())
+        wrote = False
+        for subkey in subkeys:
+            full_key = f"{subkey}\\{host_name}"
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, full_key) as key:
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, resolved)
+            wrote = True
+        return wrote
     except Exception:
         return False
 
@@ -321,18 +334,16 @@ def _register_windows_registry(browser: str, host_name: str, manifest_path: Path
 def _unregister_windows_registry(browser: str, host_name: str) -> None:
     if sys.platform != "win32":
         return
+    subkeys = _WINDOWS_REG_KEYS.get(browser)
+    if not subkeys:
+        return
     try:
         import winreg
-        reg_keys = {
-            "chrome": r"Software\Google\Chrome\NativeMessagingHosts",
-            "edge": r"Software\Microsoft\Edge\NativeMessagingHosts",
-            "firefox": r"Software\Mozilla\NativeMessagingHosts",
-        }
-        subkey = reg_keys.get(browser)
-        if not subkey:
-            return
-        full_key = f"{subkey}\\{host_name}"
-        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, full_key)
+        for subkey in subkeys:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, f"{subkey}\\{host_name}")
+            except OSError:
+                pass
     except Exception:
         pass
 
@@ -342,7 +353,13 @@ def _posix_native_host_dirs(browser: str) -> list[Path]:
     if sys.platform == "darwin":
         app_support = home / "Library" / "Application Support"
         mapping = {
-            "chrome": [app_support / "Google" / "Chrome" / "NativeMessagingHosts"],
+            "chrome": [
+                app_support / "Google" / "Chrome" / "NativeMessagingHosts",
+                app_support / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts",
+                app_support / "Chromium" / "NativeMessagingHosts",
+                app_support / "Vivaldi" / "NativeMessagingHosts",
+                app_support / "com.operasoftware.Opera" / "NativeMessagingHosts",
+            ],
             "edge": [app_support / "Microsoft Edge" / "NativeMessagingHosts"],
             "firefox": [app_support / "Mozilla" / "NativeMessagingHosts"],
         }
@@ -352,6 +369,8 @@ def _posix_native_host_dirs(browser: str) -> list[Path]:
         "chrome": [
             xdg_config / "google-chrome" / "NativeMessagingHosts",
             xdg_config / "chromium" / "NativeMessagingHosts",
+            xdg_config / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts",
+            xdg_config / "vivaldi" / "NativeMessagingHosts",
         ],
         "edge": [xdg_config / "microsoft-edge" / "NativeMessagingHosts"],
         "firefox": [home / ".mozilla" / "native-messaging-hosts"],
@@ -444,12 +463,14 @@ def registration_status(registration_root: str | Path) -> dict[str, Any]:
     }
 
 
-def uninstall_native_host(registration_root: str | Path) -> dict[str, Any]:
+def uninstall_native_host(registration_root: str | Path, *, unregister_system: bool = False) -> dict[str, Any]:
     root = Path(registration_root).expanduser().resolve()
     state_path = root / "registration.json"
     removed: list[str] = []
+    host_name = HOST_NAME
     if state_path.exists():
         state = json.loads(state_path.read_text(encoding="utf-8"))
+        host_name = str(state.get("native_host_name") or HOST_NAME)
         for raw_path in state.get("files", {}).values():
             path = Path(raw_path).resolve()
             if path.is_file() and root in path.parents:
@@ -461,6 +482,8 @@ def uninstall_native_host(registration_root: str | Path) -> dict[str, Any]:
         browser_dir = root / browser
         if browser_dir.is_dir() and not any(browser_dir.iterdir()):
             browser_dir.rmdir()
+        if unregister_system:
+            _unregister_system_native_host(browser, host_name)
     return {
         "installed": False,
         "removed": removed,
@@ -499,6 +522,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--registration-root", default=str(Path.home() / ".transfer-manager" / "browser-registration"))
     parser.add_argument("--extension-id", help="Active Chrome unpacked extension ID to allow in host manifest")
     parser.add_argument("--register-system", action="store_true", help="Register native host in Windows Registry / system directories")
+    parser.add_argument("--unregister-system", action="store_true", help="Remove native host from Windows Registry / system directories")
     args = parser.parse_args(argv)
     if args.command == "build":
         result = build_extension(args.output, host_path=args.host_path, check=args.check)
@@ -517,7 +541,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "status":
         result = registration_status(args.registration_root)
     else:
-        result = uninstall_native_host(args.registration_root)
+        result = uninstall_native_host(args.registration_root, unregister_system=args.unregister_system)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

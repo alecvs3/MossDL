@@ -8,12 +8,12 @@ import {
   canResize,
   columnSize,
   defaultState,
+  fitLayout,
   gridTemplate,
   isDefaultState,
   loadColumnState,
   minTableWidth,
   saveColumnState,
-  visibleColumns,
   type ColumnDef,
   type ColumnState,
 } from "../../lib/columnLayout";
@@ -39,9 +39,11 @@ export interface ColumnLayout {
   /**
    * Paints a layout straight onto the table without a React render, so a
    * resize drag costs one style write per frame instead of re-rendering every
-   * row. Pass null to repaint the committed layout.
+   * row. `hold` is the column being dragged; it keeps its width while the
+   * others give way. Returns the layout as painted, or null to repaint the
+   * committed layout.
    */
-  preview: (state: ColumnState | null) => void;
+  preview: (state: ColumnState | null, hold?: string) => ColumnState | null;
   reset: () => void;
   fitColumn: (id: string) => void;
   fitAll: () => void;
@@ -55,23 +57,29 @@ interface TableViewport {
   paddingEnd: number;
 }
 
-function resolveLayout(defs: ColumnDef[], state: ColumnState, viewport: TableViewport | null) {
-  const columns = visibleColumns(defs, state);
+/**
+ * Fits the saved layout to the table's width for this render only
+ * (lib/columnLayout.ts `fitLayout`). The saved sizes are never rewritten, so
+ * widths dragged in a maximised window return when the space does. A drag
+ * preview goes through here too, so what the user sees while dragging is what
+ * is kept on release.
+ */
+function resolveLayout(defs: ColumnDef[], state: ColumnState, viewport: TableViewport | null, hold?: string) {
+  const room = (count: number) =>
+    viewport ? viewport.width - viewport.rowInset - Math.max(0, count - 1) * viewport.gap : Infinity;
+  const { columns, state: renderedState, overflows } = fitLayout(defs, state, room, hold);
   const gaps = Math.max(0, columns.length - 1);
-  const available = viewport
-    ? viewport.width - viewport.rowInset - gaps * viewport.gap
-    : Infinity;
-  const tracksWidth = minTableWidth(defs, state);
+  const tracksWidth = minTableWidth(defs, renderedState);
   const pin = columns.find((def) => def.pinEnd);
   return {
     columns,
-    renderedState: state,
-    overflows: tracksWidth > available,
+    renderedState,
+    overflows,
     variables: {
-      "--dt-cols": gridTemplate(defs, state),
+      "--dt-cols": gridTemplate(defs, renderedState),
       "--dt-tracks-width": `${tracksWidth}px`,
       "--dt-gaps": String(gaps),
-      "--dt-pin-width": `${pin ? columnSize(pin, state) : 0}px`,
+      "--dt-pin-width": `${pin ? columnSize(pin, renderedState) : 0}px`,
       "--dt-scroll-pad-start": `${viewport?.paddingStart ?? 0}px`,
       "--dt-scroll-pad-end": `${viewport?.paddingEnd ?? 0}px`,
     },
@@ -140,12 +148,13 @@ export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLa
 
   const rendered = useMemo(() => resolveLayout(defs, state, viewport), [defs, state, viewport]);
 
-  const preview = useCallback((next: ColumnState | null) => {
+  const preview = useCallback((next: ColumnState | null, hold?: string) => {
     const el = containerRef.current;
-    if (!el) return;
-    const layout = next ? resolveLayout(defs, next, viewport) : rendered;
+    if (!el) return null;
+    const layout = next ? resolveLayout(defs, next, viewport, hold) : rendered;
     for (const [key, value] of Object.entries(layout.variables)) el.style.setProperty(key, value);
     el.toggleAttribute("data-overflows", layout.overflows);
+    return next ? layout.renderedState : null;
   }, [defs, rendered, viewport]);
 
   const fitColumn = useCallback((id: string) => {

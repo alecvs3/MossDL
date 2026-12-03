@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+import json
+from typing import Any, Protocol
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
@@ -136,3 +137,28 @@ class SecretManager:
     @staticmethod
     def validate(reference: str) -> str:
         return str(SecretRef.parse(reference))
+
+    def set_provider_secrets(self, key: str, payload: dict[str, Any]) -> str:
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            raise ValueError("provider secret key must be a non-empty string")
+        serialized = json.dumps(dict(payload or {}), separators=(",", ":"))
+        return self.put(serialized, kind="provider-secrets", name=f"provider-secrets/{clean_key}")
+
+    def get_provider_secrets(self, key: str) -> dict[str, Any]:
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return {}
+        raw = self.backend.get(f"provider-secrets/{clean_key}")
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+
+    def delete_provider_secrets(self, key: str) -> None:
+        clean_key = str(key or "").strip()
+        if clean_key:
+            self.backend.delete(f"provider-secrets/{clean_key}")

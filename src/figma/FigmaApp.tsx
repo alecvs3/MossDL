@@ -26,6 +26,7 @@ import { desktopMenu } from "./components/desktopMenu";
 import { DeleteConfirmModal } from "./components/DeleteConfirmModal";
 import { ActionMenu, OVERLAY_ID } from "./ui/ActionMenu";
 import { useFigmaShellState } from "./hooks/useFigmaShellState";
+import { isPausablePart } from "./packageActions";
 import type {
   Download,
   DownloadWithHistory,
@@ -151,7 +152,7 @@ export default function FigmaApp(props: FigmaAppProps) {
   }, [captureBatches, dismissedCaptureBatches]);
 
   useEffect(() => {
-    if (pendingCaptureBatch && pendingCaptureBatch.candidates?.[0]?.url) {
+    if (pendingCaptureBatch && pendingCaptureBatch.candidates?.length === 1 && pendingCaptureBatch.candidates[0]?.url) {
       const bId = pendingCaptureBatch.batch_id;
       if (!autoOpenedBatchesRef.current.has(bId)) {
         autoOpenedBatchesRef.current.add(bId);
@@ -266,7 +267,7 @@ export default function FigmaApp(props: FigmaAppProps) {
       search?.select();
     },
     settings: () => onPageChange("settings"),
-    "pause-all": () => onBulkAction?.("pause", downloads.filter((d) => d.status === "downloading").map((d) => d.id)),
+    "pause-all": () => onBulkAction?.("pause", downloads.filter(isPausablePart).map((d) => d.id)),
     "resume-all": () => onBulkAction?.("resume", downloads.filter((d) => d.status === "paused").map((d) => d.id)),
     "clear-finished": requestClearCompleted,
     // Downloads and History own Delete here; Explore and Connections handle it in their own lists.
@@ -321,14 +322,14 @@ export default function FigmaApp(props: FigmaAppProps) {
     onPauseAll: () =>
       onBulkAction?.(
         "pause",
-        downloads.filter((d) => d.status === "downloading").map((d) => d.id)
+        downloads.filter(isPausablePart).map((d) => d.id)
       ),
     onResumeAll: () =>
       onBulkAction?.(
         "resume",
         downloads.filter((d) => d.status === "paused").map((d) => d.id)
       ),
-    pauseAllEnabled: downloads.some((d) => d.status === "downloading"),
+    pauseAllEnabled: downloads.some(isPausablePart),
     resumeAllEnabled: downloads.some((d) => d.status === "paused"),
     onClearCompleted: finishedCount ? requestClearCompleted : undefined,
     onToggleClipboard: () => changeSetting("general", "clipboardWatcher", !localSettings.clipboardWatcher),
@@ -507,6 +508,7 @@ export default function FigmaApp(props: FigmaAppProps) {
               <NowPlayingBar
                 downloads={downloads}
                 onTaskAction={onTaskAction}
+                onBulkAction={onBulkAction}
                 onOpenSheet={handleOpenSheet}
                 statusText={solvingCaptcha ? "Solving captcha(s)…" : undefined}
               />
@@ -539,7 +541,7 @@ export default function FigmaApp(props: FigmaAppProps) {
         {/* Menus portal here: themed by the shell, outside the zoomed page. */}
         <div id={OVERLAY_ID} style={{ display: "contents" }} />
       </div>
-      {/* Mounted per question, so "also delete files" always starts unticked. */}
+      {/* Mounted per question, so "delete files and cache" starts ticked. */}
       {deleteNames.length > 0 && (
         <DeleteConfirmModal
           isOpen
@@ -580,7 +582,6 @@ export default function FigmaApp(props: FigmaAppProps) {
         onDismissCaptured={() => {
           if (capturedIntake) {
             setDismissedCaptureBatches((prev) => new Set([...prev, capturedIntake.batchId]));
-            onDismissCaptureBatch?.(capturedIntake.batchId);
             setCapturedIntake(null);
           }
         }}

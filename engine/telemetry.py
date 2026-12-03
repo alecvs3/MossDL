@@ -190,6 +190,14 @@ class EngineTelemetryBus:
             except Exception:
                 pass
 
+    def clear_log_file(self, expected: Union[str, Path, None] = None) -> None:
+        """Close the active log file and detach it so late background events cannot re-open it."""
+        with self._lock:
+            if expected is not None and self._log_file != Path(expected):
+                return
+            self._log_file = None
+        self.flush(close=True)
+
     def flush(self, timeout: float = 2.0, close: bool = False) -> None:
         """Wait for all queued disk telemetry records to be written and flushed."""
         if not self._writer_started:
