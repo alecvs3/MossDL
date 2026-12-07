@@ -324,8 +324,60 @@ class HostControlModeTests(unittest.TestCase):
         self.assertEqual(calls, {"shadow": 1, "rust": 0}, "with work queued, only Python's mode probes upward")
 
     def test_unknown_mode_uses_the_default(self) -> None:
+        from engine.host_control import DEFAULT_MODE
+        self.assertEqual(DEFAULT_MODE, "rust")
+        self.assertEqual(HostControl(request=self.rust).mode(), "rust")
         self.use("turbo")
-        self.assertEqual(self.control.mode(), "shadow")
+        self.assertEqual(self.control.mode(), "rust")
+
+    def test_rust_mode_skips_redundant_python_shadow_checks_and_divergence_logging(self) -> None:
+        from engine.multipart_gate import Member
+        self.use("rust")
+        self.rust.cooling[HOST] = 5_000
+        self.rust.width[HOST] = 3
+        with patch.object(self.auditor, "is_host_in_cooldown", side_effect=AssertionError("redundant python cooldown")), \
+                patch.object(self.auditor, "breaker_admission_limit", side_effect=AssertionError("redundant python limit")), \
+                patch("engine.multipart_gate.sibling_decision", side_effect=AssertionError("redundant python siblings")), \
+                patch("engine.multipart_gate.payload_decision", side_effect=AssertionError("redundant python payload")):
+            self.assertTrue(self.control.cooldown(HOST)[0])
+            self.assertEqual(self.control.admission_limit(HOST), 1)
+            self.assertEqual(self.control.window_width(HOST, 6), 3)
+            self.assertEqual(self.control.storage_limit(HOST, 2), 3)
+            self.assertEqual(self.control.resolve_pace(HOST, 1.0), 0.0)
+            self.control.package_siblings(
+                "pkg", [Member("p1", 1, "preflight"), Member("p2", 2, "pending_probe")],
+                "p1", part1_proven=True, since_last_release=5.0, stagger=2.0,
+            )
+            self.control.package_payload(
+                "pkg", "p1", [Member("p1", 1, "preflight"), Member("p2", 2, "downloading")],
+                timed_out=False,
+            )
+        self.assertEqual([e for e in self.events if "HOST_CONTROL_DIVERGENCE" in e], [])
+        self.assertEqual(self.control._divergence, {})
+
+    def test_rust_unavailable_falls_back_across_all_limiters(self) -> None:
+        from engine.multipart_gate import Member
+        self.use("rust")
+        self.trip_python()
+        self.rust.fail = True
+        self.control._unavailable_until = 0.0
+        self.control._status_at = 0.0
+        self.assertTrue(self.control.cooldown(HOST)[0])
+        self.assertIsNotNone(self.control.admission_limit(HOST))
+        self.assertEqual(self.control.window_width(HOST, 4), 4)
+        self.assertEqual(self.control.storage_limit(HOST, 2), 2)
+        self.assertEqual(self.control.resolve_pace(HOST, 1.5), 1.5)
+        sib = self.control.package_siblings(
+            "pkg", [Member("p1", 1, "preflight"), Member("p2", 2, "pending_probe")],
+            "p1", part1_proven=True, since_last_release=5.0, stagger=2.0,
+        )
+        self.assertEqual(sib.release, "p2")
+        pay = self.control.package_payload(
+            "pkg", "p1", [Member("p1", 1, "preflight"), Member("p2", 2, "downloading")],
+            timed_out=False,
+        )
+        self.assertTrue(pay.release)
+        self.assertTrue(any("HOST_CONTROL_RUST_UNAVAILABLE" in e for e in self.events))
 
 
 @unittest.skipUnless(find_transfer_core(), "transfer-core binary not built")
@@ -365,15 +417,58 @@ class HostControlRealCoreTests(unittest.TestCase):
             self.assertGreaterEqual(wait, 4.0, "Rust honours Retry-After when pacing")
 
 
+    def test_all_six_limiters_real_core_zero_divergences(self) -> None:
+        from engine.multipart_gate import Member
+        host = "real-core.all-six.example"
+        events: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp, isolated_auditor(Path(tmp), host), \
+                patch("engine.host_control._record", lambda level, message, context: events.append(message)):
+            control = HostControl()
+            self.assertEqual(control.mode(), "rust")
+            # Shadow check across all 6 limiters on aligned signals: 0 divergences expected.
+            control.configure(lambda: "shadow")
+            # 1 & 2: cooldown + admission_limit (open -> pressure -> reset -> open)
+            control.reset(host)
+            self.assertFalse(control.cooldown(host)[0])
+            self.assertIsNone(control.admission_limit(host))
+            control.pressure_failure(host, "t1", stage="data", status_code=429, retry_after=15.0)
+            self.assertTrue(control.cooldown(host)[0])
+            control.reset(host)
+            self.assertFalse(control.cooldown(host)[0])
+            self.assertIsNone(control.admission_limit(host))
+            # 3 & 5: window_width + storage_limit (after samples, Rust width = 5; compare against 5)
+            for _ in range(2):
+                control.window_sample(host, ok=True, severe=False, bytes_transferred=4_000_000, seconds=1.0,
+                                      active_width=4, ceiling=6)
+            control._status_at = 0.0
+            self.assertEqual(control.window_width(host, 5), 5)
+            self.assertEqual(control.storage_limit(host, 5), 5)
+            # 4: resolve_pace (fresh host, 0s wait)
+            self.assertEqual(control.resolve_pace(host, 0.0), 0.0)
+            # 6a & 6b: package_siblings + package_payload
+            control.package_siblings(
+                "real-pkg", [Member("p1", 1, "preflight"), Member("p2", 2, "pending_probe")],
+                "p1", part1_proven=True, since_last_release=5.0, stagger=2.0,
+            )
+            control.package_payload(
+                "real-pkg", "p1", [Member("p1", 1, "preflight"), Member("p2", 2, "downloading")],
+                timed_out=False,
+            )
+            self.assertFalse([e for e in events if "RUST_UNAVAILABLE" in e], events)
+            self.assertEqual([e for e in events if "HOST_CONTROL_DIVERGENCE" in e], [], events)
+
+
 class HostControlSettingTests(unittest.TestCase):
     def test_setting_accepts_only_known_modes(self) -> None:
         from engine.service import EngineService
         with tempfile.TemporaryDirectory() as tmp:
             service = EngineService(Path(tmp))
             try:
-                self.assertEqual(service._ui_settings()["general"]["hostControl"], "shadow")
-                service.dispatch("ui_settings_update", {"settings": {"general": {"hostControl": "rust"}}})
                 self.assertEqual(service._ui_settings()["general"]["hostControl"], "rust")
+                service.dispatch("ui_settings_update", {"settings": {"general": {"hostControl": "shadow"}}})
+                self.assertEqual(service._ui_settings()["general"]["hostControl"], "shadow")
+                service.dispatch("ui_settings_update", {"settings": {"general": {"hostControl": "python"}}})
+                self.assertEqual(service._ui_settings()["general"]["hostControl"], "python")
                 with self.assertRaises(Exception):
                     service.dispatch("ui_settings_update", {"settings": {"general": {"hostControl": "turbo"}}})
             finally:

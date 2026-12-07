@@ -1,10 +1,13 @@
-import {callApi} from './browserApi.ts';
+import {callApi,invokeApi} from './browserApi.ts';
 import {CaptureController} from './controller.ts';
 import {report} from './diagnostics.ts';
 
 export async function notify(controller:CaptureController,message:string):Promise<void> {
   const api=controller.adapter;
-  try {await callApi(api,api.notifications,'create',{type:'basic',iconUrl:api.runtime.getURL('icons/icon-48.png'),title:'MossDL',message});}
+  try {
+    if(typeof api.notifications?.create!=='function') throw new Error('Browser capability unavailable: create');
+    await invokeApi(api,(cb)=>api.notifications.create({type:'basic',iconUrl:api.runtime.getURL('icons/icon-48.png'),title:'MossDL',message},cb));
+  }
   catch {report('notification_failed','browser_denied');}
 }
 
@@ -12,7 +15,8 @@ export async function shareSession(controller:CaptureController,pageUrl:string,s
   const url=new URL(pageUrl);
   if(!['http:','https:'].includes(url.protocol)) throw new Error('Session sharing is available only on web pages.');
   const api=controller.adapter;
-  const cookies=await callApi(api,api.cookies,'getAll',{url:pageUrl,...(storeId?{storeId}:{})});
+  if(typeof api.cookies?.getAll!=='function') throw new Error('Browser capability unavailable: getAll');
+  const cookies=await invokeApi(api,(cb)=>api.cookies.getAll({url:pageUrl,...(storeId?{storeId}:{})},cb));
   const scoped=(cookies || []).filter((cookie:any)=> {
     const domain=String(cookie.domain).replace(/^\./,'').toLowerCase();
     return url.hostname===domain || url.hostname.endsWith('.'+domain);

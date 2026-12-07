@@ -32,7 +32,6 @@ from .captcha import CaptchaChallenge, CaptchaManager, CaptchaStatus, CaptchaTyp
 from .archive_joiner import ArchiveOrchestrator, BinaryPartJoiner, MultiPartDetector, produced_file_manifest
 from .shortlink_resolver import RecursiveShortlinkResolver
 from .flaresolverr_client import FlareSolverrClient
-from .custom_downloader import CustomAsyncBackend
 from .limits import ResourceManager, SchedulerPolicy, is_local_outcome, normalize_bandwidth_rate
 from .concurrency_auditor import concurrency_auditor
 from .host_control import DEFAULT_MODE as _HOST_CONTROL_DEFAULT, MODES as _HOST_CONTROL_MODES, host_control
@@ -379,8 +378,15 @@ class _TaskControl:
 class EngineService:
     def __init__(self, data_dir: str | Path) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
+        self._managed_by_rust = os.environ.get("TRANSFER_MANAGED_BY_RUST_CONTROL_PLANE") == "1"
         self._instance_lock = EngineInstanceLock(self.data_dir / "engine.lock")
-        self._is_primary_instance = self._instance_lock.acquire()
+        try:
+            self._is_primary_instance = self._instance_lock.acquire()
+        except EngineInstanceLockedError:
+            if not self._managed_by_rust:
+                raise
+            self._is_primary_instance = False
+            logger.info("[EngineService] Running in secondary lock mode under Rust Control Plane")
         install_telemetry_hooks()
         telemetry_bus.set_log_file(self.data_dir / "logs" / "engine.jsonl")
         telemetry_bus.record(
@@ -456,7 +462,6 @@ class EngineService:
             planner_global_limit=self.resources.policy.max_active_segments,
             planner_origin_limit=self.resources.policy.per_host_transfers,
         )
-        self.custom_backend = CustomAsyncBackend(self.resources)
         self.backend_selector = BackendSelector()
         self.transport_metrics = TransportMetricsSink()
         # Keep the name obvious for diagnostics/integration callers while
@@ -547,7 +552,6 @@ class EngineService:
         self.storage_concurrency = StorageHostConcurrencyManager(
             self.data_dir, default_limit=self.resources.policy.max_active_tasks,
         )
-        self.custom_backend.storage_concurrency = self.storage_concurrency
         self._deleted_task_ids: set[str] = set()
         try:
             from .browser_solver import solver_daemon
@@ -568,7 +572,7 @@ class EngineService:
             self._clipboard_watcher.start()
         self._cnl_staged_meta: dict[str, dict[str, Any]] = {}
         self._cnl_server = ClickNLoadServer(self._ingest_cnl_batch)
-        if bool(initial_ui_settings["general"].get("clickNLoad", False)):
+        if not self._managed_by_rust and bool(initial_ui_settings["general"].get("clickNLoad", False)):
             self._cnl_server.start()
         self._loop_ready = threading.Event()
         # Before the work loop starts, so nothing can pick a task up mid-recovery.
@@ -583,6 +587,20 @@ class EngineService:
                     message=f"[BOOT_LEASES_RELEASED] Released {released_leases} orphaned transfer lease(s)",
                     context={"released_leases": released_leases},
                 )
+            if not self._managed_by_rust and bool(initial_ui_settings["general"].get("clearOnStartup", False)):
+                cleared_count = 0
+                for task in self.store.list():
+                    if task.state != "completed":
+                        self._remove_task_files(task, include_final=False)
+                    self.store.delete(task.id)
+                    cleared_count += 1
+                if cleared_count:
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:boot",
+                        message=f"[BOOT_CLEAR_ON_STARTUP] Cleared {cleared_count} task(s) on launch",
+                        context={"cleared_count": cleared_count},
+                    )
             for task in self.store.list():
                 if task.state in {"queued", "pending_probe", "resolving", "preflight", "downloading", "verifying",
                                   "postprocessing", "retrying"}:
@@ -862,7 +880,7 @@ class EngineService:
         return {
             "general": {
                 "autoStart": True, "systemTray": True, "startWithWindows": False,
-                "clearOnExit": False, "confirmClear": True, "hotkeys": "", "savePath": "", "maxConcurrent": _DEFAULT_MAX_CONCURRENT, "clipboardWatcher": False, "clickNLoad": False,
+                "clearOnExit": False, "clearOnStartup": False, "confirmClear": True, "hotkeys": "", "savePath": "", "maxConcurrent": _DEFAULT_MAX_CONCURRENT, "clipboardWatcher": False, "clickNLoad": False,
                 "retryFailed": True, "retryCount": 3, "onboardingCompleted": False,
                 "packageSubfolder": True, "deleteArchivesAfterExtract": True,
                 # Which breaker gates hosts: "python", "shadow" (Python decides, Rust
@@ -898,6 +916,19 @@ class EngineService:
             "routes": {"routeType": "Direct", "activeLocation": "auto",
                        # Quota handling: rotate to another route, which kinds may be used.
                        "autoSwitchOnQuota": True, "switchIncludesProxies": True, "allowDirectFallback": True},
+            "media": {
+                "mediaMode": "video_audio",
+                "mediaMaxResolution": "best",
+                "mediaContainer": "auto",
+                "mediaAudioFormat": "best",
+                "mediaAudioBitrate": "192",
+                "mediaSubtitles": "off",
+                "mediaSubtitleLang": "en",
+                "mediaEmbedMetadata": True,
+                "mediaPlaylist": "single",
+                "mediaFfmpegPath": "",
+                "mediaCookiesBrowser": "",
+            },
         }
 
     def _ui_settings(self) -> dict[str, dict[str, Any]]:
@@ -1307,7 +1338,7 @@ class EngineService:
             self._sync_proxy_route(network)
         if any(key.startswith("captcha.") for key in changed):
             self._apply_captcha_preferences(settings["captcha"])
-        if "general.clickNLoad" in changed:
+        if not self._managed_by_rust and "general.clickNLoad" in changed:
             if bool(general.get("clickNLoad", False)):
                 self._cnl_server.start()
             else:
@@ -1621,7 +1652,6 @@ class EngineService:
 
     def _transfer_backends(self) -> dict[str, Any]:
         return {
-            "custom": self.custom_backend,
             "rust": self.rust_backend,
         }
 
@@ -2320,6 +2350,65 @@ class EngineService:
             return self.plugins.inspect_url(_normalize_input_url(params["url"]))
         if method == "intake_analyze":
             return self._intake_analyze(str(params.get("url") or ""))
+        if method == "media_capabilities":
+            from .media_tools import media_capabilities
+            custom_ff = str(params.get("ffmpeg_path") or self._ui_settings().get("media", {}).get("mediaFfmpegPath") or "")
+            return media_capabilities(custom_ff)
+        if method == "media_update_ytdlp":
+            from .media_tools import update_ytdlp
+            return update_ytdlp()
+        if method == "media_preview":
+            from .media_preview import fetch_media_preview
+            target_url = str(params.get("url") or "").strip()
+            if not target_url:
+                raise ValueError("url is required")
+            return fetch_media_preview(target_url) or {}
+        if method == "media_inspect":
+            from .media_extractor import MediaExtractor
+            from .media_tools import normalize_media_options
+            target_url = str(params.get("url") or "").strip()
+            if not target_url:
+                raise ValueError("url is required")
+            opts = normalize_media_options(params.get("media_options"), self._ui_settings().get("media"))
+            res = MediaExtractor().inspect_media(target_url, media_options=opts)
+            if not res:
+                raise ValueError("Could not inspect media formats for this URL")
+            return res
+        if method == "media_inspect_start":
+            from .media_extractor import MediaExtractor
+            from .media_tools import normalize_media_options
+            target_url = str(params.get("url") or "").strip()
+            if not target_url:
+                raise ValueError("url is required")
+            opts = normalize_media_options(params.get("media_options"), self._ui_settings().get("media"))
+            jobs = getattr(self, "_media_inspect_jobs", None)
+            if jobs is None:
+                jobs = self._media_inspect_jobs = {}
+            if len(jobs) > 32:
+                for old_key in list(jobs.keys())[:-16]:
+                    jobs.pop(old_key, None)
+            job_id = str(uuid4())
+            jobs[job_id] = {"status": "running", "result": None, "error": None}
+            def _run_inspect(jid: str, u: str, o: dict[str, Any]) -> None:
+                try:
+                    res = MediaExtractor().inspect_media(u, media_options=o)
+                    if res:
+                        jobs[jid] = {"status": "done", "result": res, "error": None}
+                    else:
+                        jobs[jid] = {"status": "error", "result": None, "error": "Could not inspect media formats for this URL"}
+                except Exception as exc:
+                    jobs[jid] = {"status": "error", "result": None, "error": str(exc)}
+            threading.Thread(target=_run_inspect, args=(job_id, target_url, opts), daemon=True).start()
+            return {"job_id": job_id}
+        if method == "media_inspect_poll":
+            jid = str(params.get("job_id") or "")
+            jobs = getattr(self, "_media_inspect_jobs", {})
+            entry = jobs.get(jid)
+            if not entry:
+                return {"status": "error", "result": None, "error": "inspection job not found"}
+            if entry["status"] != "running":
+                jobs.pop(jid, None)
+            return entry
         if method == "list_plugin_health":
             return self.plugins.list_health()
         if method == "set_plugin_state":
@@ -3337,7 +3426,7 @@ class EngineService:
             return self.fallback.candidates(params["task_id"], alternatives or [], params.get("route_profile_id", "direct"))
         if method == "engine_info":
             return {
-                "custom_async": True,
+                "custom_async": False,
                 "rust_core": self.rust_backend.available(),
                 "archive_worker": self.archive_backend.available(),
                 "policy": {
@@ -3939,6 +4028,11 @@ class EngineService:
             for flag_key in ("auto_extract", "package_subfolder", "delete_archives_after_extract"):
                 if flag_key in params and params[flag_key] is not None:
                     browser_context[flag_key] = bool(params[flag_key])
+            if isinstance(params.get("media_options"), dict):
+                from .media_tools import normalize_media_options
+                browser_context["media_options"] = normalize_media_options(
+                    params["media_options"], self._ui_settings().get("media")
+                )
             task = DownloadTask(input_url, destination, params.get("display_name"), params.get("password_ref"),
                                 route_profile_id=route_profile_id,
                                 alternate_urls=params.get("alternate_urls", params.get("alternatives", [])),
@@ -4576,6 +4670,11 @@ class EngineService:
             return task.to_dict()
         if previous in _TERMINAL_TASK_STATES and state != previous:
             raise ValueError(f"terminal download state {previous} cannot transition to {state}")
+        if previous == "failed" and state in {"downloading", "verifying", "postprocessing"}:
+            self._log_task(task, "debug", "state",
+                           f"Ignoring stale transition {previous} -> {state} ({event_type})",
+                           {"event": event_type})
+            return
         task.state = state
         if expected_revision is None:
             self.store.save(task)
@@ -4602,10 +4701,15 @@ class EngineService:
             return
         if previous in _TERMINAL_TASK_STATES and state != previous:
             raise ValueError(f"terminal download state {previous} cannot transition to {state}")
+        if previous == "failed" and state in {"downloading", "verifying", "postprocessing"}:
+            self._log_task(task, "debug", "state",
+                           f"Ignoring stale transition {previous} -> {state} ({event_type})",
+                           {"event": event_type})
+            return
         task.state, task.error = state, error
         if state == "downloading":
             task.started_at = task.started_at or time.time()
-            task.backend = task.backend or "custom"
+            task.backend = task.backend or "rust"
             task.attempt_count = max(task.attempt_count, task.retry_count + 1)
             task.integrity_state = "unverified"
         if state in {"resolving", "preflight", "downloading", "verifying", "postprocessing", "retrying"}:
@@ -6392,9 +6496,19 @@ class EngineService:
                                 source_fingerprint=task.source_fingerprint,
                             ):
                                 with resolution_waits(task_id, generation, control, on_wait):
+                                    from .media_tools import find_ffmpeg, normalize_media_options
+                                    _media_opts = normalize_media_options(
+                                        (task.browser_context or {}).get("media_options"),
+                                        self._ui_settings().get("media"),
+                                    )
+                                    _ff_bin = find_ffmpeg(_media_opts.get("mediaFfmpegPath", ""))
                                     task.resolved = await asyncio.to_thread(
                                         self.resolution_broker.resolve, resolution_context,
-                                        lambda source: self.plugins.resolve_chain(source, effective_secrets, 8, record_hop))
+                                        lambda source: self.plugins.resolve_chain(
+                                            source, effective_secrets, 8, record_hop,
+                                            media_options=_media_opts,
+                                            ffmpeg_available=bool(_ff_bin),
+                                        ))
                                 # Getting files out of the site is its acceptance of any answer carried here.
                                 self._settle_task_challenge(task, True, "the site served the download")
                                 critical_trace.mark(
@@ -6422,15 +6536,42 @@ class EngineService:
                     for ck, cv in cached_session["cookies"].items():
                         item.cookies.setdefault(ck, cv)
             # No name yet (or only the link): name the task from what the provider found.
-            if not task.display_name or "://" in task.display_name:
-                task.display_name = _title_scorer.name_from_items(task.resolved) or task.display_name
-            if len(task.resolved) == 1 and task.display_name:
-                task.resolved[0].display_name = task.display_name
+            _mux_spec = (
+                ((task.resolved[0].metadata or {}).get("media_mux") or (task.resolved[0].postprocess or {}))
+                if task.resolved else {}
+            )
+            if _mux_spec.get("type") == "media_mux" and _mux_spec.get("output_name"):
+                # Stage intermediate mux tracks inside a per-task hidden staging folder
+                # so downloads/ stays clean and concurrent/retried tasks never collide.
+                _staging_rel = f".mossdl-staging/{task.id[:12]}"
+                for _idx, _it in enumerate(task.resolved):
+                    _role = str((_it.metadata or {}).get("media_track") or f"track{_idx}")
+                    _track_ext = Path(_it.display_name or "").suffix or ".bin"
+                    _it.relative_path = _staging_rel
+                    _it.display_name = f"track_{_idx}_{_role}{_track_ext}"
+                if not task.display_name or "://" in task.display_name:
+                    task.display_name = str(_mux_spec["output_name"])
+                else:
+                    # User entered a custom name: keep its stem with the muxed container extension.
+                    _ext = Path(str(_mux_spec["output_name"])).suffix
+                    _custom = task.display_name if task.display_name.endswith(_ext) else f"{task.display_name}{_ext}"
+                    for _it in task.resolved:
+                        if isinstance(_it.metadata, dict) and isinstance(_it.metadata.get("media_mux"), dict):
+                            _it.metadata["media_mux"]["output_name"] = _custom
+                        if isinstance(_it.postprocess, dict) and _it.postprocess.get("type") == "media_mux":
+                            _it.postprocess["output_name"] = _custom
+                    task.display_name = _custom
+            else:
+                if not task.display_name or "://" in task.display_name:
+                    task.display_name = _title_scorer.name_from_items(task.resolved) or task.display_name
+                if len(task.resolved) == 1 and task.display_name:
+                    task.resolved[0].display_name = task.display_name
             task.provider = task.resolved[0].provider if task.resolved else None
             if task.resolved and not task.category:
                 task.category = category_for_item(task.resolved[0]).category
             if task.resolved:
-                relative = task.resolved[0].relative_path or ""
+                _is_staged_mux = bool(_mux_spec.get("type") == "media_mux")
+                relative = "" if _is_staged_mux else (task.resolved[0].relative_path or "")
                 display = task.resolved[0].display_name or ""
                 # `relative_path` is sometimes a directory and sometimes the full
                 # filename. Resolve the containing directory precisely: taking
@@ -6480,6 +6621,15 @@ class EngineService:
             self._log_task(task, "info" if selection.compatible else "warn", "backend_selection",
                            selection.reason, {"selection": selection_payload, "canary": canary_reason})
             if not selection.compatible or not selection.backend:
+                if not self.rust_backend.available():
+                    telemetry_bus.record(
+                        level="ERROR",
+                        subsystem="engine:transport",
+                        message="[RUST_CORE_UNAVAILABLE] Rust transfer-core binary is missing or unavailable",
+                        context={"task_id": task.id, "reason": selection.reason, "diagnostics": list(selection.diagnostics)},
+                        tier="engine",
+                    )
+                    raise RuntimeError(f"[RUST_CORE_UNAVAILABLE] {selection.reason}")
                 raise ValueError(selection.reason)
             backend_name = selection.backend
             metrics.selected_backend = backend_name
@@ -6585,7 +6735,7 @@ class EngineService:
                     provider=task.provider or "generic",
                     destination_path=str(task.destination),
                     total_size=task.size or 0,
-                    backend=backend_name or "custom",
+                    backend=backend_name or "rust",
                     streams_count=max(1, len(task.resolved or [])),
                     logs_dir=self.data_dir / "logs" / "downloads",
                 )
@@ -6693,6 +6843,26 @@ class EngineService:
                         progress=lambda done, total: item_progress(done),
                         ffmpeg=secrets.get("ffmpeg_path"))
                     downloaded_path = Path(downloaded_path["output"])
+                elif isinstance((item.metadata or {}).get("media_hls"), dict):
+                    from .media_tools import find_ffmpeg, run_hls_download
+                    hls_spec = dict((item.metadata or {})["media_hls"])
+                    _ff_custom = str(((task.browser_context or {}).get("media_options") or {}).get("mediaFfmpegPath")
+                                     or self._ui_settings().get("media", {}).get("mediaFfmpegPath") or "")
+                    _ff_exe = find_ffmpeg(_ff_custom) or secrets.get("ffmpeg_path")
+                    if not _ff_exe:
+                        raise RuntimeError("FFmpeg is required to download HLS (m3u8) media streams")
+                    output_path = (Path(task.destination) / (item.relative_path or "") / str(hls_spec.get("output_name") or item.display_name)).resolve()
+                    destination_root = Path(task.destination).resolve()
+                    if destination_root != output_path and destination_root not in output_path.parents:
+                        raise ValueError("media output path escapes task destination")
+                    downloaded_path = await asyncio.to_thread(run_hls_download, hls_spec, output_path, _ff_exe)
+                    try:
+                        _hls_sz = downloaded_path.stat().st_size
+                        if _hls_sz > 0:
+                            item.size = _hls_sz
+                            item_progress(_hls_sz)
+                    except OSError:
+                        pass
                 else:
                     storage_host = (urlsplit(item.direct_url or item.source_url or "").hostname or "").lower()
                     storage_sem = self.storage_concurrency.get_semaphore(storage_host)
@@ -6728,8 +6898,8 @@ class EngineService:
                 if sess_log:
                     sess_log.phase = "verifying" if is_last_item else "downloading"
                     sess_log._stall_start_time = None
-                if is_last_item:
-                    self._transition(task, "verifying", "TaskVerifying", f"Verifying item {item_index + 1} integrity")
+                if is_last_item and task.state not in _TERMINAL_TASK_STATES:
+                    self._transition(task, "verifying", "TaskVerifying")
                 if item.checksum and ":" in item.checksum:
                     checksum_algorithm, _, expected_checksum = item.checksum.partition(":")
                     checksum_algorithm = checksum_algorithm.strip().lower() or "sha256"
@@ -6874,7 +7044,15 @@ class EngineService:
                     finally:
                         host_control.transfer_finished(host_nm, stream_key, ok=finished_ok)
 
-            await asyncio.gather(*[_worker(i, it) for i, it in enumerate(task.resolved)])
+            worker_tasks = [asyncio.create_task(_worker(i, it)) for i, it in enumerate(task.resolved)]
+            try:
+                await asyncio.gather(*worker_tasks)
+            except BaseException:
+                for wt in worker_tasks:
+                    if not wt.done():
+                        wt.cancel()
+                await asyncio.gather(*worker_tasks, return_exceptions=True)
+                raise
             integrity_states = [str(value.get("state", "unverifiable")) for value in task.integrity.values()]
             # A task is only "verified" when every item's CONTENT was proven by a
             # checksum. If any item was merely length-checked the task reports
@@ -6892,6 +7070,50 @@ class EngineService:
             metrics.set_integrity(task.integrity_state)
             if task.state != "verifying":
                 self._transition(task, "verifying", "TaskVerifying")
+            # Mux DASH video+audio tracks or convert audio via FFmpeg after verification.
+            _mux_pp = (
+                ((task.resolved[0].metadata or {}).get("media_mux") or (task.resolved[0].postprocess or {}))
+                if task.resolved else {}
+            )
+            if _mux_pp.get("type") == "media_mux" and _mux_pp.get("output_name"):
+                from .media_tools import find_ffmpeg, run_media_postprocess
+                _ff_custom = str(((task.browser_context or {}).get("media_options") or {}).get("mediaFfmpegPath")
+                                 or self._ui_settings().get("media", {}).get("mediaFfmpegPath") or "")
+                _ff_exe = find_ffmpeg(_ff_custom) or secrets.get("ffmpeg_path")
+                if not _ff_exe:
+                    raise RuntimeError("FFmpeg is required to finalize this media download")
+                self._transition(task, "postprocessing", "TaskPostprocessing")
+                _dest_root = Path(task.destination).resolve()
+                _track_files = [
+                    (_dest_root / (it.relative_path or "") / it.display_name).resolve()
+                    for it in task.resolved
+                ]
+                _final_out = (_dest_root / str(_mux_pp["output_name"])).resolve()
+                if _dest_root != _final_out and _dest_root not in _final_out.parents:
+                    raise ValueError("media output path escapes task destination")
+                _muxed = await asyncio.to_thread(
+                    run_media_postprocess, _track_files, _final_out, _mux_pp, _ff_exe
+                )
+                # Clean up the per-task staging folder (and parent if empty).
+                _staging_dir = (_dest_root / ".mossdl-staging" / task.id[:12]).resolve()
+                try:
+                    if _staging_dir.is_dir():
+                        shutil.rmtree(_staging_dir, ignore_errors=True)
+                    _staging_root = (_dest_root / ".mossdl-staging").resolve()
+                    if _staging_root.is_dir() and not any(_staging_root.iterdir()):
+                        _staging_root.rmdir()
+                except OSError:
+                    pass
+                task.display_name = _muxed.name
+                try:
+                    _muxed_size = _muxed.stat().st_size
+                    if _muxed_size > 0:
+                        task.size = _muxed_size
+                        task.completed_bytes = _muxed_size
+                except OSError:
+                    pass
+                self._log_task(task, "info", "postprocess", f"FFmpeg {_mux_pp.get('action', 'mux')} completed",
+                               {"output": str(_muxed), "action": _mux_pp.get("action")})
             for lease_id in leases:
                 self.store.release_lease(lease_id)
             # Publish the terminal transport snapshot before committing the
@@ -7217,8 +7439,13 @@ class EngineService:
             # Stalls, timeouts, rate limits, and watchdog drops must retry with rust, not fall back to custom.
             if not is_mp and not is_stall_or_network:
                 canary_state = self._record_canary_failure(task.id, backend_name or "", failure_class, str(exc))
-                safe_fallback_backend = (canary_state or {}).get("fallback_backend", "custom")
-                if requested_backend is None and backend_name and backend_name != safe_fallback_backend:
+                safe_fallback_backend = (canary_state or {}).get("fallback_backend", "rust")
+                if (
+                    requested_backend is None
+                    and backend_name
+                    and backend_name != safe_fallback_backend
+                    and safe_fallback_backend in self._transfer_backends()
+                ):
                     durable_progress = bool(task.completed_bytes) or any(
                         bool(segment.get("completed_bytes")) or bool(segment.get("completed"))
                         for segment in self.store.list_segments(task.id)
@@ -8415,6 +8642,15 @@ class EngineService:
                 merged_headers["User-Agent"] = login_ua
             item = replace(item, direct_url=effective_direct, cookies=merged_cookies, headers=merged_headers)
         if backend_name == "rust":
+            if not self.rust_backend.available():
+                telemetry_bus.record(
+                    level="ERROR",
+                    subsystem="engine:transport",
+                    message="[RUST_CORE_UNAVAILABLE] Rust transfer-core binary is missing or unavailable",
+                    context={"task_id": task.id, "backend": backend_name},
+                    tier="engine",
+                )
+                raise RuntimeError("[RUST_CORE_UNAVAILABLE] Rust transfer-core binary is unavailable")
             host = (urlsplit(item.direct_url or item.source_url or "").hostname or "").lower()
             origin_files, origin_bytes = getattr(self, "_origin_queue_counts", {}).get(
                 host, (1, int(item.size or 0)),
@@ -8440,12 +8676,16 @@ class EngineService:
                 sess_logger.streams_count = max(
                     1, int(getattr(self.rust_backend, "last_segments", 1) or 1))
             return outcome
-        custom_host = (urlsplit(item.direct_url or item.source_url or "").hostname or "").lower()
-        if task.id and custom_host and getattr(self, "storage_concurrency", None) is not None:
-            for active_stream_id in list(self.storage_concurrency._active_streams.get(custom_host, {}).keys()):
-                if active_stream_id == task.id or active_stream_id.startswith(f"{task.id}:"):
-                    self.storage_concurrency.mark_stream_admitted(custom_host, active_stream_id)
-        return await self.custom_backend.download(item, destination, progress, control, route_profile)
+        telemetry_bus.record(
+            level="ERROR",
+            subsystem="engine:transport",
+            message="[RUST_CORE_UNAVAILABLE] Legacy Python transport backend has been retired",
+            context={"task_id": task.id, "backend": backend_name},
+            tier="engine",
+        )
+        raise RuntimeError(
+            f"[RUST_CORE_UNAVAILABLE] Legacy backend {backend_name!r} has been retired; transfer-core is required"
+        )
 
     def _fallback_candidate(self, item, route_profile, primary: str) -> str | None:
         """Name a transport that could take this item if ``primary`` fails.
@@ -8821,4 +9061,7 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
 
 
 if __name__ == "__main__":
-    serve(sys.argv[1] if len(sys.argv) > 1 else str(Path.cwd() / ".transfer-manager"))
+    _cli_args = [a for a in sys.argv[1:] if a != "--managed-by-rust-control-plane"]
+    if "--managed-by-rust-control-plane" in sys.argv[1:]:
+        os.environ["TRANSFER_MANAGED_BY_RUST_CONTROL_PLANE"] = "1"
+    serve(_cli_args[0] if _cli_args else str(Path.cwd() / ".transfer-manager"))

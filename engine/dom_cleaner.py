@@ -164,6 +164,90 @@ class CleanedElement:
     spoiler_depth: int = 0
     is_image: bool = False
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tag": self.tag,
+            "text": self.text,
+            "target_url": self.target_url,
+            "method": self.method,
+            "form_inputs": dict(self.form_inputs),
+            "element_id": self.element_id,
+            "element_classes": list(self.element_classes),
+            "attributes": dict(self.attributes),
+            "is_ad": self.is_ad,
+            "filter_reason": self.filter_reason,
+            "context_hint": self.context_hint,
+            "dom_region": self.dom_region,
+            "section_heading": self.section_heading,
+            "spoiler_depth": self.spoiler_depth,
+            "is_image": self.is_image,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CleanedElement":
+        return cls(
+            tag=str(data.get("tag") or "a"),
+            text=str(data.get("text") or ""),
+            target_url=str(data.get("target_url") or ""),
+            method=str(data.get("method") or "GET"),
+            form_inputs=dict(data.get("form_inputs") or {}),
+            element_id=str(data.get("element_id") or ""),
+            element_classes=list(data.get("element_classes") or []),
+            attributes=dict(data.get("attributes") or {}),
+            is_ad=bool(data.get("is_ad", False)),
+            filter_reason=str(data.get("filter_reason") or ""),
+            context_hint=str(data.get("context_hint") or ""),
+            dom_region=str(data.get("dom_region") or ""),
+            section_heading=str(data.get("section_heading") or ""),
+            spoiler_depth=int(data.get("spoiler_depth") or 0),
+            is_image=bool(data.get("is_image", False)),
+        )
+
+
+def _record_dom_clean_fallback(reason: str, base_url: str, *, level: str = "DEBUG") -> None:
+    try:
+        from .telemetry import telemetry_bus
+        telemetry_bus.record(
+            level=level,
+            subsystem="engine:dom",
+            message="[DOM_CLEAN_FALLBACK] delegating to Python HTMLParser",
+            context={"reason": reason, "base_url": base_url},
+            tier="engine",
+        )
+    except Exception:
+        pass
+
+
+def rust_dom_clean(html_text: str, base_url: str = "", *, timeout: float = 5.0) -> dict[str, Any] | None:
+    """Invoke Rust ``dom_clean`` via ``transfer-core`` RPC, returning None on fallback."""
+    try:
+        from .rust_session import CoreUnavailable, session as rust_session
+    except Exception as exc:
+        _record_dom_clean_fallback(f"import_error:{exc}", base_url, level="WARN")
+        return None
+    try:
+        sess = rust_session()
+        if not sess.available():
+            _record_dom_clean_fallback("core_unavailable", base_url, level="DEBUG")
+            return None
+        result, _gen = sess.request(
+            "dom_clean",
+            {"html": html_text, "base_url": base_url or ""},
+            timeout=timeout,
+        )
+        if not isinstance(result, dict):
+            _record_dom_clean_fallback("invalid_response_type", base_url, level="WARN")
+            return None
+        return result
+    except CoreUnavailable as exc:
+        _record_dom_clean_fallback(f"core_unavailable:{exc}", base_url, level="DEBUG")
+        return None
+    except Exception as exc:
+        msg = str(exc)
+        lvl = "DEBUG" if "dom_clean" in msg or "METHOD_NOT_FOUND" in msg else "WARN"
+        _record_dom_clean_fallback(msg, base_url, level=lvl)
+        return None
+
 
 class DomCleaner(HTMLParser):
     """
@@ -172,9 +256,12 @@ class DomCleaner(HTMLParser):
     and ad network URLs using EasyList/uBlock Origin rules and structural heuristics.
     """
 
-    def __init__(self, base_url: str = "") -> None:
+    def __init__(self, base_url: str = "", *, use_rust: bool = True) -> None:
         super().__init__()
         self.base_url = base_url
+        self._use_rust = use_rust
+        self._used_rust = False
+        self._html_chunks: list[str] = []
         self.page_title = ""
         self.favicon_url = ""
         self.elements: list[CleanedElement] = []
@@ -201,6 +288,39 @@ class DomCleaner(HTMLParser):
         self._current_anchor: dict[str, Any] | None = None
         self._current_button: dict[str, Any] | None = None
         self._current_form: dict[str, Any] | None = None
+
+    def feed(self, data: str) -> None:
+        if self._use_rust and data:
+            self._html_chunks.append(data)
+            res = rust_dom_clean("".join(self._html_chunks), base_url=self.base_url)
+            if res is not None:
+                self._used_rust = True
+                self.page_title = str(res.get("page_title") or "")
+                self.favicon_url = str(res.get("favicon_url") or "")
+                self.elements = [
+                    CleanedElement.from_dict(item)
+                    for item in (res.get("elements") or [])
+                    if isinstance(item, dict)
+                ]
+                self.stripped_ads = [
+                    CleanedElement.from_dict(item)
+                    for item in (res.get("stripped_ads") or [])
+                    if isinstance(item, dict)
+                ]
+                self.has_countdown_timer = bool(res.get("has_countdown_timer", False))
+                raw_secs = res.get("countdown_seconds")
+                self.countdown_seconds = int(raw_secs) if raw_secs is not None else None
+                self.countdown_source = str(res.get("countdown_source") or "")
+                if res.get("countdown_parse_miss"):
+                    self._emit_countdown_parse_miss()
+                return
+            # Fallback to Python HTMLParser for this cleaner instance
+            self._use_rust = False
+            self._used_rust = False
+            for chunk in self._html_chunks:
+                super().feed(chunk)
+            return
+        super().feed(data)
 
     def handle_starttag(self, tag: str, raw_attrs: list[tuple[str, str | None]]) -> None:
         tag_lower = tag.lower()
@@ -659,7 +779,8 @@ class DomCleaner(HTMLParser):
             pass
 
     def close(self) -> None:
-        super().close()
+        if not self._used_rust:
+            super().close()
         if not self.favicon_url and self.base_url:
             try:
                 parsed = urllib.parse.urlsplit(self.base_url)

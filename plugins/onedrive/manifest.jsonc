@@ -1,19 +1,22 @@
 {
   "category": "cloud",
   "capabilities": {
-    "folders": false,
+    "folders": true,
     "http": true,
     "ranges": true,
     "refresh": true
   },
-  "display_name": "OneDrive",
+  "display_name": "OneDrive & SharePoint",
   "hooks": {
+    "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
   },
   "hosts": [
     "1drv.ms",
-    "onedrive.live.com"
+    "onedrive.live.com",
+    "*.sharepoint.com",
+    "*.sharepoint-df.com"
   ],
   "id": "onedrive",
   "implementation": "python",
@@ -31,7 +34,12 @@
   "permissions": {
     "hosts": [
       "1drv.ms",
-      "onedrive.live.com"
+      "onedrive.live.com",
+      "api.onedrive.com",
+      "*.sharepoint.com",
+      "*.sharepoint-df.com",
+      "*.1drv.com",
+      "*.files.1drv.com"
     ],
     "secrets": []
   },
@@ -39,5 +47,5 @@
     "resolver"
   ],
   "schema_version": 2,
-  "version": "cyberdrop-import-cyberdrop-import-1.0.0"
+  "version": "2.0.0"
 }

@@ -1,0 +1,45 @@
+{
+  "category": "file-host",
+  "capabilities": {
+    "folders": true,
+    "http": true,
+    "passwords": true,
+    "ranges": true,
+    "refresh": true
+  },
+  "display_name": "Workupload",
+  "hooks": {
+    "enumerate": "enumerate",
+    "refresh": "refresh",
+    "resolve": "resolve"
+  },
+  "hosts": [
+    "workupload.com",
+    "www.workupload.com"
+  ],
+  "id": "workupload",
+  "implementation": "python",
+  "limits": {
+    "max_concurrent_items": 2,
+    "requests_per_second": 2
+  },
+  "match": {
+    "path_regex": ".*",
+    "schemes": [
+      "https",
+      "http"
+    ]
+  },
+  "permissions": {
+    "hosts": [
+      "workupload.com",
+      "www.workupload.com"
+    ],
+    "secrets": []
+  },
+  "roles": [
+    "resolver"
+  ],
+  "schema_version": 2,
+  "version": "1.0.0"
+}

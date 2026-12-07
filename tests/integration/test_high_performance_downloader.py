@@ -13,9 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from engine.transport_pool import PooledTransportManager
 from engine.segment_stealer import DynamicSegmentCoordinator, SegmentState
-from engine.custom_downloader import CustomAsyncBackend
-from engine.limits import ResourceManager, SchedulerPolicy
-from engine.models import ResolvedItem
+from engine.reliability import verify_file
 from engine.range_planner import RangeCapability, RangePlanner
 
 
@@ -182,181 +180,19 @@ class HighPerformanceDownloaderTests(unittest.TestCase):
         target.write_bytes(content)
 
         expected_sha256 = hashlib.sha256(content).hexdigest()
-        item = ResolvedItem(
-            provider="generic",
-            source_url="https://example.com/test.bin",
-            display_name="verified_file.bin",
-            direct_url="https://example.com/test.bin",
-            size=len(content),
-            checksum=f"sha256:{expected_sha256}",
-        )
 
         # Test with correct in-flight digest (bypasses reading from disk)
-        CustomAsyncBackend._verify(target, item, expected_size=len(content), in_flight_digest=expected_sha256)
+        ok_report = verify_file(target, expected_size=len(content), expected_checksum=expected_sha256, observed_checksum=expected_sha256)
+        self.assertEqual(ok_report.state, "verified")
 
         # Test mismatch in in-flight digest
-        with self.assertRaises(RuntimeError):
-            CustomAsyncBackend._verify(target, item, expected_size=len(content), in_flight_digest="deadbeef" * 8)
+        bad_report = verify_file(target, expected_size=len(content), expected_checksum=expected_sha256, observed_checksum="deadbeef" * 8)
+        self.assertEqual(bad_report.state, "corrupt")
+        self.assertIn("checksum mismatch", bad_report.reason or "")
 
-        # Test disk fallback when in_flight_digest is None
-        CustomAsyncBackend._verify(target, item, expected_size=len(content), in_flight_digest=None)
-
-    def test_custom_async_backend_segmented_end_to_end(self):
-        resources = ResourceManager(
-            policy=SchedulerPolicy(
-                min_segment_size=1024,
-                max_segments_per_file=4,
-                max_retries=1,
-            )
-        )
-        backend = CustomAsyncBackend(resources=resources)
-
-        content = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" * 200  # 7200 bytes
-        total_size = len(content)
-        expected_hash = hashlib.sha256(content).hexdigest()
-
-        item = ResolvedItem(
-            provider="generic",
-            source_url="http://test.local/file.bin",
-            direct_url="http://test.local/file.bin",
-            size=total_size,
-            checksum=f"sha256:{expected_hash}",
-            display_name="file.bin",
-        )
-
-        # Mock probe to report range support
-        probe_meta = {
-            "size": total_size,
-            "ranges": True,
-            "status_code": 206,
-            "content_range": f"bytes 0-0/{total_size}",
-            "headers": {"Content-Length": "1", "ETag": '"fixture-v1"'},
-            "etag": '"fixture-v1"',
-        }
-        
-        # Mock range fetching
-        def mock_fetch(item_arg, path_arg, seg_arg, start, end, control, loop, route_profile, coordinator, report_cb):
-            chunk = content[seg_arg.start:seg_arg.end + 1]
-            with path_arg.open("r+b") as h:
-                h.seek(seg_arg.start)
-                h.write(chunk)
-            coordinator.record_progress(seg_arg.id, len(chunk))
-            asyncio.run_coroutine_threadsafe(report_cb(len(chunk)), loop).result()
-            return len(chunk)
-
-        progress_reports = []
-
-        with patch.object(backend, "_probe", return_value=probe_meta), \
-             patch.object(backend, "_fetch_range_stealer", side_effect=mock_fetch):
-            dest = asyncio.run(
-                backend.download(
-                    item=item,
-                    root=self.work_dir,
-                    progress=lambda p: progress_reports.append(p),
-                )
-            )
-
-            self.assertTrue(dest.exists())
-            self.assertEqual(dest.stat().st_size, total_size)
-            self.assertEqual(dest.read_bytes(), content)
-            self.assertTrue(len(progress_reports) > 0)
-            self.assertEqual(progress_reports[-1], total_size)
-
-    def test_keepalive_socket_terminates_immediately_at_expected_wire(self):
-        import threading
-        import time
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        payload = b"X" * 4096
-
-        class _KeepaliveHoldHandler(BaseHTTPRequestHandler):
-            def do_HEAD(self):
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(payload)))
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(payload)))
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-                self.wfile.write(payload)
-                self.wfile.flush()
-                # Server keeps socket open; if client performs trailing read, block for 5s
-                time.sleep(5.0)
-
-            def log_message(self, *_args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _KeepaliveHoldHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            resources = ResourceManager(SchedulerPolicy(bandwidth_bytes_per_second=0))
-            backend = CustomAsyncBackend(resources)
-            item = ResolvedItem(
-                provider="generic",
-                source_url=f"http://127.0.0.1:{server.server_port}/file.bin",
-                display_name="file.bin",
-                size=len(payload),
-                direct_url=f"http://127.0.0.1:{server.server_port}/file.bin",
-            )
-            t0 = time.time()
-            dest = asyncio.run(backend.download(item=item, root=self.work_dir))
-            duration = time.time() - t0
-            # Must finish well before the 5.0 second server sleep
-            self.assertLess(duration, 2.0)
-            self.assertEqual(dest.read_bytes(), payload)
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=2)
-
-    def test_truncated_stream_raises_ioerror(self):
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        class _TruncatedHandler(BaseHTTPRequestHandler):
-            def do_HEAD(self):
-                self.send_response(200)
-                self.send_header("Content-Length", "8192")
-                self.end_headers()
-
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Length", "8192")
-                self.end_headers()
-                self.wfile.write(b"A" * 2048)
-                self.wfile.flush()
-                # Abruptly close connection without sending remaining 6144 bytes
-                self.close_connection = True
-
-            def log_message(self, *_args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _TruncatedHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            resources = ResourceManager(SchedulerPolicy(bandwidth_bytes_per_second=0))
-            backend = CustomAsyncBackend(resources)
-            item = ResolvedItem(
-                provider="generic",
-                source_url=f"http://127.0.0.1:{server.server_port}/truncated.bin",
-                display_name="truncated.bin",
-                size=8192,
-                direct_url=f"http://127.0.0.1:{server.server_port}/truncated.bin",
-            )
-            with self.assertRaises(Exception) as ctx:
-                asyncio.run(backend.download(item=item, root=self.work_dir))
-            err_msg = str(ctx.exception).lower()
-            self.assertTrue(any(term in err_msg for term in ("truncated", "missing", "transfer closed", "curl: (18)")),
-                            f"Unexpected truncation error message: {err_msg}")
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=2)
+        # Test disk fallback when observed_checksum is None
+        disk_report = verify_file(target, expected_size=len(content), expected_checksum=expected_sha256, observed_checksum=None)
+        self.assertEqual(disk_report.state, "verified")
 
 
 if __name__ == "__main__":

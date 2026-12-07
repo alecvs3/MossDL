@@ -85,7 +85,7 @@ import { toast } from "./figma/ui/Toasts";
 const isDevLogsMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("mode") === "dev-logs";
 
 const emptySettings: UiSettings = {
-  general: {}, network: {}, appearance: {}, notifications: {}, captcha: {}, routes: {}, accounts: {},
+  general: {}, media: {}, network: {}, appearance: {}, notifications: {}, captcha: {}, routes: {}, accounts: {},
 };
 
 const APP_SNAPSHOT_SECTIONS = [
@@ -494,6 +494,7 @@ export default function App() {
     systemTray: Boolean(readSetting(uiSettings, "general", "systemTray", true)),
     startWithWindows: Boolean(readSetting(uiSettings, "general", "startWithWindows", false)),
     clearOnExit: Boolean(readSetting(uiSettings, "general", "clearOnExit", false)),
+    clearOnStartup: Boolean(readSetting(uiSettings, "general", "clearOnStartup", false)),
     confirmClear: Boolean(readSetting(uiSettings, "general", "confirmClear", true)),
     hotkeys: String(readSetting(uiSettings, "general", "hotkeys", "")),
     clipboardWatcher: Boolean(readSetting(uiSettings, "general", "clipboardWatcher", false)),
@@ -547,6 +548,17 @@ export default function App() {
     themeName: String(readSetting(uiSettings, "appearance", "themeName", "midnight")),
     uiScale: String(readSetting(uiSettings, "appearance", "uiScale", "Auto")),
     autoFullscreenScale: Boolean(readSetting(uiSettings, "appearance", "autoFullscreenScale", true)),
+    mediaMode: String(readSetting(uiSettings, "media", "mediaMode", "video_audio")) as "video_audio" | "audio_only" | "video_only",
+    mediaMaxResolution: String(readSetting(uiSettings, "media", "mediaMaxResolution", "best")) as "best" | "2160" | "1440" | "1080" | "720" | "480" | "360",
+    mediaContainer: String(readSetting(uiSettings, "media", "mediaContainer", "auto")) as "auto" | "mp4" | "mkv" | "webm",
+    mediaAudioFormat: String(readSetting(uiSettings, "media", "mediaAudioFormat", "best")) as "best" | "mp3" | "m4a" | "flac" | "opus",
+    mediaAudioBitrate: String(readSetting(uiSettings, "media", "mediaAudioBitrate", "192")) as "320" | "192" | "128",
+    mediaSubtitles: String(readSetting(uiSettings, "media", "mediaSubtitles", "off")) as "off" | "embed" | "sidecar",
+    mediaSubtitleLang: String(readSetting(uiSettings, "media", "mediaSubtitleLang", "en")),
+    mediaEmbedMetadata: Boolean(readSetting(uiSettings, "media", "mediaEmbedMetadata", true)),
+    mediaPlaylist: String(readSetting(uiSettings, "media", "mediaPlaylist", "single")) as "single" | "all",
+    mediaFfmpegPath: String(readSetting(uiSettings, "media", "mediaFfmpegPath", "")),
+    mediaCookiesBrowser: String(readSetting(uiSettings, "media", "mediaCookiesBrowser", "")),
   }), [destination, uiSettings]);
 
   async function addUrl(
@@ -562,6 +574,7 @@ export default function App() {
       deleteArchivesAfterExtract?: boolean;
       subfolderApplied?: boolean;
       captureBatchId?: string;
+      mediaOptions?: import("./api").MediaOptions;
     }
   ) {
     setBusy(true);
@@ -581,6 +594,7 @@ export default function App() {
           deleteArchivesAfterExtract: deleteAfterExtract,
           subfolderApplied: archiveOptions?.subfolderApplied,
           captureBatchId: archiveOptions?.captureBatchId,
+          mediaOptions: archiveOptions?.mediaOptions,
         }
       );
       await startTask(task);

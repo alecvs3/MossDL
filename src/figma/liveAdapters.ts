@@ -233,6 +233,7 @@ export function tasksToFigmaHistory(tasks: Task[]) {
 export function settingsToFigma(settings: UiSettings, destination: string): Record<string, unknown> {
   return {
     ...settings.general,
+    ...(settings.media || {}),
     ...settings.network,
     ...settings.appearance,
     ...settings.notifications,

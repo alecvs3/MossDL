@@ -1,5 +1,5 @@
 import {CaptureController} from './controller.ts';
-import {callApi} from './browserApi.ts';
+import {callApi,invokeApi} from './browserApi.ts';
 import {loadPreferences,DEFAULT_PREFERENCES, type Preferences} from './preferences.ts';
 import {isMediaCandidate,isMediaMime} from './protocol.ts';
 import {report} from './diagnostics.ts';
@@ -169,7 +169,8 @@ export function installBackgroundCapture(controller=new CaptureController()):Cap
         case 'challenge_solved': {
           if(!sender.tab || typeof message.ticket!=='string' || typeof message.token!=='string') throw new Error('Invalid browser handoff.');
           const origin=new URL(sender.url).origin;
-          const cookies=await callApi(api,api.cookies,'getAll',{url:origin,...(sender.tab.cookieStoreId?{storeId:sender.tab.cookieStoreId}:{})});
+          if(typeof api.cookies?.getAll!=='function') throw new Error('Browser capability unavailable: getAll');
+          const cookies=await invokeApi(api,(cb)=>api.cookies.getAll({url:origin,...(sender.tab.cookieStoreId?{storeId:sender.tab.cookieStoreId}:{})},cb));
           const host=new URL(origin).hostname;
           const scoped=(cookies || []).filter((c:any)=>{const domain=String(c.domain).replace(/^\./,'');return host===domain || host.endsWith('.'+domain);})
             .slice(0,50)

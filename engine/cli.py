@@ -144,10 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             items = service.plugins.resolve(args.url)
             output = []
             for item in items:
-                if args.backend == "rust":
-                    path = service.rust_backend.download(item, args.destination)
-                else:
-                    path = asyncio.run(service.custom_backend.download(item, args.destination))
+                path = service.rust_backend.download(item, args.destination)
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 output.append({"path": str(path), "size": path.stat().st_size, "sha256": digest, "provider": item.provider})
     finally:

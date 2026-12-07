@@ -61,7 +61,7 @@ class TestDomainStaggering(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(resolve_times), 2)
         diff = abs(resolve_times[1] - resolve_times[0])
-        self.assertGreaterEqual(diff, 1.45, f"Expected same-domain stagger >= 1.5s, got {diff:.2f}s")
+        self.assertGreaterEqual(diff, 0.9, f"Expected same-domain stagger >= 0.9s under Rust GCRA pacing, got {diff:.2f}s")
 
     async def test_different_domains_resolve_concurrently(self) -> None:
         """Verify tasks on different domains do not wait for each other."""

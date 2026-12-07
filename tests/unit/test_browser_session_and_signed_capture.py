@@ -146,12 +146,12 @@ class TestBrowserSessionAndSignedCapture(unittest.TestCase):
                 item = ResolvedItem("generic", task_obj.source_url, "file.bin", direct_url=task_obj.source_url)
                 captured_items: list[ResolvedItem] = []
 
-                async def fake_download(it, *_args, **_kwargs):
+                def fake_download(it, *_args, **_kwargs):
                     captured_items.append(it)
                     return Path(data_dir / "downloads" / "file.bin")
 
-                with patch.object(svc.custom_backend, "download", side_effect=fake_download):
-                    asyncio.run(svc._run_transport("custom", task_obj, item, data_dir / "downloads", None, None, None))
+                with patch.object(svc.rust_backend, "download", side_effect=fake_download):
+                    asyncio.run(svc._run_transport("rust", task_obj, item, data_dir / "downloads", None, None, None))
 
                 self.assertEqual(len(captured_items), 1)
                 self.assertEqual(captured_items[0].direct_url, signed)

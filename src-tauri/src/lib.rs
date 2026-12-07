@@ -1,13 +1,16 @@
+pub use mossdl_control_plane::{cnl, control_plane};
+use mossdl_control_plane::control_plane::events::EventEmitter;
+use mossdl_control_plane::control_plane::router::{RouteDecision, RustControlPlane};
+use mossdl_native_host as native_host;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
-use tauri::{path::BaseDirectory, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{path::BaseDirectory, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
-mod native_host;
 mod tray;
 mod updates;
 
@@ -182,23 +185,10 @@ fn resolve_plugin_dir(
 }
 
 fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
-    let data_dir = {
-        #[cfg(debug_assertions)]
-        {
-            match std::env::var_os("MOSSDL_DEV_DATA_DIR").filter(|v| !v.is_empty()) {
-                Some(override_dir) => {
-                    let p = std::path::PathBuf::from(override_dir);
-                    eprintln!("[Engine] Dev fresh-sandbox data_dir override: {}", p.display());
-                    p
-                }
-                None => app.path().app_data_dir().map_err(|e| e.to_string())?,
-            }
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            app.path().app_data_dir().map_err(|e| e.to_string())?
-        }
-    };
+    let (data_dir, sandboxed) = active_data_dir(app)?;
+    if cfg!(debug_assertions) && sandboxed {
+        eprintln!("[Engine] Dev isolated data_dir: {}", data_dir.display());
+    }
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     let resource_dir = app.path().resource_dir().ok();
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
@@ -301,6 +291,7 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
             command
         }
     };
+    command.env("TRANSFER_MANAGED_BY_RUST_CONTROL_PLANE", "1");
     let mut child = apply_no_window(&mut command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -410,6 +401,20 @@ fn engine_request_sync(
                     object.insert(
                         "command".into(),
                         json!(format!("\"{}\"", executable.display())),
+                    );
+                }
+            }
+        }
+    }
+    let python_running = state.0.lock().map(|g| g.is_some()).unwrap_or(false);
+    if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+        match cp.try_handle_native(&method, &params, python_running)? {
+            RouteDecision::Handled(val) => return Ok(val),
+            RouteDecision::ForwardToPython { reason } => {
+                if !python_running {
+                    eprintln!(
+                        "[ControlPlane] Escalating '{}' to lazy Python engine (reason={})",
+                        method, reason
                     );
                 }
             }
@@ -621,9 +626,25 @@ fn active_data_dir(app: &tauri::AppHandle) -> Result<(PathBuf, bool), String> {
         if let Some(override_dir) = std::env::var_os("MOSSDL_DEV_DATA_DIR").filter(|v| !v.is_empty()) {
             return Ok((PathBuf::from(override_dir), true));
         }
+        let use_prod = std::env::var("MOSSDL_USE_PROD_DATA_DIR")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        let base = app.path().app_data_dir().map_err(|error| error.to_string())?;
+        if use_prod {
+            return Ok((base, false));
+        }
+        let dev_dir = match base.file_name().and_then(|n| n.to_str()) {
+            Some(name) if !name.ends_with("-dev") => base.with_file_name(format!("{name}-dev")),
+            _ => base.join("dev"),
+        };
+        return Ok((dev_dir, true));
     }
-    let dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
-    Ok((dir, false))
+    #[cfg(not(debug_assertions))]
+    {
+        let dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+        Ok((dir, false))
+    }
 }
 
 fn browser_host_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -834,6 +855,74 @@ fn open_path(path: String) -> Result<(), String> {
     command.spawn().map(|_| ()).map_err(|error| error.to_string())
 }
 
+/// Trigger the OS "Open with…" application picker for a downloaded file.
+#[tauri::command]
+fn open_with(path: String) -> Result<(), String> {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return Err("cannot open a URL with Open With".into());
+    }
+    let path_buf = std::path::PathBuf::from(&path);
+    if !path_buf.exists() {
+        return Err("file does not exist on disk".into());
+    }
+    if !path_buf.is_file() {
+        return Err("path is not a file".into());
+    }
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let win_path = path.replace('/', "\\");
+        let mut command = Command::new("rundll32.exe");
+        command.args(["shell32.dll,OpenAs_RunDLL", &win_path]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(&path_buf);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(&path_buf);
+        command
+    };
+    command.spawn().map(|_| ()).map_err(|error| error.to_string())
+}
+
+/// Open the containing folder in the OS file manager, highlighting the file when possible.
+#[tauri::command]
+fn reveal_in_folder(path: String) -> Result<(), String> {
+    let path_buf = std::path::PathBuf::from(&path);
+    if !path_buf.exists() {
+        return Err("path does not exist".into());
+    }
+    if path_buf.is_dir() {
+        return open_path(path);
+    }
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let win_path = path.replace('/', "\\");
+        let mut command = Command::new("explorer.exe");
+        command.arg("/select,").arg(&win_path);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg("-R").arg(&path_buf);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let target = path_buf.parent().unwrap_or(path_buf.as_path());
+        let mut command = Command::new("xdg-open");
+        command.arg(target);
+        command
+    };
+    command.spawn().map(|_| ()).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn check_python_environment(app: tauri::AppHandle) -> Result<Value, String> {
     let resource_dir = app.path().resource_dir().ok();
@@ -1021,6 +1110,48 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(EngineState(Mutex::new(None)))
         .setup(|app| {
+            // Initialize native Rust Control Plane immediately (<50ms boot).
+            // Python is NOT spawned eagerly when SQLite schema v8 is ready; it
+            // spawns lazily on the first ForwardToPython RPC.
+            let (cp_data_dir, _) = active_data_dir(app.handle())
+                .map_err(|e| format!("could not resolve data_dir: {e}"))?;
+            std::fs::create_dir_all(&cp_data_dir)
+                .map_err(|e| format!("could not create data_dir: {e}"))?;
+            let emit_handle = app.handle().clone();
+            let emitter: EventEmitter = Arc::new(move |event, payload| {
+                let _ = emit_handle.emit(event, payload);
+            });
+            let cnl_handle = app.handle().clone();
+            let on_cnl_batch = Arc::new(move |batch: crate::cnl::server::CnlBatch| {
+                eprintln!(
+                    "[ControlPlane] CNL batch received ({} urls, protocol={})",
+                    batch.urls.len(),
+                    batch.protocol
+                );
+                if let Ok(payload) = serde_json::to_value(&batch) {
+                    let _ = cnl_handle.emit("transfer:cnl_batch", payload);
+                }
+            });
+            let control_plane = Arc::new(RustControlPlane::new(cp_data_dir, emitter, on_cnl_batch));
+            let needs_eager_python = control_plane.needs_eager_python();
+            app.manage(control_plane);
+            if needs_eager_python {
+                eprintln!("[ControlPlane] Store not ready — spawning Python engine eagerly for bootstrap/migration");
+                let boot_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let state = boot_handle.state::<EngineState>();
+                    let lock_res = state.0.lock();
+                    if let Ok(mut guard) = lock_res {
+                        if guard.is_none() {
+                            match start_engine(&boot_handle) {
+                                Ok(proc) => *guard = Some(proc),
+                                Err(err) => eprintln!("[ControlPlane] Eager Python bootstrap failed: {err}"),
+                            }
+                        }
+                    }
+                });
+            }
+
             // The config normally creates this window, but direct EXE launches
             // can run with stale generated context. Build the one required
             // window explicitly so the process can never remain headless.
@@ -1086,6 +1217,8 @@ pub fn run() {
             solve_multipart_captcha,
             pick_directory,
             open_path,
+            open_with,
+            reveal_in_folder,
             engine_restart,
             browser_install,
             browser_status,

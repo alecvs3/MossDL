@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 from .provider_sdk import PROVIDER_OPERATIONS, declared_operations
+
+PLUGIN_INDEX_FILENAME = "plugins_index.json"
+PLUGIN_INDEX_VERSION = 1
 
 
 class ManifestError(ValueError):
@@ -168,3 +173,114 @@ def load_manifest(plugin_dir: Path) -> dict[str, Any]:
     if manifest["id"] != plugin_dir.name:
         raise ManifestError(f"manifest id does not match directory: {plugin_dir.name}")
     return manifest
+
+
+def build_plugin_index(base_dir: Path) -> dict[str, Any]:
+    """Scan ``base_dir/*/manifest.jsonc`` in sorted order and build a deterministic index."""
+    entries: list[dict[str, Any]] = []
+    for directory in sorted(base_dir.iterdir()):
+        if not directory.is_dir():
+            continue
+        manifest_path = directory / "manifest.jsonc"
+        if not manifest_path.is_file():
+            continue
+        manifest = load_manifest(directory)
+        has_icon = (
+            bool(manifest.get("icon"))
+            or (directory / "icon.png").is_file()
+            or (directory / "icon.svg").is_file()
+        )
+        entries.append({
+            "dir": directory.name,
+            "manifest_relpath": f"{directory.name}/manifest.jsonc",
+            "manifest": manifest,
+            "has_icon": has_icon,
+            "has_hooks": bool(manifest.get("hooks")),
+        })
+    return {
+        "index_version": PLUGIN_INDEX_VERSION,
+        "plugin_count": len(entries),
+        "plugins": entries,
+    }
+
+
+def serialize_plugin_index(index: dict[str, Any]) -> str:
+    """Serialize a plugin index deterministically in compact JSON form."""
+    return json.dumps(index, separators=(",", ":"), sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def load_plugin_index(
+    base_dir: Path,
+    *,
+    frozen: bool | None = None,
+) -> tuple[list[tuple[str, Path, dict[str, Any]]] | None, str | None]:
+    """Load pre-compiled ``plugins_index.json`` from ``base_dir`` when valid and fresh.
+
+    Returns ``(entries, None)`` on hit where each entry is ``(plugin_id, plugin_dir, manifest)``,
+    or ``(None, reason)`` when the caller must fall back to scanning ``*/manifest.jsonc``.
+    """
+    is_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    index_path = base_dir / PLUGIN_INDEX_FILENAME
+    try:
+        index_stat = os.stat(index_path)
+    except OSError:
+        return None, "index_missing"
+
+    disk_dirs: set[str] | None = None
+    if not is_frozen:
+        index_mtime = index_stat.st_mtime
+        max_manifest_mtime = -1.0
+        disk_dirs = set()
+        try:
+            with os.scandir(base_dir) as it:
+                for entry in it:
+                    if not entry.is_dir():
+                        continue
+                    try:
+                        mstat = os.stat(os.path.join(entry.path, "manifest.jsonc"))
+                    except OSError:
+                        continue
+                    disk_dirs.add(entry.name)
+                    if mstat.st_mtime > max_manifest_mtime:
+                        max_manifest_mtime = mstat.st_mtime
+        except OSError as exc:
+            return None, f"scan_error:{exc}"
+        if max_manifest_mtime > index_mtime:
+            return (
+                None,
+                f"index_stale_mtime(newest_manifest={max_manifest_mtime:.3f},index={index_mtime:.3f})",
+            )
+
+    try:
+        payload = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, f"index_parse_error:{exc}"
+
+    if not isinstance(payload, dict) or payload.get("index_version") != PLUGIN_INDEX_VERSION:
+        return None, "index_version_mismatch"
+    raw_plugins = payload.get("plugins")
+    if not isinstance(raw_plugins, list):
+        return None, "index_invalid_plugins_list"
+
+    if disk_dirs is not None:
+        if payload.get("plugin_count") != len(disk_dirs) or len(raw_plugins) != len(disk_dirs):
+            return None, f"index_count_mismatch(index={len(raw_plugins)},disk={len(disk_dirs)})"
+
+    result: list[tuple[str, Path, dict[str, Any]]] = []
+    indexed_dirs: set[str] = set()
+    for item in raw_plugins:
+        if not isinstance(item, dict):
+            return None, "index_invalid_entry"
+        dir_name = item.get("dir")
+        manifest = item.get("manifest")
+        if not isinstance(dir_name, str) or not isinstance(manifest, dict):
+            return None, "index_invalid_entry_fields"
+        if manifest.get("id") != dir_name:
+            return None, f"index_id_mismatch:{dir_name}"
+        indexed_dirs.add(dir_name)
+        result.append((dir_name, base_dir / dir_name, manifest))
+
+    if disk_dirs is not None and indexed_dirs != disk_dirs:
+        return None, "index_dir_set_mismatch"
+
+    return result, None

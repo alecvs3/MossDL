@@ -39,15 +39,19 @@ download_logs/
 logs/
 browser-status/
 /--help/
-reports/live/
+/reports/
 artifacts/
 
-# Ephemeral probes (AGENTS.md: probes live in scratch/, never in commits)
+# Ephemeral probes & stray test temp dirs (AGENTS.md: probes live in scratch/, never in commits)
 scratch/
+/tmp*/
+/temp_test_svc/
+/test_scratch_solvers/
+/transferit_dev/
 
 # Local tool state and build byproducts
 .claude/
-.planning/milestone.lock
+/.planning/
 scripts/*.exe
 scripts/*.pdb
 

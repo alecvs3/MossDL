@@ -3,6 +3,8 @@ import { HostCell } from "../ui/DownloadCells";
 import type { HistoryItem, HistoryStatus } from "../types";
 import { fmtBytes } from "../types";
 import { selectRange, toggleSelection } from "../../lib/rangeSelection";
+import { computePackageSelection } from "../../lib/downloadSelection";
+import { openDownloadFolder, openDownloadedFile, revealDownloadedFile } from "../fileActions";
 import { Icon, ic } from "../icons";
 import { StatusBadge } from "../ui/StatusBadge";
 import { KindTile } from "../ui/KindTile";
@@ -116,7 +118,11 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
         }}
         onDoubleClick={(event) => {
           event.stopPropagation();
-          onToggle();
+          if (item.status === "completed" && item.savedTo) {
+            void openDownloadedFile({ name: item.name, destination: item.savedTo, status: item.status });
+          } else {
+            onToggle();
+          }
         }}
       >
         <ColumnCells
@@ -194,6 +200,33 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
               >
                 Retry
               </button>
+            ) : item.status === "completed" && item.savedTo ? (
+              <div className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                <button
+                  type="button"
+                  className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
+                  title="Open file"
+                  aria-label={`Open ${item.name}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void openDownloadedFile({ name: item.name, destination: item.savedTo, status: item.status });
+                  }}
+                >
+                  <Icon d={ic.externalLink} size={9} />
+                </button>
+                <button
+                  type="button"
+                  className="w-5 h-5 rounded flex items-center justify-center row-action-btn"
+                  title="Show in folder"
+                  aria-label={`Show ${item.name} in folder`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void revealDownloadedFile({ name: item.name, destination: item.savedTo, status: item.status });
+                  }}
+                >
+                  <Icon d={ic.folder} size={9} />
+                </button>
+              </div>
             ) : null,
           }}
         />
@@ -203,33 +236,54 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
   );
 }
 
-function PackageGroup({ pkg, children, statusSummary, columns }: {
+function PackageGroup({ pkg, children, statusSummary, columns, selectedIds, onSelectPackage }: {
   pkg: MultiPartPackage<HistoryItem>;
   children: React.ReactNode;
   statusSummary: string;
   columns: ColumnLayout;
+  selectedIds: string[];
+  onSelectPackage: (event: React.MouseEvent, items: HistoryItem[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   const failed = pkg.items.some((item) => item.status === "failed");
   const totalSize = pkg.items.reduce((sum, item) => sum + (item.size || 0), 0);
+  const allSelected = pkg.items.length > 0 && pkg.items.every((item) => selectedIds.includes(item.id));
+  const folderItem = pkg.items.find((item) => item.savedTo);
   return (
-    <div className={`hist-card package${open ? " expanded" : ""}`} style={{ "--hist-accent": failed ? "var(--danger)" : "var(--success)" } as React.CSSProperties}>
-      <button
-        type="button"
+    <div className={`hist-card package${allSelected ? " selected" : ""}${open ? " expanded" : ""}`} style={{ "--hist-accent": failed ? "var(--danger)" : "var(--success)" } as React.CSSProperties}>
+      <div
+        role="row"
+        aria-selected={allSelected}
+        aria-expanded={open}
         onClick={(event) => {
+          event.stopPropagation();
+          onSelectPackage(event, pkg.items);
+        }}
+        onDoubleClick={(event) => {
           event.stopPropagation();
           setOpen((value) => !value);
         }}
-        aria-expanded={open}
-        className="dt-row w-full py-1.5 text-left rounded-lg hover:bg-white/[0.03]"
+        className="dt-row w-full py-1.5 text-left rounded-lg hover:bg-white/[0.03] cursor-pointer group"
       >
         <ColumnCells
           layout={columns}
           cells={{
             expand: (
-              <span className="flex items-center justify-center" style={{ color: "var(--ink-45)" }}>
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-label={open ? `Collapse ${pkg.name}` : `Expand ${pkg.name}`}
+                title={open ? "Collapse parts" : "Expand parts"}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setOpen((value) => !value);
+                }}
+                onDoubleClick={(event) => event.stopPropagation()}
+                className="flex items-center justify-center rounded hover:bg-white/10"
+                style={{ width: 22, height: 22, color: "var(--ink-45)" }}
+              >
                 <Icon d={open ? ic.chevronDown : ic.chevronRight} size={12} />
-              </span>
+              </button>
             ),
             name: (
               <span className="flex items-center gap-2 min-w-0">
@@ -246,9 +300,25 @@ function PackageGroup({ pkg, children, statusSummary, columns }: {
             size: (
               <span style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)" }}>{fmtBytes(totalSize)}</span>
             ),
+            actions: folderItem?.savedTo ? (
+              <div className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                <button
+                  type="button"
+                  className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
+                  title="Open package folder"
+                  aria-label={`Open folder for ${pkg.name}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void openDownloadFolder({ name: folderItem.name, destination: folderItem.savedTo, status: folderItem.status });
+                  }}
+                >
+                  <Icon d={ic.folder} size={9} />
+                </button>
+              </div>
+            ) : null,
           }}
         />
-      </button>
+      </div>
       {open && <div className="pb-1">{children}</div>}
     </div>
   );
@@ -323,6 +393,18 @@ export function HistoryPage({
     else if (event.ctrlKey || event.metaKey) onSelectionChange?.(toggleSelection(selectedIds, id));
     else onSelectionChange?.([id]);
     setSelectionAnchor(id);
+  };
+  const selectPackageRow = (event: React.MouseEvent, pkgItems: HistoryItem[]) => {
+    const next = computePackageSelection({
+      packageTaskIds: pkgItems.map((i) => i.id),
+      selectedIds,
+      visualTaskOrder: visibleOrder,
+      anchorId: selectionAnchor,
+      ctrlOrMeta: event.ctrlKey || event.metaKey,
+      shift: event.shiftKey,
+    });
+    onSelectionChange?.(next.selectedIds);
+    setSelectionAnchor(next.anchorId);
   };
   const clearSelection = () => {
     onSelectionChange?.([]);
@@ -433,7 +515,14 @@ export function HistoryPage({
         {packages.map((pkg) => {
           const done = pkg.items.filter((item) => item.status === "completed").length;
           return (
-            <PackageGroup key={pkg.key} pkg={pkg} statusSummary={`${done}/${pkg.items.length} done`} columns={columns}>
+            <PackageGroup
+              key={pkg.key}
+              pkg={pkg}
+              statusSummary={`${done}/${pkg.items.length} done`}
+              columns={columns}
+              selectedIds={selectedIds}
+              onSelectPackage={selectPackageRow}
+            >
               {pkg.items.map((item) => renderRow(item, true))}
             </PackageGroup>
           );

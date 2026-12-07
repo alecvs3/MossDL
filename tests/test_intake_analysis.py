@@ -63,6 +63,34 @@ class TestAnalyzeLink(unittest.TestCase):
         self.assertEqual(result["kind"], "hoster")
         self.assertEqual(result["provider_id"], "media")
 
+    def test_ytdlp_takes_priority_over_shortlink_collision(self):
+        result = analyze(
+            "https://www.youtube.com/watch?v=2Caj62oHJmg",
+            videos=("youtube.com",),
+            shortlinks=("youtube.com",),
+        )
+        self.assertEqual(result["kind"], "hoster")
+        self.assertEqual(result["provider_id"], "media")
+
+    def test_real_shortlink_catalog_and_media_extractor_do_not_collide(self):
+        from engine.media_extractor import MediaExtractor
+        from engine.shortlinks import is_catalogued, load_catalog
+
+        catalog = load_catalog()
+        extractor = MediaExtractor()
+        self.assertFalse(is_catalogued("https://www.youtube.com/watch?v=2Caj62oHJmg", catalog))
+        self.assertTrue(is_catalogued("https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.com", catalog))
+        self.assertFalse(is_catalogued("https://steamcommunity.com/sharedfiles/filedetails/?id=123", catalog))
+        self.assertTrue(is_catalogued("https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fexample.com", catalog))
+        self.assertFalse(is_catalogued("https://workupload.com/file/abc", catalog))
+        self.assertFalse(is_catalogued("https://datanodes.to/abc/file.rar", catalog))
+        # removeprefix("www.") must not strip leading "w" from non-www hosts like wadooo.com
+        self.assertTrue(is_catalogued("https://wadooo.com/abc", catalog))
+        if extractor.available:
+            self.assertTrue(extractor.can_handle("https://www.youtube.com/watch?v=2Caj62oHJmg"))
+            self.assertFalse(extractor.can_handle("https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.com"))
+            self.assertFalse(extractor.can_handle("https://t.co/abc123"))
+
     def test_redirect_onto_a_ytdlp_page_downloads_the_video(self):
         result = analyze("https://go.example/v", videos=("vimeo.com",), probe=lambda url: {
             "ok": True, "final_url": "https://vimeo.com/123", "is_page": True})

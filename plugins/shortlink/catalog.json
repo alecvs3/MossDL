@@ -1752,14 +1752,6 @@
       "status": "inventory"
     },
     {
-      "host": "datanodes.to",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "dataupload.net",
       "sources": [
         "basd"
@@ -2539,14 +2531,6 @@
       "host": "filekita.me",
       "sources": [
         "fastforward-rules"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
-      "host": "filemoon.sx",
-      "sources": [
-        "basd"
       ],
       "definitions": [],
       "status": "inventory"
@@ -5435,14 +5419,6 @@
       "status": "inventory"
     },
     {
-      "host": "noodlemagazine.com",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "noriskdomain.com",
       "sources": [
         "fastforward-rules"
@@ -7233,14 +7209,6 @@
       "status": "inventory"
     },
     {
-      "host": "steamcommunity.com",
-      "sources": [
-        "fastforward-rules"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "stly.link",
       "sources": [
         "basd"
@@ -8381,14 +8349,6 @@
       "status": "inventory"
     },
     {
-      "host": "workupload.com",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "world-trips.net",
       "sources": [
         "fastforward"
@@ -8549,14 +8509,6 @@
       "status": "inventory"
     },
     {
-      "host": "youtube.com",
-      "sources": [
-        "fastforward-rules"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "ytsubme.com",
       "sources": [
         "fastforward"
@@ -8575,7 +8527,7 @@
       "status": "inventory"
     },
     {
-      "host": "zedge.net ",
+      "host": "zedge.net",
       "sources": [
         "fastforward"
       ],

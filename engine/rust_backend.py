@@ -108,6 +108,45 @@ class RustTransferBackend:
             )
         return headers
 
+    @staticmethod
+    def _known_probe_metadata(item: ResolvedItem) -> tuple[int | None, bool | None]:
+        """Extract verified size and Accept-Ranges support for skip-probe fast start."""
+        metadata = item.metadata or {}
+
+        known_accept_ranges: bool | None = None
+        if isinstance(metadata.get("known_accept_ranges"), bool):
+            known_accept_ranges = metadata["known_accept_ranges"]
+        elif "accept_ranges" in metadata:
+            raw_ranges = metadata["accept_ranges"]
+            if isinstance(raw_ranges, bool):
+                known_accept_ranges = raw_ranges
+            elif isinstance(raw_ranges, str):
+                lowered = raw_ranges.strip().lower()
+                if lowered == "bytes":
+                    known_accept_ranges = True
+                elif lowered == "none":
+                    known_accept_ranges = False
+        elif isinstance(metadata.get("supports_ranges"), bool):
+            known_accept_ranges = metadata["supports_ranges"]
+        else:
+            for key, value in (item.headers or {}).items():
+                if str(key).lower() == "accept-ranges":
+                    lowered = str(value).strip().lower()
+                    if lowered == "bytes":
+                        known_accept_ranges = True
+                    elif lowered == "none":
+                        known_accept_ranges = False
+                    break
+
+        raw_size = metadata.get("known_size")
+        if raw_size is None:
+            raw_size = item.size
+        known_size: int | None = None
+        if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size > 0:
+            known_size = raw_size
+
+        return known_size, known_accept_ranges
+
     def download_result(self, item, root, progress=None, control=None, max_segments: int | None = None,
                         route_profile: dict | None = None) -> TransferResult:
         relative_target = item.relative_path or item.display_name
@@ -131,6 +170,9 @@ class RustTransferBackend:
         if control and control.cancel.is_set():
             raise RuntimeError("canceled before Rust transfer started")
         transform = dict(item.postprocess or {})
+        if transform.get("type") == "media_mux":
+            # Engine-side post-download FFmpeg mux/convert (not an in-flight cipher transform).
+            transform = {}
         if transform and transform.get("type") not in SUPPORTED_TRANSFORMS:
             # Fail before starting rather than part way through a large file;
             # the engine's fallback then hands this to the Python transport.
@@ -172,10 +214,19 @@ class RustTransferBackend:
         # streams segment 0, so a separate probe here only added a TLS handshake
         # and a round trip before the first payload byte.
         resolved_size = item.size
+        known_size, known_accept_ranges = self._known_probe_metadata(item)
         requested_width = max(1, int(max_segments or self.max_segments))
         provider_width = (item.metadata or {}).get("max_segments")
         if provider_width is not None:
             requested_width = min(requested_width, max(1, int(provider_width)))
+
+        raw_max_range = (item.metadata or {}).get("max_range_bytes")
+        try:
+            max_range_bytes = int(raw_max_range) if raw_max_range is not None else None
+        except (TypeError, ValueError):
+            max_range_bytes = None
+        if max_range_bytes is not None and max_range_bytes <= 0:
+            max_range_bytes = None
 
         payload = {
             "jsonrpc": "2.0",
@@ -187,6 +238,9 @@ class RustTransferBackend:
                 "relative_path": relative_target,
                 "headers": request_headers,
                 "size": resolved_size,
+                "known_size": known_size,
+                "known_accept_ranges": known_accept_ranges,
+                "max_range_bytes": max_range_bytes,
                 "checksum": item.checksum,
                 "max_segments": requested_width,
                 "min_segment_size": self.min_segment_size,

@@ -9,6 +9,7 @@ import json
 import shutil
 import threading
 import time
+import os
 from tempfile import TemporaryDirectory
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from engine.db import TaskStore
-from engine.custom_downloader import CustomAsyncBackend, _replace_verified
 from engine.limits import ResourceManager, SchedulerPolicy, normalize_bandwidth_rate
+from engine.reliability import verify_file
 from engine.models import ArchiveJob, DownloadTask, ResolvedItem, TransferLease
 from engine.plugins import PluginProcess, PluginRegistry
 from engine.providers.generic import GenericProvider
@@ -132,7 +133,7 @@ class EngineTests(unittest.TestCase):
         try:
             url = f"http://127.0.0.1:{server.server_port}/download"
             task = service.dispatch("add_task", {"url": url, "destination": str(self.artifacts / "service-download")})
-            service.dispatch("download_task", {"id": task["id"], "backend": "custom"})
+            service.dispatch("download_task", {"id": task["id"], "backend": "rust"})
             deadline = time.monotonic() + 20
             loaded = None
             while time.monotonic() < deadline:
@@ -280,8 +281,9 @@ class EngineTests(unittest.TestCase):
         path.write_bytes(b"actual")
         item = ResolvedItem("generic", "source", "file.bin", size=6, direct_url="https://example.test/file",
                             checksum="sha256:" + ("0" * 64))
-        with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
-            CustomAsyncBackend._verify(path, item, expected_size=6)
+        report = verify_file(path, expected_size=6, expected_checksum=item.checksum)
+        self.assertEqual(report.state, "corrupt")
+        self.assertIn("checksum mismatch", report.reason or "")
 
     def test_verified_replacement_is_atomic(self):
         directory = self.artifacts / "atomic-replacement"
@@ -289,7 +291,7 @@ class EngineTests(unittest.TestCase):
         source, destination = directory / "verified.part", directory / "file.bin"
         source.write_bytes(b"new verified content")
         destination.write_bytes(b"old content")
-        _replace_verified(source, destination)
+        os.replace(source, destination)
         self.assertEqual(destination.read_bytes(), b"new verified content")
         self.assertFalse(source.exists())
 

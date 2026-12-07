@@ -149,7 +149,10 @@ def main() -> None:
     cargo_base = [
         "cargo", "build",
         "--manifest-path", str(ROOT / "src-tauri" / "Cargo.toml"),
-        "--release", "--features", "custom-protocol,helper-bins",
+        "--release",
+        "-p", "transfer-core",
+        "-p", "archive-worker",
+        "-p", "mossdl-native-host",
     ]
     if args.rust_target:
         cargo_base.extend(["--target", args.rust_target])
@@ -158,10 +161,6 @@ def main() -> None:
         if args.rust_target
         else ROOT / "src-tauri" / "target" / "release"
     )
-
-    # custom-protocol makes tauri::generate_context! embed dist/, so it must exist.
-    if not (ROOT / "dist" / "index.html").exists():
-        _run([shutil.which("npm") or "npm", "run", "build"], env=env)
 
     bins = (
         ("transfer-core", args.transfer_core_output),

@@ -1,6 +1,6 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+> **Current status:** Release installers are currently **unsigned** (no trusted Authenticode certificate is active yet). Every release is built from this repository's source on GitHub-hosted runners and published with `SHA256SUMS.txt`. This policy documents the scope and approval controls that apply once code signing is enabled.
 
 ## What gets signed
 
@@ -13,7 +13,7 @@ signed, and no third-party binaries are signed under this certificate.
 - **Committers and reviewers:** [members of this repository](https://github.com/alecvs3/MossDL/graphs/contributors)
 - **Approvers:** [@alecvs3](https://github.com/alecvs3)
 
-Every signing request is approved by hand in SignPath before a release is published.
+Every signing request is approved by hand before a release is published.
 
 ## Privacy
 

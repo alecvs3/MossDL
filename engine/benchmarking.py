@@ -408,11 +408,12 @@ class BenchmarkRunner:
 
     @staticmethod
     def _available_backends() -> list[str]:
-        return ["custom", "rust"]
+        return ["rust"]
 
     def _adapter(self, name: str, resources: ResourceManager) -> tuple[Any, bool, str | None]:
         if name == "custom":
-            return CustomAsyncBackend(resources), True, None
+            adapter = CustomAsyncBackend(resources)
+            return adapter, False, "[RUST_CORE_UNAVAILABLE] Legacy custom downloader retired; use rust transfer-core"
         if name == "rust":
             adapter = RustTransferBackend(max_segments=resources.policy.max_segments_per_file,
                                           min_segment_size=resources.policy.min_segment_size,

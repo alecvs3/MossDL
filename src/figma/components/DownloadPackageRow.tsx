@@ -24,8 +24,11 @@ interface DownloadPackageRowProps {
   selectedIds: string[];
   focusedId: string | null;
   onSelectRow: (e: React.MouseEvent, id: string) => void;
-  onFocusRow: (id: string) => void;
+  onSelectPackage: (e: React.MouseEvent, tasks: DownloadWithHistory[]) => void;
+  onFocusRow: (id: string, detail?: number) => void;
   onOpenSheet: (id: string) => void;
+  onOpenFile?: (task: DownloadWithHistory) => void;
+  onOpenPackageFolder?: (tasks: DownloadWithHistory[]) => void;
   onTaskAction?: (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => void;
   onBulkAction?: (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => void;
   onRemoveTask: (id: string) => void;
@@ -54,8 +57,11 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
   selectedIds,
   focusedId,
   onSelectRow,
+  onSelectPackage,
   onFocusRow,
   onOpenSheet,
+  onOpenFile,
+  onOpenPackageFolder,
   onTaskAction,
   onBulkAction,
   onRemoveTask,
@@ -87,6 +93,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
   const selectedInPackage = sortedTasks.filter((t) => selectedIds.includes(t.id));
   const isAllSelected = selectedInPackage.length === totalParts && totalParts > 0;
   const isPartiallySelected = selectedInPackage.length > 0 && !isAllSelected;
+  const isPackageFocused = isAllSelected && focusedId !== null && sortedTasks.some((t) => t.id === focusedId);
 
   // Stage-aware aggregate metrics. packageProgress keeps MB units at the call
   // site and converts the engine's byte-level stage_detail internally.
@@ -191,15 +198,17 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
     <div className="dl-pkg">
       {/* â”€â”€ Package Header Row â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
       <div
-        className={`dl-row dl-row-pkg group${isAllSelected ? " selected" : ""}${isPartiallySelected ? " partial-selected" : ""}${collapsed ? "" : " open"}`}
+        className={`dl-row dl-row-pkg group${isAllSelected ? " selected" : ""}${isPartiallySelected ? " partial-selected" : ""}${isPackageFocused ? " focused" : ""}${collapsed ? "" : " open"}`}
+        role="row"
+        aria-selected={isAllSelected}
+        aria-expanded={!collapsed}
         onClick={(e) => {
           e.stopPropagation();
-          if (e.shiftKey) {
-            // Shift-click: select all tasks in this package
-            onSelectAllPackage(sortedTasks, !isAllSelected);
-          } else {
-            toggleCollapsed();
-          }
+          onSelectPackage(e, sortedTasks);
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          toggleCollapsed();
         }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -237,9 +246,21 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
             ),
             name: (
               <div className="flex items-center gap-2 min-w-0">
-                <span style={{ color: "var(--ink-45)", flexShrink: 0, display: "flex", alignItems: "center" }}>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleCollapsed();
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="w-4 h-4 -ml-0.5 rounded flex items-center justify-center shrink-0 transition-colors hover:bg-white/10"
+                  style={{ color: "var(--ink-45)" }}
+                  title={collapsed ? "Expand parts" : "Collapse parts"}
+                  aria-label={collapsed ? `Expand ${packageName}` : `Collapse ${packageName}`}
+                  aria-expanded={!collapsed}
+                >
                   <Icon d={collapsed ? ic.chevronRight : ic.chevronDown} size={12} />
-                </span>
+                </button>
                 <span style={{ color: "var(--accent-light)", display: "flex", alignItems: "center", flexShrink: 0 }}>
                   <Icon d={ic.folder} size={14} />
                 </span>
@@ -302,17 +323,34 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
               <div
                 className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
                 onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
               >
-                <button
-                  onClick={handleTogglePackage}
-                  className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                  title={canPause ? "Pause all parts" : toggleRetries ? `Retry failed parts (${failedParts.length})` : "Resume all parts"}
-                  aria-label={canPause ? `Pause ${packageName}` : toggleRetries ? `Retry failed parts of ${packageName}` : `Resume ${packageName}`}
-                >
-                  <Icon d={canPause ? ic.pause : toggleRetries ? ic.refreshCw : ic.play} size={9} />
-                </button>
+                {packageComplete ? (
+                  onOpenPackageFolder && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPackageFolder(sortedTasks)}
+                      className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
+                      title="Open package folder"
+                      aria-label={`Open folder for ${packageName}`}
+                    >
+                      <Icon d={ic.folder} size={9} />
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleTogglePackage}
+                    className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
+                    title={canPause ? "Pause all parts" : toggleRetries ? `Retry failed parts (${failedParts.length})` : "Resume all parts"}
+                    aria-label={canPause ? `Pause ${packageName}` : toggleRetries ? `Retry failed parts of ${packageName}` : `Resume ${packageName}`}
+                  >
+                    <Icon d={canPause ? ic.pause : toggleRetries ? ic.refreshCw : ic.play} size={9} />
+                  </button>
+                )}
                 {failedParts.length > 0 && !toggleRetries && (
                   <button
+                    type="button"
                     onClick={() => runBulk("restart", failedParts)}
                     className="w-5 h-5 rounded flex items-center justify-center row-action-btn"
                     style={{ color: "var(--danger)" }}
@@ -323,9 +361,11 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                   </button>
                 )}
                 <button
+                  type="button"
                   onClick={() => onRemovePackage(sortedTasks)}
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-danger"
                   title="Delete package"
+                  aria-label={`Delete ${packageName}`}
                 >
                   <Icon d={ic.trash} size={9} />
                 </button>
@@ -353,11 +393,12 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                 aria-selected={isSelected}
                 onClick={(e) => {
                   e.stopPropagation();
-                  e.ctrlKey || e.metaKey || e.shiftKey ? onSelectRow(e, d.id) : onFocusRow(d.id);
+                  e.ctrlKey || e.metaKey || e.shiftKey ? onSelectRow(e, d.id) : onFocusRow(d.id, e.detail);
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  onOpenSheet(d.id);
+                  if (d.status === "completed" && onOpenFile) onOpenFile(d);
+                  else onOpenSheet(d.id);
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -473,6 +514,16 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                             title={isGenuinelyDownloading(d) ? "Pause" : "Resume"}
                           >
                             <Icon d={isGenuinelyDownloading(d) ? ic.pause : ic.play} size={8} />
+                          </button>
+                        ) : d.status === "completed" && onOpenFile ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenFile(d)}
+                            className="w-4 h-4 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
+                            title="Open file"
+                            aria-label={`Open ${d.name}`}
+                          >
+                            <Icon d={ic.externalLink} size={8} />
                           </button>
                         ) : null}
                         <button

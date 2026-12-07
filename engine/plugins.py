@@ -17,7 +17,7 @@ from typing import Any
 from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError
 from .models import ResolvedItem
 from .platform import subprocess_creationflags
-from .plugin_catalog import ManifestError, load_manifest
+from .plugin_catalog import ManifestError, PLUGIN_INDEX_FILENAME, load_manifest, load_plugin_index
 from .plugin_worker import FROZEN_WORKER_FLAG
 from .provider_sdk import (
     ProviderContractError,
@@ -325,6 +325,26 @@ class PluginRegistry:
             if not base.is_dir():
                 logger.info("[PLUGIN_DISCOVERY] provider root skipped: not a directory: %s", base)
                 continue
+            indexed, fallback_reason = load_plugin_index(base)
+            if indexed is not None:
+                logger.debug(
+                    "[PLUGIN_DISCOVERY] loaded %d providers from %s",
+                    len(indexed),
+                    base / PLUGIN_INDEX_FILENAME,
+                )
+                for plugin_id, directory, manifest in indexed:
+                    if plugin_id in self.plugin_dirs:
+                        logger.debug("[PLUGIN_DISCOVERY] %s shadowed by %s", directory, self.plugin_dirs[plugin_id])
+                        continue
+                    self.manifests[plugin_id] = manifest
+                    self.plugin_dirs[plugin_id] = directory
+                    self.order.append(plugin_id)
+                continue
+            logger.debug(
+                "[PLUGIN_DISCOVERY] falling back to manifest.jsonc scan for %s (reason=%s)",
+                base,
+                fallback_reason,
+            )
             for directory in sorted(base.iterdir()):
                 if not directory.is_dir():
                     continue
@@ -769,28 +789,45 @@ class PluginRegistry:
         return [ResolvedItem(**value) for value in result]
 
     def resolve_chain(self, url: str, secrets: dict[str, str] | None = None, max_hops: int = 8,
-                      on_hop: Any | None = None) -> list[ResolvedItem]:
+                      on_hop: Any | None = None, *, media_options: dict[str, Any] | None = None,
+                      ffmpeg_available: bool = False) -> list[ResolvedItem]:
         current = url
         visited = {current}
         traversed_shortlink = False
         for hop in range(max_hops):
-            extracted = self.shortlink_extract(current, secrets)
+            try:
+                matched_provider = self.provider_for(current)
+            except EngineError:
+                matched_provider = "generic"
+            if matched_provider == "generic":
+                from .media_extractor import MediaExtractor
+                extractor = getattr(self, "_media_extractor", None)
+                if extractor is None:
+                    extractor = self._media_extractor = MediaExtractor()
+                if extractor.available and extractor.can_handle(current):
+                    if on_hop and traversed_shortlink:
+                        on_hop(hop, current, "provider")
+                    media_res = extractor.extract(
+                        current,
+                        media_options=media_options,
+                        ffmpeg_available=ffmpeg_available,
+                    )
+                    if media_res:
+                        items = media_res.get("resolved_items")
+                        if items:
+                            return list(items)
+                        if media_res.get("resolved_item"):
+                            return [media_res["resolved_item"]]
+                    raise EngineError(
+                        "No downloadable media streams were found at this link. "
+                        "If this is a playlist, set, or artist profile, open it in Add Download and select individual tracks."
+                    )
+                extracted = self.shortlink_extract(current, secrets)
+            else:
+                extracted = []
             if not extracted:
                 if on_hop and traversed_shortlink:
                     on_hop(hop, current, "provider")
-                try:
-                    matched_provider = self.provider_for(current)
-                except EngineError:
-                    matched_provider = "generic"
-                if matched_provider == "generic":
-                    from .media_extractor import MediaExtractor
-                    extractor = getattr(self, "_media_extractor", None)
-                    if extractor is None:
-                        extractor = self._media_extractor = MediaExtractor()
-                    if extractor.available and extractor.can_handle(current):
-                        media_res = extractor.extract(current)
-                        if media_res and media_res.get("resolved_item"):
-                            return [media_res["resolved_item"]]
                 resolved = self.resolve(current, secrets)
                 # Generic HTTP resolution follows redirects for metadata, but
                 # the final URL may belong to a first-party provider or be an

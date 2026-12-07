@@ -95,14 +95,9 @@ if (Test-Path $Output) {
 }
 Copy-Item -Recurse -Force (Join-Path $pyiDist "transfer-engine/*") $Output
 
-# custom-protocol makes tauri::generate_context! embed dist/, so it must exist.
-if (-not (Test-Path "dist/index.html")) {
-  npm run build
-  if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
-}
-# One cargo pass with the same feature set as the app build (release.ps1), so
-# dependencies compile once and the app build reuses them.
-cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-core --bin archive-worker --bin mossdl-native-host
+# Build all three Rust helper crates in one workspace pass; shared dependencies
+# compile into src-tauri/target/release and are reused by the app build.
+cargo build --manifest-path src-tauri/Cargo.toml --release -p transfer-core -p archive-worker -p mossdl-native-host --bin transfer-core --bin archive-worker --bin mossdl-native-host
 if ($LASTEXITCODE -ne 0) { throw "Rust helper build failed." }
 $exe = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
 foreach ($pair in @(

@@ -9,6 +9,10 @@
 #   TAURI_SIGNING_PRIVATE_KEY   (+ TAURI_SIGNING_PRIVATE_KEY_PASSWORD) update signing key, optional
 #   WINGET_PR_TOKEN             Classic GitHub PAT (public_repo scope) for wingetcreate PRs, optional
 #   VIRUSTOTAL_API_KEY          VirusTotal v3 API key to scan release installers automatically, optional
+#   CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN, CWS_EXTENSION_ID
+#                               Chrome Web Store OAuth credentials to auto-publish on release, optional
+#   WEB_EXT_API_KEY, WEB_EXT_API_SECRET
+#                               Firefox AMO API credentials to auto-publish on release, optional
 # Repository variables:
 #   SIGNPATH_PROJECT_SLUG       set once the SignPath project is approved; signing is skipped without it
 #   SIGNPATH_POLICY_SLUG        default: release-signing
@@ -106,6 +110,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $ErrorActionPreference = "Stop"
+          python -c "import sys; sys.path.insert(0, 'browser_extension/scripts'); import publish_stores; print('Verified synced version:', publish_stores.verify_version_sync())"
           npm ci --prefix browser_extension
           npm run build --prefix browser_extension
 
@@ -249,7 +254,7 @@ jobs:
           python scripts/build_engine.py
           python scripts/verify_packaged_engine.py src-tauri/resources
           npm run build
-          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-manager
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
@@ -321,7 +326,7 @@ jobs:
           python3 scripts/build_engine.py
           python3 scripts/verify_packaged_engine.py src-tauri/resources
           npm run build
-          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol,helper-bins --bin transfer-manager
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
@@ -400,3 +405,50 @@ jobs:
           Invoke-WebRequest -Uri "https://aka.ms/wingetcreate/latest" -OutFile "wingetcreate.exe"
           .\wingetcreate.exe update alecvs3.MossDL --version $version --urls $installerUrl --submit
           if ($LASTEXITCODE -ne 0) { throw "wingetcreate update failed" }
+
+  publish-extensions:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+      CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+      CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+      CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+      WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+      WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check whether extension version needs store publish
+        id: check
+        run: |
+          python3 browser_extension/scripts/publish_stores.py --check-needed --github-output "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.needed == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: browser_extension/package-lock.json
+
+      - name: Build, lint, and package extensions
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          npm ci --prefix browser_extension
+          npm run check --prefix browser_extension
+          npm run test --prefix browser_extension
+          npm run build --prefix browser_extension
+          npm run lint:firefox --prefix browser_extension
+          python3 browser_extension/scripts/package_store.py
+
+      - name: Publish to Chrome Web Store and Firefox AMO
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          python3 browser_extension/scripts/publish_stores.py

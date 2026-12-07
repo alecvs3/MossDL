@@ -1,0 +1,64 @@
+{
+  "category": "cloud",
+  "capabilities": {
+    "folders": true,
+    "http": true,
+    "ranges": true,
+    "refresh": true
+  },
+  "display_name": "TeraBox",
+  "hooks": {
+    "enumerate": "enumerate",
+    "refresh": "refresh",
+    "resolve": "resolve"
+  },
+  "hosts": [
+    "terabox.com",
+    "1024tera.com",
+    "1024terabox.com",
+    "teraboxapp.com",
+    "teraboxlink.com",
+    "nephobox.com",
+    "4funbox.com",
+    "mirrobox.com",
+    "momerybox.com",
+    "freeterabox.com"
+  ],
+  "id": "terabox",
+  "implementation": "python",
+  "limits": {
+    "max_concurrent_items": 2,
+    "requests_per_second": 2
+  },
+  "match": {
+    "path_regex": ".*",
+    "schemes": [
+      "https",
+      "http"
+    ]
+  },
+  "permissions": {
+    "hosts": [
+      "terabox.com",
+      "1024tera.com",
+      "1024terabox.com",
+      "teraboxapp.com",
+      "teraboxlink.com",
+      "nephobox.com",
+      "4funbox.com",
+      "mirrobox.com",
+      "momerybox.com",
+      "freeterabox.com"
+    ],
+    "secrets": [
+      "cookies",
+      "ndus",
+      "password"
+    ]
+  },
+  "roles": [
+    "resolver"
+  ],
+  "schema_version": 2,
+  "version": "1.0.0"
+}

@@ -230,9 +230,9 @@ class OperationalAggregator:
         # If benchmark data is present and live task was not measured, populate metrics from benchmark summary
         if bm_data is not None and not task_id:
             results = bm_data.get("results", [])
-            custom_results = [r for r in results if r.get("backend") == "custom"]
-            if custom_results:
-                primary = custom_results[0]
+            primary_results = [r for r in results if r.get("backend") == "rust"] or results
+            if primary_results:
+                primary = primary_results[0]
                 m = primary.get("metrics", {})
                 throughput_bps = m.get("throughput_bytes_per_second", 0.0)
                 queue_wait_sec = m.get("queue_wait_seconds", 0.0)

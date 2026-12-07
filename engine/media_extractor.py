@@ -6,20 +6,57 @@ executing external downloader binaries or downloading media payloads.
 
 from __future__ import annotations
 
-import logging
 import importlib.util
+import logging
+import shutil
+import time
 from typing import Any
 
-from .models import ResolvedItem
 from . import route_http
+from .media_tools import _sanitize_filename, normalize_media_options
+from .models import ResolvedItem
 
 logger = logging.getLogger(__name__)
 
 # yt-dlp takes ~0.4 s to import; load it on first media link, not at engine start.
 _HAS_YTDLP = importlib.util.find_spec("yt_dlp") is not None
-
-
 _CACHED_EXTRACTORS: list[Any] | None = None
+# Short-TTL cache of extracted yt-dlp info dicts so background inspection in
+# Add Download is reused immediately when the user clicks Download.
+_INFO_CACHE: dict[tuple[str, bool, str], tuple[float, dict[str, Any]]] = {}
+_INFO_CACHE_TTL_SECS = 300.0
+
+# Extractors that match general-purpose URL shorteners / outbound redirects rather
+# than media pages and should be unwrapped by the shortlink pipeline instead.
+_NON_MEDIA_EXTRACTORS = frozenset({"generic", "twitter:shortener", "FacebookRedirectURL"})
+
+# Fast-path host matching so the very first paste of a major video/audio site
+# classifies in <1ms without waiting ~1.3s for Python to cold-import yt_dlp.
+_FAST_MEDIA_HOSTS = frozenset({
+    "youtube.com", "youtu.be", "music.youtube.com", "m.youtube.com",
+    "vimeo.com", "player.vimeo.com",
+    "soundcloud.com", "m.soundcloud.com",
+    "ted.com", "bilibili.com", "b23.tv",
+    "mixcloud.com", "loom.com", "nicovideo.jp",
+})
+
+
+def _fast_media_host_match(url: str) -> bool:
+    import urllib.parse
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if host not in _FAST_MEDIA_HOSTS:
+        return False
+    path = parsed.path.lower()
+    if host in ("youtube.com", "m.youtube.com", "music.youtube.com"):
+        return path.startswith(("/watch", "/shorts/", "/live/", "/playlist", "/embed/"))
+    if host == "youtu.be":
+        return len(path.strip("/")) >= 6
+    if host in ("soundcloud.com", "m.soundcloud.com"):
+        # Require at least /artist/track or /artist/sets/... (skip bare profile pages).
+        parts = [p for p in path.split("/") if p]
+        return len(parts) >= 2
+    return len(path.strip("/")) > 0
 
 
 def _ytdlp() -> Any:
@@ -34,6 +71,112 @@ def _extractors() -> list[Any]:
     return _CACHED_EXTRACTORS
 
 
+def _max_range_for(fmt: dict[str, Any]) -> int | None:
+    max_range: int | None = None
+    chunk_opt = fmt.get("http_chunk_size")
+    if chunk_opt:
+        try:
+            val = int(chunk_opt)
+            if val > 0:
+                max_range = val
+        except (TypeError, ValueError):
+            pass
+    url_lower = str(fmt.get("url") or "").lower()
+    if "googlevideo.com" in url_lower and "c=android_vr" in url_lower:
+        yt_cap = 1024 * 1024
+        max_range = min(max_range, yt_cap) if max_range else yt_cap
+    filesize = fmt.get("filesize")
+    if max_range and isinstance(filesize, (int, float)) and 0 < int(filesize) < max_range:
+        max_range = int(filesize)
+    return max_range
+
+
+def _choose_auto_container(v_ext: str, a_ext: str, vcodec: str, acodec: str) -> str:
+    vc, ac = vcodec.lower(), acodec.lower()
+    if v_ext == "mp4" and a_ext in ("m4a", "mp4") and not any(k in ac for k in ("opus", "vorbis")):
+        return "mp4"
+    if v_ext == "webm" and a_ext == "webm" and any(k in vc for k in ("vp8", "vp9", "av01")):
+        return "webm"
+    if any(k in vc for k in ("avc1", "h264")) and any(k in ac for k in ("mp4a", "aac")):
+        return "mp4"
+    return "mkv"
+
+
+def _parse_formats(raw_formats: list[dict[str, Any]], fallback_ext: str) -> list[dict[str, Any]]:
+    formats: list[dict[str, Any]] = []
+    for fmt in raw_formats:
+        fmt_url = fmt.get("url")
+        if not fmt_url:
+            continue
+        proto = str(fmt.get("protocol") or "https").lower()
+        if proto not in ("https", "http", "m3u8", "m3u8_native"):
+            continue
+        vcodec = str(fmt.get("vcodec") or "none")
+        acodec = str(fmt.get("acodec") or "none")
+        # Audio-only sites (e.g. SoundCloud) sometimes omit vcodec/acodec on mp3/opus/hls formats.
+        if vcodec == "none" and acodec == "none" and str(fmt.get("ext") or "").lower() in ("mp3", "m4a", "opus", "ogg", "flac", "wav", "aac"):
+            acodec = str(fmt.get("ext"))
+        is_video = vcodec != "none"
+        is_audio = acodec != "none"
+        height = fmt.get("height")
+        formats.append({
+            "format_id": str(fmt.get("format_id") or ""),
+            "ext": str(fmt.get("ext") or fallback_ext),
+            "url": fmt_url,
+            "height": int(height) if isinstance(height, (int, float)) else None,
+            "resolution": f"{int(height)}p" if isinstance(height, (int, float)) else ("audio only" if not is_video else "unknown"),
+            "fps": fmt.get("fps") or 0,
+            "tbr": float(fmt.get("tbr") or fmt.get("vbr") or fmt.get("abr") or 0),
+            "abr": float(fmt.get("abr") or fmt.get("tbr") or 0),
+            "filesize": fmt.get("filesize") or fmt.get("filesize_approx"),
+            "vcodec": vcodec,
+            "acodec": acodec,
+            "is_video": is_video,
+            "is_audio": is_audio,
+            "protocol": proto,
+            "is_hls": proto in ("m3u8", "m3u8_native"),
+            "http_headers": fmt.get("http_headers") or {},
+            "http_chunk_size": (fmt.get("downloader_options") or {}).get("http_chunk_size"),
+        })
+    return formats
+
+
+def _pick_best_video(candidates: list[dict[str, Any]], max_height: int | None, container: str) -> dict[str, Any] | None:
+    if not candidates:
+        return None
+    within = [f for f in candidates if max_height is None or (f.get("height") or 0) <= max_height]
+    pool = within or candidates
+
+    def score(f: dict[str, Any]) -> tuple[int, int, int, float, float]:
+        vc = f["vcodec"].lower()
+        compat = 0
+        if container == "mp4":
+            compat = 2 if ("avc1" in vc or "h264" in vc) else (1 if f["ext"] == "mp4" else 0)
+        elif container == "webm":
+            compat = 2 if f["ext"] == "webm" else 0
+        # Prefer standard clients over android_vr when resolution & codec tie
+        client_pref = 0 if "c=android_vr" in str(f.get("url") or "").lower() else 1
+        return (int(f.get("height") or 0), compat, client_pref, float(f.get("fps") or 0), float(f.get("tbr") or 0))
+
+    return max(pool, key=score)
+
+
+def _pick_best_audio(candidates: list[dict[str, Any]], container: str, audio_format: str = "best") -> dict[str, Any] | None:
+    if not candidates:
+        return None
+
+    def score(f: dict[str, Any]) -> tuple[int, float]:
+        ac = f["acodec"].lower()
+        compat = 0
+        if container == "mp4" or audio_format == "m4a":
+            compat = 2 if ("mp4a" in ac or "aac" in ac or f["ext"] == "m4a") else 0
+        elif container == "webm" or audio_format == "opus":
+            compat = 2 if ("opus" in ac or f["ext"] == "webm") else 0
+        return (compat, float(f.get("abr") or f.get("tbr") or 0))
+
+    return max(candidates, key=score)
+
+
 class MediaExtractor:
     """Delegated media extraction engine covering 1,800+ streaming and video sites."""
 
@@ -45,13 +188,181 @@ class MediaExtractor:
         """Quick check if yt-dlp has a matching non-generic extractor for the URL."""
         if not self.available or not url:
             return False
+        from .shortlinks import is_path_scoped_shortlink
+        if is_path_scoped_shortlink(url):
+            return False
+        if _fast_media_host_match(url):
+            return True
         try:
             for ie in _extractors():
-                if ie.IE_NAME != "generic" and ie.suitable(url):
+                if ie.IE_NAME not in _NON_MEDIA_EXTRACTORS and ie.suitable(url):
                     return True
         except Exception:
             pass
         return False
+
+    def _build_ydl_opts(self, opts: dict[str, Any], extra_opts: dict[str, Any] | None = None, *, flat: bool = False) -> dict[str, Any]:
+        ydl_opts: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "extract_flat": "in_playlist" if flat else False,
+            "noplaylist": opts.get("mediaPlaylist") != "all",
+            "socket_timeout": self.timeout,
+            "proxy": route_http.active_proxy() or "",
+            # YouTube's default android_vr client now rejects open-ended ranges and
+            # cuts off past ~4 MiB with HTTP 403 without a PO token; prefer the
+            # android client first and fall back to yt-dlp's default list.
+            "extractor_args": {"youtube": {"player_client": ["android", "default"]}},
+        }
+        browser = opts.get("mediaCookiesBrowser")
+        if browser:
+            ydl_opts["cookiesfrombrowser"] = (browser,)
+        # Enable an installed JS runtime (deno or node) so yt-dlp can solve
+        # YouTube EJS / n-signature challenges without falling back to degraded clients.
+        js_runtimes: dict[str, dict[str, Any]] = {}
+        if shutil.which("deno"):
+            js_runtimes["deno"] = {}
+        if shutil.which("node"):
+            js_runtimes["node"] = {}
+        if js_runtimes:
+            ydl_opts["js_runtimes"] = js_runtimes
+        if extra_opts:
+            ydl_opts.update(extra_opts)
+        return ydl_opts
+
+    def _get_info(
+        self,
+        url: str,
+        opts: dict[str, Any],
+        extra_opts: dict[str, Any] | None = None,
+        *,
+        flat: bool = False,
+        timeout_override: float | None = None,
+    ) -> dict[str, Any] | None:
+        cache_key = (url, opts.get("mediaPlaylist") == "all", str(opts.get("mediaCookiesBrowser") or ""))
+        now = time.monotonic()
+        if not extra_opts:
+            cached = _INFO_CACHE.get(cache_key)
+            if cached and (now - cached[0]) < _INFO_CACHE_TTL_SECS:
+                return cached[1]
+        merged_extra = dict(extra_opts or {})
+        if timeout_override is not None:
+            merged_extra.setdefault("socket_timeout", timeout_override)
+        ydl_opts = self._build_ydl_opts(opts, merged_extra or None, flat=flat)
+        with _ytdlp().YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if not info:
+                return None
+            if not extra_opts and not flat:
+                if len(_INFO_CACHE) >= 32:
+                    oldest = min(_INFO_CACHE, key=lambda k: _INFO_CACHE[k][0])
+                    _INFO_CACHE.pop(oldest, None)
+                _INFO_CACHE[cache_key] = (now, info)
+            return info
+
+    def inspect_media(self, url: str, *, media_options: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Fast metadata, available heights, and hydrated playlist/album tree items."""
+        if not self.available or not url:
+            return None
+        from .media_hydrator import (
+            _best_thumbnail,
+            entries_to_tree_items,
+            hydrate_bandcamp_album,
+            hydrate_soundcloud_entries,
+        )
+
+        # Fast-path Bandcamp album (~1.5s single GET via curl_cffi vs 23s in yt-dlp)
+        bc = hydrate_bandcamp_album(url)
+        if bc is not None:
+            bc["tree_items"] = entries_to_tree_items(bc["title"], bc["entries"], is_audio=True)
+            return bc
+
+        opts = normalize_media_options(media_options)
+        try:
+            # Always use extract_flat="in_playlist" so playlists/sets/channels return in ~1s
+            # while single videos still return full formats and cache for instant Download!
+            info = self._get_info(url, opts, flat=True, timeout_override=6.0)
+            if not info:
+                return None
+            is_playlist = info.get("_type") == "playlist" or bool(info.get("entries"))
+            # Cache full single-video info so Download skips re-extracting.
+            if not is_playlist:
+                cache_key = (url, opts.get("mediaPlaylist") == "all", str(opts.get("mediaCookiesBrowser") or ""))
+                _INFO_CACHE[cache_key] = (time.monotonic(), info)
+            raw_entries = list(info.get("entries") or []) if is_playlist else []
+            extractor_name = str(info.get("extractor") or info.get("extractor_key") or "").lower()
+            is_soundcloud = "soundcloud" in extractor_name
+            is_audio_collection = is_soundcloud or "bandcamp" in extractor_name or "mixcloud" in extractor_name
+
+            entries_out: list[dict[str, Any]] = []
+            if is_playlist and is_soundcloud and raw_entries:
+                hydrated = hydrate_soundcloud_entries(info, raw_entries)
+                if hydrated:
+                    entries_out = hydrated
+
+            if is_playlist and not entries_out:
+                album_title = str(info.get("album") or info.get("title") or "").strip()
+                album_artist = str(info.get("album_artist") or info.get("uploader") or info.get("channel") or "").strip()
+                album_thumb = _best_thumbnail(info)
+                for idx, entry in enumerate(raw_entries[:100], 1):
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_url = str(entry.get("url") or entry.get("webpage_url") or "").strip()
+                    if not entry_url:
+                        continue
+                    if not entry_url.startswith(("http://", "https://")) and entry.get("ie_key", "").lower() == "youtube":
+                        entry_url = f"https://www.youtube.com/watch?v={entry_url}"
+                    if not entry_url.startswith(("http://", "https://")):
+                        continue
+                    raw_title = str(entry.get("title") or "").strip()
+                    if not raw_title:
+                        slug = entry_url.rstrip("/").rsplit("/", 1)[-1]
+                        raw_title = slug.replace("-", " ").replace("_", " ").strip() or f"Item {idx}"
+                    entries_out.append({
+                        "id": str(entry.get("id") or idx),
+                        "title": raw_title,
+                        "url": entry_url,
+                        "duration": entry.get("duration"),
+                        "track_number": int(entry.get("playlist_index") or idx),
+                        "artist": str(entry.get("artist") or entry.get("uploader") or entry.get("channel") or album_artist or "").strip(),
+                        "album": album_title,
+                        "album_artist": album_artist,
+                        "release_year": entry.get("release_year") or info.get("release_year"),
+                        "genre": entry.get("genre") or info.get("genre"),
+                        "thumbnail": _best_thumbnail(entry) or album_thumb,
+                        "drm_protected": False,
+                        "is_audio_only": is_audio_collection,
+                    })
+
+            first = raw_entries[0] if raw_entries and isinstance(raw_entries[0], dict) else info
+            formats = _parse_formats(first.get("formats") or [], str(first.get("ext") or "mp4"))
+            heights = sorted({f["height"] for f in formats if f.get("is_video") and f.get("height")}, reverse=True)
+            has_subs = bool(first.get("subtitles") or first.get("automatic_captions"))
+            desc = str(info.get("description") or first.get("description") or "").strip()
+            if len(desc) > 180:
+                desc = desc[:177].rstrip() + "…"
+            title_out = str(info.get("title") or first.get("title") or "Video")
+            tree_items = entries_to_tree_items(title_out, entries_out, is_audio=is_audio_collection) if (is_playlist and entries_out) else []
+            return {
+                "title": title_out,
+                "uploader": str(info.get("uploader") or first.get("uploader") or info.get("channel") or ""),
+                "description": desc or None,
+                "duration": None if is_playlist else first.get("duration"),
+                "thumbnail": _best_thumbnail(info) or _best_thumbnail(first),
+                "extractor": info.get("extractor") or first.get("extractor"),
+                "is_playlist": is_playlist,
+                "is_audio_collection": is_audio_collection or (not is_playlist and bool(formats) and not heights),
+                "playlist_count": len(raw_entries) if is_playlist else 1,
+                "entries": entries_out,
+                "tree_items": tree_items,
+                "available_heights": heights,
+                "has_subtitles": has_subs,
+                "format_count": len(formats),
+            }
+        except Exception as exc:
+            logger.debug("yt-dlp inspection failed for %s: %s", url, exc)
+            return None
 
     def extract(
         self,
@@ -59,115 +370,219 @@ class MediaExtractor:
         *,
         select_format: str = "best",
         extra_opts: dict[str, Any] | None = None,
+        media_options: dict[str, Any] | None = None,
+        ffmpeg_available: bool = False,
     ) -> dict[str, Any] | None:
-        """Extract media metadata and direct stream URLs."""
+        """Extract media metadata and direct stream URLs (single-stream or DASH mux pair)."""
         if not self.available or not url:
             return None
 
-        ydl_opts: dict[str, Any] = {
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
-            "extract_flat": False,
-            "noplaylist": True,
-            "socket_timeout": self.timeout,
-            # The task's or active route; "" (not None) keeps yt-dlp off HTTP_PROXY too.
-            "proxy": route_http.active_proxy() or "",
-        }
-        if extra_opts:
-            ydl_opts.update(extra_opts)
-
+        opts = normalize_media_options(media_options)
         try:
-            with _ytdlp().YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                if not info:
-                    return None
-
-                title = info.get("title") or "media_stream"
-                duration = info.get("duration")
-                thumbnail = info.get("thumbnail")
-                ext = info.get("ext") or "mp4"
-
-                # Parse formats
-                raw_formats = info.get("formats") or []
-                formats = []
-                best_format = None
-
-                for fmt in raw_formats:
-                    fmt_url = fmt.get("url")
-                    if not fmt_url:
-                        continue
-                    vcodec = fmt.get("vcodec", "none")
-                    acodec = fmt.get("acodec", "none")
-                    is_video = vcodec != "none"
-                    is_audio = acodec != "none"
-                    height = fmt.get("height")
-                    fps = fmt.get("fps")
-                    filesize = fmt.get("filesize") or fmt.get("filesize_approx")
-
-                    fmt_summary = {
-                        "format_id": fmt.get("format_id", ""),
-                        "ext": fmt.get("ext", ext),
-                        "url": fmt_url,
-                        "height": height,
-                        "resolution": f"{height}p" if height else ("audio only" if not is_video else "unknown"),
-                        "fps": fps,
-                        "filesize": filesize,
-                        "vcodec": vcodec,
-                        "acodec": acodec,
-                        "is_video": is_video,
-                        "is_audio": is_audio,
-                        "protocol": fmt.get("protocol", "https"),
-                        "http_headers": fmt.get("http_headers") or {},
-                    }
-                    formats.append(fmt_summary)
-
-                    # Match specific requested format if specified
-                    if select_format and select_format != "best" and fmt.get("format_id") == select_format:
-                        best_format = fmt_summary
-                        break
-
-                    # Progressive single-file format preference (has both video and audio)
-                    if is_video and is_audio and fmt.get("protocol") in ("https", "http"):
-                        if best_format is None or (height or 0) > (best_format.get("height") or 0):
-                            best_format = fmt_summary
-
-                # If no combined progressive format, pick the top format or root url
-                if not best_format and formats:
-                    best_format = formats[-1]
-
-                selected_url = best_format.get("url") if best_format else info.get("url")
-                if not selected_url:
-                    return None
-
-                selected_headers = (best_format or {}).get("http_headers") or {}
-                resolved_item = ResolvedItem(
-                    provider="media",
-                    source_url=url,
-                    display_name=f"{title}.{ext}" if not title.endswith(f".{ext}") else title,
-                    direct_url=selected_url,
-                    size=(best_format or {}).get("filesize"),
-                    headers=selected_headers,
-                    metadata={
-                        "title": title,
-                        "duration": duration,
-                        "thumbnail": thumbnail,
-                        "extractor": info.get("extractor"),
-                        "format_id": (best_format or {}).get("format_id"),
-                        "resolution": (best_format or {}).get("resolution"),
-                    }
-                )
-
-                return {
-                    "source_url": url,
-                    "title": title,
-                    "duration": duration,
-                    "thumbnail": thumbnail,
-                    "selected_url": selected_url,
-                    "selected_format": best_format,
-                    "formats": formats,
-                    "resolved_item": resolved_item,
-                }
+            info = self._get_info(url, opts, extra_opts)
+            if not info:
+                return None
+            return self._build_extraction_result(
+                url, info, select_format=select_format, opts=opts, ffmpeg_available=ffmpeg_available
+            )
         except Exception as exc:
             logger.debug("yt-dlp extraction failed for %s: %s", url, exc)
             return None
+
+    def _build_extraction_result(
+        self,
+        url: str,
+        info: dict[str, Any],
+        *,
+        select_format: str,
+        opts: dict[str, Any],
+        ffmpeg_available: bool,
+    ) -> dict[str, Any] | None:
+        title = str(info.get("title") or "media_stream")
+        safe_title = _sanitize_filename(title)
+        uploader = str(info.get("uploader") or "")
+        duration = info.get("duration")
+        thumbnail = info.get("thumbnail")
+        fallback_ext = str(info.get("ext") or "mp4")
+
+        formats = _parse_formats(info.get("formats") or [], fallback_ext)
+        mode = opts["mediaMode"]
+        max_height = int(opts["mediaMaxResolution"]) if opts["mediaMaxResolution"].isdigit() else None
+        container = opts["mediaContainer"]
+        audio_fmt = opts["mediaAudioFormat"]
+        audio_bitrate = opts["mediaAudioBitrate"]
+        embed_meta = bool(opts["mediaEmbedMetadata"])
+
+        progressive = [f for f in formats if f["is_video"] and f["is_audio"] and not f.get("is_hls")]
+        video_only = [f for f in formats if f["is_video"] and not f["is_audio"] and not f.get("is_hls")]
+        audio_only = [f for f in formats if f["is_audio"] and not f["is_video"] and not f.get("is_hls")]
+        hls_formats = [f for f in formats if f.get("is_hls")]
+        if not audio_only and hls_formats and ffmpeg_available:
+            audio_only = [f for f in hls_formats if f["is_audio"] and not f["is_video"]] or hls_formats
+        if not progressive and not video_only and hls_formats and ffmpeg_available:
+            progressive = [f for f in hls_formats if f["is_video"]] or hls_formats
+
+        def _make_item(fmt: dict[str, Any], display_name: str, media_mux: dict[str, Any] | None = None,
+                       track_role: str | None = None) -> ResolvedItem:
+            meta: dict[str, Any] = {
+                "title": title,
+                "uploader": uploader,
+                "duration": duration,
+                "thumbnail": thumbnail,
+                "extractor": info.get("extractor"),
+                "format_id": fmt.get("format_id"),
+                "resolution": fmt.get("resolution"),
+            }
+            if track_role:
+                meta["media_track"] = track_role
+            if fmt.get("is_hls"):
+                out_name = (media_mux or {}).get("output_name") or display_name
+                hls_ext = out_name.rsplit(".", 1)[-1] if "." in out_name else (fmt.get("ext") or "mp4")
+                if hls_ext == "m3u8":
+                    hls_ext = "m4a" if not fmt.get("is_video") else "mp4"
+                    out_name = f"{safe_title}.{hls_ext}"
+                meta["media_hls"] = {
+                    "url": fmt["url"],
+                    "headers": fmt.get("http_headers") or {},
+                    "output_name": out_name,
+                    "action": (media_mux or {}).get("action", "hls_copy"),
+                    "container": hls_ext,
+                    "audio_format": (media_mux or {}).get("audio_format"),
+                    "audio_bitrate": (media_mux or {}).get("audio_bitrate"),
+                    "title": title,
+                    "uploader": uploader,
+                    "embed_metadata": embed_meta,
+                }
+                display_name = out_name
+            elif media_mux:
+                meta["media_mux"] = media_mux
+            cap = _max_range_for(fmt)
+            if cap and not fmt.get("is_hls"):
+                meta["max_range_bytes"] = cap
+            return ResolvedItem(
+                provider="media",
+                source_url=url,
+                display_name=display_name,
+                direct_url=fmt["url"],
+                size=fmt.get("filesize"),
+                headers=fmt.get("http_headers") or {},
+                postprocess={},
+                metadata=meta,
+            )
+
+        # Explicit format_id override (e.g. from Explore or manual selection).
+        if select_format and select_format != "best":
+            picked = next((f for f in formats if f["format_id"] == select_format), None)
+            if picked:
+                ext = picked["ext"]
+                item = _make_item(picked, f"{safe_title}.{ext}")
+                return {
+                    "source_url": url, "title": title, "duration": duration, "thumbnail": thumbnail,
+                    "selected_url": picked["url"], "selected_format": picked, "formats": formats,
+                    "resolved_item": item, "resolved_items": [item],
+                }
+
+        # Mode 1: Audio only
+        if mode == "audio_only":
+            best_a = _pick_best_audio(audio_only or progressive, container, audio_fmt)
+            if not best_a:
+                return None
+            needs_convert = ffmpeg_available and audio_fmt != "best" and audio_fmt != best_a["ext"]
+            if needs_convert:
+                final_name = f"{safe_title}.{audio_fmt}"
+                temp_name = f".{safe_title}.audio.{best_a['ext']}"
+                pp = {
+                    "type": "media_mux", "action": "audio_convert", "output_name": final_name,
+                    "audio_format": audio_fmt, "audio_bitrate": audio_bitrate,
+                    "title": title, "uploader": uploader, "embed_metadata": embed_meta,
+                }
+                item = _make_item(best_a, temp_name, media_mux=pp, track_role="audio")
+            else:
+                item = _make_item(best_a, f"{safe_title}.{best_a['ext']}")
+            return {
+                "source_url": url, "title": title, "duration": duration, "thumbnail": thumbnail,
+                "selected_url": best_a["url"], "selected_format": best_a, "formats": formats,
+                "resolved_item": item, "resolved_items": [item],
+            }
+
+        # Mode 2: Video only
+        if mode == "video_only":
+            best_v = _pick_best_video(video_only or progressive, max_height, container)
+            if not best_v:
+                return None
+            out_ext = best_v["ext"] if container == "auto" else container
+            if ffmpeg_available and out_ext != best_v["ext"]:
+                pp = {
+                    "type": "media_mux", "action": "remux", "output_name": f"{safe_title}.{out_ext}",
+                    "container": out_ext, "vcodec": best_v["vcodec"], "acodec": "none",
+                    "title": title, "uploader": uploader, "embed_metadata": embed_meta,
+                }
+                item = _make_item(best_v, f".{safe_title}.video.{best_v['ext']}", media_mux=pp, track_role="video")
+            else:
+                item = _make_item(best_v, f"{safe_title}.{best_v['ext']}")
+            return {
+                "source_url": url, "title": title, "duration": duration, "thumbnail": thumbnail,
+                "selected_url": best_v["url"], "selected_format": best_v, "formats": formats,
+                "resolved_item": item, "resolved_items": [item],
+            }
+
+        # Mode 3: Video + Audio (default)
+        best_prog = _pick_best_video(progressive, max_height, container)
+        best_dash_v = _pick_best_video(video_only, max_height, container) if ffmpeg_available else None
+        best_dash_a = _pick_best_audio(audio_only, container) if (ffmpeg_available and best_dash_v) else None
+
+        use_dash = (
+            ffmpeg_available
+            and best_dash_v is not None
+            and best_dash_a is not None
+            and (
+                best_prog is None
+                or (best_dash_v.get("height") or 0) > (best_prog.get("height") or 0)
+            )
+        )
+
+        if use_dash and best_dash_v and best_dash_a:
+            out_ext = (
+                _choose_auto_container(best_dash_v["ext"], best_dash_a["ext"], best_dash_v["vcodec"], best_dash_a["acodec"])
+                if container == "auto" else container
+            )
+            final_name = f"{safe_title}.{out_ext}"
+            pp = {
+                "type": "media_mux", "action": "mux", "output_name": final_name,
+                "container": out_ext, "vcodec": best_dash_v["vcodec"], "acodec": best_dash_a["acodec"],
+                "title": title, "uploader": uploader, "embed_metadata": embed_meta,
+            }
+            v_item = _make_item(best_dash_v, f".{safe_title}.video.{best_dash_v['ext']}", media_mux=pp, track_role="video")
+            a_item = _make_item(best_dash_a, f".{safe_title}.audio.{best_dash_a['ext']}", media_mux=pp, track_role="audio")
+            return {
+                "source_url": url, "title": title, "duration": duration, "thumbnail": thumbnail,
+                "selected_url": best_dash_v["url"], "selected_format": best_dash_v, "formats": formats,
+                "resolved_item": v_item, "resolved_items": [v_item, a_item],
+            }
+
+        best_single = best_prog or (_pick_best_audio(audio_only, container, audio_fmt) if audio_only else None) or (formats[-1] if formats else None)
+        if not best_single:
+            root_url = info.get("url")
+            if not root_url:
+                return None
+            best_single = {
+                "format_id": "", "ext": fallback_ext, "url": root_url, "height": None,
+                "resolution": "unknown", "filesize": info.get("filesize"),
+                "vcodec": "unknown", "acodec": "unknown", "http_headers": info.get("http_headers") or {},
+            }
+
+        out_ext = best_single["ext"] if container == "auto" else container
+        if ffmpeg_available and out_ext != best_single["ext"]:
+            pp = {
+                "type": "media_mux", "action": "remux", "output_name": f"{safe_title}.{out_ext}",
+                "container": out_ext, "vcodec": best_single.get("vcodec", ""), "acodec": best_single.get("acodec", ""),
+                "title": title, "uploader": uploader, "embed_metadata": embed_meta,
+            }
+            item = _make_item(best_single, f".{safe_title}.raw.{best_single['ext']}", media_mux=pp, track_role="video")
+        else:
+            item = _make_item(best_single, f"{safe_title}.{best_single['ext']}")
+        return {
+            "source_url": url, "title": title, "duration": duration, "thumbnail": thumbnail,
+            "selected_url": best_single["url"], "selected_format": best_single, "formats": formats,
+            "resolved_item": item, "resolved_items": [item],
+        }

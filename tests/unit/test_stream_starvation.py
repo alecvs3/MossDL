@@ -262,6 +262,10 @@ class ProbeWithholdTests(unittest.TestCase):
                 return current_limit + 1
 
         self.mgr._auditor_ref = lambda: _Auditor()
+        from engine.host_control import host_control
+        prev_getter = host_control._mode_getter
+        host_control.configure(lambda: "python")
+        self.addCleanup(host_control.configure, prev_getter)
 
     def _saturate(self, *, fast: int = 0, slow: int = 0, dead: int = 0) -> None:
         from engine.storage_concurrency import ResizableSemaphore

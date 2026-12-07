@@ -27,7 +27,7 @@ export interface SettingEntry {
   anchor?: string;
 }
 
-const G = "general", N = "network", A = "appearance", L = "notifications", C = "captcha";
+const G = "general", M = "media", N = "network", A = "appearance", L = "notifications", C = "captcha";
 
 export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Startup", label: "Launch on startup", sub: "Start MossDL when Windows boots", words: "autostart boot login run at", toggle: "startWithWindows" },
@@ -40,6 +40,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Startup", label: "Shared site logins", sub: "Browser cookies shared with MossDL (stored in OS keyring)", words: "cookies session browser auth login keyring", under: "Browser Extension" },
   { tab: G, section: "Storage", label: "Default save location", sub: "Where files are saved by default", words: "folder directory path destination download" },
   { tab: G, section: "Storage", label: "Clear history on exit", sub: "Remove completed items on close", words: "privacy delete", toggle: "clearOnExit" },
+  { tab: G, section: "Storage", label: "Clear downloads on startup", sub: "Start with an empty download list and remove incomplete .part files on launch", words: "privacy delete reset fresh startup clean", toggle: "clearOnStartup" },
   { tab: G, section: "Storage", label: "Confirm before clearing", sub: "Ask before removing finished downloads from the list", words: "warning prompt dialog ask clear finished", toggle: "confirmClear" },
   { tab: G, section: "Updates", label: "App updates", sub: "Check for a new version", words: "upgrade version release" },
   { tab: G, section: "Downloads", label: "Max concurrent downloads", sub: "Downloads running simultaneously", words: "parallel queue limit at once" },
@@ -48,6 +49,19 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Downloads", label: "Keep multi-part archives in their own folder", sub: "Save, extract, and group multi-part archive files inside a single package folder", words: "rar zip package subfolder extract group", toggle: "packageSubfolder" },
   { tab: G, section: "Downloads", label: "Delete archive parts after extraction", sub: "Remove .rar and split archive part files once extraction succeeds", words: "rar zip cleanup remove part files archive", toggle: "deleteArchivesAfterExtract" },
   { tab: G, section: "Downloads", label: "Host cooldown decisions", sub: "Which engine decides when a busy site needs a break", words: "rust python breaker cooldown rate limit 429 throttle shadow compare" },
+
+  { tab: M, section: "Default Format & Quality", label: "Default media mode", sub: "Download full video with audio, audio track only, or video only", words: "youtube ytdlp yt-dlp video audio mp3 mp4" },
+  { tab: M, section: "Default Format & Quality", label: "Preferred max resolution", sub: "Highest available stream up to this resolution", words: "youtube ytdlp quality 4k 2160p 1440p 1080p 720p hd" },
+  { tab: M, section: "Default Format & Quality", label: "Preferred container", sub: "Auto keeps the highest-quality native container; MP4 maximizes device compatibility", words: "youtube ytdlp mp4 mkv webm format remux" },
+  { tab: M, section: "Default Format & Quality", label: "Audio format", sub: "Best downloads the original stream with zero re-encoding", words: "youtube ytdlp mp3 m4a flac opus audio only music", under: "Default media mode" },
+  { tab: M, section: "Default Format & Quality", label: "Audio bitrate", sub: "Target bitrate when transcoding audio with FFmpeg", words: "youtube ytdlp 320 192 128 kbps audio quality", under: "Audio format" },
+  { tab: M, section: "Packaging & Playlists", label: "Subtitles", sub: "Download captions when available on the video", words: "youtube ytdlp captions srt vtt cc" },
+  { tab: M, section: "Packaging & Playlists", label: "Subtitle languages", sub: "Comma-separated language codes (for example: en, es, ja)", words: "youtube ytdlp captions language", under: "Subtitles" },
+  { tab: M, section: "Packaging & Playlists", label: "Embed metadata & title", sub: "Write video title and creator tags into the muxed file", words: "youtube ytdlp tags artist thumbnail chapters", toggle: "mediaEmbedMetadata" },
+  { tab: M, section: "Packaging & Playlists", label: "Playlist links", sub: "Whether a video URL with a playlist parameter downloads only that video or the whole list", words: "youtube ytdlp playlist list batch" },
+  { tab: M, section: "Tools & Authentication", label: "FFmpeg", sub: "HD/4K DASH muxing and audio conversion", words: "ffmpeg mux merge dash 1080p 4k convert mp3" },
+  { tab: M, section: "Tools & Authentication", label: "yt-dlp extractor engine", sub: "1,800+ streaming sites supported", words: "ytdlp yt-dlp version extractor" },
+  { tab: M, section: "Tools & Authentication", label: "Browser cookies for media", sub: "Optional browser profile for age-gated, private, or member-only videos", words: "youtube ytdlp cookies login age gated chrome edge firefox brave" },
 
   { tab: N, section: "Speed", label: "Limit download speed", sub: "Cap bandwidth used by MossDL", words: "throttle slow rate", toggle: "speedLimit" },
   { tab: N, section: "Speed", label: "Speed cap", sub: "Maximum download speed", words: "limit mb/s bandwidth throttle", under: "Limit download speed" },

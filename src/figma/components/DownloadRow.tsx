@@ -44,6 +44,8 @@ interface Props {
   onSelect: (e: React.MouseEvent) => void;
   onToggle: () => void;
   onRestart: () => void;
+  onOpenFile?: () => void;
+  onRevealFolder?: () => void;
   onRemove: () => void;
 }
 
@@ -51,7 +53,7 @@ const mono = { fontFamily: "var(--font-mono)", whiteSpace: "nowrap" } as const;
 
 export function DownloadRow({
   d, size, columns, showSpeeds, focused, rename,
-  onClick, onDoubleClick, onContextMenu, onSelect, onToggle, onRestart, onRemove,
+  onClick, onDoubleClick, onContextMenu, onSelect, onToggle, onRestart, onOpenFile, onRevealFolder, onRemove,
 }: Props) {
   const p = pct(d);
   const small = size === "small";
@@ -171,6 +173,31 @@ export function DownloadRow({
                 >
                   <Icon d={live ? ic.pause : ic.play} size={iconSize} />
                 </button>
+              ) : d.status === "completed" ? (
+                <>
+                  {onOpenFile && (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); onOpenFile(); }}
+                      className={`${btn} rounded flex items-center justify-center row-action-btn row-action-btn-primary`}
+                      title="Open file"
+                      aria-label={`Open ${d.name}`}
+                    >
+                      <Icon d={ic.externalLink} size={iconSize} />
+                    </button>
+                  )}
+                  {onRevealFolder && (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); onRevealFolder(); }}
+                      className={`${btn} rounded flex items-center justify-center row-action-btn`}
+                      title="Show in folder"
+                      aria-label={`Show ${d.name} in folder`}
+                    >
+                      <Icon d={ic.folder} size={iconSize} />
+                    </button>
+                  )}
+                </>
               ) : null}
               <button
                 type="button"

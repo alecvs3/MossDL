@@ -7,6 +7,8 @@ import { TypeChip } from "../ui/TypeChip";
 import { StatusBadge } from "../ui/StatusBadge";
 import { copyText } from "../ui/copyText";
 import { engine } from "../../api";
+import { canOpenDownloadedFile, resolveDownloadFilePath } from "../../lib/filePaths";
+import { openDownloadedFile, openDownloadedFileWith, revealDownloadedFile } from "../fileActions";
 
 export function DownloadSheet({
   d,
@@ -119,6 +121,61 @@ export function DownloadSheet({
         <p className="flex-1 truncate" style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--ink-90)" }}>
           {d?.name ?? ""}
         </p>
+        {d && canOpenDownloadedFile(d, defaultSavePath) && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void openDownloadedFile(d, defaultSavePath)}
+              className="flex items-center gap-1 px-2 py-1 rounded font-semibold transition-colors"
+              style={{
+                fontSize: "9.5px",
+                background: "rgba(59,130,246,0.22)",
+                color: "var(--accent-light)",
+                border: "1px solid rgba(59,130,246,0.35)",
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.34)")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.22)")}
+              title="Open file with default application"
+            >
+              <Icon d={ic.externalLink} size={10} />
+              Open
+            </button>
+            <button
+              type="button"
+              onClick={() => void openDownloadedFileWith(d, defaultSavePath)}
+              className="flex items-center gap-1 px-2 py-1 rounded font-medium transition-colors"
+              style={{
+                fontSize: "9.5px",
+                background: "var(--surface-08)",
+                color: "var(--ink-70)",
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "var(--surface-14)")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "var(--surface-08)")}
+              title="Choose application to open this file"
+            >
+              <Icon d={ic.layers} size={10} />
+              Open with…
+            </button>
+            <button
+              type="button"
+              onClick={() => void revealDownloadedFile(d, defaultSavePath)}
+              className="w-6 h-6 flex items-center justify-center rounded transition-colors"
+              style={{ background: "var(--surface-08)", color: "var(--ink-60)" }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = "var(--surface-14)";
+                e.currentTarget.style.color = "var(--ink-90)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = "var(--surface-08)";
+                e.currentTarget.style.color = "var(--ink-60)";
+              }}
+              title="Show in folder"
+              aria-label="Show in folder"
+            >
+              <Icon d={ic.folder} size={11} />
+            </button>
+          </div>
+        )}
         <button
           onClick={onClose}
           className="w-6 h-6 flex items-center justify-center rounded transition-colors"
@@ -285,10 +342,14 @@ export function DownloadSheet({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    const folder = d.destination || defaultSavePath;
-                    if (folder) onOpenFolder?.(folder);
+                    if (d.status === "completed") {
+                      void revealDownloadedFile(d, defaultSavePath);
+                    } else {
+                      const folder = d.destination || defaultSavePath;
+                      if (folder) onOpenFolder?.(folder);
+                    }
                   }}
-                  title="Open folder in File Explorer"
+                  title={d.status === "completed" ? "Show in File Explorer" : "Open folder in File Explorer"}
                   style={{ color: "var(--ink-40)", flexShrink: 0, cursor: "pointer", padding: "2px" }}
                   onMouseEnter={(e) => (e.currentTarget.style.color = "var(--accent-light)")}
                   onMouseLeave={(e) => (e.currentTarget.style.color = "var(--ink-40)")}
@@ -422,15 +483,8 @@ export function DownloadSheet({
               <button
                 onClick={() => {
                   if (sha512State === "loading") return;
-                  // `destination` is the containing folder for multi-part
-                  // packages; verify the actual file path instead.
-                  const dest = (d.destination || "").replace(/[/\\]+$/, "");
-                  const sep = dest.includes("\\") ? "\\" : "/";
-                  const hasExtension = /\.[a-z0-9]{1,8}$/i.test(d.name || "");
-                  const verifyPath =
-                    d.name && hasExtension && !dest.toLowerCase().endsWith(d.name.toLowerCase())
-                      ? `${dest}${sep}${d.name}`
-                      : dest;
+                  const verifyPath = resolveDownloadFilePath(d, defaultSavePath);
+                  if (!verifyPath) return;
                   setSha512State("loading");
                   engine<{
                     state?: string;

@@ -595,6 +595,29 @@ export default function FigmaApp(props: FigmaAppProps) {
         autoExtractDefault={props.autoExtractMultipartDefault ?? true}
         packageSubfolderDefault={props.settings.packageSubfolder ?? true}
         deleteArchivesAfterExtractDefault={props.settings.deleteArchivesAfterExtract ?? true}
+        mediaDefaults={{
+          mediaMode: props.settings.mediaMode,
+          mediaMaxResolution: props.settings.mediaMaxResolution,
+          mediaContainer: props.settings.mediaContainer,
+          mediaAudioFormat: props.settings.mediaAudioFormat,
+          mediaAudioBitrate: props.settings.mediaAudioBitrate,
+          mediaSubtitles: props.settings.mediaSubtitles,
+          mediaSubtitleLang: props.settings.mediaSubtitleLang,
+          mediaEmbedMetadata: props.settings.mediaEmbedMetadata,
+          mediaPlaylist: props.settings.mediaPlaylist,
+          mediaFfmpegPath: props.settings.mediaFfmpegPath,
+          mediaCookiesBrowser: props.settings.mediaCookiesBrowser,
+        }}
+        onSaveMediaDefaults={(opts) => {
+          for (const [key, value] of Object.entries(opts)) {
+            if (value !== undefined) changeSetting("media", key, value);
+          }
+        }}
+        onOpenMediaSettings={() => {
+          setAddWindowOpen(false);
+          setCapturedIntake(null);
+          onPageChange("settings");
+        }}
       />
       <ToastHost />
     </ProviderPresentationContext.Provider>

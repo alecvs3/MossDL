@@ -1,55 +1,167 @@
 import unittest
+
 from engine.media_extractor import MediaExtractor
-from engine.universal_resolver import UniversalResolver
-from engine.models import ResolvedItem
+from engine.media_tools import DEFAULT_MEDIA_SETTINGS, media_capabilities, normalize_media_options
 
 
-class MediaExtractorTests(unittest.TestCase):
+_SAMPLE_INFO = {
+    "title": "Sample: Video/Test?",
+    "uploader": "Creator",
+    "duration": 180,
+    "thumbnail": "https://img.example/thumb.jpg",
+    "extractor": "youtube",
+    "ext": "webm",
+    "formats": [
+        {
+            "format_id": "140",
+            "ext": "m4a",
+            "url": "https://cdn.example/audio.m4a",
+            "vcodec": "none",
+            "acodec": "mp4a.40.2",
+            "abr": 128,
+            "filesize": 2_000_000,
+            "protocol": "https",
+        },
+        {
+            "format_id": "251",
+            "ext": "webm",
+            "url": "https://cdn.example/audio.webm",
+            "vcodec": "none",
+            "acodec": "opus",
+            "abr": 160,
+            "filesize": 2_500_000,
+            "protocol": "https",
+        },
+        {
+            "format_id": "18",
+            "ext": "mp4",
+            "url": "https://cdn.example/360p.mp4",
+            "height": 360,
+            "fps": 30,
+            "vcodec": "avc1.42001E",
+            "acodec": "mp4a.40.2",
+            "tbr": 500,
+            "filesize": 10_000_000,
+            "protocol": "https",
+        },
+        {
+            "format_id": "137",
+            "ext": "mp4",
+            "url": "https://cdn.example/1080p.mp4",
+            "height": 1080,
+            "fps": 30,
+            "vcodec": "avc1.640028",
+            "acodec": "none",
+            "tbr": 3500,
+            "filesize": 50_000_000,
+            "protocol": "https",
+        },
+        {
+            "format_id": "313",
+            "ext": "webm",
+            "url": "https://cdn.example/2160p.webm",
+            "height": 2160,
+            "fps": 60,
+            "vcodec": "vp9",
+            "acodec": "none",
+            "tbr": 12000,
+            "filesize": 180_000_000,
+            "protocol": "https",
+        },
+    ],
+}
+
+
+class TestMediaExtractorOptions(unittest.TestCase):
     def setUp(self):
         self.extractor = MediaExtractor()
 
-    def test_media_extractor_availability(self):
-        self.assertTrue(self.extractor.available)
+    def test_defaults_pick_best_dash_pair_when_ffmpeg_available(self):
+        opts = normalize_media_options(None)
+        res = self.extractor._build_extraction_result(
+            "https://www.youtube.com/watch?v=test",
+            _SAMPLE_INFO,
+            select_format="best",
+            opts=opts,
+            ffmpeg_available=True,
+        )
+        items = res["resolved_items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].metadata["format_id"], "313")
+        self.assertEqual(items[1].metadata["format_id"], "251")
+        self.assertEqual(items[0].postprocess, {})
+        self.assertEqual(items[1].postprocess, {})
+        self.assertEqual(items[0].metadata["media_mux"]["type"], "media_mux")
+        self.assertEqual(items[0].metadata["media_mux"]["output_name"], "Sample Video Test.webm")
 
-    def test_can_handle_detects_known_media_domains(self):
-        # Known streaming / video sites handled by yt-dlp
-        self.assertTrue(self.extractor.can_handle("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
-        self.assertTrue(self.extractor.can_handle("https://vimeo.com/76979871"))
-        self.assertTrue(self.extractor.can_handle("https://soundcloud.com/octobersveryown/drake-gods-plan"))
-        
-        # Obvious direct file links or random text should not match a specialized extractor
-        self.assertFalse(self.extractor.can_handle("https://example.com/file.zip"))
-        self.assertFalse(self.extractor.can_handle(""))
+    def test_mp4_container_prefers_h264_and_aac_with_resolution_cap(self):
+        opts = normalize_media_options({"mediaMaxResolution": "1080", "mediaContainer": "mp4"})
+        res = self.extractor._build_extraction_result(
+            "https://www.youtube.com/watch?v=test",
+            _SAMPLE_INFO,
+            select_format="best",
+            opts=opts,
+            ffmpeg_available=True,
+        )
+        items = res["resolved_items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].metadata["format_id"], "137")
+        self.assertEqual(items[1].metadata["format_id"], "140")
+        self.assertEqual(items[0].postprocess, {})
+        self.assertEqual(items[0].metadata["media_mux"]["output_name"], "Sample Video Test.mp4")
 
-    def test_universal_resolver_delegates_to_media_extractor(self):
-        class DummyExtractor:
-            def can_handle(self, url):
-                return "stream-test" in url
+    def test_without_ffmpeg_falls_back_to_progressive_stream(self):
+        opts = normalize_media_options(DEFAULT_MEDIA_SETTINGS)
+        res = self.extractor._build_extraction_result(
+            "https://www.youtube.com/watch?v=test",
+            _SAMPLE_INFO,
+            select_format="best",
+            opts=opts,
+            ffmpeg_available=False,
+        )
+        items = res["resolved_items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].metadata["format_id"], "18")
+        self.assertEqual(items[0].display_name, "Sample Video Test.mp4")
+        self.assertEqual(items[0].postprocess, {})
 
-            def extract(self, url, select_format="best"):
-                return {
-                    "source_url": url,
-                    "title": "Stream Test Video",
-                    "duration": 120.0,
-                    "thumbnail": "https://stream-test.com/thumb.jpg",
-                    "selected_url": "https://stream-test.com/direct_video.mp4",
-                    "formats": [{"resolution": "1080p", "url": "https://stream-test.com/direct_video.mp4"}],
-                    "resolved_item": ResolvedItem(
-                        provider="media",
-                        source_url=url,
-                        display_name="Stream Test Video.mp4",
-                        direct_url="https://stream-test.com/direct_video.mp4",
-                        size=50000000,
-                    )
-                }
+    def test_audio_only_best_has_no_transcode(self):
+        opts = normalize_media_options({"mediaMode": "audio_only", "mediaAudioFormat": "best"})
+        res = self.extractor._build_extraction_result(
+            "https://www.youtube.com/watch?v=test",
+            _SAMPLE_INFO,
+            select_format="best",
+            opts=opts,
+            ffmpeg_available=True,
+        )
+        items = res["resolved_items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].metadata["format_id"], "251")
+        self.assertEqual(items[0].display_name, "Sample Video Test.webm")
+        self.assertEqual(items[0].postprocess, {})
 
-        resolver = UniversalResolver(media_extractor=DummyExtractor())
-        res = resolver.inspect("https://stream-test.com/watch?v=123")
-        self.assertEqual(res["title"], "Stream Test Video")
-        self.assertEqual(res["final_url"], "https://stream-test.com/direct_video.mp4")
-        self.assertEqual(len(res["candidates"]), 1)
-        self.assertEqual(res["candidates"][0]["confidence"], 0.95)
-        self.assertEqual(res["candidates"][0]["source"], "media_extractor")
+    def test_audio_only_mp3_schedules_ffmpeg_convert(self):
+        opts = normalize_media_options({"mediaMode": "audio_only", "mediaAudioFormat": "mp3", "mediaAudioBitrate": "320"})
+        res = self.extractor._build_extraction_result(
+            "https://www.youtube.com/watch?v=test",
+            _SAMPLE_INFO,
+            select_format="best",
+            opts=opts,
+            ffmpeg_available=True,
+        )
+        items = res["resolved_items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].postprocess, {})
+        self.assertEqual(items[0].metadata["media_mux"]["action"], "audio_convert")
+        self.assertEqual(items[0].metadata["media_mux"]["audio_format"], "mp3")
+        self.assertEqual(items[0].metadata["media_mux"]["audio_bitrate"], "320")
+        self.assertEqual(items[0].metadata["media_mux"]["output_name"], "Sample Video Test.mp3")
+
+    def test_capabilities_structure(self):
+        caps = media_capabilities()
+        self.assertIn("ytdlp_available", caps)
+        self.assertIn("ffmpeg_available", caps)
+        self.assertIn("supports_dash_mux", caps)
 
 
 if __name__ == "__main__":

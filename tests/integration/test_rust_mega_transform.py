@@ -21,10 +21,17 @@ from engine.models import ResolvedItem
 from engine.rust_backend import RustTransferBackend, find_transfer_core
 
 try:
-    from engine.custom_downloader import CustomAsyncBackend
+    from Crypto.Cipher import AES
+    from Crypto.Util import Counter
     HAVE_PYCRYPTO = True
 except Exception:  # pragma: no cover - exercised only where the dep is absent
     HAVE_PYCRYPTO = False
+
+
+def _mega_ctr_cipher(key_a32: list[int]):
+    aes_key = b"".join((key_a32[i] ^ key_a32[i + 4]).to_bytes(4, "big") for i in range(4))
+    nonce = b"".join(value.to_bytes(4, "big") for value in key_a32[4:6])
+    return AES.new(aes_key, AES.MODE_CTR, counter=Counter.new(64, prefix=nonce, initial_value=0))
 
 # A MEGA file key: eight 32-bit words, the first four XORed with the last four
 # to form the AES key and words four and five forming the nonce.
@@ -66,7 +73,7 @@ class RustMegaTransformTests(unittest.TestCase):
         global _ciphertext
         # CTR is symmetric, so the Python transport's own cipher produces the
         # ciphertext the engine would be served.
-        cipher = CustomAsyncBackend._mega_ctr_cipher({"key_a32": KEY_A32})
+        cipher = _mega_ctr_cipher(KEY_A32)
         _ciphertext = cipher.decrypt(PLAINTEXT)
         assert _ciphertext != PLAINTEXT
 
@@ -100,20 +107,6 @@ class RustMegaTransformTests(unittest.TestCase):
                 self._item(), root)
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
                              hashlib.sha256(PLAINTEXT).hexdigest())
-
-    def test_the_two_transports_agree(self):
-        # The comparison that matters: identical output from both engines.
-        import asyncio
-
-        from engine.limits import ResourceManager, SchedulerPolicy
-
-        with TemporaryDirectory() as rust_root, TemporaryDirectory() as python_root:
-            rust_path = RustTransferBackend(max_segments=4, min_segment_size=64 * 1024).download(
-                self._item(), rust_root)
-            backend = CustomAsyncBackend(ResourceManager(SchedulerPolicy(
-                min_segment_size=64 * 1024, max_segments_per_file=4)))
-            python_path = asyncio.run(backend.download(self._item(), python_root))
-            self.assertEqual(Path(rust_path).read_bytes(), Path(python_path).read_bytes())
 
     def test_an_unknown_transform_is_refused_before_transferring(self):
         item = self._item()

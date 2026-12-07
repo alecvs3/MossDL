@@ -10,10 +10,7 @@ from unittest.mock import patch
 
 import httpx
 
-from engine.custom_downloader import CustomAsyncBackend
-from engine.limits import ResourceManager, SchedulerPolicy
 from engine.models import DownloadTask, ResolvedItem
-from engine.segment_stealer import DynamicSegmentCoordinator
 from engine.service import EngineService, _TaskControl
 from engine.timer_scheduler import TimerScheduler
 from engine.transport_pool import PooledTransportManager
@@ -40,32 +37,6 @@ class HardeningTests(unittest.TestCase):
             self.assertEqual(consumed, [])
         finally:
             manager.close()
-
-    def test_missing_partial_cannot_publish_manifest_progress(self):
-        async def scenario(root):
-            size = 4096
-            coordinator = DynamicSegmentCoordinator(root / 'file.part.segments.json', size)
-            coordinator.load_or_init([(0, size - 1)])
-            coordinator.record_progress(0, size)
-            coordinator.flush()
-            backend = CustomAsyncBackend(ResourceManager(SchedulerPolicy(min_segment_size=1024, max_retries=0)))
-            item = ResolvedItem('http', 'https://fixture.invalid/file', 'file', size=size,
-                                direct_url='https://fixture.invalid/file')
-            metadata = {'size': size, 'ranges': True, 'status_code': 206,
-                        'content_range': f'bytes 0-0/{size}', 'validator': '"v1"',
-                        'headers': {'etag': '"v1"'}}
-            try:
-                with patch.object(backend, '_probe', return_value=metadata), \
-                     patch.object(backend, '_fetch_range_stealer', side_effect=RuntimeError('must refetch')):
-                    with self.assertRaises(Exception):
-                        await backend._download_segmented(item, root / 'file', None, None,
-                                                          asyncio.get_running_loop())
-                self.assertFalse((root / 'file').exists())
-            finally:
-                backend.transport_pool.close()
-
-        with tempfile.TemporaryDirectory() as raw:
-            asyncio.run(scenario(Path(raw)))
 
     def test_timer_extension_survives_old_waiter(self):
         async def scenario():

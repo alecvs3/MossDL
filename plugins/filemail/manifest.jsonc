@@ -1,0 +1,48 @@
+{
+  "category": "file-host",
+  "capabilities": {
+    "folders": true,
+    "http": true,
+    "passwords": true,
+    "ranges": true,
+    "refresh": true
+  },
+  "display_name": "Filemail",
+  "hooks": {
+    "enumerate": "enumerate",
+    "refresh": "refresh",
+    "resolve": "resolve"
+  },
+  "hosts": [
+    "filemail.com",
+    "www.filemail.com",
+    "app.filemail.com",
+    "fil.email"
+  ],
+  "id": "filemail",
+  "implementation": "python",
+  "limits": {
+    "max_concurrent_items": 4,
+    "requests_per_second": 4
+  },
+  "match": {
+    "path_regex": "^/(?:d/|t/|[^/]+)",
+    "schemes": [
+      "https",
+      "http"
+    ]
+  },
+  "permissions": {
+    "hosts": [
+      "filemail.com",
+      "*.filemail.com",
+      "fil.email"
+    ],
+    "secrets": []
+  },
+  "roles": [
+    "resolver"
+  ],
+  "schema_version": 2,
+  "version": "1.0.0"
+}

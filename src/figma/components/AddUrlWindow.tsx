@@ -8,11 +8,13 @@ import {
   analyzeLink,
   enumerateProvider,
   type IntakeAnalysis,
+  type MediaOptions,
   type ProviderTreeItem,
 } from "../../api";
 import { Icon, ic, ProviderIcon, detectProvider, providerLabel } from "../icons";
 import { fmtBytes, type ArchiveDownloadOptions } from "../types";
 import { ProviderTreePicker } from "./DownloadModal";
+import { DEFAULT_MEDIA_OPTIONS, MediaOptionsPanel } from "./MediaOptionsPanel";
 import { SiteIcon } from "../ui/SiteIcon";
 import { allFileIds, buildPickerTree } from "../../treePicker";
 import { detectMultiPart } from "../../lib/multipart";
@@ -45,6 +47,12 @@ export type AddUrlWindowProps = {
   onDismissCaptured?: () => void;
   /** Opens a page in Explore to see every link and button as a tree. */
   onExplore?: (url: string) => void;
+  /** Global defaults from Settings -> Media for yt-dlp links. */
+  mediaDefaults?: MediaOptions;
+  /** Persists media options back to Settings -> Media when "Save as default" is ticked. */
+  onSaveMediaDefaults?: (options: MediaOptions) => void | Promise<void>;
+  /** Navigates to Settings -> Media for FFmpeg / cookies / advanced media options. */
+  onOpenMediaSettings?: () => void;
 };
 
 type Entry = { url: string; state: "checking" | "done" | "error"; analysis?: IntakeAnalysis; error?: string };
@@ -164,6 +172,14 @@ function SingleFileView({
   onPackageSubfolder,
   deleteArchivesAfterExtract,
   onDeleteArchivesAfterExtract,
+  mediaOptions,
+  onMediaOptionsChange,
+  saveMediaAsDefault,
+  onSaveMediaAsDefaultChange,
+  selectedPlaylistUrls,
+  onSelectedPlaylistUrlsChange,
+  onDiscoveredTitle,
+  onOpenMediaSettings,
 }: {
   analysis: IntakeAnalysis;
   name: string;
@@ -174,31 +190,56 @@ function SingleFileView({
   onPackageSubfolder: (value: boolean) => void;
   deleteArchivesAfterExtract: boolean;
   onDeleteArchivesAfterExtract: (value: boolean) => void;
+  mediaOptions: MediaOptions;
+  onMediaOptionsChange: (next: MediaOptions) => void;
+  saveMediaAsDefault: boolean;
+  onSaveMediaAsDefaultChange: (value: boolean) => void;
+  selectedPlaylistUrls?: string[] | null;
+  onSelectedPlaylistUrlsChange?: (urls: string[] | null) => void;
+  onDiscoveredTitle?: (title: string) => void;
+  onOpenMediaSettings?: () => void;
 }) {
   const provider = detectProvider(analysis.url, analysis.provider_id);
   const multipart = detectMultiPart(name || analysis.url);
+  const isMedia = analysis.provider_id === "media";
   return (
     <div className="space-y-3">
-      <div className="rounded-xl p-3 flex items-center gap-3" style={{ background: "var(--surface-03)", border: "1px solid var(--line-07)" }}>
-        <ProviderIcon provider={provider} size={26} />
-        <div className="flex-1 min-w-0">
-          <input
-            className="win-input w-full"
-            value={name}
-            onChange={(event) => onNameChange(event.target.value)}
-            placeholder="Name is picked up automatically when the download starts"
-            style={{ fontSize: "12px", fontWeight: 500 }}
-            aria-label="File name"
-          />
-          <p className="mt-1 truncate" style={{ fontSize: "10px", color: "var(--ink-40)" }}>
-            {analysis.kind === "hoster" ? `${analysis.provider_name || providerLabel(provider)} link` : KIND_LABEL[analysis.kind]}
-            {analysis.file?.size ? ` · ${fmtBytes(analysis.file.size / (1024 * 1024))}` : ""}
-            {analysis.file?.mime ? ` · ${analysis.file.mime}` : ""}
-            {" · "}
-            {hostOf(analysis.url)}
-          </p>
+      {isMedia ? (
+        <MediaOptionsPanel
+          url={analysis.url}
+          name={name}
+          onNameChange={onNameChange}
+          options={mediaOptions}
+          onChange={onMediaOptionsChange}
+          saveAsDefault={saveMediaAsDefault}
+          onSaveAsDefaultChange={onSaveMediaAsDefaultChange}
+          selectedPlaylistUrls={selectedPlaylistUrls}
+          onSelectedPlaylistUrlsChange={onSelectedPlaylistUrlsChange}
+          onDiscoveredTitle={onDiscoveredTitle}
+          onOpenMediaSettings={onOpenMediaSettings}
+        />
+      ) : (
+        <div className="rounded-xl p-3 flex items-center gap-3" style={{ background: "var(--surface-03)", border: "1px solid var(--line-07)" }}>
+          <ProviderIcon provider={provider} size={26} />
+          <div className="flex-1 min-w-0">
+            <input
+              className="win-input w-full"
+              value={name}
+              onChange={(event) => onNameChange(event.target.value)}
+              placeholder="Name is picked up automatically when the download starts"
+              style={{ fontSize: "12px", fontWeight: 500 }}
+              aria-label="File name"
+            />
+            <p className="mt-1 truncate" style={{ fontSize: "10px", color: "var(--ink-40)" }}>
+              {analysis.kind === "hoster" ? `${analysis.provider_name || providerLabel(provider)} link` : KIND_LABEL[analysis.kind]}
+              {analysis.file?.size ? ` · ${fmtBytes(analysis.file.size / (1024 * 1024))}` : ""}
+              {analysis.file?.mime ? ` · ${analysis.file.mime}` : ""}
+              {" · "}
+              {hostOf(analysis.url)}
+            </p>
+          </div>
         </div>
-      </div>
+      )}
       {multipart && (
         <ArchiveOptionsPanel
           autoExtract={autoExtract}
@@ -308,6 +349,9 @@ export function AddUrlWindow({
   captureBatchId,
   onDismissCaptured,
   onExplore,
+  mediaDefaults,
+  onSaveMediaDefaults,
+  onOpenMediaSettings,
 }: AddUrlWindowProps) {
   const [text, setText] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -317,6 +361,9 @@ export function AddUrlWindow({
   const [autoExtract, setAutoExtract] = useState(autoExtractDefault);
   const [packageSubfolder, setPackageSubfolder] = useState(packageSubfolderDefault);
   const [deleteArchivesAfterExtract, setDeleteArchivesAfterExtract] = useState(deleteArchivesAfterExtractDefault);
+  const [mediaOptions, setMediaOptions] = useState<MediaOptions>({ ...DEFAULT_MEDIA_OPTIONS, ...mediaDefaults });
+  const [saveMediaAsDefault, setSaveMediaAsDefault] = useState(false);
+  const [selectedPlaylistUrls, setSelectedPlaylistUrls] = useState<string[] | null>(null);
   const [unchecked, setUnchecked] = useState<Set<string>>(new Set());
   const [treeItems, setTreeItems] = useState<ProviderTreeItem[]>([]);
   const [treeSelected, setTreeSelected] = useState<string[]>([]);
@@ -338,6 +385,9 @@ export function AddUrlWindow({
     setAutoExtract(autoExtractDefault);
     setPackageSubfolder(packageSubfolderDefault);
     setDeleteArchivesAfterExtract(deleteArchivesAfterExtractDefault);
+    setMediaOptions({ ...DEFAULT_MEDIA_OPTIONS, ...mediaDefaults });
+    setSaveMediaAsDefault(false);
+    setSelectedPlaylistUrls(null);
     setSubmitting(false);
     setPastedFromClipboard(false);
 
@@ -450,10 +500,13 @@ export function AddUrlWindow({
         // The page itself, as HTML. Its links are Explore's job.
         return analysis.page ? [{ url: analysis.page.url, displayName: analysis.page.save_as, autoExtract: false }] : [];
       default:
+        if (analysis.provider_id === "media" && selectedPlaylistUrls !== null) {
+          return selectedPlaylistUrls.map((u) => ({ url: u, autoExtract: false }));
+        }
         // Only override the engine's filename when the user typed one.
         return [{ url: analysis.url, displayName: nameEdited && name.trim() ? name.trim() : undefined, autoExtract }];
     }
-  }, [entries, unchecked, analysis, single, treeItems.length, treeSelected, name, nameEdited, autoExtract]);
+  }, [entries, unchecked, analysis, single, treeItems.length, treeSelected, name, nameEdited, autoExtract, selectedPlaylistUrls]);
 
   const checking = entries.some((entry) => entry.state === "checking");
   const actionLabel = (() => {
@@ -476,6 +529,10 @@ export function AddUrlWindow({
     if (!plan.length || submitting) return;
     setSubmitting(true);
     try {
+      const isMediaSingle = analysis?.provider_id === "media";
+      if (isMediaSingle && saveMediaAsDefault && onSaveMediaDefaults) {
+        await onSaveMediaDefaults(mediaOptions);
+      }
       for (let i = 0; i < plan.length; i++) {
         const item = plan[i];
         const isLast = i === plan.length - 1;
@@ -487,7 +544,12 @@ export function AddUrlWindow({
           item.displayName,
           item.autoExtract,
           isLast,
-          { packageSubfolder, deleteArchivesAfterExtract, ...(captureBatchId ? { captureBatchId } : {}) }
+          {
+            packageSubfolder,
+            deleteArchivesAfterExtract,
+            ...(captureBatchId ? { captureBatchId } : {}),
+            ...(isMediaSingle ? { mediaOptions } : {}),
+          }
         );
       }
       onDismissCaptured?.();
@@ -628,6 +690,16 @@ export function AddUrlWindow({
               onPackageSubfolder={setPackageSubfolder}
               deleteArchivesAfterExtract={deleteArchivesAfterExtract}
               onDeleteArchivesAfterExtract={setDeleteArchivesAfterExtract}
+              mediaOptions={mediaOptions}
+              onMediaOptionsChange={setMediaOptions}
+              saveMediaAsDefault={saveMediaAsDefault}
+              onSaveMediaAsDefaultChange={setSaveMediaAsDefault}
+              selectedPlaylistUrls={selectedPlaylistUrls}
+              onSelectedPlaylistUrlsChange={setSelectedPlaylistUrls}
+              onDiscoveredTitle={(title) => {
+                if (!nameEdited && !name.trim()) setName(title);
+              }}
+              onOpenMediaSettings={onOpenMediaSettings}
             />
           )}
 

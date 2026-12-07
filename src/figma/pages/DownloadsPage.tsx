@@ -10,6 +10,18 @@ import {
 import { ColumnHeader, TableScroll, useColumnLayout } from "../ui/ColumnHeader";
 import { DOWNLOAD_COLUMNS, DOWNLOAD_COLUMNS_KEY } from "../ui/downloadColumns";
 import { selectRange, toggleSelection } from "../../lib/rangeSelection";
+import {
+  buildVisualRows,
+  buildVisualTaskOrder,
+  computePackageSelection,
+  findActiveRowIndex,
+} from "../../lib/downloadSelection";
+import {
+  openDownloadFolder,
+  openDownloadedFile,
+  openDownloadedFileWith,
+  revealDownloadedFile,
+} from "../fileActions";
 import { renameTask, retryArchiveJob, type CaptchaChallenge } from "../../api";
 import { Icon, ic } from "../icons";
 import { GroupHeader } from "../ui/GroupHeader";
@@ -104,9 +116,15 @@ export function DownloadsPage({
   const [renameState, setRenameState] = useState<{ id: string; value: string } | null>(null);
   const sheet = sheetId ? downloads.find((x) => x.id === sheetId) ?? null : null;
 
-  const focusRow = (id: string) => {
+  const focusRow = (id: string, detail = 1) => {
     setSelectionAnchor(id);
-    if (focusedId === id) setSheetId(id);
+    if (selectedIds.length > 0) {
+      onSelectionChange?.([]);
+      onFocusChange?.(id);
+      setSheetId(null);
+      return;
+    }
+    if (focusedId === id && detail === 1) setSheetId(id);
     else {
       onFocusChange?.(id);
       setSheetId(null);
@@ -116,6 +134,10 @@ export function DownloadsPage({
     setSelectionAnchor(id);
     onFocusChange?.(id);
     setSheetId(id);
+  };
+  const handleOpenFile = (task: DownloadWithHistory) => {
+    setSheetId(null);
+    void openDownloadedFile(task, defaultSavePath);
   };
   // Resizing, reordering, hiding and auto-fitting all live in the shared
   // column system; the header, rows and package parts share one template.
@@ -207,6 +229,16 @@ export function DownloadsPage({
 
   const handleCtxAction = (action: DownloadMenuAction, id: string, targetIds: string[]) => {
     switch (action) {
+      case "open-file": {
+        const d = downloads.find((item) => item.id === id);
+        if (d) handleOpenFile(d);
+        break;
+      }
+      case "open-with": {
+        const d = downloads.find((item) => item.id === id);
+        if (d) void openDownloadedFileWith(d, defaultSavePath);
+        break;
+      }
       case "open":
         openSheet(id);
         break;
@@ -225,7 +257,12 @@ export function DownloadsPage({
         break;
       case "folder": {
         const d = downloads.find((item) => item.id === id);
-        if (d?.destination) onOpenFolder?.(d.destination);
+        if (!d) break;
+        if (targetIds.length === 1 && d.status === "completed") {
+          void revealDownloadedFile(d, defaultSavePath);
+        } else {
+          void openDownloadFolder(d, defaultSavePath);
+        }
         break;
       }
       case "toggle":
@@ -298,18 +335,6 @@ export function DownloadsPage({
   };
 
   const visibleOrder = useMemo(() => sortItems(filtered), [filtered, sortKey, sortDir]);
-  const selectionOrder = useMemo(
-    () =>
-      (["transferring", "waiting", "completed", "failed"] as const).flatMap((bucket) =>
-        sortItems(filtered.filter((item) => downloadBucket(item) === bucket)).map((item) => item.id)
-      ),
-    [filtered, sortKey, sortDir]
-  );
-  const selectRow = (event: React.MouseEvent, id: string) => {
-    if (event.shiftKey && selectionAnchor) onSelectionChange?.(selectRange(selectionOrder, selectionAnchor, id));
-    else onSelectionChange?.(toggleSelection(selectedIds, id));
-    setSelectionAnchor(id);
-  };
 
   // Partition all filtered downloads into unified multi-part packages and standalone downloads
   const { multiPackagesMap, standaloneMap } = useMemo(() => {
@@ -345,7 +370,7 @@ export function DownloadsPage({
         name: pkg.name,
         tasks: pkg.items,
       }));
-      const standalone = standaloneMap[def.key] || [];
+      const standalone = sortItems(standaloneMap[def.key] || []);
       const totalCount = pkgs.reduce((sum, p) => sum + p.tasks.length, 0) + standalone.length;
 
       let speed = 0;
@@ -370,7 +395,37 @@ export function DownloadsPage({
         groupSpeed: speed,
       };
     }).filter((g) => g.totalCount > 0);
-  }, [multiPackagesMap, standaloneMap]);
+  }, [multiPackagesMap, standaloneMap, sortKey, sortDir]);
+
+  const visualRows = useMemo(
+    () => buildVisualRows(groups, collapsed, pkgCollapsed),
+    [groups, collapsed, pkgCollapsed]
+  );
+  const visualTaskOrder = useMemo(
+    () => buildVisualTaskOrder(groups, collapsed),
+    [groups, collapsed]
+  );
+
+  const selectRow = (event: React.MouseEvent, id: string) => {
+    if (event.shiftKey && selectionAnchor) onSelectionChange?.(selectRange(visualTaskOrder, selectionAnchor, id));
+    else onSelectionChange?.(toggleSelection(selectedIds, id));
+    setSelectionAnchor(id);
+  };
+
+  const selectPackageRow = (event: React.MouseEvent, tasks: DownloadWithHistory[]) => {
+    setSheetId(null);
+    const next = computePackageSelection({
+      packageTaskIds: tasks.map((t) => t.id),
+      selectedIds,
+      visualTaskOrder,
+      anchorId: selectionAnchor,
+      ctrlOrMeta: event.ctrlKey || event.metaKey,
+      shift: event.shiftKey,
+    });
+    onSelectionChange?.(next.selectedIds);
+    onFocusChange?.(next.focusedId);
+    setSelectionAnchor(next.anchorId);
+  };
 
 
 
@@ -382,8 +437,12 @@ export function DownloadsPage({
           y={ctxMenu.y}
           label={ctxTargets.length > 1 ? `Actions for ${ctxTargets.length} downloads` : `Actions for ${ctxMenu.d.name}`}
           onClose={() => setCtxMenu(null)}
-          items={downloadMenu(ctxTargets, Boolean(ctxMenu.packageTaskIds && ctxMenu.packageTaskIds.length > 1), (action) =>
-            handleCtxAction(action, ctxMenu.d.id, ctxTargets.map((d) => d.id)))}
+          items={downloadMenu(
+            ctxTargets,
+            Boolean(ctxMenu.packageTaskIds && ctxMenu.packageTaskIds.length > 1),
+            (action) => handleCtxAction(action, ctxMenu.d.id, ctxTargets.map((d) => d.id)),
+            defaultSavePath
+          )}
         />
       )}
       <div className="flex flex-col h-full min-h-0">
@@ -535,11 +594,80 @@ export function DownloadsPage({
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
               e.preventDefault();
               onSelectionChange?.(visibleOrder.map((item) => item.id));
-            } else if (e.key === "Escape") {
+              return;
+            }
+            if (e.key === "Escape") {
               if (sheetId || selectedIds.length > 0 || focusedId) {
                 e.preventDefault();
                 setSheetId(null);
                 clearSelect();
+              }
+              return;
+            }
+            if (visualRows.length === 0) return;
+            const currentIdx = findActiveRowIndex(visualRows, focusedId, selectedIds);
+
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const delta = e.key === "ArrowDown" ? 1 : -1;
+              const nextIdx =
+                currentIdx < 0
+                  ? delta > 0 ? 0 : visualRows.length - 1
+                  : Math.max(0, Math.min(visualRows.length - 1, currentIdx + delta));
+              const nextRow = visualRows[nextIdx];
+              setSheetId(null);
+              if (nextRow.kind === "package") {
+                const firstId = nextRow.taskIds[0] ?? null;
+                onSelectionChange?.(nextRow.taskIds);
+                onFocusChange?.(firstId);
+                setSelectionAnchor(firstId);
+              } else {
+                onSelectionChange?.([]);
+                onFocusChange?.(nextRow.id);
+                setSelectionAnchor(nextRow.id);
+              }
+              return;
+            }
+
+            if (currentIdx < 0) return;
+            const activeRow = visualRows[currentIdx];
+
+            if (e.key === "ArrowRight" && activeRow.kind === "package") {
+              e.preventDefault();
+              if (activeRow.collapsed) {
+                togglePkgCollapsed(activeRow.key);
+              } else if (activeRow.taskIds[0]) {
+                onSelectionChange?.([]);
+                onFocusChange?.(activeRow.taskIds[0]);
+                setSelectionAnchor(activeRow.taskIds[0]);
+              }
+              return;
+            }
+
+            if (e.key === "ArrowLeft") {
+              if (activeRow.kind === "package" && !activeRow.collapsed) {
+                e.preventDefault();
+                togglePkgCollapsed(activeRow.key);
+              } else if (activeRow.kind === "task" && activeRow.packageKey) {
+                e.preventDefault();
+                const parent = visualRows.find((r) => r.kind === "package" && r.key === activeRow.packageKey);
+                if (parent && parent.kind === "package") {
+                  onSelectionChange?.(parent.taskIds);
+                  onFocusChange?.(parent.taskIds[0] ?? null);
+                  setSelectionAnchor(parent.taskIds[0] ?? null);
+                }
+              }
+              return;
+            }
+
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (activeRow.kind === "package") {
+                togglePkgCollapsed(activeRow.key);
+              } else if (activeRow.task.status === "completed") {
+                handleOpenFile(activeRow.task);
+              } else {
+                openSheet(activeRow.id);
               }
             }
           }}
@@ -592,8 +720,13 @@ export function DownloadsPage({
                         selectedIds={selectedIds}
                         focusedId={focusedId}
                         onSelectRow={(e, id) => selectRow(e, id)}
-                        onFocusRow={(id) => focusRow(id)}
+                        onSelectPackage={(e, tasks) => selectPackageRow(e, tasks)}
+                        onFocusRow={(id, detail) => focusRow(id, detail)}
                         onOpenSheet={(id) => openSheet(id)}
+                        onOpenFile={(task) => handleOpenFile(task)}
+                        onOpenPackageFolder={(tasks) => {
+                          if (tasks[0]) void openDownloadFolder(tasks[0], defaultSavePath);
+                        }}
                         onTaskAction={onTaskAction}
                         onBulkAction={onBulkAction}
                         onRemoveTask={(id) => removeDl(id)}
@@ -617,7 +750,7 @@ export function DownloadsPage({
                     ))}
 
                     {/* Standalone rows */}
-                    {sortItems(g.standaloneItems).map((d) => (
+                    {g.standaloneItems.map((d) => (
                       <DownloadRow
                         key={d.id}
                         d={d}
@@ -637,11 +770,12 @@ export function DownloadsPage({
                         }
                         onClick={(e) => {
                           e.stopPropagation();
-                          e.ctrlKey || e.metaKey || e.shiftKey ? selectRow(e, d.id) : focusRow(d.id);
+                          e.ctrlKey || e.metaKey || e.shiftKey ? selectRow(e, d.id) : focusRow(d.id, e.detail);
                         }}
                         onDoubleClick={(e) => {
                           e.stopPropagation();
-                          openSheet(d.id);
+                          if (d.status === "completed") handleOpenFile(d);
+                          else openSheet(d.id);
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -651,6 +785,8 @@ export function DownloadsPage({
                         onSelect={(e) => selectRow(e, d.id)}
                         onToggle={() => toggleDl(d.id)}
                         onRestart={() => onTaskAction?.(d, "restart")}
+                        onOpenFile={() => handleOpenFile(d)}
+                        onRevealFolder={() => void revealDownloadedFile(d, defaultSavePath)}
                         onRemove={() => removeDl(d.id)}
                       />
                     ))}

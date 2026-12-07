@@ -1,0 +1,40 @@
+[package]
+name = "transfer-core"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+autobins = false
+default-run = "transfer-core"
+
+[[bin]]
+name = "transfer-core"
+path = "src/main.rs"
+
+[[bin]]
+name = "wg-test-peer"
+path = "src/wg_test_peer_main.rs"
+required-features = ["test-helpers"]
+
+[features]
+test-helpers = []
+helper-bins = []
+
+[dependencies]
+adblock.workspace = true
+aes.workspace = true
+base64.workspace = true
+boringtun.workspace = true
+ctr.workspace = true
+futures-util.workspace = true
+md-5.workspace = true
+mimalloc.workspace = true
+reqwest.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+smoltcp.workspace = true
+tokio.workspace = true
+url.workspace = true

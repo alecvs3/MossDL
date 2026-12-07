@@ -15,6 +15,12 @@ from . import route_http
 
 _URL_FIELDS = {"url", "target", "dest", "destination", "redirect", "redirect_url", "u", "r", "link", "go"}
 _PROVIDER_HOSTS = {"gofile.io", "api.gofile.io", "mega.nz", "transfer.it", "g.api.mega.co.nz"}
+# Multi-purpose platforms whose bare hostname must never be treated as a shortlink;
+# only their explicit outbound-redirect paths are shortlinks.
+_PATH_SCOPED_SHORTLINK_HOSTS: dict[str, tuple[str, ...]] = {
+    "youtube.com": ("/redirect",),
+    "steamcommunity.com": ("/linkfilter",),
+}
 _NAVIGATION_TAGS = {"a", "area", "form"}
 _URL_ATTRIBUTES = {"href", "action", "data-url", "data-link", "data-target", "data-redirect",
                    "data-download-url"}
@@ -66,16 +72,35 @@ def load_catalog(path: str | Path | None = None) -> dict[str, Any]:
     return json.loads(catalog_path.read_text(encoding="utf-8"))
 
 
+def _normalize_host(host: str) -> str:
+    return host.strip().lower().removeprefix("www.")
+
+
 def catalog_hosts(catalog: dict[str, Any]) -> set[str]:
-    return {str(entry["host"]).lower().lstrip("www.") for entry in catalog.get("entries", []) if entry.get("host")}
+    return {_normalize_host(str(entry["host"])) for entry in catalog.get("entries", []) if entry.get("host")}
+
+
+def is_path_scoped_shortlink(url: str) -> bool:
+    """Return True if *url* is an explicit outbound-redirect path on a multi-purpose host."""
+    parsed = urllib.parse.urlsplit(url)
+    hostname = _normalize_host(parsed.hostname or "")
+    if hostname == "network-loop.com" and parsed.path == "/.safe/redirect.html" and "u" in parsed.query:
+        return True
+    prefixes = _PATH_SCOPED_SHORTLINK_HOSTS.get(hostname)
+    if not prefixes:
+        return False
+    path = parsed.path.lower()
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes)
 
 
 def is_catalogued(url: str, catalog: dict[str, Any]) -> bool:
     parsed = urllib.parse.urlsplit(url)
-    hostname = (parsed.hostname or "").lower().lstrip("www.")
+    hostname = _normalize_host(parsed.hostname or "")
     if hostname in _PROVIDER_HOSTS:
         return False
-    if hostname == "network-loop.com" and parsed.path == "/.safe/redirect.html" and "u" in parsed.query:
+    if hostname in _PATH_SCOPED_SHORTLINK_HOSTS:
+        return is_path_scoped_shortlink(url)
+    if is_path_scoped_shortlink(url):
         return True
     return hostname in catalog_hosts(catalog)
 
@@ -114,7 +139,7 @@ def _is_resource_candidate(value: str, source_url: str) -> bool:
     path = parsed.path.lower()
     if path.endswith((".css", ".js", ".mjs", ".map", ".woff", ".woff2", ".ttf", ".ico")):
         return True
-    host = (parsed.hostname or "").lower().lstrip("www.")
+    host = _normalize_host(parsed.hostname or "")
     if any(ad_domain in host for ad_domain in {
         "adnxs.com", "doubleclick.net", "google-analytics.com", "googletagmanager.com",
         "prebid", "criteo.com", "rubiconproject.com", "pubmatic.com", "openx.net",

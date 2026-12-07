@@ -25,6 +25,7 @@ import { parseHotkeyMap, type HotkeyMap } from "../../lib/hotkeys";
 
 import { THEMES } from "../themes";
 import { PluginsTab } from "./settings/PluginsTab";
+import { MediaTab } from "./settings/MediaTab";
 import { SettingsResults, SettingsSearchBox } from "./settings/SettingsSearch";
 import { allEntries, searchSettings, type SettingEntry, type SettingsView } from "./settings/settingsIndex";
 
@@ -213,6 +214,7 @@ export function SettingsPage({
 
   const tabs: { id: SettingsView; icon: string; label: string }[] = [
     { id: "general", icon: ic.settings, label: "General" },
+    { id: "media", icon: ic.play, label: "Media & Video" },
     { id: "network", icon: ic.network, label: "Network" },
     { id: "appearance", icon: ic.eye, label: "Appearance" },
     { id: "notifications", icon: ic.bell, label: "Alerts" },
@@ -324,6 +326,7 @@ export function SettingsPage({
         {/* Kept mounted while searching, so half-typed forms survive it. */}
         <div className={query.trim() ? "hidden" : undefined}>
         {tab === "plugins" && <PluginsTab key={pluginQuery} initialQuery={pluginQuery} />}
+        {tab === "media" && <MediaTab settings={settings} onSettingChange={onSettingChange} />}
 
         {/* ── GENERAL ─────────────────────────────────────────── */}
         {tab === "general" && (
@@ -565,6 +568,9 @@ export function SettingsPage({
             </SettingRow>
             <SettingRow label="Clear history on exit" sub="Remove completed items on close">
               <Toggle on={settings.clearOnExit} onToggle={() => tog("clearOnExit")} />
+            </SettingRow>
+            <SettingRow label="Clear downloads on startup" sub="Start with an empty download list and remove incomplete .part files on launch">
+              <Toggle on={settings.clearOnStartup ?? false} onToggle={() => set("clearOnStartup", !(settings.clearOnStartup ?? false))} />
             </SettingRow>
             <SettingRow label="Confirm before clearing" sub="Ask before removing finished downloads from the list">
               <Toggle on={settings.confirmClear ?? true} onToggle={() => set("confirmClear", !(settings.confirmClear ?? true))} />

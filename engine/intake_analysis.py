@@ -163,6 +163,10 @@ def analyze_link(
         # A dedicated provider claimed the link; it knows how to resolve it.
         return {**base, "kind": "folder" if info.get("ui_mode") == "tree_picker" else "hoster"}
 
+    if can_handle_media(url):
+        # yt-dlp has a dedicated extractor (YouTube, Vimeo, ...): download the video.
+        return {**base, **_VIDEO_PROVIDER, "kind": "hoster"}
+
     if is_shortlink(url) and _depth == 0:
         try:
             final_url, hops = unwrap_shortlink(url)
@@ -176,10 +180,6 @@ def analyze_link(
             return {**result, "via_shortlink": {"url": url, "hops": len(hops)}}
         return {**base, "kind": "shortlink",
                 "message": "This shortlink didn't lead anywhere yet. It will be unwrapped when the download starts."}
-
-    if can_handle_media(url):
-        # yt-dlp has a dedicated extractor (YouTube, Vimeo, ...): download the video.
-        return {**base, **_VIDEO_PROVIDER, "kind": "hoster"}
 
     probed = probe(url)
     if not probed.get("ok"):

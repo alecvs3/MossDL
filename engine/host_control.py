@@ -8,10 +8,9 @@ Modes (``general.hostControl`` setting):
 
 * ``python`` -- the Python breaker decides; Rust is not called.
 * ``shadow`` -- the Python breaker decides; Rust is fed the same signals and any
-  disagreement is logged as ``[HOST_CONTROL_DIVERGENCE]`` (the default, to gather
-  evidence before switching).
-* ``rust``   -- the Rust breaker decides; the Python breaker is still fed, and is
-  the fallback whenever ``transfer-core`` cannot answer.
+  disagreement is logged as ``[HOST_CONTROL_DIVERGENCE]`` (diagnostic override).
+* ``rust``   -- the Rust breaker decides (default); the Python breaker is still
+  fed for fallback whenever ``transfer-core`` cannot answer.
 
 Rust breaker state lives in the ``transfer-core`` process and is not persisted;
 a restart of that process starts every host closed (logged as
@@ -28,7 +27,7 @@ from .concurrency_auditor import CooldownStatus, concurrency_auditor
 from .telemetry import telemetry_bus
 
 MODES = ("python", "shadow", "rust")
-DEFAULT_MODE = "shadow"
+DEFAULT_MODE = "rust"
 _LOOPBACK = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 _STATUS_TTL_SECONDS = 0.25
 _RPC_TIMEOUT_SECONDS = 0.5
@@ -135,22 +134,24 @@ class HostControl:
     def cooldown(self, host: str) -> CooldownStatus:
         """Step 1: is the host cooling down (no new downloads start on it)?"""
         clean = (host or "").lower().strip()
-        python = concurrency_auditor.is_host_in_cooldown(clean)
         mode = self.mode()
         if mode == "python" or not clean or clean in _LOOPBACK:
-            return python
+            return concurrency_auditor.is_host_in_cooldown(clean)
         rust = self._rust_status(clean)
         if rust is None:
-            return python
+            return concurrency_auditor.is_host_in_cooldown(clean)
         remaining = int(rust.get("remaining_ms") or 0) / 1000.0
         rust_cd = bool(rust.get("cooling_down"))
         rust_status = CooldownStatus(rust_cd, remaining, f"Rust host breaker open ({int(remaining)}s remaining)" if rust_cd else "")
+        if mode == "rust":
+            return rust_status
+        python = concurrency_auditor.is_host_in_cooldown(clean)
         label = lambda cd: "cooling" if cd else "open"  # noqa: E731
         self._note_divergence("cooldown", clean, mode, bool(python), rust_cd, label, {
             "python_remaining": round(python[1], 1), "python_reason": python[2],
             "rust_remaining": round(remaining, 1),
         })
-        return rust_status if mode == "rust" else python
+        return python
 
     def admission_limit(self, host: str) -> Optional[int]:
         """Step 2: the breaker's cap on parallel downloads for a host, or None when it is healthy.
@@ -160,20 +161,24 @@ class HostControl:
         probing (a single canary) and no cap once closed.
         """
         clean = (host or "").lower().strip()
-        python = concurrency_auditor.breaker_admission_limit(clean) if clean else None
+        if not clean:
+            return None
         mode = self.mode()
-        if mode == "python" or not clean or clean in _LOOPBACK:
-            return python
+        if mode == "python" or clean in _LOOPBACK:
+            return concurrency_auditor.breaker_admission_limit(clean)
         rust_entry = self._rust_status(clean)
         if rust_entry is None:
-            return python
+            return concurrency_auditor.breaker_admission_limit(clean)
         probing = rust_entry.get("ctrl_state") in ("open", "half_open") or rust_entry.get("data_state") in ("open", "half_open")
         rust = 1 if (rust_entry.get("cooling_down") or probing) else None
+        if mode == "rust":
+            return rust
+        python = concurrency_auditor.breaker_admission_limit(clean)
         label = lambda cap: "no cap" if cap is None else f"cap {cap}"  # noqa: E731
         self._note_divergence("limit", clean, mode, python, rust, label, {
             "rust_ctrl_state": rust_entry.get("ctrl_state"), "rust_data_state": rust_entry.get("data_state"),
         })
-        return rust if mode == "rust" else python
+        return python
 
     def window_width(self, host: str, python_window: int) -> int:
         """Step 3: how many transfers a healthy host gets, from throughput feedback.
@@ -190,9 +195,11 @@ class HostControl:
         rust = int((entry or {}).get("data_width") or 0)
         if not rust:  # Rust has no samples for this host yet: no opinion
             return python_window
+        if mode == "rust":
+            return rust
         self._note_divergence("width", clean, mode, python_window, rust, str, {},
                               min_interval=_WIDTH_DIVERGENCE_INTERVAL_SECONDS)
-        return rust if mode == "rust" else python_window
+        return python_window
 
     def storage_limit(self, host: str, python_limit: int) -> int:
         """Step 5: parallel streams for a storage server, before the breaker cap.
@@ -210,46 +217,59 @@ class HostControl:
         rust = int((entry or {}).get("data_width") or 0)
         if not rust:  # Rust has no samples for this server yet: no opinion
             return python_limit
+        if mode == "rust":
+            return rust
         self._note_divergence("storage", clean, mode, python_limit, rust, str, {},
                               min_interval=_WIDTH_DIVERGENCE_INTERVAL_SECONDS)
-        return rust if mode == "rust" else python_limit
+        return python_limit
 
-    def _package_gate(self, kind: str, key: str, python: Any, params: dict[str, Any], from_rust: Callable[[dict], Any]) -> Any:
+    def _package_gate(self, kind: str, key: str, python_fn: Callable[[], Any], params: dict[str, Any], from_rust: Callable[[dict], Any]) -> Any:
         """Shared step-6 plumbing: ask Rust the same question, compare or use its answer."""
         mode = self.mode()
         if mode == "python":
-            return python
+            return python_fn()
         result = self._rpc("orchestrator_package_gate", params)
         if result is None:
-            return python
+            return python_fn()
         rust = from_rust(result)
+        if mode == "rust":
+            return rust
+        python = python_fn()
         # Package decisions are rare (one per part per tick at most): log every new disagreement.
         self._note_divergence(kind, key, mode, json_safe(python.as_dict()), json_safe(rust.as_dict()),
                               lambda d: str(d), {})
-        return rust if mode == "rust" else python
+        return python
 
     def package_siblings(self, package_key: str, members: list[Any], part1_id: str, *, part1_proven: bool,
                          since_last_release: float, stagger: float) -> Any:
         """Step 6a: which later parts wait behind part 1, and which one to release now."""
         from .multipart_gate import SiblingDecision, sibling_decision
-        python = sibling_decision(members, part1_id, part1_proven=part1_proven,
-                                  since_last_release=since_last_release, stagger=stagger)
         params = {"action": "siblings", "part1_id": part1_id, "part1_proven": part1_proven,
                   "since_last_release_s": min(since_last_release, 1e9), "stagger_s": stagger,
                   "members": [{"id": m.id, "part": m.part, "state": m.state} for m in members]}
-        return self._package_gate("siblings", package_key, python, params, lambda r: SiblingDecision(
-            part1_released=bool(r.get("part1_released")), hold=list(r.get("hold") or []),
-            release=r.get("release"), active_lanes=int(r.get("active_lanes") or 0),
-            max_lanes=int(r.get("max_lanes") or 0)))
+        return self._package_gate(
+            "siblings", package_key,
+            lambda: sibling_decision(members, part1_id, part1_proven=part1_proven,
+                                     since_last_release=since_last_release, stagger=stagger),
+            params,
+            lambda r: SiblingDecision(
+                part1_released=bool(r.get("part1_released")), hold=list(r.get("hold") or []),
+                release=r.get("release"), active_lanes=int(r.get("active_lanes") or 0),
+                max_lanes=int(r.get("max_lanes") or 0)),
+        )
 
     def package_payload(self, package_key: str, task_id: str, members: list[Any], *, timed_out: bool) -> Any:
         """Step 6b: whether a resolved DataNodes part may start its payload now."""
         from .multipart_gate import PayloadDecision, payload_decision
-        python = payload_decision(task_id, members, timed_out=timed_out)
         params = {"action": "payload", "task_id": task_id, "timed_out": timed_out,
                   "members": [{"id": m.id, "part": m.part, "state": m.state} for m in members]}
-        return self._package_gate("payload", f"{package_key}:{task_id}", python, params, lambda r: PayloadDecision(
-            release=bool(r.get("release")), reason=str(r.get("reason") or ""), pending=list(r.get("pending") or [])))
+        return self._package_gate(
+            "payload", f"{package_key}:{task_id}",
+            lambda: payload_decision(task_id, members, timed_out=timed_out),
+            params,
+            lambda r: PayloadDecision(
+                release=bool(r.get("release")), reason=str(r.get("reason") or ""), pending=list(r.get("pending") or [])),
+        )
 
     def window_sample(self, host: str, *, ok: bool, severe: bool, bytes_transferred: int, seconds: float,
                       active_width: int, ceiling: int) -> None:
@@ -353,6 +373,10 @@ class HostControl:
         concurrency_auditor.record_stream_finished(host, stream_key)
         if ok:
             self._signal((host or "").lower(), "data", True)
+
+    def record_response_headers(self, host: str, task_id: str, headers: dict[str, Any]) -> None:
+        """Record rate-limit / Retry-After response headers against the host breaker."""
+        concurrency_auditor.record_response_headers(host, task_id, headers)
 
     def reset(self, host: str, reason: str = "manual_reset") -> bool:
         cleared = concurrency_auditor.reset_breaker(host, reason=reason)

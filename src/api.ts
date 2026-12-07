@@ -6,7 +6,82 @@ export type { ProviderTreeItem } from "./treePicker";
 export type TaskState = "queued" | "pending_probe" | "resolving" | "preflight" | "needs_user" | "downloading" | "verifying" | "postprocessing" | "paused" | "retrying" | "completed" | "failed" | "canceled";
 export type FileCategory = "video" | "audio" | "music" | "pictures" | "documents" | "archives" | "applications" | "code_data" | "subtitles" | "other" | string;
 export type AppPage = "downloads" | "explore" | "collections" | "history" | "settings" | "captchas" | "routes";
-export type SettingsTab = "general" | "network" | "appearance" | "notifications" | "captcha" | "routes" | "accounts" | "shortcuts";
+export type SettingsTab = "general" | "media" | "network" | "appearance" | "notifications" | "captcha" | "routes" | "accounts" | "shortcuts";
+
+export type MediaMode = "video_audio" | "audio_only" | "video_only";
+export type MediaMaxResolution = "best" | "2160" | "1440" | "1080" | "720" | "480" | "360";
+export type MediaContainer = "auto" | "mp4" | "mkv" | "webm";
+export type MediaAudioFormat = "best" | "mp3" | "m4a" | "flac" | "opus";
+export type MediaAudioBitrate = "320" | "192" | "128";
+export type MediaSubtitlesMode = "off" | "embed" | "sidecar";
+export type MediaPlaylistMode = "single" | "all";
+
+export type MediaOptions = {
+  mediaMode?: MediaMode;
+  mediaMaxResolution?: MediaMaxResolution;
+  mediaContainer?: MediaContainer;
+  mediaAudioFormat?: MediaAudioFormat;
+  mediaAudioBitrate?: MediaAudioBitrate;
+  mediaSubtitles?: MediaSubtitlesMode;
+  mediaSubtitleLang?: string;
+  mediaEmbedMetadata?: boolean;
+  mediaPlaylist?: MediaPlaylistMode;
+  mediaFfmpegPath?: string;
+  mediaCookiesBrowser?: string;
+};
+
+export type MediaCapabilities = {
+  ytdlp_available: boolean;
+  ytdlp_version: string | null;
+  ytdlp_age_days?: number | null;
+  ytdlp_stale?: boolean;
+  ffmpeg_available: boolean;
+  ffmpeg_path: string | null;
+  ffmpeg_version: string | null;
+  supports_dash_mux: boolean;
+  supports_audio_convert: boolean;
+  supports_embed: boolean;
+};
+
+export type YtdlpUpdateResult = {
+  ok: boolean;
+  previous_version: string | null;
+  version: string | null;
+  updated: boolean;
+  restart_recommended: boolean;
+};
+
+export type MediaPlaylistEntry = {
+  id: string;
+  title: string;
+  url: string;
+  duration?: number | null;
+};
+
+export type MediaInspection = {
+  title: string;
+  uploader: string;
+  description?: string | null;
+  duration: number | null;
+  thumbnail: string | null;
+  extractor: string | null;
+  is_playlist: boolean;
+  playlist_count: number;
+  entries?: MediaPlaylistEntry[];
+  available_heights: number[];
+  has_subtitles: boolean;
+  format_count: number;
+};
+
+export type MediaPreview = {
+  url?: string;
+  title?: string;
+  author?: string;
+  provider_name?: string;
+  description?: string | null;
+  duration?: number | null;
+  thumbnail_data_url?: string | null;
+};
 
 export type Task = {
   id: string;
@@ -97,6 +172,7 @@ export type BackendHealth = {
 
 export type UiSettings = {
   general: Record<string, unknown>;
+  media?: Record<string, unknown>;
   network: Record<string, unknown>;
   appearance: Record<string, unknown>;
   notifications: Record<string, unknown>;
@@ -612,6 +688,7 @@ export async function addTask(
     deleteArchivesAfterExtract?: boolean;
     subfolderApplied?: boolean;
     captureBatchId?: string;
+    mediaOptions?: MediaOptions;
   }
 ): Promise<Task> {
   return engine<Task>("add_task", {
@@ -627,7 +704,38 @@ export async function addTask(
       : {}),
     ...(archiveOptions?.subfolderApplied !== undefined ? { subfolder_applied: archiveOptions.subfolderApplied } : {}),
     ...(archiveOptions?.captureBatchId ? { capture_batch_id: archiveOptions.captureBatchId } : {}),
+    ...(archiveOptions?.mediaOptions ? { media_options: archiveOptions.mediaOptions } : {}),
   });
+}
+
+export async function getMediaCapabilities(ffmpegPath?: string): Promise<MediaCapabilities> {
+  return engine<MediaCapabilities>("media_capabilities", ffmpegPath ? { ffmpeg_path: ffmpegPath } : {});
+}
+
+export async function updateYtdlp(): Promise<YtdlpUpdateResult> {
+  return engine<YtdlpUpdateResult>("media_update_ytdlp", {});
+}
+
+export async function getMediaPreview(url: string): Promise<MediaPreview> {
+  return engine<MediaPreview>("media_preview", { url });
+}
+
+export async function inspectMedia(url: string, mediaOptions?: MediaOptions): Promise<MediaInspection> {
+  const { job_id } = await engine<{ job_id: string }>("media_inspect_start", {
+    url,
+    ...(mediaOptions ? { media_options: mediaOptions } : {}),
+  });
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const poll = await engine<{ status: "running" | "done" | "error"; result?: MediaInspection | null; error?: string | null }>(
+      "media_inspect_poll",
+      { job_id }
+    );
+    if (poll.status === "done" && poll.result) return poll.result;
+    if (poll.status === "error") throw new Error(poll.error || "Could not inspect media formats for this URL");
+  }
+  throw new Error("Media inspection timed out");
 }
 
 export async function enqueueArchiveExtract(
@@ -1436,6 +1544,14 @@ export async function setPluginEnabled(pluginId: string, enabled: boolean): Prom
 
 export async function openPath(path: string): Promise<void> {
   await invoke("open_path", { path });
+}
+
+export async function openWith(path: string): Promise<void> {
+  await invoke("open_with", { path });
+}
+
+export async function revealInFolder(path: string): Promise<void> {
+  await invoke("reveal_in_folder", { path });
 }
 
 export type EventEnvelope = {

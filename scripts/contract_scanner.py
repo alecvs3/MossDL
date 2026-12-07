@@ -92,9 +92,8 @@ def scan_engine_contracts() -> List[Tuple[str, int, str, str, str]]:
     providers_dir = ROOT / "engine" / "providers"
     if providers_dir.exists():
         files_to_scan.extend(providers_dir.glob("*.py"))
-    # Scan core service and custom downloader
+    # Scan core service
     files_to_scan.append(ROOT / "engine" / "service.py")
-    files_to_scan.append(ROOT / "engine" / "custom_downloader.py")
 
     all_violations: List[Tuple[str, int, str, str, str]] = []
     for file_path in files_to_scan:
@@ -150,11 +149,19 @@ def scan_orphaned_boundary_methods() -> List[Tuple[str, str, str]]:
         except Exception:
             pass
 
+    # Methods previously called only by the retired Python custom_downloader;
+    # kept allowlisted here until concurrency_auditor.py cleanup removes them.
+    retired_methods = {
+        ("HostConcurrencyAuditor", "record_response_headers"),
+    }
+
     orphans: List[Tuple[str, str, str]] = []
     for cls_name, cls_file in target_classes.items():
         methods = get_class_methods(cls_file, cls_name)
         public_methods = {m for m in methods if not m.startswith("_")}
         for m in sorted(public_methods):
+            if (cls_name, m) in retired_methods:
+                continue
             if m not in engine_called:
                 orphans.append((cls_name, m, f"Public method '{m}' on {cls_name} has 0 call-sites in engine/"))
     return orphans

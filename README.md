@@ -11,7 +11,8 @@
 <p>A download manager that finds the file behind the page, and fetches it on the connection you choose.</p>
 
 <p>
-  <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download for Windows</strong></a> ·
+  <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download</strong></a> ·
+  <a href="https://mossdownloader.com">Website</a> ·
   <a href="#browser-extension">Browser extension</a> ·
   <a href="#privacy">Privacy</a> ·
   <a href="#building-from-source">Build from source</a>
@@ -20,8 +21,8 @@
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/alecvs3/MossDL?include_prereleases&label=release"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
-  <img alt="Platform: Windows 10 and 11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-informational">
-  <a href="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Platforms: Windows, macOS, and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational">
+  <a href="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alecvs3/MossDL/ci.yml?label=CI"></a>
   <a href="https://github.com/alecvs3/MossDL/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alecvs3/MossDL?style=flat&amp;label=stars&amp;color=e3b341"></a>
   <a href="https://github.com/alecvs3/MossDL/releases"><img alt="GitHub release asset downloads" src="https://img.shields.io/github/downloads/alecvs3/MossDL/total?label=release%20downloads&amp;color=2ea44f"></a>
 </p>
@@ -35,7 +36,7 @@
 </div>
 
 > [!NOTE]
-> MossDL is early software (v0.2). Windows installers are not code-signed yet, so Windows SmartScreen will warn you the first time you run one. See [Install](#install) for SHA-256 verification.
+> MossDL is early software (v0.3). Release installers are not code-signed yet, so Windows SmartScreen or macOS Gatekeeper will warn you the first time you run one. See [Install](#install) for SHA-256 verification.
 
 ## Why MossDL
 
@@ -79,8 +80,9 @@ It also lets you choose which connection each download uses. A WireGuard locatio
 
 ### Get past the pages in front of the file
 - **Explore.** Paste a link or a whole page. MossDL works out whether it is a file, a file-host folder, a shortened link or a page full of links, and shows everything it found in one sortable tree for you to pick from.
-- **Over 70 provider plugins** for file hosts, cloud drives and media sites (MEGA, Google Drive, Dropbox, OneDrive, MediaFire, pixeldrain, Gofile, 1fichier, WeTransfer, Internet Archive and more), plus generic handlers for ordinary web pages and unencrypted HLS/DASH streams.
+- **80 provider plugins** for file hosts, cloud drives and media sites (MEGA, Google Drive, Dropbox, OneDrive, MediaFire, pixeldrain, Gofile, 1fichier, WeTransfer, Internet Archive and more), plus generic handlers for ordinary web pages and unencrypted HLS/DASH streams.
 - **Follows download buttons.** On multi-page hosts, MossDL clicks through mirror pages, "free download" buttons and countdowns in a separate browser it controls, and stops as soon as the server hands over a file. Every skipped button is logged with the reason.
+- **Click'N'Load (CNL / CNL2).** Native local listener receives encrypted link containers directly from sites that offer Click'N'Load buttons.
 - **Short links unwrapped** before you download, where possible.
 - **MEGA and Transfer.it** links are decrypted in the transfer core.
 
@@ -106,30 +108,35 @@ It also lets you choose which connection each download uses. A WireGuard locatio
 - **RAR** is extracted with your own [7-Zip](https://www.7-zip.org/) if it is installed. No RAR code ships with MossDL.
 
 ### A desktop app that behaves like one
-- Native Windows 11 look with Mica, five themes (Midnight, Graphite, Indigo, Evergreen and Daylight) or Match Windows, adjustable interface scale and row density.
-- Tray icon, launch on startup, notifications with sounds, rebindable keyboard shortcuts, an optional clipboard watcher, and a History page that keeps finished downloads across restarts.
+- Native Windows 11 look with Mica (plus macOS and Linux builds), five themes (Midnight, Graphite, Indigo, Evergreen and Daylight) or Match System, adjustable interface scale and row density.
+- Explorer-style customizable column headers with an integrated inline filter, tray icon, launch on startup, notifications with sounds, rebindable keyboard shortcuts, an optional clipboard watcher, and a History page that keeps finished downloads across restarts.
 
 <p align="center">
-<img src="docs/brand/feature-downloads.png" width="49%" alt="Downloads: a package downloading over several connections">
-<img src="docs/brand/feature-explore.png" width="49%" alt="Explore: every file, button and mirror on a page as one tree">
-<img src="docs/brand/feature-following.png" width="49%" alt="Following a download button through a countdown with the ads blocked">
-<img src="docs/brand/feature-connections.png" width="49%" alt="Connections: WireGuard locations and Mullvad cities per download">
-<img src="docs/brand/feature-captchas.png" width="49%" alt="Captchas: solved automatically when allowed, or handed to your browser">
+  <img src="docs/brand/feature-downloads.png" width="49%" alt="Downloads: a package downloading over several connections">
+  <img src="docs/brand/feature-explore.png" width="49%" alt="Explore: every file, button and mirror on a page as one tree">
+  <img src="docs/brand/feature-following.png" width="49%" alt="Following a download button through a countdown with the ads blocked">
+  <img src="docs/brand/feature-connections.png" width="49%" alt="Connections: WireGuard locations and Mullvad cities per download">
+  <br>
+  <img src="docs/brand/feature-captchas.png" width="66%" alt="Captchas: solved automatically when allowed, or handed to your browser">
 </p>
 
 ## Install
 
-**Windows 10 or 11 (64-bit).** macOS and Linux builds are not available yet.
+**Windows 10/11 (x64), macOS (Apple Silicon & Intel), and Linux (x64).**
 
-1. Download the latest `MossDL_<version>_x64-setup.exe` (or the `.msi`) from [GitHub Releases](https://github.com/alecvs3/MossDL/releases/latest).
-2. Run it. The installer is per-user and does not need admin rights.
+1. Download the latest installer for your platform from [GitHub Releases](https://github.com/alecvs3/MossDL/releases/latest):
+   - **Windows:** `MossDL_<version>_x64-setup.exe` or `.msi` (per-user, no admin rights required)
+   - **macOS:** `.dmg` (`aarch64` for Apple Silicon or `x64` for Intel)
+   - **Linux:** `.AppImage`, `.deb`, or `.rpm`
+2. Verify your download against [`SHA256SUMS.txt`](https://github.com/alecvs3/MossDL/releases/latest) and run it.
 3. Optional: install the [browser extension](#browser-extension), and [7-Zip](https://www.7-zip.org/) if you download RAR archives.
 
 > [!IMPORTANT]
-> **The installers are not code-signed yet.** Windows SmartScreen will show "Windows protected your PC". Choose **More info → Run anyway** only if you downloaded the file from this repository's Releases page and verified its hash against [`SHA256SUMS.txt`](https://github.com/alecvs3/MossDL/releases/latest). VirusTotal scans for `v0.2.0`: [`MossDL_0.2.0_x64-setup.exe`](https://www.virustotal.com/gui/file/b550b0b30e871af943dbce845b86186927b48274fa61444fec15606e321a5ced) · [`MossDL_0.2.0_x64_en-US.msi`](https://www.virustotal.com/gui/file/1e2ab3c1d5487b823592b18a99704579e27594066474bedb279089482d5d6fe1). Free code signing through the [SignPath Foundation](https://signpath.org) has been applied for; once it is approved, releases will be signed and this note will be removed.
+> **Release installers are not code-signed yet.** On Windows, SmartScreen will show "Windows protected your PC" — choose **More info → Run anyway** only if you downloaded the file from this repository's Releases page and verified its hash against [`SHA256SUMS.txt`](https://github.com/alecvs3/MossDL/releases/latest). On macOS, you may need to allow the app in **System Settings → Privacy & Security**.
+
 ### Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org) (application pending). Roles, what gets signed and how: [code signing policy](docs/CODE_SIGNING_POLICY.md). Privacy: [privacy policy](docs/PRIVACY.md).
+Trusted Authenticode / notarized code signing is not yet active on release builds; every release is built reproducibly from this repository's source on GitHub-hosted runners and published with `SHA256SUMS.txt`. Roles and signing scope once enabled: [code signing policy](docs/CODE_SIGNING_POLICY.md). Privacy: [privacy policy](docs/PRIVACY.md).
 
 **Updates.** Settings → Updates checks for a new version only when you click it.
 
@@ -164,7 +171,7 @@ Apart from the downloads you ask for, this is every host MossDL contacts on its 
 
 **Connections and leaks.** Every request MossDL makes goes out on the connection you selected, including page crawls, link resolving and icon fetches. If that connection is down, the request fails instead of going out on your normal connection. The one exception is quota rotation: by default, when a host's download quota is reached, MossDL may move that download to another healthy connection, **including your direct one**. If you depend on a VPN, turn off **Connections → Settings → Allow falling back to Direct**.
 
-**Secrets.** Mullvad account numbers, WireGuard keys, proxy passwords and API keys are kept in the Windows Credential Manager, not in plain-text settings.
+**Secrets.** Mullvad account numbers, WireGuard keys, proxy passwords and API keys are kept in your OS credential store (Windows Credential Manager, macOS Keychain, or Linux Secret Service), not in plain-text settings.
 
 The full [privacy policy](docs/PRIVACY.md) says the same, for the app and the browser extension.
 
@@ -174,7 +181,6 @@ MossDL isn't the right tool for everything.
 
 **Pick something else if:**
 - **You need torrents or magnet links.** MossDL doesn't support them. Use [qBittorrent](https://github.com/qbittorrent/qBittorrent).
-- **You're on macOS or Linux.** MossDL is Windows-only for now. [AB Download Manager](https://github.com/amir1376/ab-download-manager) and [Motrix](https://github.com/agalwood/Motrix) run there.
 - **You want a command-line tool for video sites.** [yt-dlp](https://github.com/yt-dlp/yt-dlp) supports thousands of sites and is scriptable.
 - **You need DRM-protected or encrypted streams.** MossDL deliberately doesn't handle them.
 
@@ -184,11 +190,11 @@ MossDL was benchmarked against Internet Download Manager, Free Download Manager,
 
 ## Building from source
 
-MossDL has three parts: a **Tauri** desktop shell with a React UI (`src-tauri/`, `src/`), a **Python** engine that does the resolving, queueing and captchas (`engine/`, `plugins/`), and a **Rust** transfer core that does the downloading, tunnels and ad blocking (`src-tauri/src/bin/transfer-core.rs`).
+MossDL has three parts: a **Tauri** desktop shell with a React UI (`src-tauri/`, `src/`), a **Rust** workspace (`src-tauri/crates/`) with the front-door control plane & Click'N'Load listener (`crates/control-plane/`), transfer core (`crates/transfer-core/`), sandboxed archive worker (`crates/archive-worker/`), and browser native-messaging host (`crates/native-host/`), and a **Python** engine (`engine/`, `plugins/`) spawned lazily for site scrapers, plugins, and browser/captcha orchestration.
 
-**Prerequisites (Windows):**
+**Prerequisites:**
 - [Node.js](https://nodejs.org/) 22.6 or newer (the UI tests use `--experimental-strip-types`)
-- [Rust](https://rustup.rs/) stable with the MSVC toolchain, plus the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (Visual Studio C++ Build Tools and WebView2, which Windows 11 already includes)
+- [Rust](https://rustup.rs/) stable, plus the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS (on Windows: MSVC toolchain, Visual Studio C++ Build Tools, and WebView2)
 - [Python](https://www.python.org/) 3, available on `PATH` as `python`
 
 ```powershell
@@ -197,8 +203,8 @@ cd MossDL
 npm install
 python -m pip install -r requirements.txt
 
-# The transfer core and archive worker are separate binaries
-cargo build --manifest-path src-tauri/Cargo.toml --bin transfer-core --bin archive-worker
+# Build the Rust helper binaries (transfer core, archive worker, native messaging host)
+cargo build --manifest-path src-tauri/Cargo.toml -p transfer-core -p archive-worker -p mossdl-native-host
 
 # Run the app with hot reload
 npm run tauri dev
@@ -242,6 +248,7 @@ MossDL is built on the work of these projects:
 
 - [Tauri](https://tauri.app/), the desktop shell and updater, with [React](https://react.dev/), [Vite](https://vite.dev/), [TypeScript](https://www.typescriptlang.org/) and [Tailwind CSS](https://tailwindcss.com/)
 - [Tokio](https://tokio.rs/) and [reqwest](https://github.com/seanmonstar/reqwest), which run the transfer core's async networking
+- [rusqlite](https://github.com/rusqlite/rusqlite) (SQLite WAL state store) and [scraper](https://github.com/rust-scraper/scraper) (HTML/DOM parsing) in the Rust control plane and transfer core
 - [boringtun](https://github.com/cloudflare/boringtun) (WireGuard protocol) and [smoltcp](https://github.com/smoltcp-rs/smoltcp) (TCP/IP stack) for the in-app tunnels
 - [adblock-rust](https://github.com/brave/adblock-rust) by Brave, running the filter lists from [uBlock Origin](https://github.com/gorhill/uBlock) / [uAssets](https://github.com/uBlockOrigin/uAssets), [EasyList and EasyPrivacy](https://easylist.to/) and [Peter Lowe's list](https://pgl.yoyo.org/adservers/)
 - [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2), [zip](https://github.com/zip-rs/zip2), [tar-rs](https://github.com/alexcrichton/tar-rs) and [flate2](https://github.com/rust-lang/flate2-rs) for archives, and [7-Zip](https://www.7-zip.org/) (yours, for RAR)

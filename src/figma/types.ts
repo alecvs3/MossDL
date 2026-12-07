@@ -119,6 +119,7 @@ export interface ArchiveDownloadOptions {
   deleteArchivesAfterExtract?: boolean;
   subfolderApplied?: boolean;
   captureBatchId?: string;
+  mediaOptions?: import("../api").MediaOptions;
 }
 
 export interface AppSettings {
@@ -126,6 +127,7 @@ export interface AppSettings {
   systemTray: boolean;
   startWithWindows: boolean;
   clearOnExit: boolean;
+  clearOnStartup?: boolean;
   confirmClear?: boolean;
   /** JSON: command id → bindings, for shortcuts the user changed. */
   hotkeys?: string;
@@ -142,6 +144,17 @@ export interface AppSettings {
   deleteArchivesAfterExtract?: boolean;
   /** Which breaker decides when a host is cooling down (engine/host_control.py). */
   hostControl?: "python" | "shadow" | "rust";
+  mediaMode?: "video_audio" | "audio_only" | "video_only";
+  mediaMaxResolution?: "best" | "2160" | "1440" | "1080" | "720" | "480" | "360";
+  mediaContainer?: "auto" | "mp4" | "mkv" | "webm";
+  mediaAudioFormat?: "best" | "mp3" | "m4a" | "flac" | "opus";
+  mediaAudioBitrate?: "320" | "192" | "128";
+  mediaSubtitles?: "off" | "embed" | "sidecar";
+  mediaSubtitleLang?: string;
+  mediaEmbedMetadata?: boolean;
+  mediaPlaylist?: "single" | "all";
+  mediaFfmpegPath?: string;
+  mediaCookiesBrowser?: string;
   acrylic: boolean;
   rowSize: "small" | "medium" | "large";
   showSpeeds: boolean;

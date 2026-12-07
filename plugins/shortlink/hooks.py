@@ -30,7 +30,9 @@ def extract_links(params):
         raise NeedsUser(
             "This shortlink requires browser interaction, a timer, login, or CAPTCHA",
             "browser_handoff",
-            {"url": url, "host": next((host for host in _hosts if host in url.lower()), "unknown"),
+            {"url": url,
+             "host": next((host for host in _hosts if host in url.lower()),
+                          (urllib.parse.urlsplit(url).hostname or "unknown").lower().removeprefix("www.")),
              "reason": "page_interaction_required"},
         )
     return [ResolvedItem("shortlink", url, "resolved-link", direct_url=target,

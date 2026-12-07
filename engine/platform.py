@@ -22,6 +22,13 @@ def subprocess_creationflags(extra: int = 0) -> int:
     return extra | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def run_subprocess(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+    """Run a child command safely detached from Python's JSON-RPC stdin pipe."""
+    kwargs.setdefault("stdin", subprocess.DEVNULL)
+    kwargs.setdefault("creationflags", subprocess_creationflags())
+    return subprocess.run(cmd, **kwargs)
+
+
 @dataclass(slots=True)
 class EventEnvelope:
     event_id: str

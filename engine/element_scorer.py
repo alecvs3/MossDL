@@ -137,6 +137,102 @@ class MatrixElement:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "MatrixElement":
+        raw_form = data.get("form_data")
+        return cls(
+            id=str(data.get("id") or ""),
+            tag=str(data.get("tag") or "a"),
+            text=str(data.get("text") or ""),
+            target_url=str(data.get("target_url") or ""),
+            host=str(data.get("host") or ""),
+            score=int(data.get("score") or 0),
+            category=str(data.get("category") or "secondary"),
+            is_shortlink=bool(data.get("is_shortlink", False)),
+            method=str(data.get("method") or "GET"),
+            form_data=dict(raw_form) if isinstance(raw_form, dict) else None,
+            filename_hint=str(data.get("filename_hint") or ""),
+            size_hint=str(data.get("size_hint") or ""),
+            favicon=str(data.get("favicon") or ""),
+            page_title=str(data.get("page_title") or ""),
+            is_multipart=bool(data.get("is_multipart", False)),
+            multipart_base=str(data.get("multipart_base") or ""),
+            multipart_part=int(data.get("multipart_part") or 0),
+            multipart_total=int(data.get("multipart_total") or 0),
+            multipart_format=str(data.get("multipart_format") or ""),
+            package_name=str(data.get("package_name") or ""),
+            file_kind=str(data.get("file_kind") or "other"),
+            followable=bool(data.get("followable", True)),
+            unfollowable_reason=data.get("unfollowable_reason"),
+            format_id=data.get("format_id"),
+            media_extractor=data.get("media_extractor"),
+            payload_role=str(data.get("payload_role") or ""),
+            logical_group_id=str(data.get("logical_group_id") or ""),
+            mirror_host=str(data.get("mirror_host") or ""),
+            is_best=bool(data.get("is_best", False)),
+            dom_region=str(data.get("dom_region") or ""),
+            is_chrome=bool(data.get("is_chrome", False)),
+            element_id=str(data.get("element_id") or ""),
+            element_classes=list(data.get("element_classes") or []),
+        )
+
+
+def _record_dom_score_fallback(reason: str, source_url: str, element_count: int, *, level: str = "DEBUG") -> None:
+    try:
+        telemetry_bus.record(
+            level=level,
+            subsystem="engine:dom",
+            message="[DOM_SCORE_FALLBACK] delegating to Python ElementScorer",
+            context={"reason": reason, "source_url": source_url, "element_count": element_count},
+            tier="engine",
+        )
+    except Exception:
+        pass
+
+
+def rust_dom_score(
+    elements: list[CleanedElement],
+    *,
+    source_url: str = "",
+    page_title: str = "",
+    apply_structural_ranking: bool = True,
+    timeout: float = 5.0,
+) -> dict[str, Any] | None:
+    """Invoke Rust ``dom_score`` via ``transfer-core`` RPC, returning None on fallback."""
+    try:
+        from .rust_session import CoreUnavailable, session as rust_session
+    except Exception as exc:
+        _record_dom_score_fallback(f"import_error:{exc}", source_url, len(elements), level="WARN")
+        return None
+    try:
+        sess = rust_session()
+        if not sess.available():
+            _record_dom_score_fallback("core_unavailable", source_url, len(elements), level="DEBUG")
+            return None
+        payload_elements = [el.to_dict() for el in elements]
+        result, _gen = sess.request(
+            "dom_score",
+            {
+                "elements": payload_elements,
+                "source_url": source_url or "",
+                "page_title": page_title or "",
+                "apply_structural_ranking": apply_structural_ranking,
+            },
+            timeout=timeout,
+        )
+        if not isinstance(result, dict) or not isinstance(result.get("elements"), list):
+            _record_dom_score_fallback("invalid_response_type", source_url, len(elements), level="WARN")
+            return None
+        return result
+    except CoreUnavailable as exc:
+        _record_dom_score_fallback(f"core_unavailable:{exc}", source_url, len(elements), level="DEBUG")
+        return None
+    except Exception as exc:
+        msg = str(exc)
+        lvl = "DEBUG" if "dom_score" in msg or "METHOD_NOT_FOUND" in msg else "WARN"
+        _record_dom_score_fallback(msg, source_url, len(elements), level=lvl)
+        return None
+
 
 def qualify_followable(
     tag: str,
@@ -466,7 +562,31 @@ class ElementScorer:
         elements: list[CleanedElement],
         source_url: str = "",
         page_title: str = "",
+        *,
+        use_rust: bool = True,
     ) -> list[MatrixElement]:
+        if use_rust and elements:
+            rust_result = rust_dom_score(
+                elements,
+                source_url=source_url,
+                page_title=page_title,
+                apply_structural_ranking=True,
+            )
+            if rust_result is not None:
+                if rust_result.get("star_dropped"):
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:explore",
+                        message="[EXPLORE_STAR_DROPPED] ranker winner scored below another download",
+                        context=dict(rust_result.get("star_dropped_context") or {}),
+                        tier="engine",
+                    )
+                return [
+                    MatrixElement.from_dict(item)
+                    for item in rust_result["elements"]
+                    if isinstance(item, dict)
+                ]
+
         # 1. Deduplicate exact duplicate elements (target_url, method, text)
         unique_elements: list[CleanedElement] = []
         seen_exact: set[tuple[str, str, str]] = set()

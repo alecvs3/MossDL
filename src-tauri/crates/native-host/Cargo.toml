@@ -1,0 +1,21 @@
+[package]
+name = "mossdl-native-host"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[lib]
+name = "mossdl_native_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mossdl-native-host"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Security"] }

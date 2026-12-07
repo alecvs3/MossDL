@@ -69,13 +69,15 @@ def _rust_test_command() -> list[str]:
         return [
             "cargo", "nextest", "run",
             "--manifest-path", "src-tauri/Cargo.toml",
-            "--features", "helper-bins,test-helpers",
+            "--workspace",
+            "--features", "transfer-core/test-helpers",
             "--lib", "--bins",
         ]
     return [
         "cargo", "test",
         "--manifest-path", "src-tauri/Cargo.toml",
-        "--features", "helper-bins,test-helpers",
+        "--workspace",
+        "--features", "transfer-core/test-helpers",
         "--lib", "--bins",
     ]
 
@@ -135,7 +137,13 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
     )
     rust_check = CheckSpec(
         "rust-check",
-        ["cargo", "check", "--manifest-path", "src-tauri/Cargo.toml", "--features", "helper-bins,test-helpers", "--lib", "--bins"],
+        [
+            "cargo", "check",
+            "--manifest-path", "src-tauri/Cargo.toml",
+            "--workspace",
+            "--features", "transfer-core/test-helpers",
+            "--lib", "--bins",
+        ],
         timeout=180,
     )
     rust_tests = CheckSpec(

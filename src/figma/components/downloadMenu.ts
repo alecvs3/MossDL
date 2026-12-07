@@ -4,21 +4,26 @@ import { ic } from "../icons";
 import { stoppedExtraction, type DownloadWithHistory } from "../types";
 import type { MenuEntry } from "../ui/ActionMenu";
 import { isFailedPart, isRunningPart } from "../packageActions";
+import { canOpenDownloadedFile } from "../../lib/filePaths";
 
 export type DownloadMenuAction =
-  | "open" | "copy" | "directory" | "folder" | "rename" | "prioritize" | "toggle" | "retry" | "remove"
+  | "open-file" | "open-with" | "open" | "copy" | "directory" | "folder" | "rename" | "prioritize" | "toggle" | "retry" | "remove"
   | "retry-extract" | "extract-elsewhere";
 
 export function downloadMenu(
   targets: DownloadWithHistory[],
   isPackage: boolean,
-  act: (action: DownloadMenuAction) => void
+  act: (action: DownloadMenuAction) => void,
+  defaultSavePath?: string
 ): MenuEntry[] {
   const many = targets.length > 1;
   const scope = isPackage ? `all parts (${targets.length})` : `${targets.length} downloads`;
   const label = (one: string) => (many ? `${one} ${scope}` : one);
   const running = targets.some(isRunningPart);
   const unfinished = targets.some((d) => d.status !== "completed");
+  const single = !many && !isPackage ? targets[0] : undefined;
+  const canOpenFile = canOpenDownloadedFile(single, defaultSavePath);
+  const hasLocation = Boolean(targets[0]?.destination || defaultSavePath);
   // Retrying several downloads only restarts the failed ones; finished parts are kept.
   const failed = targets.filter(isFailedPart).length;
   const retryLabel = !many ? "Retry" : isPackage ? `Retry failed parts (${failed})` : `Retry ${failed} failed`;
@@ -26,9 +31,15 @@ export function downloadMenu(
   const extraction = targets.some((d) => stoppedExtraction(d));
 
   return [
-    ...(many && !isPackage ? [] : [{ label: "Open details", icon: ic.externalLink, onSelect: () => act("open") }]),
+    ...(canOpenFile
+      ? [
+          { label: "Open", icon: ic.externalLink, onSelect: () => act("open-file") },
+          { label: "Open with…", icon: ic.layers, onSelect: () => act("open-with") },
+        ]
+      : []),
+    ...(many && !isPackage ? [] : [{ label: "Open details", icon: ic.info, onSelect: () => act("open") }]),
     { label: many ? `Copy ${targets.length} addresses` : "Copy address", icon: ic.clipboardList, onSelect: () => act("copy") },
-    { label: "Open download folder", icon: ic.folder, disabled: !targets[0]?.destination, onSelect: () => act("folder") },
+    { label: canOpenFile ? "Show in folder" : "Open download folder", icon: ic.folder, disabled: !hasLocation, onSelect: () => act("folder") },
     { label: "Set save directory…", icon: ic.settings, onSelect: () => act("directory") },
     "-",
     ...(many ? [] : [{ label: "Rename…", icon: ic.pencil, onSelect: () => act("rename") }]),

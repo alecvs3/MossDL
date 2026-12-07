@@ -13,7 +13,6 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from engine.custom_downloader import CustomAsyncBackend
 from engine.concurrency_auditor import concurrency_auditor
 from engine.limits import AdaptiveCircuitBreaker, AdaptiveHostWindow, CircuitOpenError, ResourceManager, SchedulerPolicy
 from engine.models import ResolvedItem
@@ -102,68 +101,6 @@ class CustomEngineTests(unittest.TestCase):
     def _item(self) -> ResolvedItem:
         url = f"http://127.0.0.1:{self.server.server_port}/fixture.bin"
         return ResolvedItem("generic", url, "fixture.bin", size=len(_RangeHandler.body), direct_url=url)
-
-    def test_custom_engine_downloads_balanced_ranges(self):
-        target = self.artifacts / "segmented"
-        target.mkdir(parents=True, exist_ok=True)
-        destination = target / "fixture.bin"
-        destination.unlink(missing_ok=True)
-        resources = ResourceManager(SchedulerPolicy(max_active_tasks=2, max_active_segments=4, per_host_transfers=2, max_segments_per_file=4, min_segment_size=1024 * 1024))
-        backend = CustomAsyncBackend(resources)
-        asyncio.run(backend.download(self._item(), target))
-        self.assertEqual(destination.read_bytes(), _RangeHandler.body)
-        self.assertEqual(hashlib.sha256(destination.read_bytes()).hexdigest(), hashlib.sha256(_RangeHandler.body).hexdigest())
-        self.assertFalse(destination.with_name(destination.name + ".part").exists())
-
-    def test_custom_engine_admits_overlapping_range_requests(self):
-        target = self.artifacts / "overlap"
-        target.mkdir(parents=True, exist_ok=True)
-        destination = target / "fixture.bin"
-        destination.unlink(missing_ok=True)
-        with _RangeHandler.range_lock:
-            _RangeHandler.range_active = 0
-            _RangeHandler.range_peak = 0
-            _RangeHandler.status_counts = {}
-        _RangeHandler.overlap_barrier = threading.Barrier(2, timeout=10.0)
-        self.addCleanup(setattr, _RangeHandler, "overlap_barrier", None)
-        resources = ResourceManager(SchedulerPolicy(
-            max_active_segments=4,
-            per_host_transfers=4,
-            max_segments_per_file=4,
-            initial_segment_concurrency=4,
-            min_segment_size=1024 * 1024,
-        ))
-        asyncio.run(CustomAsyncBackend(resources).download(self._item(), target))
-        self.assertEqual(destination.read_bytes(), _RangeHandler.body)
-        self.assertGreaterEqual(
-            _RangeHandler.range_peak, 2,
-            f"range requests did not overlap; status counts: {_RangeHandler.status_counts}")
-
-    def test_custom_engine_falls_back_when_ranges_are_unavailable(self):
-        _RangeHandler.supports_ranges = False
-        try:
-            target = self.artifacts / "single"
-            target.mkdir(parents=True, exist_ok=True)
-            destination = target / "fixture.bin"
-            destination.unlink(missing_ok=True)
-            resources = ResourceManager(SchedulerPolicy(min_segment_size=1024))
-            asyncio.run(CustomAsyncBackend(resources).download(self._item(), target))
-            self.assertEqual(destination.read_bytes(), _RangeHandler.body)
-        finally:
-            _RangeHandler.supports_ranges = True
-
-    def test_custom_engine_discards_preallocated_layout_on_range_failure(self):
-        _RangeHandler.fail_ranges = True
-        try:
-            target = self.artifacts / "range-failure"
-            target.mkdir(parents=True, exist_ok=True)
-            destination = target / "fixture.bin"
-            destination.unlink(missing_ok=True)
-            resources = ResourceManager(SchedulerPolicy(min_segment_size=1024, max_segments_per_file=4))
-            asyncio.run(CustomAsyncBackend(resources).download(self._item(), target))
-            self.assertEqual(destination.read_bytes(), _RangeHandler.body)
-        finally:
-            _RangeHandler.fail_ranges = False
 
     def test_adaptive_window_reduces_then_recovers(self):
         async def exercise():
