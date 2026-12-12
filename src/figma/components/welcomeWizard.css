@@ -23,7 +23,7 @@
   gap: 8px;
   padding: 12px 20px;
 }
-.setup-header { gap: 12px; border-bottom: 1px solid var(--line-09); }
+.setup-header { padding-block: 18px; gap: 12px; border-bottom: 1px solid var(--line-09); }
 .setup-icon {
   display: grid;
   place-items: center;
@@ -35,18 +35,27 @@
   color: var(--accent-light);
 }
 .setup-title { flex: 1; min-width: 0; }
-.setup-title h2 { font-size: 14px; font-weight: 700; }
+.setup-title h2 { font-size: 16px; font-weight: 700; }
 .setup-title p, .setup-detail, .setup-card p { display: block; margin-top: 3px; color: var(--ink-60); }
 
-.setup-steps { padding-bottom: 0; }
+.setup-steps { gap: 4px; padding-bottom: 0; }
 .setup-steps button {
   flex: 1;
-  padding: 5px 8px;
-  border: 1px solid var(--line-09);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 4px;
+  border: 1px solid transparent;
   border-radius: var(--radius-control);
-  background: var(--surface-03);
+  background: transparent;
   color: var(--ink-60);
-  font-size: 11px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.setup-steps button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .setup-steps button:hover:not(:disabled) { background: var(--surface-06); }
 .setup-steps [data-completed] { color: var(--ink-85); }
@@ -70,7 +79,7 @@
   padding: 2px 6px;
   border-radius: var(--radius-control);
   background: var(--surface-06);
-  color: var(--ink-75);
+  color: var(--ink-70);
   font-family: var(--font-mono, monospace);
   font-size: 11px;
   word-break: break-all;
@@ -87,8 +96,9 @@
 .setup-theme-grid, .setup-store-grid { display: grid; gap: 8px; }
 .setup-theme-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 164px), 1fr)); }
 .setup-store-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
-.setup-choice { text-align: left; min-width: 0; }
-.setup-choice:hover { background: var(--surface-06); }
+.setup-choice { text-align: left; min-width: 0; cursor: pointer; }
+.setup-choice:disabled { opacity: 0.45; cursor: not-allowed; }
+.setup-choice:hover:not(:disabled) { background: var(--surface-06); }
 .setup-choice[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); }
 .setup-choice strong { display: flex; align-items: center; gap: 6px; }
 .setup-choice svg { color: var(--accent-light); }
@@ -96,5 +106,38 @@
 .setup-theme-preview span { flex: 1; }
 
 .setup-footer { border-top: 1px solid var(--line-09); }
-.setup-footer .ui-primary { margin-inline-start: auto; color: var(--on-accent); }
+.setup-footer .ui-primary { margin-inline-start: auto; color: var(--on-accent);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 104px; min-height: 32px; }
 .setup-wizard button:focus-visible { outline: 2px solid var(--accent-light); outline-offset: 2px; }
+.setup-steps button span {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--surface-12);
+  font-size: 11px;
+}
+.setup-steps [aria-current="step"] span { background: var(--accent); color: var(--on-accent); }
+.setup-option { gap: 14px; justify-content: space-between; padding: 16px; }
+label.setup-card.setup-option { justify-content: flex-start; }
+.setup-option h3, .setup-option strong { font-size: 13px; }
+.setup-option .win-toggle { flex: none; }
+.setup-browser:has(input) { padding: 0; }
+.setup-browser:has(input:checked) { border-color: var(--accent-line); background: var(--accent-soft); }
+.setup-browser:has(input:focus-visible) { outline: 2px solid var(--accent-light); outline-offset: 2px; }
+.setup-browser:has(input:enabled):hover { border-color: var(--accent-light); }
+.setup-browser label:has(input:enabled), .setup-browser input:enabled { cursor: pointer; }
+.setup-browser input { flex: none; width: 16px; height: 16px; }
+.setup-browser > label ~ * { margin: 0 16px 12px; }
+.setup-size { margin-inline-start: auto; white-space: nowrap; color: var(--ink-70); }
+[dir="rtl"] .setup-footer svg { transform: scaleX(-1); }
+@media (max-width: 580px) {
+  .setup-steps { display: grid; grid-template-columns: repeat(2, 1fr); }
+  .setup-header { flex-wrap: wrap; }
+  .setup-title { flex-basis: 60%; }
+  .setup-footer { flex-wrap: wrap; }
+  .setup-browser .setup-option { flex-wrap: wrap; }
+  .setup-browser .setup-option > span:first-of-type { flex: 1 1 150px; }
+}

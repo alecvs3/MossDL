@@ -72,7 +72,7 @@ def normalize_media_options(raw: dict[str, Any] | None, defaults: dict[str, Any]
     if browser not in _VALID_BROWSERS:
         browser = ""
 
-    return {
+    result: dict[str, Any] = {
         "mediaMode": mode,
         "mediaMaxResolution": res,
         "mediaContainer": container,
@@ -85,6 +85,20 @@ def normalize_media_options(raw: dict[str, Any] | None, defaults: dict[str, Any]
         "mediaFfmpegPath": str(base.get("mediaFfmpegPath") or "").strip(),
         "mediaCookiesBrowser": browser,
     }
+    if isinstance(raw, dict):
+        raw_tm = raw.get("trackMetadata")
+        if isinstance(raw_tm, dict) and raw_tm:
+            # Preserve per-track collection metadata (album, artist, track_number, etc.)
+            # across engine intake normalization so albums/playlists classify and nest into subfolders.
+            result["trackMetadata"] = {
+                str(k): v
+                for k, v in raw_tm.items()
+                if v is None or isinstance(v, (str, int, float, bool))
+            }
+        raw_fmt = raw.get("mediaFormatId")
+        if isinstance(raw_fmt, str) and raw_fmt.strip():
+            result["mediaFormatId"] = raw_fmt.strip()
+    return result
 
 
 def find_ffmpeg(custom_path: str = "") -> str | None:

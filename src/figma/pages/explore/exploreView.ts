@@ -31,8 +31,11 @@ export const initialView: ViewState = {
   kind: "all", hosts: [], query: "", size: "any", groupBy: "site", showLow: true, sort: null, open: {}, removed: new Set(),
 };
 
-/** Rows the user can send to Downloads. */
+/** Rows the user can send to Downloads directly as files. */
 export const isDownloadable = (n: ExploreNode) => n.type === "file" && Boolean(n.url);
+
+/** Followable intermediary links/buttons (e.g. shortlinks or mirror part wrappers). */
+export const isFollowableTarget = (n: ExploreNode) => Boolean(n.followable && n.type !== "file" && (n.url || n.type === "button"));
 
 /**
  * What starts open: anything the engine is working on, pages the user asked
@@ -174,12 +177,26 @@ export function filesUnder(n: ExploreNode, view: ViewState): ExploreNode[] {
   return out;
 }
 
+/** Followable links/buttons at or under a node, leaving out hidden or filtered rows. */
+export function followablesUnder(n: ExploreNode, view: ViewState): ExploreNode[] {
+  const out: ExploreNode[] = [];
+  walk([n], (x) => { if (isFollowableTarget(x) && !hidden(x, view) && passes(x, view)) out.push(x); });
+  return out;
+}
+
 export type CheckState = "on" | "off" | "mixed";
 export function checkState(n: ExploreNode, selected: Set<string>, view: ViewState): CheckState {
   const files = filesUnder(n, view);
-  if (!files.length) return selected.has(n.id) ? "on" : "off";
-  const count = files.filter((f) => selected.has(f.id)).length;
-  return count === 0 ? "off" : count === files.length ? "on" : "mixed";
+  if (files.length) {
+    const count = files.filter((f) => selected.has(f.id)).length;
+    return count === 0 ? "off" : count === files.length ? "on" : "mixed";
+  }
+  const links = followablesUnder(n, view);
+  if (links.length) {
+    const count = links.filter((f) => selected.has(f.id)).length;
+    return count === 0 ? "off" : count === links.length ? "on" : "mixed";
+  }
+  return selected.has(n.id) ? "on" : "off";
 }
 
 /** Checking a parent checks everything shown beneath it; unchecking clears it all. */
@@ -195,6 +212,13 @@ export function setChecked(selected: Set<string>, nodes: ExploreNode[], on: bool
 export function selectedFiles(tree: ExploreNode[], selected: Set<string>, view: ViewState): ExploreNode[] {
   const out = new Map<string, ExploreNode>();
   walk(tree, (n) => { if (selected.has(n.id) && isDownloadable(n) && !hidden(n, view)) out.set(n.id, n); });
+  return [...out.values()];
+}
+
+/** Every followable link/button the selection covers, de-duplicated. */
+export function selectedFollowables(tree: ExploreNode[], selected: Set<string>, view: ViewState): ExploreNode[] {
+  const out = new Map<string, ExploreNode>();
+  walk(tree, (n) => { if (selected.has(n.id) && isFollowableTarget(n) && !hidden(n, view)) out.set(n.id, n); });
   return [...out.values()];
 }
 

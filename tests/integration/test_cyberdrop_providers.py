@@ -94,11 +94,14 @@ class CyberdropProvidersTest(unittest.TestCase):
             ("https://forums.plex.tv/t/topic-title/1234", "discourse"),
         ]
 
+        from engine.extractor_index import DEMOTED_TO_MEDIA_PLUGINS
+
         for url, expected_plugin_id in sample_urls:
             matched = self.registry.provider_for(url)
+            target = "generic" if expected_plugin_id in DEMOTED_TO_MEDIA_PLUGINS else expected_plugin_id
             self.assertEqual(
-                matched, expected_plugin_id,
-                f"URL '{url}' matched '{matched}' instead of expected '{expected_plugin_id}'"
+                matched, target,
+                f"URL '{url}' matched '{matched}' instead of expected '{target}'"
             )
 
     def test_vikingfile_direct_and_turnstile(self):

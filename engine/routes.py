@@ -25,7 +25,7 @@ _cached_adapters: list[dict[str, Any]] = []
 _adapter_cache_timestamp: float = 0.0
 
 VPN_INTERFACE_PATTERN = re.compile(
-    r"tunnel|wintun|wireguard|tap|vpn|tailscale|proton|mullvad|nord|express|cloudflare|warp|cyberghost|ipvanish",
+    r"tunnel|wintun|wireguard|tap|vpn|tailscale|proton|mullvad|nord|express|cloudflare|warp|cyberghost|ipvanish|pia|wgpia|eddie|airvpn|ivpn|ovpn|surfshark|windscribe",
     re.IGNORECASE,
 )
 
@@ -82,7 +82,12 @@ class RouteManager:
         return validated.to_dict()
 
     def profiles(self) -> list[dict[str, Any]]:
-        return self.store.list_route_profiles()
+        rows = self.store.list_route_profiles()
+        for row in rows:
+            reg = row.get("region")
+            if isinstance(reg, str) and "Â·" in reg:
+                row["region"] = reg.replace("Â·", "·")
+        return rows
 
     def delete(self, profile_id: str) -> dict[str, Any]:
         if profile_id == "direct":
@@ -166,11 +171,34 @@ class RouteManager:
                 err_msg = (
                     f"WireGuard tunnel '{profile.id}' is not active on Windows. Start the tunnel in your WireGuard app."
                     if profile.kind == "wireguard"
-                    else f"System VPN '{profile.id}' adapter is disconnected or not installed on Windows. Please connect in your VPN app."
+                    else f"System VPN '{profile.id}' adapter is disconnected or not installed. Please connect in your VPN app."
                 )
                 res = RouteHealth(profile.id, False, now, error=err_msg).to_dict()
                 self._health_cache[profile_id] = (now, res)
                 return res
+
+            # Tailscale adapter is "Up" even with no exit node selected — verify an
+            # online exit node is actually active so we never report false healthy.
+            if "tailscale" in profile.id.lower():
+                ts_err = _check_tailscale_exit_node_error()
+                if ts_err:
+                    res = RouteHealth(profile.id, False, now, error=ts_err).to_dict()
+                    self._health_cache[profile_id] = (now, res)
+                    return res
+
+            # ExpressVPN: verify daemon reports Connected and record home pub_ip for split-tunnel leak check.
+            evpn_pub_ip: str | None = None
+            if "expressvpn" in profile.id.lower():
+                try:
+                    from .vpn_providers import expressvpn as _evpn
+                    evpn_st = _evpn.status()
+                    if evpn_st.get("installed") and not evpn_st.get("connected"):
+                        res = RouteHealth(profile.id, False, now, error="ExpressVPN is disconnected. Connect in MossDL or the ExpressVPN app.").to_dict()
+                        self._health_cache[profile_id] = (now, res)
+                        return res
+                    evpn_pub_ip = evpn_st.get("pub_ip") or None
+                except Exception:
+                    pass
 
             try:
                 import httpx
@@ -179,6 +207,13 @@ class RouteManager:
                     response = client.get(target)
                     response.raise_for_status()
                     public_ip = response.json().get("ip") if "json" in response.headers.get("content-type", "") else None
+                if evpn_pub_ip and public_ip and public_ip == evpn_pub_ip:
+                    res = RouteHealth(
+                        profile.id, False, now, public_ip,
+                        error="ExpressVPN split-tunnel leak detected: MossDL traffic is exiting via your home ISP IP instead of ExpressVPN.",
+                    ).to_dict()
+                    self._health_cache[profile_id] = (now, res)
+                    return res
                 res = RouteHealth(profile.id, True, now, public_ip).to_dict()
                 self._health_cache[profile_id] = (now, res)
                 return res
@@ -208,7 +243,12 @@ class RouteManager:
                     profile.endpoint, self.resolve_secret(profile.credential_ref)
                 )
             proxy_url = route_http.proxy_url_for(proxy_profile)
-            with route_http.urlopen(target, timeout=4.0, proxy=proxy_url) as response:
+            is_tor = (
+                "tor" in profile.id.lower()
+                or (profile.endpoint and any(p in profile.endpoint for p in (":9050", ":9150")))
+            )
+            probe_timeout = 15.0 if is_tor else 4.0
+            with route_http.urlopen(target, timeout=probe_timeout, proxy=proxy_url) as response:
                 body = response.read(4096).decode("utf-8", "replace")
             public_ip = json.loads(body).get("ip") if body.lstrip().startswith("{") else body.strip() or None
             res = RouteHealth(profile.id, True, now, public_ip).to_dict()
@@ -364,6 +404,61 @@ def _detect_windows_adapters() -> list[dict[str, Any]]:
     return adapters
 
 
+def _check_tailscale_exit_node_error() -> str | None:
+    """Return an error string if Tailscale has no online exit node selected."""
+    import shutil
+    import subprocess
+    exe = shutil.which("tailscale")
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run(
+            [exe, "status", "--json"],
+            capture_output=True, text=True, timeout=4.0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0:
+            return "Tailscale daemon is not running."
+        data = json.loads(proc.stdout or "{}")
+        if data.get("BackendState") != "Running":
+            return f"Tailscale is {data.get('BackendState') or 'not running'}."
+        exit_status = data.get("ExitNodeStatus")
+        if not exit_status:
+            return "Tailscale is connected to your tailnet, but no Exit Node is active (internet traffic would bypass Tailscale)."
+        if not exit_status.get("Online", False):
+            return "Selected Tailscale Exit Node is offline."
+        return None
+    except Exception:
+        return None
+
+
+def _detect_macos_adapters() -> list[dict[str, Any]]:
+    import subprocess
+    adapters: list[dict[str, Any]] = []
+    try:
+        proc = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=3.0)
+        if proc.returncode != 0:
+            return []
+        current: str | None = None
+        is_up = False
+        has_ipv4 = False
+        for line in proc.stdout.splitlines():
+            if not line.startswith(("\t", " ")) and ":" in line:
+                if current and is_up and has_ipv4 and (current.startswith("utun") or VPN_INTERFACE_PATTERN.search(current)):
+                    adapters.append({"name": current, "description": f"macOS Tunnel Interface ({current})", "status": "Up"})
+                current = line.split(":", 1)[0].strip()
+                flags_part = line.split("<", 1)[1].split(">", 1)[0] if "<" in line else ""
+                is_up = "UP" in flags_part and "RUNNING" in flags_part
+                has_ipv4 = False
+            elif current and line.strip().startswith("inet "):
+                has_ipv4 = True
+        if current and is_up and has_ipv4 and (current.startswith("utun") or VPN_INTERFACE_PATTERN.search(current)):
+            adapters.append({"name": current, "description": f"macOS Tunnel Interface ({current})", "status": "Up"})
+    except Exception:
+        pass
+    return adapters
+
+
 def detect_system_vpn_adapters(force_refresh: bool = False) -> list[dict[str, Any]]:
     global _cached_adapters, _adapter_cache_timestamp
     now = time.time()
@@ -373,6 +468,8 @@ def detect_system_vpn_adapters(force_refresh: bool = False) -> list[dict[str, An
     adapters: list[dict[str, Any]] = []
     if sys.platform == "win32":
         adapters = _detect_windows_adapters()
+    elif sys.platform == "darwin":
+        adapters = _detect_macos_adapters()
     elif sys.platform == "linux":
         try:
             sys_class_net = "/sys/class/net"

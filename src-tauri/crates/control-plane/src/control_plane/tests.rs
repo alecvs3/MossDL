@@ -527,3 +527,93 @@ fn startup_recovery_clear_on_startup_removes_tasks_and_parts_but_keeps_completed
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dev_log_sink_redacts_rotates_and_writes_session_meta() {
+    use super::dev_log::DevLogSink;
+
+    let dir = temp_test_dir("dev_log_sink");
+    let sink = DevLogSink::with_limits(&dir, 1024, 2, 50);
+
+    let session_path = dir.join("logs").join("session.json");
+    assert!(session_path.is_file(), "session.json should be written on init");
+    let meta: serde_json::Value = serde_json::from_str(&fs::read_to_string(&session_path).unwrap()).unwrap();
+    assert_eq!(meta["session_id"].as_str().unwrap(), sink.session_id());
+
+    let id1 = sink.record(
+        "warning",
+        "shell",
+        "shell:ipc",
+        "Fetched https://example.com/file?token=supersecret&ok=1",
+        Some("ui-7".into()),
+        Some("tsk_123".into()),
+        Some(12.345),
+        Some(json!({ "authorization": "Bearer abc", "safe": "ok" })),
+        None,
+    );
+    assert_eq!(id1, 1);
+
+    let queried = sink.query(None, Some("WARN"), Some("shell:"), 10);
+    assert_eq!(queried.len(), 1);
+    assert_eq!(queried[0].level, "WARN");
+    assert_eq!(queried[0].req_id.as_deref(), Some("ui-7"));
+    assert_eq!(queried[0].task_id.as_deref(), Some("tsk_123"));
+    assert_eq!(queried[0].duration_ms, Some(12.35));
+    assert!(!queried[0].message.contains("supersecret"));
+    assert_eq!(queried[0].context.as_ref().unwrap()["authorization"], "[REDACTED]");
+    assert_eq!(queried[0].context.as_ref().unwrap()["safe"], "ok");
+
+    // Trigger rotation by writing >1024 bytes.
+    for i in 0..20 {
+        sink.record("INFO", "shell", "shell:rot", &format!("padding-line-{i}-{}", "x".repeat(80)), None, None, None, None, None);
+    }
+    let backup1 = dir.join("logs").join("shell.jsonl.1");
+    assert!(backup1.is_file(), "rotation should create shell.jsonl.1");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn router_handles_log_event_and_logs_query_natively_without_waking_python() {
+    use super::router::{RouteDecision, RustControlPlane};
+    use std::sync::Arc;
+
+    let dir = temp_test_dir("router_logs");
+    let emitter = Arc::new(|_: &str, _: serde_json::Value| {});
+    let on_cnl = Arc::new(|_| {});
+    // DB intentionally missing so store is None — log_event must STILL not wake Python.
+    let cp = RustControlPlane::new_with_cnl_port(dir.clone(), 0, emitter, on_cnl);
+
+    let res = cp.try_handle_native(
+        "log_event",
+        &json!({
+            "level": "ERROR",
+            "tier": "ui",
+            "subsystem": "ui:uncaught",
+            "message": "boom",
+            "req_id": "ui-99",
+            "task_id": "tsk_9"
+        }),
+        false,
+    ).unwrap();
+    match res {
+        RouteDecision::Handled(v) => assert_eq!(v["recorded"], json!(true)),
+        other => panic!("expected Handled, got {other:?}"),
+    }
+
+    let q = cp.try_handle_native(
+        "logs_query",
+        &json!({ "min_level": "ERROR", "subsystem": "ui:" }),
+        false,
+    ).unwrap();
+    match q {
+        RouteDecision::Handled(v) => {
+            assert_eq!(v["count"], json!(1));
+            assert_eq!(v["events"][0]["message"], "boom");
+            assert_eq!(v["events"][0]["req_id"], "ui-99");
+        }
+        other => panic!("expected Handled, got {other:?}"),
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import NeedsUser
-from .errors import ProviderMappedError
+from .errors import ProviderMappedError, QuotaExceeded
 from .plugin_catalog import load_manifest
 from .provider_sdk import ProviderContractError, declared_operations, validate_operation_envelope
 from .recipe_runtime import RecipeRuntime
@@ -177,6 +177,10 @@ def main() -> int:
         except NeedsUser as exc:
             response = {"jsonrpc": "2.0", "id": request.get("id"), "error": {
                 "type": "NeedsUser", "message": str(exc), "action": exc.action, "challenge": exc.challenge}}
+        except QuotaExceeded as exc:
+            response = {"jsonrpc": "2.0", "id": request.get("id"), "error": {
+                "type": "QuotaExceeded", "message": str(exc), "provider_id": exc.provider_id or manifest["id"],
+                "status_code": exc.status_code, "retry_after": exc.retry_after}}
         except ProviderMappedError as exc:
             response = {"jsonrpc": "2.0", "id": request.get("id"), "error": {
                 "type": "ProviderMappedError", "message": str(exc), "category": exc.category,

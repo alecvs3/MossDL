@@ -29,6 +29,11 @@ _GENERIC_WORDS = frozenset({
     "download", "file", "archive", "attachment", "stream",
     "get", "fetch", "resource", "index", "temp", "tmp", "data",
     "unknown", "unnamed", "untitled", "media",
+    "url-generator", "get-url", "redirect", "shortlink", "watch", "go", "out", "jump",
+})
+
+_WEB_SCRIPT_EXTENSIONS = frozenset({
+    "php", "asp", "aspx", "jsp", "cgi", "cfm",
 })
 
 _MEDIA_EXTENSIONS = frozenset({
@@ -98,6 +103,19 @@ def extract_header_candidates(headers: dict[str, str] | Message, url: str = "") 
     return candidates
 
 
+_CDN_VARIANT_WORDS = frozenset({
+    "orig", "original", "large", "medium", "small", "thumb", "thumbnail",
+    "preview", "full", "raw", "default", "standard", "auto", "best",
+    "high", "low", "hd", "sd", "4096x4096", "900x900", "360x360", "240x240", "120x120",
+})
+
+_KNOWN_FORMAT_EXTS = frozenset({
+    "jpg", "jpeg", "png", "webp", "gif", "avif", "bmp", "svg", "tiff",
+    "mp4", "mkv", "webm", "mov", "mp3", "m4a", "flac", "opus", "ogg", "wav",
+    "pdf", "zip", "rar", "7z",
+})
+
+
 def extract_url_candidates(url: str) -> list[TitleCandidate]:
     """Pull filename from query params and URL path."""
     candidates: list[TitleCandidate] = []
@@ -107,11 +125,23 @@ def extract_url_candidates(url: str) -> list[TitleCandidate]:
         for key in ("filename", "file", "name", "title", "fn", "fname"):
             if key in params and params[key]:
                 val = urllib.parse.unquote(params[key][0]).strip()
-                if val:
+                # Skip CDN image-size variants like ?name=orig or ?name=large
+                if val and val.lower() not in _CDN_VARIANT_WORDS:
                     candidates.append(TitleCandidate(val, "url_param"))
         leaf = urllib.parse.unquote(parsed.path.rstrip("/").rsplit("/", 1)[-1].split("?")[0])
         if leaf and "." in leaf:
             candidates.append(TitleCandidate(leaf, "url_path"))
+        elif leaf:
+            # Handle CDN URLs like pbs.twimg.com/media/ID?format=jpg&name=orig
+            fmt = ""
+            for fmt_key in ("format", "fm", "ext"):
+                if fmt_key in params and params[fmt_key]:
+                    cand_fmt = params[fmt_key][0].strip().lstrip(".").lower()
+                    if cand_fmt in _KNOWN_FORMAT_EXTS:
+                        fmt = "jpg" if cand_fmt == "jpeg" else cand_fmt
+                        break
+            if fmt:
+                candidates.append(TitleCandidate(f"{leaf}.{fmt}", "url_path"))
     except Exception:
         pass
     return candidates
@@ -195,6 +225,10 @@ def score_title_candidate(cand: TitleCandidate) -> TitleCandidate:
     if stem.lower() in _GENERIC_WORDS:
         score += _PENALTY_GENERIC_WORD
         notes.append("generic_word")
+
+    if cand.source == "url_path" and ext in _WEB_SCRIPT_EXTENSIONS:
+        score += _PENALTY_GENERIC_WORD
+        notes.append("web_script_ext")
 
     if "%" in raw or raw.startswith("?"):
         score += _PENALTY_URL_SLUG

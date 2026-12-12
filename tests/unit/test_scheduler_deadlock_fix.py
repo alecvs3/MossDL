@@ -43,14 +43,33 @@ class SchedulerDeadlockFixTests(unittest.TestCase):
         self.service.store.save(task)
 
         mock_challenge = {'page_url': 'https://datanodes.to/download/test', 'site_key': '0x4ABC'}
-        with patch.object(self.service.captcha, 'request_solution', new_callable=AsyncMock) as mock_solve:
-            mock_solve.return_value = {'turnstile_token': 'dummy_token', 'cf_clearance': 'dummy_clearance'}
-            control = self.service._controls.get(task.id) or _TaskControl()
-            with patch.object(self.service, '_download_item_with_refresh', side_effect=NeedsCaptcha(CaptchaType.TURNSTILE, mock_challenge)):
-                asyncio.run(self.service._run_task_async(task.id, {}, control, 'custom'))
 
-            updated = self.service.store.get(task.id)
-            self.assertEqual(updated.state, 'needs_user')
+        async def _run_and_assert() -> None:
+            gate = asyncio.Event()
+
+            async def _pending_solve(*_args, **_kwargs):
+                await gate.wait()
+                return {'turnstile_token': 'dummy_token', 'cf_clearance': 'dummy_clearance'}
+
+            with patch.object(self.service.captcha, 'request_solution', new_callable=AsyncMock) as mock_solve:
+                mock_solve.side_effect = _pending_solve
+                control = self.service._controls.get(task.id) or _TaskControl()
+                with patch.object(self.service.plugins, 'resolve_chain', return_value=task.resolved), \
+                     patch.object(self.service, '_download_item_with_refresh', side_effect=NeedsCaptcha(CaptchaType.TURNSTILE, mock_challenge)):
+                    # _run_task_async must return immediately (yielding the scheduler slot)
+                    # even while captcha.request_solution is still pending.
+                    await asyncio.wait_for(
+                        self.service._run_task_async(task.id, {}, control, None),
+                        timeout=5.0,
+                    )
+
+                updated = self.service.store.get(task.id)
+                self.assertEqual(updated.state, 'needs_user')
+                for pending in list(asyncio.all_tasks()):
+                    if pending is not asyncio.current_task():
+                        pending.cancel()
+
+        asyncio.run(_run_and_assert())
 
 
 if __name__ == '__main__':

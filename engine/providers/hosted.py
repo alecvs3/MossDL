@@ -185,6 +185,12 @@ class MediaFireProvider(HostedProvider):
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if re.match(r"^download\d+\.mediafire\.com$", host) or host.endswith(".mediafireusercontent.com") or host == "mediafireusercontent.com":
+            direct_name = urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1]).replace("+", " ").strip() or "download"
+            return [cls._item(url, parsed.path, direct_name, url, None, metadata={"type": "file", "final_url": url})]
+
         folder_key, _ = cls._parse_keys(url)
         if folder_key:
             return [item for item in cls.enumerate(url, secrets) if (item.metadata or {}).get("type") == "file"]
@@ -475,6 +481,9 @@ class OneFichierProvider(HostedProvider):
         if not direct:
             match = re.search(r"(https?://[^\"']+/dl/[^\"']+)", text, re.I)
             direct = html.unescape(match.group(1)) if match else None
+        if not direct and re.search(r"""<form\b[^>]*\bid=["']f1["']""", text, re.I):
+            raise NeedsUser("Continue the 1Fichier download form in your browser", "browser_handoff",
+                            {"url": final, "reason": "download_form"})
         if not direct: raise ProviderUnavailable("1Fichier download link was not present")
         name = headers.get_filename() or urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] or "download"
         return [cls._item(url, urllib.parse.urlsplit(url).query or urllib.parse.urlsplit(url).path, name, direct, metadata={"final_url": final, "type": "file"})]

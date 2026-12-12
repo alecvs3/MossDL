@@ -1,6 +1,7 @@
 // Left: your connections and every supported provider. Right: the selected
 // provider's locations, or its setup guide when nothing is imported yet.
 import React, { useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { RouteProfile } from "../../../api";
 import { Icon, ic } from "../../icons";
 import { ActionMenu, isMenuKey, menuAnchor, type MenuEntry } from "../../ui/ActionMenu";
@@ -9,19 +10,33 @@ import { PROVIDERS, providerById, providerOfRoute, type Provider } from "./provi
 import { ProviderLogo } from "./ProviderLogo";
 import { ProviderSetup } from "./ProviderSetup";
 import { ProviderLocations } from "./ProviderLocations";
+import type { AuthKind } from "./AccountSignIn";
 import type { useConnections } from "./useConnections";
 import type { RouteSettings } from "./ConnectionsSettings";
 
 type Data = ReturnType<typeof useConnections>;
 type Entry = { id: string; name: string; sub: string; provider?: Provider; kind?: "direct" | "custom"; routes: RouteProfile[] };
 
-/** Providers whose account number is enough: the engine makes the key and the locations. */
-const ACCOUNT_PROVIDERS = new Set(["mullvad"]);
+/** Tier A & 1-conf-seed WireGuard providers wired natively inside Transfer. */
+const ACCOUNT_PROVIDERS: Record<string, AuthKind> = {
+  mullvad: "account_number",
+  ivpn: "account_id",
+  nordvpn: "access_token",
+  pia: "credentials",
+  cyberghost: "credentials",
+  ipvanish: "credentials",
+  warp: "one_click",
+  ovpn: "credentials",
+  airvpn: "conf_seed",
+  surfshark: "conf_seed",
+  windscribe: "conf_seed",
+};
 
 export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChange }: {
   data: Data; activeId: string; onUse: (r: RouteProfile) => void;
   settings: RouteSettings; onSettingChange: (key: keyof RouteSettings, value: string | boolean) => void;
 }) {
+  const { t } = useTranslation();
   const [selected, setSelected] = useState<string>(() => {
     const active = data.routes.find((r) => r.id === activeId);
     return (active && providerOfRoute(active)) || "direct";
@@ -37,20 +52,26 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
       const p = providerOfRoute(r);
       if (p) byProvider.set(p, [...(byProvider.get(p) ?? []), r]);
     }
-    const direct: Entry = { id: "direct", name: "Direct", sub: "No tunnel · your own connection", kind: "direct", routes: byProvider.get("direct") ?? [] };
+    const direct: Entry = { id: "direct", name: t("routesExt.direct"), sub: t("routesExt.directSubtitle"), kind: "direct", routes: byProvider.get("direct") ?? [] };
     const mine: Entry[] = [];
     const rest: Entry[] = [];
     for (const provider of PROVIDERS) {
       const routes = byProvider.get(provider.id) ?? [];
-      const e: Entry = { id: provider.id, name: provider.name, provider, routes, sub: routes.length ? `${routes.length} location${routes.length === 1 ? "" : "s"}` : provider.badge };
+      const e: Entry = {
+        id: provider.id,
+        name: provider.name,
+        provider,
+        routes,
+        sub: routes.length ? (routes.length === 1 ? t("routesExt.locationCountOne", { count: routes.length }) : t("routesExt.locationCountOther", { count: routes.length })) : provider.badge,
+      };
       (routes.length ? mine : rest).push(e);
     }
     const custom = byProvider.get("custom") ?? [];
-    if (custom.length) mine.push({ id: "custom", name: "Other WireGuard", sub: `${custom.length} imported`, kind: "custom", routes: custom });
+    if (custom.length) mine.push({ id: "custom", name: t("routesExt.otherWireGuard"), sub: t("routesExt.countImported", { count: custom.length }), kind: "custom", routes: custom });
     const q = query.trim().toLowerCase();
     const match = (e: Entry) => !q || e.name.toLowerCase().includes(q);
     return { mine: [direct, ...mine].filter(match), rest: rest.filter(match) };
-  }, [data.routes, query]);
+  }, [data.routes, query, t]);
   const flat = [...entries.mine, ...entries.rest];
   const current = flat.find((e) => e.id === selected) ?? entries.mine[0];
 
@@ -64,27 +85,27 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
     if (e.kind === "direct") {
       const route = e.routes[0];
       return [
-        { label: "Use for downloads", checked: activeId === route?.id || activeId === "auto", onSelect: () => route && onUse(route) },
-        { label: "Check connection", icon: ic.refreshCw, onSelect: () => route && void data.check(route) },
+        { label: t("routesExt.useForDownloads"), checked: activeId === route?.id || activeId === "auto", onSelect: () => route && onUse(route) },
+        { label: t("routesExt.checkConnection"), icon: ic.refreshCw, onSelect: () => route && void data.check(route) },
       ];
     }
     if (!e.routes.length && e.provider) return [
-      { label: `Set up ${e.name}`, icon: ic.plus, kbd: "Enter", onSelect: () => select(e.id) },
-      ...(e.provider.guideUrl ? [{ label: "Open setup page", icon: ic.externalLink, onSelect: () => window.open(e.provider!.guideUrl, "_blank", "noopener") }] : []),
-      ...(e.provider.githubToolUrl ? [{ label: `Open ${e.provider.githubToolLabel ?? "community tool"}`, icon: ic.externalLink, onSelect: () => window.open(e.provider!.githubToolUrl, "_blank", "noopener") }] : []),
+      { label: t("routesExt.setUpProvider", { name: e.name }), icon: ic.plus, kbd: "Enter", onSelect: () => select(e.id) },
+      ...(e.provider.guideUrl ? [{ label: t("routesExt.openSetupPage"), icon: ic.externalLink, onSelect: () => window.open(e.provider!.guideUrl, "_blank", "noopener") }] : []),
+      ...(e.provider.githubToolUrl ? [{ label: t("routesExt.openTool", { name: e.provider.githubToolLabel ?? t("routesExt.communityToolLower") }), icon: ic.externalLink, onSelect: () => window.open(e.provider!.githubToolUrl, "_blank", "noopener") }] : []),
     ];
     return [
-      { label: "Check every location", icon: ic.refreshCw, onSelect: () => void data.checkMany(e.routes) },
-      { label: "Use the next healthy connection", icon: ic.swap, onSelect: async () => {
+      { label: t("routesExt.checkEveryLocation"), icon: ic.refreshCw, onSelect: () => void data.checkMany(e.routes) },
+      { label: t("routesExt.useNextHealthyConnection"), icon: ic.swap, onSelect: async () => {
         const next = await data.nextBest(activeId);
-        if (next) { onUse(next); toast(`Downloads now use ${next.region || next.id}`, { tone: "ok" }); }
-        else toast("No other healthy connection right now");
+        if (next) { onUse(next); toast(t("routesExt.downloadsNowUse", { name: next.region || next.id }), { tone: "ok" }); }
+        else toast(t("routesExt.noOtherHealthyConnection"));
       } },
       "-",
-      { label: "Import more locations…", icon: ic.upload, onSelect: () => { select(e.id); setShowGuide(true); } },
-      ...(e.provider ? [{ label: "Show setup guide", icon: ic.book, onSelect: () => { select(e.id); setShowGuide(true); } }] : []),
+      { label: t("routesExt.importMoreLocations"), icon: ic.upload, onSelect: () => { select(e.id); setShowGuide(true); } },
+      ...(e.provider ? [{ label: t("routesExt.showSetupGuide"), icon: ic.book, onSelect: () => { select(e.id); setShowGuide(true); } }] : []),
       "-",
-      { label: `Remove all ${e.routes.length} locations`, icon: ic.trash, danger: true, onSelect: () => data.remove(e.routes, e.name) },
+      { label: t("routesExt.removeAllLocations", { count: e.routes.length }), icon: ic.trash, danger: true, onSelect: () => data.remove(e.routes, e.name) },
     ];
   };
 
@@ -98,7 +119,7 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
     else if (isMenuKey(ev) && current) {
       ev.preventDefault();
       const el = listRef.current?.querySelector(`[data-entry="${current.id}"]`);
-      if (el) { const at = menuAnchor(el); setMenu({ ...at, items: entryMenu(current), label: `Actions for ${current.name}` }); }
+      if (el) { const at = menuAnchor(el); setMenu({ ...at, items: entryMenu(current), label: t("routesExt.actionsFor", { name: current.name }) }); }
     }
   };
 
@@ -113,35 +134,35 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
         tabIndex={current?.id === e.id ? 0 : -1}
         className={`cx-conn${current?.id === e.id ? " on" : ""}${e.routes.length || e.kind ? "" : " off"}`}
         onClick={() => select(e.id)}
-        onContextMenu={(ev) => { ev.preventDefault(); select(e.id); setMenu({ x: ev.clientX, y: ev.clientY, items: entryMenu(e), label: `Actions for ${e.name}` }); }}
+        onContextMenu={(ev) => { ev.preventDefault(); select(e.id); setMenu({ x: ev.clientX, y: ev.clientY, items: entryMenu(e), label: t("routesExt.actionsFor", { name: e.name }) }); }}
       >
         <ProviderLogo provider={e.provider} kind={e.kind} size={30} />
         <span className="cx-conn-text">
           <span className="cx-conn-name">{e.name}</span>
           <span className="cx-conn-sub">{e.sub}</span>
         </span>
-        {isActive && <span className="ui-dot ok" title="Used for downloads" aria-label="Used for downloads" />}
+        {isActive && <span className="ui-dot ok" title={t("routesExt.usedForDownloads")} aria-label={t("routesExt.usedForDownloads")} />}
       </div>
     );
   };
 
   return (
     <div className="cx-split">
-      <aside className="cx-list" aria-label="Providers">
+      <aside className="cx-list" aria-label={t("routesExt.providers")}>
         <label className="cx-search">
           <Icon d={ic.search} size={12} />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a provider" aria-label="Find a provider" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("routesExt.findProvider")} aria-label={t("routesExt.findProvider")} />
         </label>
-        <div role="listbox" aria-label="Connections" ref={listRef} onKeyDown={onListKey} className="cx-listbox">
-          {entries.mine.length > 0 && <div className="cx-sec" role="presentation">Your connections</div>}
+        <div role="listbox" aria-label={t("routesExt.connections")} ref={listRef} onKeyDown={onListKey} className="cx-listbox">
+          {entries.mine.length > 0 && <div className="cx-sec" role="presentation">{t("routesExt.yourConnections")}</div>}
           {entries.mine.map(item)}
-          {entries.rest.length > 0 && <div className="cx-sec" role="presentation">All providers · {entries.rest.length}</div>}
+          {entries.rest.length > 0 && <div className="cx-sec" role="presentation">{t("routesExt.allProvidersCount", { count: entries.rest.length })}</div>}
           {entries.rest.map(item)}
-          {!flat.length && <p className="ui-empty">No provider matches. Any WireGuard provider works through “Other WireGuard” — import its .conf.</p>}
+          {!flat.length && <p className="ui-empty">{t("routesExt.noProviderMatches")}</p>}
         </div>
         <button type="button" className="cx-conn cx-import" onClick={() => { select("custom"); setShowGuide(true); }}>
           <ProviderLogo kind="import" size={30} />
-          <span className="cx-conn-text"><span className="cx-conn-name">Import WireGuard .conf</span><span className="cx-conn-sub">Any provider</span></span>
+          <span className="cx-conn-text"><span className="cx-conn-name">{t("routesExt.importWireGuardConf")}</span><span className="cx-conn-sub">{t("routesExt.anyProvider")}</span></span>
         </button>
       </aside>
 
@@ -165,15 +186,28 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
             onImport={async (conf, location) => {
               const route = await data.importWireguard(current.provider?.id ?? "custom", conf, location);
               setShowGuide(false);
-              toast(`Imported ${location}`, { tone: "ok" });
+              toast(t("routesExt.importedLocation", { location }), { tone: "ok" });
+              if (route) void data.check(route);
+            }}
+            onAddSystemVpn={async (label) => {
+              const route = await data.addSystemVpn(current.provider?.id ?? "system", label);
+              setShowGuide(false);
+              toast(t("routesExt.addedSystemVpn", { label }), { tone: "ok" });
+              if (route) void data.check(route);
+            }}
+            onAddTor={async (port, label) => {
+              const route = await data.addTorRoute(port, label);
+              setShowGuide(false);
+              toast(t("routesExt.addedRoute", { label }), { tone: "ok" });
               if (route) void data.check(route);
             }}
             onBack={current.routes.length ? () => setShowGuide(false) : undefined}
-            account={ACCOUNT_PROVIDERS.has(current.id) ? {
+            account={ACCOUNT_PROVIDERS[current.id] ? {
+              authKind: ACCOUNT_PROVIDERS[current.id],
               locations: current.routes.filter((r) => r.peer_public_key).length,
-              onSignIn: async (n) => { await data.account("signIn", current.id, n); setShowGuide(false); toast(`Signed in to ${current.name}`, { tone: "ok" }); },
-              onRefresh: async () => { await data.account("refresh", current.id); toast("Server list updated", { tone: "ok" }); },
-              onSignOut: async () => { await data.account("signOut", current.id); toast(`Signed out of ${current.name}`); },
+              onSignIn: async (payload) => { await data.account("signIn", current.id, payload); setShowGuide(false); toast(t("routesExt.signedInToProvider", { name: current.name }), { tone: "ok" }); },
+              onRefresh: async () => { await data.account("refresh", current.id); toast(t("routesExt.serverListUpdated"), { tone: "ok" }); },
+              onSignOut: async () => { await data.account("signOut", current.id); toast(t("routesExt.signedOutOfProvider", { name: current.name })); },
             } : undefined}
           />
         ))}

@@ -1,0 +1,136 @@
+{
+  "as_of": "2026-12-11",
+  "platform": "Windows x64",
+  "method": "Central directory only. Published digest recorded, whole archive not verified. Index bytes exclude one-byte probe.",
+  "filters_at_commit": "4ac3c7f",
+  "archives": [
+    {
+      "release": "https://github.com/clearcotelabs/clearcote-browser/releases/tag/v0.1.0-pre.25",
+      "asset": "clearcote-151.0.7922.108-windows-x64.zip",
+      "asset_id": 685123192,
+      "published_digest": "sha256:a3e3455c4c2da6187c9224563d99651a0cfd1a2bac5f70c2f9a19366c4c541cd",
+      "archive_bytes": 204317302,
+      "index_bytes_read": 524288,
+      "kept": 25,
+      "skipped": 657,
+      "kept_compressed_bytes": 165476890,
+      "kept_uncompressed_bytes": 345589464,
+      "largest_by_uncompressed_bytes": [
+        {
+          "member": "chrome.dll",
+          "compressed_bytes": 131106516,
+          "uncompressed_bytes": 292449792
+        },
+        {
+          "member": "resources.pak",
+          "compressed_bytes": 18139245,
+          "uncompressed_bytes": 18272077
+        },
+        {
+          "member": "icudtl.dat",
+          "compressed_bytes": 4641288,
+          "uncompressed_bytes": 10876560
+        },
+        {
+          "member": "vk_swiftshader.dll",
+          "compressed_bytes": 2180338,
+          "uncompressed_bytes": 5455872
+        },
+        {
+          "member": "d3dcompiler_47.dll",
+          "compressed_bytes": 2155787,
+          "uncompressed_bytes": 4741464
+        },
+        {
+          "member": "chrome.exe",
+          "compressed_bytes": 1947664,
+          "uncompressed_bytes": 3869184
+        },
+        {
+          "member": "chrome_elf.dll",
+          "compressed_bytes": 1257869,
+          "uncompressed_bytes": 2626048
+        },
+        {
+          "member": "ucrtbase.dll",
+          "compressed_bytes": 653888,
+          "uncompressed_bytes": 1362264
+        },
+        {
+          "member": "chrome_200_percent.pak",
+          "compressed_bytes": 1176395,
+          "uncompressed_bytes": 1224679
+        },
+        {
+          "member": "vulkan-1.dll",
+          "compressed_bytes": 367207,
+          "uncompressed_bytes": 965120
+        }
+      ]
+    },
+    {
+      "release": "https://github.com/daijro/camoufox/releases/tag/v159.0-beta.43",
+      "asset": "camoufox-159.0-beta.43-win.x86_64.zip",
+      "asset_id": 780818488,
+      "published_digest": "sha256:e9bba4a1057dec1ecb84c40d860529b67ecd18a70a3ad47ad4055522f3b092b4",
+      "archive_bytes": 1327924520,
+      "index_bytes_read": 524288,
+      "kept": 54,
+      "skipped": 2185,
+      "kept_compressed_bytes": 170740085,
+      "kept_uncompressed_bytes": 398320144,
+      "largest_by_uncompressed_bytes": [
+        {
+          "member": "xul.dll",
+          "compressed_bytes": 75776728,
+          "uncompressed_bytes": 183095808
+        },
+        {
+          "member": "browser/omni.ja",
+          "compressed_bytes": 38202912,
+          "uncompressed_bytes": 83006222
+        },
+        {
+          "member": "omni.ja",
+          "compressed_bytes": 32044849,
+          "uncompressed_bytes": 68288472
+        },
+        {
+          "member": "dxcompiler.dll",
+          "compressed_bytes": 9408552,
+          "uncompressed_bytes": 24212480
+        },
+        {
+          "member": "gkcodecs.dll",
+          "compressed_bytes": 3793726,
+          "uncompressed_bytes": 11073536
+        },
+        {
+          "member": "libGLESv2.dll",
+          "compressed_bytes": 1790827,
+          "uncompressed_bytes": 4872704
+        },
+        {
+          "member": "mozavcodec.dll",
+          "compressed_bytes": 1461668,
+          "uncompressed_bytes": 4045312
+        },
+        {
+          "member": "nss3.dll",
+          "compressed_bytes": 1595692,
+          "uncompressed_bytes": 3238912
+        },
+        {
+          "member": "Microsoft.WindowsAppRuntime.dll",
+          "compressed_bytes": 859206,
+          "uncompressed_bytes": 2608480
+        },
+        {
+          "member": "Microsoft.UI.Input.dll",
+          "compressed_bytes": 570469,
+          "uncompressed_bytes": 1599256
+        }
+      ]
+    }
+  ]
+}

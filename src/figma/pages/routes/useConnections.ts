@@ -1,9 +1,10 @@
 // Engine state and actions behind Connections. Route profiles, health checks
 // and proxy tests all come from the engine; nothing here invents a status.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  checkRouteHealth, deleteRouteProfile, getTunnelStatus, listRouteProfiles, nextHealthyRoute, putSecret,
-  providerAccountRefresh, providerAccountSignIn, providerAccountSignOut, saveRouteProfile, saveWireguardRoute, testProxyDownload, type RouteProfile, type TunnelStatus,
+  checkRouteHealth, deleteRouteProfile, getDefaultVpn, getTunnelStatus, listRouteProfiles, nextHealthyRoute, putSecret,
+  providerAccountRefresh, providerAccountSignIn, providerAccountSignOut, rotateTorCircuit, saveRouteProfile, saveWireguardRoute,
+  setDefaultVpn, testProxyDownload, vpnConnect, vpnDisconnect, type ProviderSignInPayload, type RouteProfile, type TunnelStatus,
 } from "../../../api";
 import { emitLog } from "../../../lib/telemetry";
 import { toast, toastUndo } from "../../ui/Toasts";
@@ -21,9 +22,14 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function useConnections(initial: RouteProfile[]) {
   const [routes, setRoutes] = useState<RouteProfile[]>(initial);
   const [health, setHealth] = useState<Record<string, Health>>({});
+  const [defaultVpnId, setDefaultVpnId] = useState<string>("");
 
   const reload = useCallback(async () => {
-    try { setRoutes(await listRouteProfiles()); }
+    try {
+      const [list, def] = await Promise.all([listRouteProfiles(), getDefaultVpn().catch(() => ({ default_route_id: "" }))]);
+      setRoutes(list);
+      setDefaultVpnId(def.default_route_id || "");
+    }
     catch (e) { void emitLog("WARNING", "ui:connections", "Could not list routes", {}, e); toast(`Couldn't load connections: ${message(e)}`, { tone: "danger" }); }
   }, []);
   useEffect(() => { void reload(); }, [reload]);
@@ -104,14 +110,130 @@ export function useConnections(initial: RouteProfile[]) {
   }, []);
 
   /** Account sign-in / refresh / sign-out; each reloads the locations the engine made. */
-  const account = useCallback(async (action: "signIn" | "refresh" | "signOut", provider: string, accountNumber = "") => {
-    if (action === "signIn") await providerAccountSignIn(provider, accountNumber);
+  const account = useCallback(async (action: "signIn" | "refresh" | "signOut", provider: string, payload: string | ProviderSignInPayload = {}) => {
+    if (action === "signIn") await providerAccountSignIn(provider, payload);
     else if (action === "refresh") await providerAccountRefresh(provider);
     else await providerAccountSignOut(provider);
     await reload();
   }, [reload]);
 
-  const nextBest = useCallback(async (current: string | null) => (await nextHealthyRoute(current)).route, []);
+  const rotateTor = useCallback(async (route: RouteProfile) => {
+    mark(route.id, { checking: true });
+    try {
+      const res = await rotateTorCircuit(route.id);
+      mark(route.id, {
+        checking: false,
+        healthy: res.health?.healthy ?? false,
+        checkedAt: res.health?.checked_at ? res.health.checked_at * 1000 : Date.now(),
+        ip: res.health?.public_ip ?? null,
+        error: res.health?.healthy ? null : (res.health?.error ?? "Circuit rotation failed"),
+      });
+      toast(res.health?.public_ip ? `New Tor circuit · ${res.health.public_ip}` : "Requested new Tor circuit", { tone: "ok" });
+    } catch (e) {
+      const msg = message(e);
+      mark(route.id, { checking: false, healthy: false, checkedAt: Date.now(), error: msg });
+      toast(`Tor circuit rotation failed: ${msg}`, { tone: "danger" });
+    }
+  }, []);
 
-  return { routes, health, reload, check, checkMany, setEnabled, remove, importWireguard, importProxies, account, nextBest };
+  const nextBest = useCallback(async (current: string | null) => {
+    const res = await nextHealthyRoute(current);
+    await reload();
+    if (res.route && res.health) {
+      mark(res.route.id, {
+        checking: false,
+        healthy: res.health.healthy,
+        checkedAt: res.health.checked_at ? res.health.checked_at * 1000 : Date.now(),
+        ip: res.health.public_ip ?? res.new_ip ?? null,
+        error: res.health.healthy ? null : (res.health.error ?? null),
+      });
+    }
+    return res.route;
+  }, [reload]);
+
+  const switching = useRef(false);
+  /** Publish the route the engine selected, including when its health probe fails. */
+  const connect = useCallback(async (route: RouteProfile, onActive: (id: string) => void) => {
+    if (switching.current) return false;
+    switching.current = true;
+    mark(route.id, { checking: true });
+    try {
+      if (route.kind === "direct") {
+        const res = await vpnDisconnect();
+        onActive(res.active_route_id);
+        if (res.previous_route_id !== res.active_route_id) {
+          setHealth((all) => {
+            const next = { ...all };
+            delete next[res.previous_route_id];
+            return next;
+          });
+        }
+        await check(route);
+        return true;
+      }
+      const res = await vpnConnect(route.id);
+      onActive(res.active_route_id);
+      mark(route.id, {
+        checking: false,
+        healthy: res.connected,
+        checkedAt: res.health?.checked_at ? res.health.checked_at * 1000 : Date.now(),
+        ip: res.health?.public_ip ?? null,
+        error: res.connected ? null : (res.health?.error ?? "Connection failed"),
+        tunnel: res.tunnel ?? null,
+      });
+      if (!res.connected && res.health?.error) {
+        toast(`Could not connect to ${route.region || route.id}: ${res.health.error}`, { tone: "danger" });
+      }
+      return res.connected;
+    } catch (e) {
+      const msg = message(e);
+      const direct = route.kind === "direct";
+      void emitLog("WARNING", "ui:connections", direct ? "VPN disconnect failed" : "VPN connect failed", { route: route.id }, e);
+      mark(route.id, { checking: false, healthy: false, checkedAt: Date.now(), error: msg });
+      toast(direct ? `Could not disconnect: ${msg}` : `Could not connect to ${route.region || route.id}: ${msg}`, { tone: "danger" });
+      return false;
+    } finally {
+      switching.current = false;
+    }
+  }, [check]);
+
+  const disconnect = useCallback(async () => {
+    try {
+      await vpnDisconnect();
+    } catch (e) {
+      void emitLog("WARNING", "ui:connections", "VPN disconnect failed", {}, e);
+    }
+  }, []);
+
+  /** Creates a System VPN route profile linked to a provider (e.g. ExpressVPN, CyberGhost, Tailscale). */
+  const addSystemVpn = useCallback(async (providerId: string, label: string) => {
+    const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "adapter";
+    const id = `sys-${providerId}-${slug}`;
+    await saveRouteProfile({ id, kind: "system_vpn", region: label, enabled: true });
+    const fresh = await listRouteProfiles();
+    setRoutes(fresh);
+    return fresh.find((r) => r.id === id) ?? null;
+  }, []);
+
+  /** Creates a Tor SOCKS5 route profile (9050 system Tor or 9150 Tor Browser). */
+  const addTorRoute = useCallback(async (port: number, label: string) => {
+    const id = `tor-local-${port}`;
+    await saveRouteProfile({ id, kind: "socks5", endpoint: `socks5://127.0.0.1:${port}`, region: label, enabled: true });
+    const fresh = await listRouteProfiles();
+    setRoutes(fresh);
+    return fresh.find((r) => r.id === id) ?? null;
+  }, []);
+
+  const setDefault = useCallback(async (route: RouteProfile | null) => {
+    const id = route?.id ?? "";
+    const res = await setDefaultVpn(id);
+    setDefaultVpnId(res.default_route_id || "");
+    toast(route ? `Default VPN set to ${route.region || route.id}` : "Default VPN cleared", { tone: "ok" });
+  }, []);
+
+  return {
+    routes, health, defaultVpnId, reload, check, checkMany, setEnabled, remove,
+    importWireguard, importProxies, account, nextBest,
+    connect, disconnect, addSystemVpn, addTorRoute, rotateTor, setDefault,
+  };
 }

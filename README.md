@@ -1,14 +1,16 @@
 <div align="center">
 
 <a href="https://github.com/alecvs3/MossDL">
-  <img src="src/figma/assets/brand/mossdl-logo.svg" width="128" height="128" alt="MossDL logo: a moss-covered Earth with a download arrow badge">
+  <img src="src/figma/assets/brand/mossdl-logo.svg" width="80" height="80" alt="MossDL logo: a moss-covered Earth with a download arrow badge">
 </a>
 
 <h1>MossDL</h1>
 
-<p><strong>All-in-one download manager for the whole download process.</strong></p>
+<!-- languages -->
+<p><strong>English</strong> · <a href="docs/readme/es.md">Español</a> · <a href="docs/readme/fr.md">Français</a> · <a href="docs/readme/de.md">Deutsch</a> · <a href="docs/readme/pt-BR.md">Português (Brasil)</a> · <a href="docs/readme/zh-Hans.md">简体中文</a> · <a href="docs/readme/ja.md">日本語</a></p>
+<!-- /languages -->
 
-<p>A download manager that finds the file behind the page, and fetches it on the connection you choose.</p>
+<p>Find files on a page, choose a connection, and manage your downloads on Windows, macOS, and Linux.</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download</strong></a> ·
@@ -28,47 +30,19 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/hero-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/hero-light.png">
-  <img src="docs/brand/hero-dark.png" width="880" alt="The MossDL Downloads page: a package of files downloading in parallel, with per-file speed, progress and the connection each one uses">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/brand/demo-poster.png">
+  <source type="image/avif" media="(prefers-color-scheme: light)" srcset="docs/brand/demo-light.avif">
+  <source type="image/avif" media="(prefers-color-scheme: dark)" srcset="docs/brand/demo-dark.avif">
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/demo-light.gif">
+  <img src="docs/brand/demo-dark.gif" width="880" alt="MossDL finds a mirror in Explore, waits for the countdown, and shows the file’s progress in Downloads.">
 </picture>
 
 </div>
 
 > [!NOTE]
-> MossDL is early software (v0.3). Release installers are not code-signed yet, so Windows SmartScreen or macOS Gatekeeper will warn you the first time you run one. See [Install](#install) for SHA-256 verification.
+> MossDL is early software (v0.4). Release installers are not code-signed yet, so Windows SmartScreen or macOS Gatekeeper will warn you the first time you run one. See [Install](#install) for SHA-256 verification.
 
-## Why MossDL
-
-Most download managers start from a direct link. On file hosts you rarely have one: there is a post, a mirror page, a "free download" button, a countdown and sometimes a captcha before the file itself. MossDL handles those steps for you. It reads the page, blocks the ads, waits out the timer, asks you when a human is actually needed, and then downloads the file over several connections at once.
-
-It also lets you choose which connection each download uses. A WireGuard location, a Mullvad city, a proxy or your normal connection can each carry a download, and they run side by side inside the app. Nothing needs to be installed system-wide and no admin rights are required.
-
-## Contents
-
-- [See it work](#see-it-work)
-- [Features](#features)
-- [Install](#install)
-- [Browser extension](#browser-extension)
-- [Privacy](#privacy)
-- [How MossDL compares](#how-mossdl-compares)
-- [Building from source](#building-from-source)
-- [Contributing](#contributing)
-- [Requesting a site](#requesting-a-site)
-- [Acknowledgements](#acknowledgements)
-- [License](#license)
-
-## See it work
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/demo-dark.gif">
-    <source media="(prefers-color-scheme: light)" srcset="docs/brand/demo-light.gif">
-    <img src="docs/brand/demo-dark.gif" width="880" alt="Demo: a file-host link is pasted into MossDL, Explore walks past the mirror page and countdown, and the file starts downloading over eight connections">
-  </picture>
-</p>
-
-<p align="center"><a href="docs/brand/demo.mp4">Watch the full demo with sound (MP4)</a></p>
+[Features](#features) · [Install](#install) · [Comparisons](#how-mossdl-compares) · [Contributing](#contributing) · [Request a site](#requesting-a-site)
 
 ## Features
 
@@ -80,7 +54,7 @@ It also lets you choose which connection each download uses. A WireGuard locatio
 
 ### Get past the pages in front of the file
 - **Explore.** Paste a link or a whole page. MossDL works out whether it is a file, a file-host folder, a shortened link or a page full of links, and shows everything it found in one sortable tree for you to pick from.
-- **80 provider plugins** for file hosts, cloud drives and media sites (MEGA, Google Drive, Dropbox, OneDrive, MediaFire, pixeldrain, Gofile, 1fichier, WeTransfer, Internet Archive and more), plus generic handlers for ordinary web pages and unencrypted HLS/DASH streams.
+- **87 provider plugins** for file hosts, cloud drives, mod lockers and media sites (MEGA, Google Drive, Dropbox, OneDrive, Hugging Face, MediaFire, pixeldrain, Gofile, 1fichier, TeraBox, SwissTransfer, SourceForge, Modrinth, WeTransfer, Internet Archive and more), plus `gallery-dl`, RSS/Atom feeds, S3/open directories, ordinary web pages and unencrypted HLS/DASH streams.
 - **Follows download buttons.** On multi-page hosts, MossDL clicks through mirror pages, "free download" buttons and countdowns in a separate browser it controls, and stops as soon as the server hands over a file. Every skipped button is logged with the reason.
 - **Click'N'Load (CNL / CNL2).** Native local listener receives encrypted link containers directly from sites that offer Click'N'Load buttons.
 - **Short links unwrapped** before you download, where possible.
@@ -92,7 +66,7 @@ It also lets you choose which connection each download uses. A WireGuard locatio
 
 ### Choose the connection for each download
 - **WireGuard inside the app.** Import a `.conf` and MossDL runs the tunnel itself. There is no WireGuard client or driver to install, you don't need admin rights, and several locations can be active at once.
-- **Sign in to Mullvad** with your account number. Every Mullvad city becomes a location you can pick, using a single device key.
+- **Native VPN providers & Mullvad.** Sign in to Mullvad, NordVPN, IVPN, PIA, OVPN, CyberGhost, IPVanish, Cloudflare WARP, Tailscale, ExpressVPN, Windscribe or Tor directly from Connections.
 - **HTTP and SOCKS5 proxies**, plus detection of a system-wide VPN you already use.
 - **Nothing goes out the wrong way.** Page crawls, link resolving and icon fetches use the selected connection too. If that connection can't carry a request, the request fails instead of silently going out on your normal connection.
 - **Hit a download quota?** MossDL can switch to the next healthy connection. You decide whether proxies, or your direct connection, are allowed in that rotation.
@@ -104,11 +78,11 @@ It also lets you choose which connection each download uses. A WireGuard locatio
 - **Captchas page.** See what's waiting, what was solved before, and which solvers are available.
 
 ### Unpack what you downloaded
-- **Archives are extracted** in a separate sandboxed worker (ZIP, 7z, TAR and gzip). Output goes to a staging folder first and is only moved into place once extraction succeeds.
+- **Archives are extracted automatically** (both single-part and multi-part, configurable in Settings) in a separate sandboxed worker (ZIP, 7z, TAR and gzip). Output goes to a staging folder first and is only moved into place once extraction succeeds.
 - **RAR** is extracted with your own [7-Zip](https://www.7-zip.org/) if it is installed. No RAR code ships with MossDL.
 
 ### A desktop app that behaves like one
-- Native Windows 11 look with Mica (plus macOS and Linux builds), five themes (Midnight, Graphite, Indigo, Evergreen and Daylight) or Match System, adjustable interface scale and row density.
+- Native Windows 11 look with Mica (plus macOS and Linux builds), 26 languages with live switching, interactive onboarding tours, five themes (Midnight, Graphite, Indigo, Evergreen and Daylight) or Match System, adjustable interface scale and row density.
 - Explorer-style customizable column headers with an integrated inline filter, tray icon, launch on startup, notifications with sounds, rebindable keyboard shortcuts, an optional clipboard watcher, and a History page that keeps finished downloads across restarts.
 
 <p align="center">
@@ -225,6 +199,7 @@ python scripts/check_all.py --profile fast
 Bug reports, fixes and new site plugins are welcome.
 
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) and keep changes small and focused.
+- To improve a translation, follow the [README and homepage translation guide](docs/readme/TRANSLATING.md).
 - `python scripts/check_all.py --profile fast` must pass with zero errors.
 - Open an [issue](https://github.com/alecvs3/MossDL/issues/new/choose) before starting on large changes.
 - Security problems: please report them privately as described in [SECURITY.md](SECURITY.md), not in a public issue.

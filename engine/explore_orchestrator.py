@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
@@ -22,12 +23,23 @@ from .url_cleanup import strip_tracking_params
 from . import route_http
 from .dom_cleaner import DomCleaner, is_solver_blocked_embed
 from .element_scorer import ElementScorer, MatrixElement
+from .errors import NeedsUser
 from .explore_auth import ExploreAuth
+from .explore_listing import rank_listing
+from .explore_session import is_locker_navigation, source_referer
+from .explore_state_machine import compute_confidence_margin
 from .file_classifier import classify_file
 from .host_capability import host_capability_cache
 from .http_client import clearance_cache
 from .live_dom_extractor import extract_structured_media, merge_live_elements
 from .telemetry import telemetry_bus
+from .explore_mirror_rows import rank_download_controls, rank_mirror_rows
+from .explore_text_links import declared_text_links
+from .explore_intent import download_requires_login
+from .page_state_detector import (
+    NON_BLOCKING_ESCALATION_SIGNALS, TURNSTILE_WIDGET, analyze_page_state, is_monetized_gate_host, login_required,
+)
+from .reliability import has_html_prefix
 
 _DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -35,28 +47,14 @@ _DEFAULT_UA = (
     "Chrome/128.0.0.0 Safari/537.36"
 )
 
-_BOT_BODY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("cloudflare_challenge", re.compile(r"just a moment\.\.\.|cf-browser-verification|cf-turnstile|challenges\.cloudflare\.com", re.I)),
-    ("ddos_guard", re.compile(r"ddos-guard|checking your browser before accessing", re.I)),
-    ("captcha_gate", re.compile(r"are you a robot|verify you are human|hcaptcha\.com/1/api\.js|g-recaptcha", re.I)),
-    ("reddit_block", re.compile(r"whoa there, pardner|you've been blocked by network security|please wait a few minutes before you try again", re.I)),
-    ("perimeterx_datadome", re.compile(r"px-captcha|geo\.captcha-delivery\.com|datadome", re.I)),
-    ("js_challenge_form", re.compile(r"document\.forms\[0\].{0,200}(?:onsubmit|submit\()", re.I | re.S)),
-]
-
-_SPA_SHELL_RE = re.compile(
-    r'(<div\s+id=["\'](?:root|app|__next)["\']\s*>\s*</div>|<shreddit-app|window\.__INITIAL_STATE__)',
+_INCLUDE_FRAGMENT_RE = re.compile(
+    r'<include-fragment\b[^>]*\bsrc=["\']([^"\']*expanded_assets[^"\']*)["\'][^>]*>',
     re.I,
 )
 
 _POST_RENDER_CAPTCHA_RE = re.compile(
-    r"(prove your humanity|verify you are human|are you a robot|just a moment\.\.\.|"
-    r"cf-turnstile|challenges\.cloudflare\.com|hcaptcha\.com/1/api\.js|px-captcha)",
-    re.I,
-)
-
-_POST_RENDER_LOGIN_RE = re.compile(
-    r"(log in to continue|sign in to continue|you must be logged in|account authentication is required)",
+    r"(prove your humanity|verify you are human|are you a robot|"
+    r"hcaptcha\.com/1/api\.js|px-captcha)",
     re.I,
 )
 
@@ -97,6 +95,8 @@ def _is_direct_file_response(headers: dict[str, str], final_url: str) -> tuple[b
     disp = lower_hdrs.get("content-disposition", "")
     ctype = lower_hdrs.get("content-type", "").strip()
     is_attachment = "attachment" in disp.lower()
+    if ctype.lower().split(";", 1)[0] in {"text/html", "application/xhtml+xml"}:
+        return False, ""
     is_non_html = bool(ctype) and not _HTML_LIKE_MIME_RE.search(ctype)
     if not is_attachment and not is_non_html:
         return False, ""
@@ -108,6 +108,70 @@ def _is_direct_file_response(headers: dict[str, str], final_url: str) -> tuple[b
         path = urllib.parse.urlsplit(final_url).path
         filename = urllib.parse.unquote(path.rsplit("/", 1)[-1]).strip() or "download"
     return True, filename
+
+
+_HOST_ARCH_X64_RE = re.compile(r"\b(?:x86_64|x64|win64|amd64|64[-_ ]?bit)\b", re.I)
+_HOST_ARCH_ALT_RE = re.compile(r"\b(?:win32|x86(?!_64)|i386|i686|32[-_ ]?bit|arm64|aarch64)\b", re.I)
+_DATED_SNAPSHOT_RE = re.compile(r"(?:^|[-_.])(?:19|20)?\d{6}(?:[-_.]|$)")
+
+
+def _host_arch_recency_key(item: MatrixElement) -> tuple[int, int]:
+    """Deterministic tie-breaker preferring host architecture (x64 on x86_64) and latest over dated snapshots."""
+    sig = f"{item.filename_hint} {item.text} {item.target_url}"
+    arch_pref = 0
+    if _HOST_ARCH_X64_RE.search(sig):
+        arch_pref = 1
+    elif _HOST_ARCH_ALT_RE.search(sig):
+        arch_pref = -1
+    recency = 1 if "latest" in sig.lower() else (-1 if _DATED_SNAPSHOT_RE.search(sig) else 0)
+    return (arch_pref, recency)
+
+
+def rank_page_links(cleaner: DomCleaner, html: str, url: str, *, contextual: bool, original_url: str = ""):
+    title = cleaner.page_title or ""
+    items = ElementScorer.score_all(cleaner.elements, source_url=url, page_title=title)
+    rows = 0
+    if contextual:
+        rank_download_controls(cleaner.elements, items, page_title=title, source_url=url, original_url=original_url)
+        rank_listing(html, url, items)
+        rows = rank_mirror_rows(html, url, title, items, cleaner.mirror_rows)
+        existing = {item.target_url for item in items}
+        text_links = [item for item in declared_text_links(html, url) if item.target_url not in existing]
+        if text_links:
+            for item in items:
+                if item.payload_role == "page_media" or item.file_kind == "pictures":
+                    item.score = min(35, item.score)
+                    item.category = "secondary"
+                    item.is_best = False
+            items.extend(text_links)
+        # Reconcile is_best after contextual promotions so a lower-scored star never outranks a real download.
+        starred = [item for item in items if item.is_best]
+        if starred:
+            top_non_chrome = max((item.score for item in items if not item.is_chrome and not item.is_best), default=0)
+            if max(item.score for item in starred) < top_non_chrome:
+                for item in starred:
+                    item.is_best = False
+        # If multiple non-multipart candidates tie at top score, align is_best to host-arch/recency winner.
+        non_chrome = [it for it in items if not it.is_chrome and not it.is_multipart]
+        if non_chrome:
+            top_score = max(it.score for it in non_chrome)
+            if top_score >= 85:
+                tied = [it for it in non_chrome if it.score == top_score]
+                if len(tied) >= 2 and any(it.is_best for it in tied):
+                    winner = max(tied, key=_host_arch_recency_key)
+                    if _host_arch_recency_key(winner) > (0, 0):
+                        for it in tied:
+                            it.is_best = (it is winner)
+        items.sort(
+            key=lambda item: (
+                not item.is_best,
+                -item.score,
+                -_host_arch_recency_key(item)[0],
+                -_host_arch_recency_key(item)[1],
+                item.multipart_part,
+            )
+        )
+    return items, rows
 
 
 def detect_access_gate(
@@ -125,19 +189,20 @@ def detect_access_gate(
     """
     title_str = (title or "").strip()
     title_is_gate = bool(_GATE_TITLE_RE.search(title_str))
+    if login_required(html or "", final_url, title_str):
+        return "login_gate", "Sign in on the site, then retry this page."
     if element_count >= 3 and not title_is_gate:
         return None, None
     sample = f"{title_str}\n{(html or '')[:40000]}"
-    if _POST_RENDER_CAPTCHA_RE.search(sample):
+    if TURNSTILE_WIDGET.search(sample) or _POST_RENDER_CAPTCHA_RE.search(sample):
         return (
             "captcha_gate",
-            "This site requires human verification — open it in your browser, pass session cookies in the Auth dropdown, or use the MossDL Capture extension.",
+            "Complete human verification in your browser, then retry this page.",
         )
-    if _POST_RENDER_LOGIN_RE.search(sample):
-        return (
-            "login_gate",
-            "This site requires account login — add your session cookies in the Auth dropdown or capture it from your browser extension.",
-        )
+    if re.fullmatch(r"just a moment(?:\.{3}|…)?", title_str, re.I) or re.search(
+        r"<title[^>]*>\s*just a moment(?:\.{3}|…)?\s*</title>", sample, re.I,
+    ):
+        return "verification_gate", "The browser check has not finished. Open the site to check its status."
     return None, None
 
 
@@ -162,6 +227,14 @@ def _evaluate_page_gate(
         final_url,
         element_count=non_form_elements,
     )
+    if gate_type == "login_gate" or (not gate_type and download_requires_login(html)):
+        ranked, _ = rank_page_links(cleaner, html, final_url, contextual=True)
+        if not any(not item.is_chrome and item.payload_role != "page_media"
+                   and item.file_kind not in {"pictures", "checksums"} and item.score >= 70 for item in ranked):
+            gate_type = "login_gate"
+            gate_reason = "Sign in on the source page to unlock the download."
+        else:
+            gate_type, gate_reason = None, None
     final_signals = (
         detect_bot_protection(render_status, render_headers or {}, html, cleaner)
         if used_headless
@@ -180,7 +253,7 @@ def _evaluate_page_gate(
                 gate_reason += " Browser rendering failed."
             else:
                 gate_reason += " No browser-rendered page was available."
-    if not gate_type and set(final_signals) - {"spa_empty_shell", "countdown_timer", "challenge_form_only", "js_challenge_form"}:
+    if not gate_type and set(final_signals) - (NON_BLOCKING_ESCALATION_SIGNALS | {"js_challenge_form"}):
         if non_form_elements < 3 or (render_status in (401, 403, 429, 503)):
             gate_type = "verification_gate"
             gate_reason = "The site is still blocking Explore. Open the page in your browser to continue."
@@ -210,39 +283,67 @@ def detect_bot_protection(
     html: str,
     cleaner: DomCleaner,
 ) -> list[str]:
-    """Inspect HTTP status, headers, and HTML/DOM for bot protection or JS-only shells."""
-    signals: list[str] = []
-    lower_hdrs = {k.lower(): str(v) for k, v in (headers or {}).items()}
-    if status in (401, 403, 429, 503):
-        signals.append(f"http_{status}")
-    if lower_hdrs.get("cf-mitigated", "").lower() == "challenge":
-        signals.append("cf_mitigated_header")
-    if "x-datadome" in lower_hdrs or "datadome" in lower_hdrs.get("server", "").lower():
-        signals.append("datadome_header")
-    if "x-px-blocked" in lower_hdrs:
-        signals.append("perimeterx_header")
-    if html:
-        sample = html[:40000]
-        for name, pattern in _BOT_BODY_PATTERNS:
-            if pattern.search(sample):
-                signals.append(name)
-        if len(cleaner.elements) == 0:
-            is_structural_spa = bool(_SPA_SHELL_RE.search(sample))
-            if not is_structural_spa:
-                has_noscript_js = bool(re.search(r"<noscript[^>]*>[^<]*(?:javascript|enable\s+js)", sample, re.I))
-                script_count = len(re.findall(r"<script\b", sample, re.I))
-                visible_text = re.sub(r"<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>", "", sample, flags=re.I | re.S)
-                visible_text = re.sub(r"<[^>]+>", " ", visible_text)
-                visible_len = len(" ".join(visible_text.split()))
-                is_structural_spa = has_noscript_js or (script_count >= 3 and visible_len < 300)
-            if is_structural_spa:
-                signals.append("spa_empty_shell")
-    if cleaner.elements and all(el.tag == "form" for el in cleaner.elements) and len(cleaner.elements) <= 2:
-        # Interstitial pages (e.g. Reddit/WAF JS checks) often contain only a single challenge form and no links.
-        signals.append("challenge_form_only")
-    if cleaner.has_countdown_timer:
-        signals.append("countdown_timer")
+    """Inspect HTTP status, headers, and HTML/DOM for bot protection, WAFs, waiting pages, or JS-only shells."""
+    report = analyze_page_state(status, headers, html, cleaner=cleaner)
+    signals = list(report.bot_signals)
+    for sig in report.waiting_signals:
+        if sig not in signals:
+            signals.append(sig)
     return signals
+
+
+def _hydrate_include_fragments(
+    html_content: str,
+    base_url: str,
+    auth: ExploreAuth | None = None,
+    *,
+    max_fragments: int = 3,
+    timeout: float = 6.0,
+) -> str:
+    """Inline same-origin GitHub-style <include-fragment src='.../expanded_assets/...'> HTML statically."""
+    if not html_content or "include-fragment" not in html_content.lower():
+        return html_content
+    base_host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+    if not base_host:
+        return html_content
+    fragments: list[str] = []
+    seen: set[str] = set()
+    for match in _INCLUDE_FRAGMENT_RE.finditer(html_content):
+        frag_url = urllib.parse.urljoin(base_url, match.group(1).strip())
+        parsed = urllib.parse.urlsplit(frag_url)
+        if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() != base_host:
+            continue
+        if frag_url in seen:
+            continue
+        seen.add(frag_url)
+        base_headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            "Referer": base_url,
+        }
+        headers = auth.http_headers(frag_url, base_headers) if auth is not None else base_headers
+        try:
+            req = urllib.request.Request(frag_url, headers=headers)
+            with route_http.urlopen(req, timeout=timeout) as resp:
+                chunk = resp.read(512 * 1024).decode("utf-8", errors="replace")
+                if chunk.strip():
+                    fragments.append(chunk)
+        except Exception as exc:
+            telemetry_bus.record(
+                level="DEBUG",
+                subsystem="engine:explore",
+                message="[INCLUDE_FRAGMENT_SKIP] failed to fetch lazy asset fragment",
+                context={"fragment_url": frag_url, "error": str(exc)},
+                tier="engine",
+            )
+        if len(fragments) >= max_fragments:
+            break
+    if not fragments:
+        return html_content
+    return html_content + "\n<section class=\"expanded-assets-hydrated\">\n" + "\n".join(fragments) + "\n</section>"
 
 
 def _is_reddit_url(url: str) -> bool:
@@ -406,6 +507,8 @@ def orchestrate_explore(
     event_loop: asyncio.AbstractEventLoop | None = None,
     adblock: Any | None = None,
     favicons: Any | None = None,
+    source_url: str = "",
+    verified_url: str = "",
 ) -> dict[str, Any]:
     """Run the 4-tier Explore cascade and return a CrawlPageMatrixResponse dict."""
     url = strip_tracking_params(url.strip())
@@ -427,7 +530,23 @@ def orchestrate_explore(
         )
 
     # â”€â”€ Tier 0: Dedicated site plugin fast-path â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    if not force_headless and plugins is not None:
+    def _manual_gate(target: str, gate: str = "monetized_ad_gate",
+                     reason: str = "Open this link in your browser to complete the ad step.") -> dict[str, Any]:
+        _log("manual_gate", {"gate": gate, "target_host": ElementScorer.extract_host(target)})
+        return {
+            "url": target, "title": ElementScorer.extract_host(target), "favicon": "",
+            "total_elements": 0, "ads_stripped": 0, "used_headless": False,
+            "has_countdown_timer": False, "tier_used": tier_used, "outcome": "gated_waf",
+            "stage_errors": {}, "bot_signals": [gate], "gated": True,
+            "gate_type": gate, "terminal": True,
+            "terminal_reason": reason,
+            "elements": [],
+        }
+
+    if not force_headless and is_monetized_gate_host(url):
+        return _manual_gate(url)
+
+    if not force_headless and plugins is not None and not is_locker_navigation(url):
         try:
             provider = plugins.provider_for(url)
         except Exception as exc:
@@ -437,23 +556,38 @@ def orchestrate_explore(
             try:
                 resolved = plugins.resolve(url)
                 if resolved:
-                    elems = [
-                        MatrixElement(
-                            id=_elem_id(f"plugin:{provider}:{item.item_id or item.direct_url or item.source_url}"),
-                            tag="a",
-                            text=item.display_name or item.source_url,
-                            target_url=item.direct_url or item.source_url,
-                            host=ElementScorer.extract_host(item.direct_url or item.source_url),
-                            score=95,
-                            category="high_utility",
-                            filename_hint=item.display_name or "",
-                            size_hint=_format_size(item.size),
-                            file_kind=classify_file(filename=item.display_name, source_url=item.direct_url or item.source_url).category,
-                            followable=False,
-                            unfollowable_reason="Resolved by site plugin",
+                    source_counts: dict[str, int] = {}
+                    for item in resolved:
+                        if item.source_url:
+                            source_counts[item.source_url] = source_counts.get(item.source_url, 0) + 1
+                    elems = []
+                    for item in resolved:
+                        # Preserve canonical plugin source_url whenever possible so Downloads
+                        # routes through the site plugin (decryption, auth/cookies, refresh)
+                        # instead of a raw/ephemeral CDN URL. Only fall back to direct_url when
+                        # multiple folder items share the same source_url and need no postprocess.
+                        use_source = bool(item.source_url) and (
+                            len(resolved) == 1
+                            or source_counts.get(item.source_url, 0) == 1
+                            or bool(item.postprocess)
                         )
-                        for item in resolved
-                    ]
+                        chosen_url = item.source_url if use_source else (item.direct_url or item.source_url)
+                        elems.append(
+                            MatrixElement(
+                                id=_elem_id(f"plugin:{provider}:{item.item_id or item.direct_url or item.source_url}"),
+                                tag="a",
+                                text=item.display_name or item.source_url,
+                                target_url=chosen_url,
+                                host=ElementScorer.extract_host(item.source_url or chosen_url),
+                                score=95,
+                                category="high_utility",
+                                filename_hint=item.display_name or "",
+                                size_hint=_format_size(item.size),
+                                file_kind=classify_file(filename=item.display_name, source_url=chosen_url).category,
+                                followable=False,
+                                unfollowable_reason="Resolved by site plugin",
+                            )
+                        )
                     _log("tier0_plugin_hit", {"provider": provider, "count": len(elems)})
                     return {
                         "url": url,
@@ -471,15 +605,83 @@ def orchestrate_explore(
                     }
                 _log("tier0_plugin_empty", {"provider": provider})
             except Exception as exc:
+                if isinstance(exc, NeedsUser) and exc.challenge.get("reason") == "countdown_gate":
+                    return _manual_gate(url, "countdown_gate", "Complete the download countdown on the site, then retry.")
                 _log("tier0_plugin_fallback", {"provider": provider, "error": str(exc)})
 
-    # â”€â”€ Tier 1: Universal Media Extractor (yt-dlp + Reddit JSON galleries) â”€â”€â”€
+    # ── Tier 1a: Universal Media Extractor (yt-dlp playlists/albums + single videos) ───
     if not force_headless and media_extractor is not None and getattr(media_extractor, "available", False):
         if media_extractor.can_handle(url):
             yt_opts = eff_auth.ytdlp_options(url)
+            low_url = url.lower()
+            looks_collection = any(k in low_url for k in ("/sets/", "/album/", "/playlist", "list="))
+            inspected = media_extractor.inspect_media(url, extra_opts=yt_opts) if looks_collection else None
+            if inspected and inspected.get("tree_items"):
+                album_title = str(inspected.get("title") or parsed.netloc)
+                total_tracks = sum(
+                    1
+                    for _it in inspected["tree_items"]
+                    if (_it.get("metadata") or {}).get("type") != "folder" and not _it.get("drm_protected")
+                )
+                tree_elems: list[MatrixElement] = []
+                for item in inspected["tree_items"]:
+                    meta = item.get("metadata") or {}
+                    if meta.get("type") == "folder" or item.get("drm_protected"):
+                        continue
+                    src = str(item.get("source_url") or meta.get("source_url") or "").strip()
+                    if not src:
+                        continue
+                    disp = str(item.get("display_name") or src)
+                    t_num = item.get("track_number")
+                    tree_elems.append(
+                        MatrixElement(
+                            id=_elem_id(f"media_tree:{item.get('item_id') or src}"),
+                            tag="a",
+                            text=f"{t_num:02d}. {disp}" if isinstance(t_num, int) else disp,
+                            target_url=src,
+                            source_url=src,
+                            host=ElementScorer.extract_host(src),
+                            score=95,
+                            category="high_utility",
+                            filename_hint=disp,
+                            file_kind="music" if inspected.get("is_audio_collection") else "video",
+                            followable=False,
+                            unfollowable_reason="Media track ready to download",
+                            media_extractor=str(inspected.get("extractor") or "yt-dlp"),
+                            group_path=[album_title],
+                            package_name=album_title,
+                            multipart_part=t_num if isinstance(t_num, int) else None,
+                            multipart_total=total_tracks if total_tracks > 1 else None,
+                            duration=item.get("duration"),
+                            track_number=t_num if isinstance(t_num, int) else None,
+                            quality_badge=item.get("quality_badge"),
+                            media_options={"trackMetadata": meta},
+                        )
+                    )
+                if tree_elems:
+                    _log("tier1_media_collection_hit", {"count": len(tree_elems), "title": album_title})
+                    return {
+                        "url": url,
+                        "title": album_title,
+                        "favicon": "",
+                        "total_elements": len(tree_elems),
+                        "ads_stripped": 0,
+                        "used_headless": False,
+                        "has_countdown_timer": False,
+                        "tier_used": "media_collection",
+                        "bot_signals": [],
+                        "terminal": False,
+                        "terminal_reason": None,
+                        "elements": [e.to_dict() for e in tree_elems],
+                    }
+
             extracted = media_extractor.extract(url, extra_opts=yt_opts)
             if extracted:
                 media_elems = _media_result_to_elements(url, extracted)
+                for me in media_elems:
+                    me.source_url = url
+                    if me.format_id:
+                        me.media_options = {"mediaFormatId": me.format_id}
                 if media_elems:
                     _log("tier1_media_hit", {"count": len(media_elems)})
                     return {
@@ -497,6 +699,71 @@ def orchestrate_explore(
                         "elements": [e.to_dict() for e in media_elems],
                     }
             _log("tier1_media_empty", {"reason": "no_formats"})
+
+    # ── Tier 1b: gallery-dl for 350+ image/art/booru/social galleries ────────
+    # Skip general blog/CMS hosts where posts embed file-locker download links
+    # (otherwise gallery-dl hijacks the page and returns only blog screenshots).
+    _BLOG_CMS_SKIP_GALLERY = ("blogspot.com", "blogger.com", "wordpress.com", "wixsite.com", "medium.com")
+    _host_for_gdl = (parsed.hostname or "").lower().removeprefix("www.")
+    _skip_gdl_blog = any(_host_for_gdl == b or _host_for_gdl.endswith("." + b) for b in _BLOG_CMS_SKIP_GALLERY)
+    if _skip_gdl_blog:
+        _log("tier1b_gallery_skipped_blog", {"host": _host_for_gdl})
+    if not force_headless and not _skip_gdl_blog:
+        try:
+            from .gallery_extractor import GalleryExtractor
+            gdl = GalleryExtractor()
+            if gdl.can_handle(url):
+                gal = gdl.enumerate(url)
+                if gal and gal.get("resolved_items"):
+                    gal_title = str(gal.get("title") or parsed.netloc)
+                    gal_elems = [
+                        MatrixElement(
+                            id=_elem_id(f"gdl:{item.item_id or item.direct_url}"),
+                            tag="a",
+                            text=item.display_name,
+                            target_url=item.direct_url or item.source_url,
+                            source_url=item.direct_url or item.source_url,
+                            host=ElementScorer.extract_host(item.direct_url or item.source_url),
+                            score=94,
+                            category="high_utility",
+                            filename_hint=item.display_name,
+                            file_kind=classify_file(filename=item.display_name, source_url=item.direct_url or "").category,
+                            followable=False,
+                            unfollowable_reason="Gallery asset ready to download",
+                            media_extractor=str(gal.get("extractor") or "gallery-dl"),
+                            group_path=[gal_title],
+                            track_number=(item.metadata or {}).get("track_number"),
+                        )
+                        for item in gal["resolved_items"]
+                    ]
+                    # Mixed creator posts often list the cover before the actual
+                    # attachment. Preserve provider order within each group.
+                    if any(e.file_kind in {"archives", "applications", "disk_images"}
+                           or e.filename_hint.lower().endswith((".package", ".ts4script")) for e in gal_elems):
+                        for elem in gal_elems:
+                            if elem.file_kind == "pictures":
+                                elem.score = 35
+                                elem.category = "secondary"
+                                elem.payload_role = "page_media"
+                        gal_elems.sort(key=lambda elem: elem.score, reverse=True)
+                    _log("tier1b_gallery_hit", {"count": len(gal_elems), "extractor": gal.get("extractor")})
+                    return {
+                        "url": url,
+                        "title": gal_title,
+                        "favicon": "",
+                        "total_elements": len(gal_elems),
+                        "ads_stripped": 0,
+                        "used_headless": False,
+                        "has_countdown_timer": False,
+                        "tier_used": f"gallery:{gal.get('extractor', 'gallery-dl')}",
+                        "bot_signals": [],
+                        "terminal": False,
+                        "terminal_reason": None,
+                        "elements": [e.to_dict() for e in gal_elems],
+                    }
+                _log("tier1b_gallery_empty", {"url": url})
+        except Exception as exc:
+            _log("tier1b_gallery_fallback", {"error": str(exc)})
 
     if not force_headless and _is_reddit_url(url):
         try:
@@ -548,8 +815,11 @@ def orchestrate_explore(
                 "Accept-Language": "en-US,en;q=0.9",
             },
         )
+        referer = source_referer(source_url, url)
         try:
             req = urllib.request.Request(url, headers=req_headers)
+            if referer:
+                req.add_unredirected_header("Referer", referer)
             with route_http.urlopen(req, timeout=12.0) as resp:
                 raw_status = getattr(resp, "status", 200)
                 http_status = raw_status if isinstance(raw_status, int) else 200
@@ -557,6 +827,10 @@ def orchestrate_explore(
                 raw_final_url = getattr(resp, "geturl", lambda: url)()
                 static_final_url = raw_final_url if isinstance(raw_final_url, str) and raw_final_url else url
                 is_direct, direct_name = _is_direct_file_response(resp_headers, static_final_url)
+                prefix = resp.read(512) if is_direct else b""
+                if is_direct and has_html_prefix(prefix):
+                    _log("tier2_file_probe_rejected", {"reason": "HTML signature in advertised file"})
+                    is_direct = False
                 if is_direct:
                     size_hdr = resp.headers.get("Content-Length")
                     size_hint = _format_size(int(size_hdr)) if (size_hdr and size_hdr.isdigit()) else ""
@@ -591,9 +865,65 @@ def orchestrate_explore(
                         "terminal_reason": None,
                         "elements": [direct_elem.to_dict()],
                     }
-                raw_bytes = resp.read(2 * 1024 * 1024)
-                charset = "utf-8"
+                raw_bytes = prefix + resp.read(2 * 1024 * 1024 - len(prefix))
                 content_type = resp.headers.get("Content-Type", "")
+                # Early structured collection sniff (S3 XML, RSS/Atom/Sitemap XML, Open-Dir HTML)
+                # Prevents DomCleaner / headless browser launch on XML feeds or autoindex listings.
+                from .feed_extractor import is_xml_feed_response, parse_feed_bytes
+                from .opendir_extractor import (
+                    is_open_directory_html,
+                    is_s3_bucket_xml,
+                    parse_open_directory_html,
+                    parse_s3_bucket_xml,
+                )
+                col_res = None
+                if is_s3_bucket_xml(raw_bytes):
+                    col_res = parse_s3_bucket_xml(raw_bytes, static_final_url)
+                elif is_xml_feed_response(content_type, raw_bytes):
+                    col_res = parse_feed_bytes(raw_bytes, static_final_url)
+                elif is_open_directory_html(raw_bytes):
+                    col_res = parse_open_directory_html(raw_bytes, static_final_url)
+                if col_res and col_res.get("resolved_items"):
+                    col_title = str(col_res.get("title") or parsed.netloc)
+                    col_kind = str(col_res.get("kind") or "collection")
+                    col_elems = [
+                        MatrixElement(
+                            id=_elem_id(f"{col_kind}:{item.item_id or item.direct_url}"),
+                            tag="a",
+                            text=item.display_name,
+                            target_url=item.direct_url or item.source_url,
+                            source_url=item.direct_url or item.source_url,
+                            host=ElementScorer.extract_host(item.direct_url or item.source_url),
+                            score=96,
+                            category="high_utility",
+                            filename_hint=item.display_name,
+                            size_hint=_format_size(item.size),
+                            file_kind=classify_file(filename=item.display_name, source_url=item.direct_url or "").category,
+                            followable=False,
+                            unfollowable_reason=f"Listed in {col_kind}",
+                            group_path=[seg for seg in (item.relative_path or col_title).split("/") if seg],
+                            duration=(item.metadata or {}).get("duration"),
+                            track_number=(item.metadata or {}).get("track_number"),
+                        )
+                        for item in col_res["resolved_items"]
+                    ]
+                    _log("tier2_structured_collection_hit", {"kind": col_kind, "count": len(col_elems)})
+                    return {
+                        "url": url,
+                        "title": col_title,
+                        "favicon": "",
+                        "total_elements": len(col_elems),
+                        "ads_stripped": 0,
+                        "used_headless": False,
+                        "has_countdown_timer": False,
+                        "tier_used": f"structured:{col_kind}",
+                        "bot_signals": [],
+                        "terminal": False,
+                        "terminal_reason": None,
+                        "elements": [e.to_dict() for e in col_elems],
+                    }
+
+                charset = "utf-8"
                 if "charset=" in content_type.lower():
                     match = re.search(r"charset=([\w-]+)", content_type, re.I)
                     if match:
@@ -614,16 +944,19 @@ def orchestrate_explore(
 
     cleaner = DomCleaner(base_url=static_final_url)
     if html_content:
+        html_content = _hydrate_include_fragments(html_content, static_final_url, eff_auth)
         try:
             cleaner = _parse_html(html_content, static_final_url)
         except Exception as exc:
             stage_errors["static_parse"] = str(exc)
             _log("tier2_parse_error", {"error": str(exc)})
 
+    if is_monetized_gate_host(static_final_url) and not force_headless:
+        return _manual_gate(static_final_url)
     bot_signals = detect_bot_protection(http_status, resp_headers, html_content, cleaner)
     static_non_form = sum(1 for el in cleaner.elements if el.tag != "form")
     static_gate, _ = detect_access_gate(cleaner.page_title, html_content, static_final_url, element_count=static_non_form)
-    blocked = bool(static_gate or set(bot_signals) - {"spa_empty_shell", "countdown_timer", "challenge_form_only"})
+    blocked = bool(static_gate or set(bot_signals) - NON_BLOCKING_ESCALATION_SIGNALS)
     needs_headless = (
         force_headless
         or skip_static
@@ -632,6 +965,34 @@ def orchestrate_explore(
         or bool(bot_signals)
         or blocked
     )
+    has_browser_solver = solver_daemon is not None or (flaresolverr is not None and flaresolverr.is_available())
+    if not needs_headless and html_content and has_browser_solver:
+        has_scripts = bool(re.search(r"<script\b", html_content, re.I))
+        has_js_controls = any(el.tag in ("button", "form") for el in cleaner.elements)
+        if has_scripts or has_js_controls:
+            static_items, _ = rank_page_links(
+                cleaner,
+                html_content,
+                static_final_url, original_url=url,
+                contextual=os.getenv("MOSSDL_EXPLORE_CONTEXTUAL_LINKS", "1") != "0",
+            )
+            margin_info = compute_confidence_margin(static_items, has_scripts=has_scripts)
+            if margin_info["low_confidence"]:
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:explore",
+                    message=f"[EXPLORE_CASCADE] low_confidence_escalate: {static_final_url}",
+                    context={
+                        "url": static_final_url,
+                        "top_score": margin_info["top_score"],
+                        "runner_up_score": margin_info["runner_up_score"],
+                        "margin": margin_info["margin"],
+                        "has_scripts": has_scripts,
+                        "has_js_controls": has_js_controls,
+                    },
+                    tier="engine",
+                )
+                needs_headless = True
 
     # -- Tier 3a: Warm Clearcote / Patchright Escalation -> Tier 3b: Slim Camoufox (Gecko) -> Manual
     headless_error: str | None = None
@@ -749,7 +1110,7 @@ def orchestrate_explore(
         wait_sec = float(cleaner.countdown_seconds + 2) if cleaner.countdown_seconds else 0.0
         render_kwargs = {
             "timeout_seconds": max(35.0, wait_sec + 15.0),
-            "initial_cookies": eff_auth.playwright_cookies(url) or None,
+            "initial_cookies": eff_auth.playwright_cookies(url, verified_url=verified_url) or None,
             "http_credentials": eff_auth.playwright_credentials(),
             "wait_seconds": wait_sec,
             "allow_media_embeds": is_solver_blocked_embed(url),
@@ -759,14 +1120,14 @@ def orchestrate_explore(
             if prefer_camoufox_first:
                 # Host memory says Camoufox won recently -> jump straight to Camoufox
                 got_through, camou_gate, primary_engine_name = _run_browser_tier("Camoufox", "camoufox", render_kwargs)
-                if not got_through:
+                if not got_through and camou_gate != "login_gate":
                     host_capability_cache.invalidate(url)
                     _log("tier_shortcut_invalidated", {"reason": camou_gate or stage_errors.get("camoufox") or "failed"})
                     got_through, _, _ = _run_browser_tier("Clearcote", "auto", render_kwargs)
             else:
                 # Standard cascade: Clearcote primary -> Camoufox secondary
                 got_through, clearcote_gate, primary_engine_name = _run_browser_tier("Clearcote", "auto", render_kwargs)
-                if not got_through and primary_engine_name != "camoufox":
+                if not got_through and clearcote_gate != "login_gate" and primary_engine_name != "camoufox":
                     escalate_reason = clearcote_gate or stage_errors.get("clearcote") or stage_errors.get("clearcote_parse") or "empty_render"
                     _log("tier3b_camoufox_escalate", {"reason": escalate_reason, "primary_engine": primary_engine_name or "clearcote"})
                     got_through, _, _ = _run_browser_tier("Camoufox", "camoufox", render_kwargs)
@@ -859,6 +1220,8 @@ def orchestrate_explore(
             "bot_signals": bot_signals,
             "gated": True,
             "gate_type": gate_type,
+            "gate_host": ElementScorer.extract_host(final_url),
+            "verification_url": final_url,
             "terminal": True,
             "terminal_reason": gate_reason,
             "elements": [],
@@ -869,8 +1232,8 @@ def orchestrate_explore(
 
     if adblock is not None:
         adblock.strip_page(cleaner, final_url)
-    scored_elements = ElementScorer.score_all(
-        cleaner.elements, source_url=final_url, page_title=cleaner.page_title or "",
+    scored_elements, mirror_rows = rank_page_links(
+        cleaner, final_html, final_url, original_url=url, contextual=os.getenv("MOSSDL_EXPLORE_CONTEXTUAL_LINKS", "1") != "0",
     )
     if favicons is not None:
         favicons.remember_hint(final_url, cleaner.favicon_url)
@@ -888,6 +1251,7 @@ def orchestrate_explore(
             "url": final_url,
             "page_title": (cleaner.page_title or "")[:120],
             "total_elements": len(scored_elements),
+            "declared_mirror_rows": mirror_rows,
             "high_utility": sum(1 for e in scored_elements if e.category == "high_utility"),
             "chrome_demoted": sum(1 for e in scored_elements if getattr(e, "is_chrome", False)),
             "winner_package": best_elem.package_name if best_elem else "",

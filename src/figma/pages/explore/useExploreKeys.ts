@@ -6,7 +6,7 @@
 import React, { useCallback, useRef } from "react";
 import { isMenuKey, menuAnchor } from "../../ui/ActionMenu";
 import type { ExploreNode } from "./exploreModel";
-import { checkState, isDownloadable, isOpen, setChecked, type Row, type ViewState } from "./exploreView";
+import { checkState, isDownloadable, isFollowableTarget, isOpen, setChecked, type Row, type ViewState } from "./exploreView";
 
 const PAGE = 12;
 
@@ -98,7 +98,9 @@ export function useExploreKeys(p: {
       p.openAll(n, true);
     } else if (ctrl && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      p.setSelectedIds((s) => setChecked(s, rows.map((r) => r.node).filter(isDownloadable), true, view));
+      const files = rows.map((r) => r.node).filter(isDownloadable);
+      const targets = files.length ? files : rows.map((r) => r.node).filter(isFollowableTarget);
+      p.setSelectedIds((s) => setChecked(s, targets, true, view));
     } else if (ctrl && e.key.toLowerCase() === "d") {
       e.preventDefault();
       p.setSelectedIds(new Set());

@@ -101,7 +101,7 @@ export function DevLogDrawer({
         style={{
           height: "6px",
           width: "100%",
-          backgroundColor: "#1e293b",
+          backgroundColor: "var(--line-12)",
           cursor: "row-resize",
           display: "flex",
           alignItems: "center",
@@ -111,10 +111,10 @@ export function DevLogDrawer({
           transition: "background-color 0.15s",
         }}
         onMouseEnter={(e) => {
-          e.currentTarget.style.backgroundColor = "#3b82f6";
+          e.currentTarget.style.backgroundColor = "var(--accent-light)";
         }}
         onMouseLeave={(e) => {
-          e.currentTarget.style.backgroundColor = "#1e293b";
+          e.currentTarget.style.backgroundColor = "var(--line-12)";
         }}
       >
         <div

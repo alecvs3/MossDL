@@ -1,0 +1,15 @@
+{
+  "category": "file-host",
+  "schema_version": 2,
+  "roles": ["resolver"],
+  "id": "modsfire",
+  "version": "1.0.0",
+  "display_name": "ModsFire",
+  "implementation": "python",
+  "hosts": ["modsfire.com", "www.modsfire.com"],
+  "match": { "schemes": ["https", "http"], "path_regex": ".*" },
+  "capabilities": { "folders": false, "http": true, "refresh": true, "ranges": true },
+  "limits": { "max_concurrent_items": 2, "requests_per_second": 3 },
+  "permissions": { "hosts": ["modsfire.com", "www.modsfire.com"], "secrets": [] },
+  "hooks": { "resolve": "resolve", "refresh": "refresh" }
+}

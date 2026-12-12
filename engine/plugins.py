@@ -14,7 +14,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError
+from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError, QuotaExceeded
 from .models import ResolvedItem
 from .platform import subprocess_creationflags
 from .plugin_catalog import ManifestError, PLUGIN_INDEX_FILENAME, load_manifest, load_plugin_index
@@ -181,6 +181,9 @@ class PluginProcess:
                     )
                 if error.get("type") == "NeedsUser":
                     raise NeedsUser(error.get("message", "user action required"), error.get("action", "user_action"), error.get("challenge"))
+                if error.get("type") == "QuotaExceeded":
+                    raise QuotaExceeded(error.get("message", "quota exceeded"), error.get("provider_id"),
+                                        error.get("retry_after"), error.get("status_code"))
                 if error.get("type") == "ProviderMappedError":
                     raise ProviderMappedError(error.get("message", "provider failed"), error.get("category", "unknown"),
                                               error.get("status_code"), error.get("retry_after"))
@@ -507,14 +510,13 @@ class PluginRegistry:
             if permit:
                 permit.abandon()
             raise
-        except ProviderMappedError as exc:
+        except (ProviderMappedError, QuotaExceeded) as exc:
             # A classified provider response (expired URL, quota, not-found,
             # etc.) is an expected runtime outcome, not an implementation
             # fault. Let the engine decide whether to refresh, retry, or fail
             # the task without quarantining the provider.
             if permit:
-                permit.finish(False, status_code=getattr(exc, "status_code", None),
-                              retry_after=getattr(exc, "retry_after", None))
+                permit.settle(exc)
             raise
         except EngineError as exc:
             if permit:
@@ -647,7 +649,15 @@ class PluginRegistry:
         if len(candidates) > 1:
             candidates.sort()
 
+        from .extractor_index import DEMOTED_TO_MEDIA_PLUGINS
+
         for provider_id in candidates:
+            if provider_id in DEMOTED_TO_MEDIA_PLUGINS:
+                logger.info(
+                    "[PLUGIN_DEMOTED] skipping legacy plugin %s for %s in favor of yt-dlp/gallery-dl",
+                    provider_id, hostname,
+                )
+                continue
             if not self.health[provider_id].get("enabled", True) or self.is_quarantined(provider_id):
                 continue
             if not _matches_manifest(self.manifests[provider_id], url, parsed=parsed):
@@ -719,7 +729,14 @@ class PluginRegistry:
                 extractor = self._media_extractor = MediaExtractor()
             if extractor.available and extractor.can_handle(item.source_url):
                 fmt_id = str((item.metadata or {}).get("format_id") or "best")
-                refreshed = extractor.extract(item.source_url, select_format=fmt_id)
+                cookies = secrets.get("cookies") if isinstance(secrets, dict) else None
+                user_agent = secrets.get("user_agent") if isinstance(secrets, dict) else None
+                refreshed = extractor.extract(
+                    item.source_url,
+                    select_format=fmt_id,
+                    cookies=cookies if isinstance(cookies, dict) else None,
+                    user_agent=str(user_agent) if user_agent else None,
+                )
                 if refreshed and refreshed.get("resolved_item"):
                     return [refreshed["resolved_item"]]
             return []
@@ -729,8 +746,56 @@ class PluginRegistry:
                                                        "status_code": status_code, "secrets": secrets or {}})
         return [ResolvedItem(**value) for value in result]
 
+    def _enumerate_generic_collection(self, url: str) -> list[ResolvedItem]:
+        """Try gallery-dl, S3 bucket XML, RSS/Atom/Podcast/Sitemap XML, and Open-Dir HTML."""
+        from .gallery_extractor import GalleryExtractor
+        gdl = GalleryExtractor()
+        if gdl.can_handle(url):
+            res = gdl.enumerate(url)
+            if res and res.get("resolved_items"):
+                return list(res["resolved_items"])
+        try:
+            import urllib.request
+            from . import route_http
+            from .feed_extractor import is_xml_feed_response, parse_feed_bytes
+            from .opendir_extractor import (
+                is_open_directory_html,
+                is_s3_bucket_xml,
+                parse_open_directory_html,
+                parse_s3_bucket_xml,
+            )
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MossDL/1.0"},
+            )
+            with route_http.urlopen(req, timeout=12) as resp:
+                ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                disp = (resp.headers.get("Content-Disposition") or "").lower()
+                if "attachment" in disp or (ct and ct not in {
+                    "text/html", "application/xhtml+xml", "application/xml", "text/xml",
+                    "application/rss+xml", "application/atom+xml", "application/rdf+xml",
+                }):
+                    return []
+                body = resp.read(2 * 1024 * 1024)
+            parsed_col = None
+            if is_s3_bucket_xml(body):
+                parsed_col = parse_s3_bucket_xml(body, url)
+            elif is_xml_feed_response(ct, body):
+                parsed_col = parse_feed_bytes(body, url)
+            elif is_open_directory_html(body):
+                parsed_col = parse_open_directory_html(body, url)
+            if parsed_col and parsed_col.get("resolved_items"):
+                return list(parsed_col["resolved_items"])
+        except Exception as exc:
+            logger.info("[ENUMERATE_GENERIC] non-collection or fetch skipped for %s: %s", url, exc)
+        return []
+
     def enumerate(self, url: str, secrets: dict[str, str] | None = None) -> list[ResolvedItem]:
         provider_id = self.provider_for(url)
+        if provider_id == "generic":
+            items = self._enumerate_generic_collection(url)
+            if items:
+                return items
         if not self.has_operation(provider_id, "enumerate"):
             return self.resolve(url, secrets)
         try:
@@ -800,17 +865,21 @@ class PluginRegistry:
             except EngineError:
                 matched_provider = "generic"
             if matched_provider == "generic":
-                from .media_extractor import MediaExtractor
+                from .media_extractor import MediaExtractor, is_client_challenge_error
                 extractor = getattr(self, "_media_extractor", None)
                 if extractor is None:
                     extractor = self._media_extractor = MediaExtractor()
                 if extractor.available and extractor.can_handle(current):
                     if on_hop and traversed_shortlink:
                         on_hop(hop, current, "provider")
+                    cookies = secrets.get("cookies") if isinstance(secrets, dict) else None
+                    user_agent = secrets.get("user_agent") if isinstance(secrets, dict) else None
                     media_res = extractor.extract(
                         current,
                         media_options=media_options,
                         ffmpeg_available=ffmpeg_available,
+                        cookies=cookies if isinstance(cookies, dict) else None,
+                        user_agent=str(user_agent) if user_agent else None,
                     )
                     if media_res:
                         items = media_res.get("resolved_items")
@@ -818,9 +887,54 @@ class PluginRegistry:
                             return list(items)
                         if media_res.get("resolved_item"):
                             return [media_res["resolved_item"]]
+                    # Logged yt-dlp -> gallery-dl fallback for image/photo posts on overlap hosts
+                    # (e.g. Instagram carousels, Reddit galleries, Twitter/X photos, TikTok slideshows).
+                    from .gallery_extractor import GalleryExtractor
+                    gdl = GalleryExtractor()
+                    if gdl.can_handle(current):
+                        logger.info("[MEDIA_FALLBACK] yt-dlp found 0 streams for %s; trying gallery-dl", current)
+                        gal_res = gdl.enumerate(current)
+                        if gal_res and gal_res.get("resolved_items"):
+                            return list(gal_res["resolved_items"])
+                    err_detail = str(getattr(extractor, "last_error", "") or "").strip()
+                    if err_detail:
+                        low_err = err_detail.lower()
+                        if any(k in low_err for k in ("logged-in", "log in", "login", "cookies", "sign in", "authentication")):
+                            raise EngineError(
+                                f"This site requires login cookies to download ({err_detail[:180]}). "
+                                "Select your browser in Settings -> Media -> Browser cookies."
+                            )
+                        if is_client_challenge_error(err_detail):
+                            raise NeedsCaptcha(
+                                f"This site served an anti-bot challenge ({err_detail[:160]}). "
+                                "Complete verification in your browser or set Browser cookies in Settings -> Media.",
+                                "browser_session",
+                                params={
+                                    "url": current,
+                                    "page_url": current,
+                                    "response_reason": "client_challenge",
+                                },
+                            )
+                        raise EngineError(f"Media extraction failed: {err_detail[:240]}")
                     raise EngineError(
                         "No downloadable media streams were found at this link. "
                         "If this is a playlist, set, or artist profile, open it in Add Download and select individual tracks."
+                    )
+                # Gallery-only hosts (Pixiv, Danbooru, ArtStation, Imgur, etc.)
+                from .gallery_extractor import GalleryExtractor
+                gdl = GalleryExtractor()
+                if gdl.can_handle(current):
+                    if on_hop and traversed_shortlink:
+                        on_hop(hop, current, "provider")
+                    gal_res = gdl.enumerate(current)
+                    if gal_res and gal_res.get("resolved_items"):
+                        return list(gal_res["resolved_items"])
+                    gal_err = str(getattr(gdl, "last_error", "") or "").strip()
+                    if gal_err:
+                        raise EngineError(f"Gallery extraction failed: {gal_err[:220]}")
+                    raise EngineError(
+                        "No downloadable gallery items were found at this link. "
+                        "This page may not be a supported album/post URL or may require login cookies."
                     )
                 extracted = self.shortlink_extract(current, secrets)
             else:
@@ -828,6 +942,10 @@ class PluginRegistry:
             if not extracted:
                 if on_hop and traversed_shortlink:
                     on_hop(hop, current, "provider")
+                if matched_provider == "generic":
+                    col_items = self._enumerate_generic_collection(current)
+                    if col_items:
+                        return col_items
                 resolved = self.resolve(current, secrets)
                 # Generic HTTP resolution follows redirects for metadata, but
                 # the final URL may belong to a first-party provider or be an

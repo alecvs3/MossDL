@@ -36,9 +36,9 @@ class TransferBenchmarkTests(unittest.TestCase):
         data = report.to_dict()
         self.assertEqual(data["schema_version"], 1)
         self.assertTrue(data["results"])
-        custom = [item for item in data["results"] if item["backend"] == "custom"]
-        self.assertEqual({item["scenario"] for item in custom}, set(CORE_SCENARIOS))
-        for item in custom:
+        rust_results = [item for item in data["results"] if item["backend"] == "rust"]
+        self.assertEqual({item["scenario"] for item in rust_results}, set(CORE_SCENARIOS))
+        for item in rust_results:
             self.assertIn("metrics", item)
             self.assertIn("queue_wait_seconds", item["metrics"])
             self.assertIn("read_bytes", item["metrics"])
@@ -56,7 +56,7 @@ class TransferBenchmarkTests(unittest.TestCase):
             data = BenchmarkRunner(Path(raw), payload_size=256 * 1024,
                                    advertised_rate_bytes_per_second=256 * 1024).run("single-stream").to_dict()
         by_backend = {item["backend"]: item for item in data["results"]}
-        self.assertEqual(set(by_backend), {"custom", "rust"})
+        self.assertEqual(set(by_backend), {"rust"})
         for item in by_backend.values():
             self.assertIn("available", item["availability"])
             if not item["availability"]["available"]:

@@ -1,6 +1,7 @@
 // A configured provider: its locations in a table on the shared column
 // system (radio picks a server), with the connection panel on the right.
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { RouteProfile } from "../../../api";
 import { Icon, ic } from "../../icons";
 import { ColumnCells, ColumnHeader, TableScroll, useColumnLayout } from "../../ui/ColumnHeader";
@@ -29,6 +30,7 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
   onImportMore: () => void;
   onMenu: (x: number, y: number, items: MenuEntry[], label: string) => void;
 }) {
+  const { t } = useTranslation();
   const columns = useColumnLayout(LOCATION_COLUMNS_KEY, LOCATION_COLUMNS);
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "name", dir: 1 });
   const isActive = (r: RouteProfile) => r.id === activeId || (r.kind === "direct" && (activeId === "auto" || activeId === "direct"));
@@ -45,18 +47,25 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
 
   const nextBest = async () => {
     const next = await data.nextBest(activeId);
-    if (next) { onUse(next); setPickedId(next.id); toast(`Downloads now use ${next.region || next.id}`, { tone: "ok" }); }
-    else toast("No other healthy connection right now");
+    if (next) { onUse(next); setPickedId(next.id); toast(t("routesExt.downloadsNowUse", { name: next.region || next.id }), { tone: "ok" }); }
+    else toast(t("routesExt.noOtherHealthyConnection"));
   };
 
   const rowMenu = (r: RouteProfile): MenuEntry[] => [
-    { label: "Connect", icon: ic.power, kbd: "Enter", checked: isActive(r), onSelect: () => onUse(r) },
-    { label: "Check now", icon: ic.refreshCw, onSelect: () => void data.check(r) },
+    { label: t("routesExt.connect"), icon: ic.power, kbd: "Enter", checked: isActive(r), onSelect: () => onUse(r) },
+    ...(r.kind !== "direct" ? [{
+      label: data.defaultVpnId === r.id ? t("routesExt.defaultVpnClear") : t("routesExt.setAsDefaultVpn"),
+      icon: ic.shield,
+      checked: data.defaultVpnId === r.id,
+      onSelect: () => void data.setDefault(data.defaultVpnId === r.id ? null : r),
+    }] : []),
+    { label: t("routesExt.checkNow"), icon: ic.refreshCw, onSelect: () => void data.check(r) },
+    ...(r.id.startsWith("tor-") ? [{ label: t("routesExt.newTorCircuit"), icon: ic.swap, onSelect: () => void data.rotateTor(r) }] : []),
     "-",
-    { label: r.enabled === false ? "Include in switching" : "Skip when switching", checked: r.enabled !== false, onSelect: () => void data.setEnabled(r, r.enabled === false) },
-    { label: "Copy server address", icon: ic.copy, disabled: !r.endpoint, onSelect: () => copyText(r.endpoint ?? "", "server address") },
-    ...(data.health[r.id]?.ip ? [{ label: "Copy exit IP", icon: ic.copy, onSelect: () => copyText(data.health[r.id]!.ip!, "exit IP") }] : []),
-    ...(r.kind !== "direct" ? ["-" as const, { label: "Remove location", icon: ic.trash, kbd: "Del", danger: true, onSelect: () => data.remove([r], r.region || r.id) }] : []),
+    { label: r.enabled === false ? t("routesExt.includeInSwitching") : t("routesExt.skipWhenSwitching"), checked: r.enabled !== false, onSelect: () => void data.setEnabled(r, r.enabled === false) },
+    { label: t("routesExt.copyServerAddress"), icon: ic.copy, disabled: !r.endpoint, onSelect: () => copyText(r.endpoint ?? "", t("routesExt.serverAddress")) },
+    ...(data.health[r.id]?.ip ? [{ label: t("routesExt.copyExitIp"), icon: ic.copy, onSelect: () => copyText(data.health[r.id]!.ip!, t("routesExt.exitIpLower")) }] : []),
+    ...(r.kind !== "direct" ? ["-" as const, { label: t("routesExt.removeLocation"), icon: ic.trash, kbd: "Del", danger: true, onSelect: () => data.remove([r], r.region || r.id) }] : []),
   ];
 
   const onKey = (e: React.KeyboardEvent) => {
@@ -69,7 +78,7 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
     else if (e.key === "End") go(rows.length - 1);
     else if (r && e.key === "Enter") { e.preventDefault(); onUse(r); }
     else if (r && (e.key === "Delete" || e.key === "Backspace") && r.kind !== "direct") { e.preventDefault(); (rowMenu(r).at(-1) as { onSelect: () => void }).onSelect(); }
-    else if (r && isMenuKey(e)) { e.preventDefault(); const el = document.getElementById(`loc-${r.id}`); if (el) { const at = menuAnchor(el); onMenu(at.x, at.y, rowMenu(r), `Actions for ${r.region || r.id}`); } }
+    else if (r && isMenuKey(e)) { e.preventDefault(); const el = document.getElementById(`loc-${r.id}`); if (el) { const at = menuAnchor(el); onMenu(at.x, at.y, rowMenu(r), t("routesExt.actionsFor", { name: r.region || r.id })); } }
   };
 
   return (
@@ -83,14 +92,14 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
               {provider && <span className={`ui-chip${provider.mode === "any" ? " ok" : ""}`}>{MODE_TEXT[provider.mode]}</span>}
             </div>
           </div>
-          <span className="cx-pill"><Icon d={ic.mapPin} size={11} /> {entry.routes.length} location{entry.routes.length === 1 ? "" : "s"}</span>
-          {entry.kind !== "direct" && <button type="button" className="ui-btn" onClick={onImportMore}><Icon d={ic.upload} size={12} />Import more</button>}
+          <span className="cx-pill"><Icon d={ic.mapPin} size={11} /> {entry.routes.length === 1 ? t("routesExt.locationCountOne", { count: entry.routes.length }) : t("routesExt.locationCountOther", { count: entry.routes.length })}</span>
+          {entry.kind !== "direct" && <button type="button" className="ui-btn" onClick={onImportMore}><Icon d={ic.upload} size={12} />{t("routesExt.importMore")}</button>}
         </div>
 
         <TableScroll
           layout={columns}
           role="grid"
-          aria-label={`${entry.name} locations`}
+          aria-label={t("routesExt.providerLocationsAria", { name: entry.name })}
           tabIndex={0}
           aria-activedescendant={picked ? `loc-${picked.id}` : undefined}
           className="cx-table"
@@ -111,7 +120,7 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
                 className={`dt-row cx-row${on ? " picked" : ""}${inUse ? " current" : ""}${r.enabled === false ? " off" : ""}`}
                 onMouseDown={() => setPickedId(r.id)}
                 onDoubleClick={() => onUse(r)}
-                onContextMenu={(e) => { e.preventDefault(); setPickedId(r.id); onMenu(e.clientX, e.clientY, rowMenu(r), `Actions for ${r.region || r.id}`); }}
+                onContextMenu={(e) => { e.preventDefault(); setPickedId(r.id); onMenu(e.clientX, e.clientY, rowMenu(r), t("routesExt.actionsFor", { name: r.region || r.id })); }}
               >
                 <ColumnCells
                   layout={columns}
@@ -119,21 +128,23 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
                     status: <span className={`cx-radio${on ? " on" : ""}`} aria-hidden="true" />,
                     name: (
                       <span className="cx-cell-name">
-                        <span className={`ui-dot ${healthDot(h)}`} title={h?.error ?? (h ? (h.healthy ? "Up" : "Down") : "Not checked")} />
-                        <span className="truncate">{r.region || (r.kind === "direct" ? "Direct" : r.id)}</span>
-                        {inUse && <span className="ui-chip ok">in use</span>}
-                        {r.enabled === false && <span className="ui-chip">skipped when switching</span>}
+                        <span className={`ui-dot ${healthDot(h)}`} title={h?.error ?? (h ? (h.healthy ? t("routesExt.up") : t("routesExt.down")) : t("routesExt.notChecked"))} />
+                        <span className="truncate">{r.region || (r.kind === "direct" ? t("routesExt.direct") : r.id)}</span>
+                        {inUse && <span className="ui-chip ok">{t("routesExt.inUseLower")}</span>}
+                        {r.enabled === false && <span className="ui-chip">{t("routesExt.skippedWhenSwitching")}</span>}
                       </span>
                     ),
                     endpoint: <span className="mono truncate cx-muted">{r.endpoint ?? "—"}</span>,
                     ip: <span className="mono cx-muted">{h?.ip ?? "—"}</span>,
                     latency: <span className={`mono ${latencyClass(h?.latencyMs)}`}>{h?.checking ? "…" : h?.latencyMs != null ? `${h.latencyMs} ms` : "—"}</span>,
-                    checked: <span className="cx-muted">{h?.checking ? "checking…" : h?.checkedAt ? new Date(h.checkedAt).toLocaleTimeString() : "—"}</span>,
+                    checked: <span className="cx-muted">{h?.checking ? t("routesExt.checkingLower") : h?.checkedAt ? new Date(h.checkedAt).toLocaleTimeString() : "—"}</span>,
                     actions: (
-                      <button type="button" className="cx-icon" tabIndex={-1} aria-label="More actions" title="More actions (Shift+F10)"
-                        onClick={(e) => { const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); onMenu(b.left, b.bottom + 2, rowMenu(r), `Actions for ${r.region || r.id}`); }}>
-                        <Icon d={ic.dots} size={12} />
-                      </button>
+                      <span className="cx-row-acts">
+                        <button type="button" className="cx-icon" tabIndex={-1} aria-label={t("routesExt.moreActions")} title={t("routesExt.moreActionsTitle")}
+                          onClick={(e) => { const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); onMenu(b.left, b.bottom + 2, rowMenu(r), t("routesExt.actionsFor", { name: r.region || r.id })); }}>
+                          <Icon d={ic.dots} size={12} />
+                        </button>
+                      </span>
                     ),
                   }}
                 />
@@ -148,7 +159,7 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
         pickedHealth={picked ? data.health[picked.id] : undefined}
         active={active}
         activeHealth={active ? data.health[active.id] : undefined}
-        inUse={Boolean(picked && isActive(picked))}
+        inUse={Boolean(picked && isActive(picked) && data.health[picked.id]?.healthy)}
         canDisconnect={Boolean(active && active.kind !== "direct" && direct)}
         settings={settings}
         onConnect={() => picked && onUse(picked)}

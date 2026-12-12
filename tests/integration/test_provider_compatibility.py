@@ -44,11 +44,13 @@ class ProviderCompatibilityTests(unittest.TestCase):
                 self.assertTrue(record.fixture_url)
 
     def test_fixture_urls_route_to_the_declared_local_plugin(self):
+        from engine.extractor_index import DEMOTED_TO_MEDIA_PLUGINS
         registry = PluginRegistry()
         try:
             for record in self.overlaps:
+                expected = "generic" if record.provider_id in DEMOTED_TO_MEDIA_PLUGINS else record.provider_id
                 with self.subTest(provider=record.provider_id, url=record.routing_fixture_url):
-                    self.assertEqual(registry.provider_for(record.routing_fixture_url), record.provider_id)
+                    self.assertEqual(registry.provider_for(record.routing_fixture_url), expected)
         finally:
             registry.close()
 

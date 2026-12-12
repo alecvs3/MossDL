@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "extension_version": "0.3.3",
+  "extension_version": "0.4.0",
   "protocol_version": "browser-capture/1",
   "native_host_name": "ai.transfer.manager.browser",
   "extension_ids": {

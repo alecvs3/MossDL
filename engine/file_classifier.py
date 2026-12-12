@@ -44,7 +44,7 @@ _EXTENSION_LISTS: tuple[tuple[FileCategory, str], ...] = (
     ("fonts", "ttf otf woff woff2 eot"),
     ("models_3d", "obj fbx glb gltf stl blend 3mf dae usdz ply"),
     ("torrents", "torrent"),
-    ("checksums", "sfv md5 sha1 sha256 nfo par2"),
+    ("checksums", "sfv md5 sha1 sha256 sha512 sha256sum sha512sum sig asc gpg minisig sum sums nfo par2"),
 )
 
 _EXTENSIONS: dict[str, FileCategory] = {}

@@ -6,10 +6,12 @@ executing external downloader binaries or downloading media payloads.
 
 from __future__ import annotations
 
+import http.cookiejar
 import importlib.util
 import logging
 import shutil
 import time
+import urllib.parse
 from typing import Any
 
 from . import route_http
@@ -30,12 +32,64 @@ _INFO_CACHE_TTL_SECS = 300.0
 # than media pages and should be unwrapped by the shortlink pipeline instead.
 _NON_MEDIA_EXTRACTORS = frozenset({"generic", "twitter:shortener", "FacebookRedirectURL"})
 
+_CLIENT_CHALLENGE_MARKERS = (
+    "client challenge",
+    "got client challenge",
+    "verify you are human",
+    "attention required",
+    "just a moment",
+    "cloudflare",
+    "captcha",
+)
+
+
+def is_client_challenge_error(message: str | None) -> bool:
+    """Return True when a yt-dlp error indicates an anti-bot or CAPTCHA challenge."""
+    low = str(message or "").lower()
+    return any(marker in low for marker in _CLIENT_CHALLENGE_MARKERS)
+
+
+def _inject_cookies_into_ydl(ydl: Any, url: str, cookies: dict[str, str] | None) -> None:
+    """Seed yt-dlp's in-memory cookiejar with caller-provided session cookies."""
+    if not cookies or not hasattr(ydl, "cookiejar"):
+        return
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if not host:
+        return
+    for name, value in cookies.items():
+        if not name or value is None:
+            continue
+        cookie = http.cookiejar.Cookie(
+            version=0,
+            name=str(name),
+            value=str(value),
+            port=None,
+            port_specified=False,
+            domain=host,
+            domain_specified=True,
+            domain_initial_dot=False,
+            path="/",
+            path_specified=True,
+            secure=url.lower().startswith("https://"),
+            expires=None,
+            discard=True,
+            comment=None,
+            comment_url=None,
+            rest={},
+        )
+        ydl.cookiejar.set_cookie(cookie)
+
 # Fast-path host matching so the very first paste of a major video/audio site
 # classifies in <1ms without waiting ~1.3s for Python to cold-import yt_dlp.
 _FAST_MEDIA_HOSTS = frozenset({
     "youtube.com", "youtu.be", "music.youtube.com", "m.youtube.com",
     "vimeo.com", "player.vimeo.com",
     "soundcloud.com", "m.soundcloud.com",
+    "bandcamp.com",
+    "twitch.tv", "clips.twitch.tv",
+    "tiktok.com", "vm.tiktok.com",
+    "dailymotion.com", "dai.ly",
+    "odysee.com", "rumble.com", "streamable.com",
     "ted.com", "bilibili.com", "b23.tv",
     "mixcloud.com", "loom.com", "nicovideo.jp",
 })
@@ -45,7 +99,8 @@ def _fast_media_host_match(url: str) -> bool:
     import urllib.parse
     parsed = urllib.parse.urlsplit(url)
     host = (parsed.hostname or "").lower().removeprefix("www.")
-    if host not in _FAST_MEDIA_HOSTS:
+    is_bandcamp = host == "bandcamp.com" or host.endswith(".bandcamp.com")
+    if host not in _FAST_MEDIA_HOSTS and not is_bandcamp:
         return False
     path = parsed.path.lower()
     if host in ("youtube.com", "m.youtube.com", "music.youtube.com"):
@@ -53,9 +108,10 @@ def _fast_media_host_match(url: str) -> bool:
     if host == "youtu.be":
         return len(path.strip("/")) >= 6
     if host in ("soundcloud.com", "m.soundcloud.com"):
-        # Require at least /artist/track or /artist/sets/... (skip bare profile pages).
         parts = [p for p in path.split("/") if p]
-        return len(parts) >= 2
+        return len(parts) >= 1
+    if is_bandcamp:
+        return "/album/" in path or "/track/" in path
     return len(path.strip("/")) > 0
 
 
@@ -183,6 +239,7 @@ class MediaExtractor:
     def __init__(self, timeout: float = 15.0) -> None:
         self.timeout = timeout
         self.available = _HAS_YTDLP
+        self.last_error: str | None = None
 
     def can_handle(self, url: str) -> bool:
         """Quick check if yt-dlp has a matching non-generic extractor for the URL."""
@@ -190,6 +247,10 @@ class MediaExtractor:
             return False
         from .shortlinks import is_path_scoped_shortlink
         if is_path_scoped_shortlink(url):
+            return False
+        from .extractor_index import lookup_url
+        lookup = lookup_url(url)
+        if not lookup["ytdlp"]:
             return False
         if _fast_media_host_match(url):
             return True
@@ -201,7 +262,14 @@ class MediaExtractor:
             pass
         return False
 
-    def _build_ydl_opts(self, opts: dict[str, Any], extra_opts: dict[str, Any] | None = None, *, flat: bool = False) -> dict[str, Any]:
+    def _build_ydl_opts(
+        self,
+        opts: dict[str, Any],
+        extra_opts: dict[str, Any] | None = None,
+        *,
+        flat: bool = False,
+        user_agent: str | None = None,
+    ) -> dict[str, Any]:
         ydl_opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
@@ -215,6 +283,8 @@ class MediaExtractor:
             # android client first and fall back to yt-dlp's default list.
             "extractor_args": {"youtube": {"player_client": ["android", "default"]}},
         }
+        if user_agent:
+            ydl_opts["http_headers"] = {"User-Agent": user_agent}
         browser = opts.get("mediaCookiesBrowser")
         if browser:
             ydl_opts["cookiesfrombrowser"] = (browser,)
@@ -239,32 +309,44 @@ class MediaExtractor:
         *,
         flat: bool = False,
         timeout_override: float | None = None,
+        cookies: dict[str, str] | None = None,
+        user_agent: str | None = None,
     ) -> dict[str, Any] | None:
         cache_key = (url, opts.get("mediaPlaylist") == "all", str(opts.get("mediaCookiesBrowser") or ""))
         now = time.monotonic()
-        if not extra_opts:
+        if not extra_opts and not cookies:
             cached = _INFO_CACHE.get(cache_key)
             if cached and (now - cached[0]) < _INFO_CACHE_TTL_SECS:
                 return cached[1]
         merged_extra = dict(extra_opts or {})
         if timeout_override is not None:
             merged_extra.setdefault("socket_timeout", timeout_override)
-        ydl_opts = self._build_ydl_opts(opts, merged_extra or None, flat=flat)
+        ydl_opts = self._build_ydl_opts(opts, merged_extra or None, flat=flat, user_agent=user_agent)
         with _ytdlp().YoutubeDL(ydl_opts) as ydl:
+            _inject_cookies_into_ydl(ydl, url, cookies)
             info = ydl.extract_info(url, download=False)
             if not info:
                 return None
-            if not extra_opts and not flat:
+            if not extra_opts and not flat and not cookies:
                 if len(_INFO_CACHE) >= 32:
                     oldest = min(_INFO_CACHE, key=lambda k: _INFO_CACHE[k][0])
                     _INFO_CACHE.pop(oldest, None)
                 _INFO_CACHE[cache_key] = (now, info)
             return info
 
-    def inspect_media(self, url: str, *, media_options: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def inspect_media(
+        self,
+        url: str,
+        *,
+        media_options: dict[str, Any] | None = None,
+        cookies: dict[str, str] | None = None,
+        user_agent: str | None = None,
+    ) -> dict[str, Any] | None:
         """Fast metadata, available heights, and hydrated playlist/album tree items."""
         if not self.available or not url:
             return None
+        self.last_error = None
+        from .extractor_index import lookup_url
         from .media_hydrator import (
             _best_thumbnail,
             entries_to_tree_items,
@@ -273,27 +355,30 @@ class MediaExtractor:
         )
 
         # Fast-path Bandcamp album (~1.5s single GET via curl_cffi vs 23s in yt-dlp)
-        bc = hydrate_bandcamp_album(url)
+        bc = hydrate_bandcamp_album(url, cookies=cookies, user_agent=user_agent)
         if bc is not None:
             bc["tree_items"] = entries_to_tree_items(bc["title"], bc["entries"], is_audio=True)
             return bc
 
         opts = normalize_media_options(media_options)
+        is_audio_host = bool(lookup_url(url).get("audio_only"))
         try:
             # Always use extract_flat="in_playlist" so playlists/sets/channels return in ~1s
             # while single videos still return full formats and cache for instant Download!
-            info = self._get_info(url, opts, flat=True, timeout_override=6.0)
+            info = self._get_info(
+                url, opts, flat=True, timeout_override=6.0, cookies=cookies, user_agent=user_agent
+            )
             if not info:
                 return None
             is_playlist = info.get("_type") == "playlist" or bool(info.get("entries"))
             # Cache full single-video info so Download skips re-extracting.
-            if not is_playlist:
+            if not is_playlist and not cookies:
                 cache_key = (url, opts.get("mediaPlaylist") == "all", str(opts.get("mediaCookiesBrowser") or ""))
                 _INFO_CACHE[cache_key] = (time.monotonic(), info)
             raw_entries = list(info.get("entries") or []) if is_playlist else []
             extractor_name = str(info.get("extractor") or info.get("extractor_key") or "").lower()
             is_soundcloud = "soundcloud" in extractor_name
-            is_audio_collection = is_soundcloud or "bandcamp" in extractor_name or "mixcloud" in extractor_name
+            is_audio_collection = is_audio_host or is_soundcloud or "bandcamp" in extractor_name or "mixcloud" in extractor_name
 
             entries_out: list[dict[str, Any]] = []
             if is_playlist and is_soundcloud and raw_entries:
@@ -361,6 +446,7 @@ class MediaExtractor:
                 "format_count": len(formats),
             }
         except Exception as exc:
+            self.last_error = str(exc).strip()
             logger.debug("yt-dlp inspection failed for %s: %s", url, exc)
             return None
 
@@ -372,21 +458,32 @@ class MediaExtractor:
         extra_opts: dict[str, Any] | None = None,
         media_options: dict[str, Any] | None = None,
         ffmpeg_available: bool = False,
+        cookies: dict[str, str] | None = None,
+        user_agent: str | None = None,
     ) -> dict[str, Any] | None:
         """Extract media metadata and direct stream URLs (single-stream or DASH mux pair)."""
         if not self.available or not url:
             return None
 
+        self.last_error = None
         opts = normalize_media_options(media_options)
+        track_meta = (media_options or {}).get("trackMetadata") if isinstance(media_options, dict) else None
         try:
-            info = self._get_info(url, opts, extra_opts)
+            info = self._get_info(url, opts, extra_opts, cookies=cookies, user_agent=user_agent)
             if not info:
                 return None
             return self._build_extraction_result(
-                url, info, select_format=select_format, opts=opts, ffmpeg_available=ffmpeg_available
+                url,
+                info,
+                select_format=select_format,
+                opts=opts,
+                ffmpeg_available=ffmpeg_available,
+                track_metadata=track_meta if isinstance(track_meta, dict) else None,
             )
         except Exception as exc:
-            logger.debug("yt-dlp extraction failed for %s: %s", url, exc)
+            msg = str(exc).strip()
+            self.last_error = msg
+            logger.warning("yt-dlp extraction failed for %s: %s", url, msg)
             return None
 
     def _build_extraction_result(
@@ -397,9 +494,11 @@ class MediaExtractor:
         select_format: str,
         opts: dict[str, Any],
         ffmpeg_available: bool,
+        track_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
+        from .media_classifier import classify_media
+
         title = str(info.get("title") or "media_stream")
-        safe_title = _sanitize_filename(title)
         uploader = str(info.get("uploader") or "")
         duration = info.get("duration")
         thumbnail = info.get("thumbnail")
@@ -422,19 +521,37 @@ class MediaExtractor:
         if not progressive and not video_only and hls_formats and ffmpeg_available:
             progressive = [f for f in hls_formats if f["is_video"]] or hls_formats
 
+        has_video_streams = bool(progressive or video_only) and mode != "audio_only"
+        tag_record = classify_media(
+            info,
+            track_metadata=track_metadata,
+            has_video=has_video_streams,
+            source_url=url,
+        )
+        safe_title = _sanitize_filename(tag_record.filename_stem or title)
+        output_subfolder = (
+            tag_record.subfolder
+            if tag_record.content_class in {"music_album", "podcast_episode", "video_series"}
+            else ""
+        )
+        media_tags_dict = tag_record.to_dict()
+
         def _make_item(fmt: dict[str, Any], display_name: str, media_mux: dict[str, Any] | None = None,
                        track_role: str | None = None) -> ResolvedItem:
             meta: dict[str, Any] = {
-                "title": title,
-                "uploader": uploader,
+                "title": tag_record.title or title,
+                "uploader": tag_record.artist or uploader,
                 "duration": duration,
-                "thumbnail": thumbnail,
+                "thumbnail": tag_record.thumbnail_url or thumbnail,
                 "extractor": info.get("extractor"),
                 "format_id": fmt.get("format_id"),
                 "resolution": fmt.get("resolution"),
+                "media_tags": media_tags_dict,
+                "embed_metadata": embed_meta,
             }
             if track_role:
                 meta["media_track"] = track_role
+            rel_path = ""
             if fmt.get("is_hls"):
                 out_name = (media_mux or {}).get("output_name") or display_name
                 hls_ext = out_name.rsplit(".", 1)[-1] if "." in out_name else (fmt.get("ext") or "mp4")
@@ -449,13 +566,18 @@ class MediaExtractor:
                     "container": hls_ext,
                     "audio_format": (media_mux or {}).get("audio_format"),
                     "audio_bitrate": (media_mux or {}).get("audio_bitrate"),
-                    "title": title,
-                    "uploader": uploader,
+                    "title": tag_record.title or title,
+                    "uploader": tag_record.artist or uploader,
                     "embed_metadata": embed_meta,
                 }
                 display_name = out_name
+                rel_path = output_subfolder
             elif media_mux:
+                if output_subfolder:
+                    media_mux = {**media_mux, "output_subfolder": output_subfolder}
                 meta["media_mux"] = media_mux
+            else:
+                rel_path = output_subfolder
             cap = _max_range_for(fmt)
             if cap and not fmt.get("is_hls"):
                 meta["max_range_bytes"] = cap
@@ -466,6 +588,7 @@ class MediaExtractor:
                 direct_url=fmt["url"],
                 size=fmt.get("filesize"),
                 headers=fmt.get("http_headers") or {},
+                relative_path=rel_path,
                 postprocess={},
                 metadata=meta,
             )

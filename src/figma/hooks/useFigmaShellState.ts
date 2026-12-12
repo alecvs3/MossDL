@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { clampZoom, DEFAULT_ZOOM, nextZoom, calculateAutoWideScale } from "../../lib/zoom";
 import type { LogLevel } from "../../api";
 import { windowAction } from "../../api";
+import { applyLanguage } from "../../i18n";
 import type { AppSettings } from "../types";
 import { rememberPaintedTheme } from "../themes";
 
@@ -137,16 +138,7 @@ export function useFigmaShellState(settings: AppSettings) {
 
 
   useEffect(() => {
-    const language = String(localSettings.language).toLowerCase();
-    document.documentElement.lang = language.startsWith("deutsch")
-      ? "de"
-      : language.startsWith("español")
-      ? "es"
-      : language.startsWith("français")
-      ? "fr"
-      : language.startsWith("日本詞")
-      ? "ja"
-      : "en-US";
+    void applyLanguage(localSettings.language);
   }, [localSettings.language]);
 
   // Only override the theme accent with a concrete colour. The unset default is
@@ -154,7 +146,15 @@ export function useFigmaShellState(settings: AppSettings) {
   // makes every var(--accent) below the shell resolve to nothing.
   const customAccent = /^#|^rgb|^hsl/i.test(localSettings.colorAccent ?? "") ? localSettings.colorAccent : null;
   const themeStyle = {
-    ...(customAccent ? { "--accent": customAccent, "--accent-glow": `${customAccent}cc` } : {}),
+    ...(customAccent
+      ? {
+          "--accent": customAccent,
+          "--accent-light": `color-mix(in srgb, ${customAccent} 78%, white)`,
+          "--accent-soft": `color-mix(in srgb, ${customAccent} 16%, transparent)`,
+          "--accent-line": `color-mix(in srgb, ${customAccent} 32%, transparent)`,
+          "--accent-glow": `color-mix(in srgb, ${customAccent} 75%, transparent)`,
+        }
+      : {}),
     "--app-zoom": `${effectiveZoom / 100}`,
     "--font-family": localSettings.fontFamily
       ? `'${localSettings.fontFamily}', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif`

@@ -27,6 +27,9 @@ pub struct PeerConfig {
     pub endpoint: String,
     #[serde(default)]
     pub persistent_keepalive: Option<u16>,
+    /// Optional 3-byte WireGuard header `reserved` field (required by Cloudflare WARP).
+    #[serde(default)]
+    pub reserved: Option<[u8; 3]>,
 }
 
 /// Everything a tunnel needs, validated and decoded.
@@ -36,8 +39,9 @@ pub struct Resolved {
     pub preshared_key: Option<[u8; 32]>,
     pub endpoint: SocketAddr,
     pub keepalive: Option<u16>,
+    pub reserved: Option<[u8; 3]>,
     pub addresses: Vec<IpCidr>,
-    pub dns: IpAddress,
+    pub dns: Vec<IpAddress>,
     pub mtu: usize,
 }
 
@@ -77,21 +81,30 @@ impl TunnelConfig {
         if !addresses.iter().any(|a| matches!(a.address(), IpAddress::Ipv4(_))) {
             return Err("the tunnel needs an IPv4 address".into());
         }
-        let dns = self
+        let mut dns: Vec<IpAddress> = self
             .dns
             .iter()
             .flat_map(|d| d.split(','))
             .filter_map(|d| d.trim().parse::<IpAddr>().ok())
-            .find(|d| d.is_ipv4())
+            .filter(|d| d.is_ipv4())
             .map(IpAddress::from)
+            .collect();
+        if dns.is_empty() {
             // No resolver in the file: a public one, still asked through the tunnel.
-            .unwrap_or(IpAddress::v4(1, 1, 1, 1));
-        let endpoint = self
+            dns.push(IpAddress::v4(1, 1, 1, 1));
+        }
+        let addrs: Vec<SocketAddr> = self
             .peer
             .endpoint
             .to_socket_addrs()
             .map_err(|e| format!("endpoint {:?}: {e}", self.peer.endpoint))?
-            .next()
+            .collect();
+        // Prefer IPv4 on dual-stack hosts so broken IPv6 UDP paths don't blackhole handshakes.
+        let endpoint = addrs
+            .iter()
+            .copied()
+            .find(SocketAddr::is_ipv4)
+            .or_else(|| addrs.into_iter().next())
             .ok_or_else(|| format!("endpoint {:?} did not resolve", self.peer.endpoint))?;
         Ok(Resolved {
             private_key: key(&self.private_key, "PrivateKey")?,
@@ -105,11 +118,12 @@ impl TunnelConfig {
                 .transpose()?,
             endpoint,
             keepalive: self.peer.persistent_keepalive.or(Some(25)),
+            reserved: self.peer.reserved,
             addresses,
             dns,
-            // WireGuard's own default. Leaves room for its 80 bytes of overhead
-            // inside a 1500-byte path.
-            mtu: self.mtu.unwrap_or(1420).clamp(1280, 1500),
+            // 1380 avoids post-handshake TCP stalls on PPPoE (1492) / CGNAT paths
+            // where smoltcp has no PMTUD; explicit provider MTU (e.g. 1280/1320/1420) is honoured.
+            mtu: self.mtu.unwrap_or(1380).clamp(1280, 1500),
         })
     }
 }
@@ -124,13 +138,14 @@ mod tests {
         TunnelConfig {
             private_key: KEY.into(),
             addresses: addresses.iter().map(|a| a.to_string()).collect(),
-            dns: vec!["10.64.0.1, fd00::1".into()],
+            dns: vec!["10.64.0.1, 1.1.1.1, fd00::1".into()],
             mtu: None,
             peer: PeerConfig {
                 public_key: KEY.into(),
                 preshared_key: Some(String::new()),
                 endpoint: "127.0.0.1:51820".into(),
                 persistent_keepalive: None,
+                reserved: Some([1, 2, 3]),
             },
         }
     }
@@ -139,8 +154,9 @@ mod tests {
     fn resolves_a_provider_style_config() {
         let resolved = config(&["10.64.1.2/32,fc00:bbbb::2/128"]).resolve().unwrap();
         assert_eq!(resolved.addresses.len(), 2);
-        assert_eq!(resolved.dns, IpAddress::v4(10, 64, 0, 1));
-        assert_eq!(resolved.mtu, 1420);
+        assert_eq!(resolved.dns, vec![IpAddress::v4(10, 64, 0, 1), IpAddress::v4(1, 1, 1, 1)]);
+        assert_eq!(resolved.mtu, 1380);
+        assert_eq!(resolved.reserved, Some([1, 2, 3]));
         assert!(resolved.preshared_key.is_none(), "an empty PresharedKey means none");
     }
 

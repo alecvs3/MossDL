@@ -38,7 +38,8 @@ _PAGE_TYPES = {"text/html", "application/xhtml+xml"}
 # Enough of a page to reach its <title>; the rest is never read.
 _TITLE_READ_BYTES = 64 * 1024
 _TITLE_RE = re.compile(rb"<title[^>]*>(.*?)</title", re.I | re.S)
-_VIDEO_PROVIDER = {"provider_id": "media", "provider_name": "Video"}
+_VIDEO_PROVIDER = {"provider_id": "media", "provider_name": "Video", "media_kind": "video"}
+_AUDIO_PROVIDER = {"provider_id": "media", "provider_name": "Audio", "media_kind": "audio"}
 
 
 def _filename_from_headers(headers: Message, url: str) -> str | None:
@@ -108,10 +109,41 @@ def probe_url(url: str, timeout: float = 12.0) -> dict[str, Any]:
         attachment = "attachment" in (headers.get("Content-Disposition") or "").lower()
         status = getattr(response, "status", None) or getattr(response, "code", None)
         is_page = content_type in _PAGE_TYPES and not attachment
+        is_xml = content_type in {
+            "application/rss+xml", "application/atom+xml",
+            "application/xml", "text/xml", "application/rdf+xml",
+        }
         title = None
-        if is_page:
-            # A server that honoured the Range sent one byte; ask again for the head.
-            title = _fetch_title(final_url, timeout) if status == 206 else _read_title(response)
+        detected_collection: str | None = None
+        if is_page or is_xml:
+            body_prefix = b""
+            if status == 206:
+                try:
+                    req2 = urllib.request.Request(final_url, headers={
+                        "User-Agent": _BROWSER_UA,
+                        "Accept": "text/html,application/xhtml+xml,application/xml,text/xml,*/*;q=0.8",
+                    })
+                    with route_http.urlopen(req2, timeout=timeout) as resp2:
+                        charset = resp2.headers.get_content_charset() if hasattr(resp2.headers, "get_content_charset") else None
+                        body_prefix = resp2.read(_TITLE_READ_BYTES)
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+                    charset = None
+            else:
+                charset = response.headers.get_content_charset() if hasattr(response.headers, "get_content_charset") else None
+                body_prefix = response.read(_TITLE_READ_BYTES)
+
+            if body_prefix:
+                from .feed_extractor import is_xml_feed_response
+                from .opendir_extractor import is_open_directory_html, is_s3_bucket_xml
+
+                if is_s3_bucket_xml(body_prefix):
+                    detected_collection = "s3"
+                elif is_xml_feed_response(content_type, body_prefix):
+                    detected_collection = "feed"
+                elif is_page and is_open_directory_html(body_prefix):
+                    detected_collection = "opendir"
+                if is_page:
+                    title = _title_from(body_prefix, charset)
         return {
             "ok": True,
             "status": status,
@@ -121,6 +153,7 @@ def probe_url(url: str, timeout: float = 12.0) -> dict[str, Any]:
             "filename": _filename_from_headers(headers, final_url),
             "is_page": is_page,
             "title": title,
+            "detected_collection": detected_collection,
         }
     finally:
         response.close()
@@ -163,9 +196,23 @@ def analyze_link(
         # A dedicated provider claimed the link; it knows how to resolve it.
         return {**base, "kind": "folder" if info.get("ui_mode") == "tree_picker" else "hoster"}
 
+    from .extractor_index import lookup_url as _lookup_extractor_url
+    _ext_lookup = _lookup_extractor_url(url)
+
+    # Gallery-first hosts (ArtStation, Flickr, Pixiv, Imgur, Pinterest, DeviantArt, VSCO, etc.)
+    # go straight to gallery-dl in <1ms without paying yt-dlp cold-import cost.
+    if _ext_lookup.get("gallerydl") and _ext_lookup.get("preference") == "gallerydl":
+        return {**base, "provider_id": "gallery", "provider_name": "Gallery", "kind": "folder"}
+
     if can_handle_media(url):
-        # yt-dlp has a dedicated extractor (YouTube, Vimeo, ...): download the video.
-        return {**base, **_VIDEO_PROVIDER, "kind": "hoster"}
+        # yt-dlp has a dedicated extractor (YouTube, Vimeo, Bandcamp, ...).
+        provider_meta = _AUDIO_PROVIDER if _ext_lookup.get("audio_only") else _VIDEO_PROVIDER
+        return {**base, **provider_meta, "kind": "hoster"}
+
+    # Fallback: if yt-dlp did not claim this URL, check gallery-dl (including overlap hosts
+    # like Twitter/X photo posts or Reddit image galleries).
+    if _ext_lookup.get("gallerydl"):
+        return {**base, "provider_id": "gallery", "provider_name": "Gallery", "kind": "folder"}
 
     if is_shortlink(url) and _depth == 0:
         try:
@@ -195,6 +242,18 @@ def analyze_link(
                     "kind": "folder" if landed.get("ui_mode") == "tree_picker" else "hoster",
                     "redirected_from": url}
 
+    _detected = probed.get("detected_collection")
+    if _detected in {"s3", "feed", "opendir"}:
+        _labels = {"s3": "S3 Bucket", "feed": "RSS / Podcast Feed", "opendir": "Open Directory"}
+        return {
+            **base,
+            "url": final_url,
+            "provider_id": _detected,
+            "provider_name": _labels[_detected],
+            "kind": "folder",
+            **({"redirected_from": url} if final_url != url else {}),
+        }
+
     if not probed.get("is_page"):
         return {**base, "kind": "file", "file": {
             "name": probed.get("filename"),
@@ -203,7 +262,8 @@ def analyze_link(
         }}
 
     if final_url != url and can_handle_media(final_url):
-        return {**base, **_VIDEO_PROVIDER, "url": final_url, "kind": "hoster", "redirected_from": url}
+        provider_meta = _AUDIO_PROVIDER if _lookup_extractor_url(final_url).get("audio_only") else _VIDEO_PROVIDER
+        return {**base, **provider_meta, "url": final_url, "kind": "hoster", "redirected_from": url}
     title = probed.get("title") or ""
     return {**base, "kind": "page", "page": {
         "url": final_url,

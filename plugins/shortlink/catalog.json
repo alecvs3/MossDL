@@ -5141,22 +5141,6 @@
       "status": "inventory"
     },
     {
-      "host": "modsbase.com",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
-      "host": "modsfire.com",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "mohtawaa.com",
       "sources": [
         "basd"
@@ -6707,14 +6691,6 @@
     },
     {
       "host": "sharefile.co",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
-      "host": "sharemods.com",
       "sources": [
         "basd"
       ],

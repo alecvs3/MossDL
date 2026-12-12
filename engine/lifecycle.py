@@ -127,6 +127,8 @@ SOLVER_STAGE_MAP: dict[str, str] = {
 
 # Progress within a solve. These refresh `stage_detail` and never change stage.
 SOLVER_DETAIL_STEPS: frozenset[str] = frozenset({
+    "solver_queued", "browser_wait", "browser_start", "browser_reuse",
+    "browser_fallback", "browser_context", "browser_check",
     "navigating",
     "step2_clicked",
     "step_advance",

@@ -107,17 +107,23 @@ def _read_status_manifest(exe: Path, fp: tuple[str, int, int]) -> Optional[dict[
     except (OSError, ValueError):
         return None
     if (
-        data.get("exe_path") == fp[0]
+        isinstance(data, dict)
+        and data.get("exe_path") == fp[0]
         and data.get("exe_size") == fp[1]
         and data.get("exe_mtime_ns") == fp[2]
         and isinstance(data.get("size_mb"), (int, float))
     ):
+        # Legacy manifests also stamped file-only checks as verified.
+        verification = data.get("verification", "discovered")
+        if verification not in ("discovered", "verified", "failed"):
+            return None
         return {
-            "installed": True,
+            "installed": verification != "failed",
+            "verification": verification,
             "executable": fp[0],
             "version": data.get("version"),
             "size_mb": round(float(data["size_mb"]), 1),
-            "can_run": bool(data.get("can_run", True)),
+            "can_run": verification != "failed",
         }
     return None
 
@@ -130,9 +136,11 @@ def _write_status_manifest(exe: Path, fp: tuple[str, int, int], result: dict[str
         "exe_mtime_ns": fp[2],
         "version": result.get("version"),
         "size_mb": result.get("size_mb"),
-        "can_run": bool(result.get("can_run", True)),
-        "verified_at": time.time(),
+        "can_run": result["can_run"],
+        "verification": result["verification"],
     }
+    if result["verification"] == "verified":
+        payload["verified_at"] = time.time()
     try:
         manifest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     except OSError as exc:
@@ -248,8 +256,8 @@ def get_clearcote_status(deep_verify: bool = False) -> dict[str, Any]:
 
     exe_str = fp[0]
     version = _detect_chromium_version_fast(exe) or "149.0.7827.114"
+    verification = "discovered"
     if deep_verify:
-        can_run = False
         try:
             ensure_env_node_path()
             from patchright.sync_api import sync_playwright
@@ -257,19 +265,19 @@ def get_clearcote_status(deep_verify: bool = False) -> dict[str, Any]:
                 b = pw.chromium.launch(executable_path=exe_str, headless=True)
                 version = b.version
                 b.close()
-                can_run = True
+            verification = "verified"
         except Exception as exc:
             logger.warning("Clearcote verification launch failed: %s", exc)
-            can_run = exe.is_file()
-    else:
-        can_run = exe.is_file()
+            verification = "failed"
 
+    # Installers use installed to decide whether to skip a retry.
     result = {
-        "installed": True,
+        "installed": verification != "failed",
+        "verification": verification,
         "executable": exe_str,
         "version": version,
         "size_mb": round(total_size, 1),
-        "can_run": can_run,
+        "can_run": verification != "failed",
     }
     _VERIFIED_EXE_CACHE[fp] = result
     _write_status_manifest(exe, fp, result)

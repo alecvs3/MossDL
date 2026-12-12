@@ -19,20 +19,18 @@ session shows.
 | `feature-following.png` | 1200×700 | Following buttons through countdowns, ads blocked |
 | `feature-connections.png` | 1200×700 | VPN/proxy routes, WireGuard in the app, Mullvad sign-in |
 | `feature-captchas.png` | 1200×700 | Solvers first, verified browser handoff |
-| `demo.mp4` | 1920×1080, ~25 s, H.264 | The full demo (dark app theme) |
+| `demo.mp4` | 1920×1080, 25.6 s, H.264 | Full-window walkthrough (dark app theme) |
 | `demo-light.mp4` | 1920×1080 | The same session in the light (daylight) theme |
+| `demo-dark.avif` / `demo-light.avif` | 1920×1080, 30 fps | README animation, 23.8 s |
 | `demo-dark.gif` / `demo-light.gif` | 880 px wide, 10 fps | README fallback; `demo.gif` is a copy of the dark one |
 | `demo-poster.png` | 1920×1080 | Poster frame for the video (Downloads beat) |
 
-The demo walks one session: paste a page into Explore, the tree builds, Mirror 1
-is followed through a countdown in the background browser with ads blocked, the
-found file goes to Downloads and starts, the route switches to a Mullvad
-WireGuard location, and the finished file is in History. Kinetic title cards sit
-between the beats; numbered captions name each step.
-
-The GIFs start on the finished title card (logo, name, tagline), so their first
-frame reads on its own: GitHub shows only that frame to people who prefer
-reduced motion.
+The demo follows one file from Explore through a mirror countdown, a
+time-lapse of the transfer and the completed entry in History. The GIF
+starts 1.8 seconds into the video on the fully visible title.
+The website uses the dark MP4 and poster. The README uses the themed AVIFs with GIF fallbacks
+with the poster for reduced motion. Copy the MP4 and poster to the website's
+`public/brand/` after rendering.
 
 ## Regenerating
 
@@ -41,16 +39,19 @@ python docs/brand/render.py                 # everything (about 15 minutes)
 python docs/brand/render.py icons           # kit/icons.js from src/figma/icons.tsx and src/lib/fileKinds.ts
 python docs/brand/render.py stills          # all PNGs
 python docs/brand/render.py stills hero-dark feature-explore
-python docs/brand/render.py demo            # both themes: mp4, gif, poster
+python docs/brand/render.py demo            # both themes: mp4, avif, gif, poster
 python docs/brand/render.py demo dark
 ```
 
-Needs Python with `patchright` and Pillow, and ffmpeg (`PATH` or
+Needs Python with `patchright` and Pillow, and ffmpeg with libaom-av1 and the animated AVIF muxer (`PATH` or
 `C:\ffmpeg\bin\ffmpeg.exe`). The browser is Clearcote when installed
 (`engine.clearcote_manager.get_clearcote_executable()`), otherwise patchright's
 Chromium. Stills render at device scale 2 and are downsampled with Lanczos. The
 demo is seeked frame by frame (`window.__seek(t)`) at 30 fps and 1.2× scale, so
-every frame is deterministic, then encoded with ffmpeg.
+every frame is deterministic, then encoded with ffmpeg. The 10-bit AVIF
+uses the PNG frames directly. Aim for about 6 MB per theme and keep each
+file below 8 MB for the README. If the outro timing changes, update the
+end-card keyframe in `encode_avif` to coincide with the end of the fade.
 
 Because the kit links the live app stylesheets, a re-render picks up UI changes
 (theme colours, spacing) automatically.
@@ -72,15 +73,15 @@ docs/brand/
     ui/downloads.js explore.js tree.js connections.js history.js cards.js
   scenes/                social.html, hero.html?theme=dark|light, feature.html?f=<id> (+ features.js)
   demo/
-    demo.html            open it to watch (click pauses, arrow keys step, ?theme=light)
-    timeline.js          the story: beat times T, CAPTIONS, INTERSTITIALS, app state per t, camera, cursor path
-    titles.js            intro, interstitial and outro cards, step captions
+    demo.html            capture entry point (click pauses, arrow keys step, ?theme=light)
+    timeline.js          the story: beat times T, CAPTIONS, app state per t, camera, cursor path
+    titles.js            intro and outro cards, step captions
     engine.js text.js player.js   clock, DOM morphing, cursor, kinetic type, render loop
 ```
 
-To re-edit a beat, change its time in `T` in `demo/timeline.js` (everything in
-that beat is relative to it), its words in `CAPTIONS`/`INTERSTITIALS`, or what
-the app shows in `app(t)`. Sample content lives in `kit/data.js`.
+Edit the times in `T` and the caption ranges in `CAPTIONS` together in
+`demo/timeline.js`. The countdown drives both the tree and browser card.
+Sample content lives in `kit/data.js`.
 
 ## Embedding in the README
 
@@ -94,13 +95,15 @@ Hero with light/dark pairing:
 </picture>
 ```
 
-Demo GIF, following the reader's theme:
+Demo animation, following the reader's theme:
 
 ```html
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/demo-dark.gif">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/brand/demo-poster.png">
+  <source type="image/avif" media="(prefers-color-scheme: light)" srcset="docs/brand/demo-light.avif">
+  <source type="image/avif" media="(prefers-color-scheme: dark)" srcset="docs/brand/demo-dark.avif">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/demo-light.gif">
-  <img alt="A MossDL session: Explore a page, follow a mirror, download, switch VPN route, History" src="docs/brand/demo-dark.gif" width="100%">
+  <img src="docs/brand/demo-dark.gif" width="880" alt="MossDL finds a mirror in Explore, waits for the countdown, and shows the file’s progress in Downloads.">
 </picture>
 ```
 

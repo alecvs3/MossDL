@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import atexit
 import collections
+from contextlib import contextmanager
+import contextvars
 import json
 import logging
 import os
@@ -117,6 +119,30 @@ def _redact_url_query_tokens(url_str: str) -> str:
 
 
 
+_DEFAULT_SESSION_ID = f"py-{os.getpid()}"
+_current_req_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("telemetry_req_id", default=None)
+_current_task_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("telemetry_task_id", default=None)
+
+
+def current_session_id() -> str:
+    """Return the active cross-tier session ID propagated by the Rust shell."""
+    return os.environ.get("MOSSDL_SESSION_ID") or _DEFAULT_SESSION_ID
+
+
+@contextmanager
+def bind_log_context(*, req_id: Optional[str] = None, task_id: Optional[str] = None):
+    """Bind correlation IDs for all telemetry events recorded in this context."""
+    tok_req = _current_req_id.set(req_id) if req_id is not None else None
+    tok_task = _current_task_id.set(task_id) if task_id is not None else None
+    try:
+        yield
+    finally:
+        if tok_req is not None:
+            _current_req_id.reset(tok_req)
+        if tok_task is not None:
+            _current_task_id.reset(tok_task)
+
+
 @dataclass(slots=True)
 class LogEvent:
     """Structured telemetry record matching the cross-tier contract."""
@@ -130,9 +156,12 @@ class LogEvent:
     context: Optional[dict[str, Any]] = None
     error: Optional[dict[str, Any]] = None
     duration_ms: Optional[float] = None
+    session_id: Optional[str] = None
+    req_id: Optional[str] = None
+    task_id: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "id": self.id,
             "timestamp": self.timestamp,
             "epoch_ms": self.epoch_ms,
@@ -144,6 +173,13 @@ class LogEvent:
             "error": self.error,
             "duration_ms": self.duration_ms,
         }
+        if self.session_id:
+            payload["session_id"] = self.session_id
+        if self.req_id:
+            payload["req_id"] = self.req_id
+        if self.task_id:
+            payload["task_id"] = self.task_id
+        return payload
 
 
 class EngineTelemetryBus:
@@ -227,6 +263,8 @@ class EngineTelemetryBus:
         error: Optional[dict[str, Any]] = None,
         duration_ms: Optional[float] = None,
         tier: str = "engine",
+        req_id: Optional[str] = None,
+        task_id: Optional[str] = None,
     ) -> int:
         """Record a structured event into the ring buffer and rotating disk file."""
         level_normalized = level.upper() if level else "INFO"
@@ -240,6 +278,13 @@ class EngineTelemetryBus:
         sanitized_context = redact_telemetry_data(context) if context is not None else None
         sanitized_error = redact_telemetry_data(error) if error is not None else None
         sanitized_message = redact_telemetry_data(message) if message else ""
+
+        eff_req_id = req_id or _current_req_id.get()
+        eff_task_id = task_id or _current_task_id.get()
+        if not eff_task_id and isinstance(sanitized_context, dict):
+            raw_tid = sanitized_context.get("task_id")
+            if isinstance(raw_tid, str) and raw_tid:
+                eff_task_id = raw_tid
 
         with self._lock:
             self._seq_id += 1
@@ -256,6 +301,9 @@ class EngineTelemetryBus:
                 context=sanitized_context,
                 error=sanitized_error,
                 duration_ms=round(duration_ms, 2) if duration_ms is not None else None,
+                session_id=current_session_id(),
+                req_id=eff_req_id,
+                task_id=eff_task_id,
             )
 
             self._buffer.append(event)

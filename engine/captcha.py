@@ -4,8 +4,6 @@ import asyncio
 import base64
 import hashlib
 import html
-import importlib
-import importlib.util
 import json
 import os
 import logging
@@ -570,14 +568,13 @@ class AutomatedBrowserSolver(CaptchaSolver):
         exe = get_clearcote_executable()
         if exe and exe.exists():
             return Health(True)
+        from .camoufox_manager import get_camoufox_executable
+        camoufox = get_camoufox_executable()
+        if camoufox and camoufox.is_file():
+            return Health(True)
         from .clearcote_manager import get_system_chrome_candidates
         if any(os.path.exists(path) for path in get_system_chrome_candidates()):
             return Health(True)
-        try:
-            if importlib.util.find_spec("camoufox") is not None:
-                return Health(True)
-        except ImportError:
-            return Health(False, "no browser installed (Clearcote, Camoufox or Chrome)")
         return Health(False, "no browser installed (Clearcote, Camoufox or Chrome)")
 
     def can_solve(self, challenge: CaptchaChallenge) -> bool:
@@ -1071,18 +1068,21 @@ class CaptchaManager:
                 return d
             return None
 
+    def host_skipped(self, provider_id: str) -> bool:
+        with self._lock:
+            return time.time() < self._host_skips.get(provider_id, 0)
+
     async def request_solution(self, challenge: CaptchaChallenge, *, force_automated: bool = False) -> dict[str, Any]:
         """
         Main asynchronous entrypoint. Evaluates solver cascade:
         Local OCR -> 3rd-party Cloud API -> Browser Loopback -> Interactive Desktop UI.
         """
         with self._lock:
-            if challenge.provider_id in self._host_skips:
-                if time.time() < self._host_skips[challenge.provider_id]:
-                    challenge.status = CaptchaStatus.SKIPPED
-                    challenge.error = f"Host {challenge.provider_id} CAPTCHAs currently skipped by user"
-                    self._persist_challenge(challenge)
-                    raise TimeoutError(challenge.error)
+            if self.host_skipped(challenge.provider_id):
+                challenge.status = CaptchaStatus.SKIPPED
+                challenge.error = f"Host {challenge.provider_id} CAPTCHAs currently skipped by user"
+                self._persist_challenge(challenge)
+                raise TimeoutError(challenge.error)
 
             self._challenges[challenge.id] = challenge
             loop = asyncio.get_running_loop()
@@ -1182,7 +1182,7 @@ class CaptchaManager:
         challenge.params = {
             **(challenge.params or {}),
             "coordinator_state": "manual_required",
-            "manual_reason": "Clearcote did not finish the challenge",
+            "manual_reason": "Automatic verification did not finish",
         }
         challenge_lifecycle.advance(challenge, challenge_lifecycle.MANUAL,
                                     "no automatic solver answered" if plan.automated else "no automatic solver can answer this")
@@ -1388,6 +1388,10 @@ class CaptchaManager:
             # serialized representation is redacted by to_dict().
             challenge.solution = solution_value
             challenge.solver_used = solver_id
+            if solver_id in {"automated_browser", "clearcote"} and isinstance(solution_value, dict):
+                engine = str(solution_value.get("engine") or "").lower()
+                if engine in {"clearcote", "camoufox", "system_chrome"}:
+                    challenge.params = {**(challenge.params or {}), "browser_engine": engine}
             challenge.resolved_at = time.time()
             self._persist_challenge(challenge)
 

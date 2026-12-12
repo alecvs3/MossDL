@@ -1,0 +1,15 @@
+{
+  "category": "file-host",
+  "schema_version": 2,
+  "roles": ["resolver"],
+  "id": "modrinth",
+  "version": "1.0.0",
+  "display_name": "Modrinth",
+  "implementation": "python",
+  "hosts": ["modrinth.com", "www.modrinth.com"],
+  "match": { "schemes": ["https", "http"], "path_regex": "^/(mod|plugin|datapack|shader|resourcepack|modpack|project)/[^/]+" },
+  "capabilities": { "folders": false, "http": true, "refresh": true, "ranges": true },
+  "limits": { "max_concurrent_items": 4, "requests_per_second": 4 },
+  "permissions": { "hosts": ["modrinth.com", "www.modrinth.com", "api.modrinth.com", "cdn.modrinth.com"], "secrets": [] },
+  "hooks": { "resolve": "resolve", "refresh": "refresh" }
+}

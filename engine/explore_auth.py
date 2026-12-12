@@ -134,6 +134,7 @@ class ExploreAuth:
         self,
         target_url: str,
         extra_cookies: dict[str, str] | None = None,
+        *, verified_url: str = "",
     ) -> list[dict[str, Any]]:
         parsed = urllib.parse.urlsplit(target_url)
         host = (parsed.hostname or "").lower()
@@ -161,7 +162,12 @@ class ExploreAuth:
             if rec.get("secure"):
                 entry["secure"] = True
             by_name[rec["name"]] = entry
-        return list(by_name.values())
+        records = list(by_name.values())
+        # A redirect may have challenged a different host. Keep its cookies scoped
+        # to that host without copying the original site's login into the redirect.
+        if verified_url and urllib.parse.urlsplit(verified_url).hostname != host:
+            records.extend(ExploreAuth().playwright_cookies(verified_url))
+        return records
 
     def ytdlp_options(self, target_url: str) -> dict[str, Any]:
         opts: dict[str, Any] = {}

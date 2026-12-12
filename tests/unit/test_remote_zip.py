@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextvars
 import http.server
+import io
 import os
 import re
 import sys
@@ -11,11 +13,13 @@ import threading
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from engine import remote_zip, route_http
 from engine.camoufox_manager import is_stripped_member  # noqa: E402
 from engine.clearcote_manager import is_clearcote_stripped_member  # noqa: E402
 from engine.remote_zip import RangeNotSupportedError, extract_remote_zip_filtered  # noqa: E402
@@ -85,6 +89,7 @@ class RemoteZipTests(unittest.TestCase):
                 )
             finally:
                 srv.shutdown()
+                srv.server_close()
 
             self.assertEqual(summary["extracted"], 2)
             self.assertEqual(summary["skipped"], 2)
@@ -108,6 +113,63 @@ class RemoteZipTests(unittest.TestCase):
                     extract_remote_zip_filtered(url, tmp_path / "out", is_stripped_member)
             finally:
                 srv.shutdown()
+                srv.server_close()
+
+    def test_parallel_large_member_keeps_route_and_skips_locales(self) -> None:
+        archive = io.BytesIO()
+        binary = os.urandom(1024 * 1024)
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("chrome.exe", binary)
+            zf.writestr("locales/fr.pak", os.urandom(2 * 1024 * 1024))
+            zf.writestr("locales/en-US.pak", b"English")
+
+        srv, url = _make_range_server(archive.getvalue())
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        barrier = threading.Barrier(3, timeout=5)
+        original = remote_zip._RemoteRangeFile._fetch
+        progress = []
+
+        def fetch(reader, start, end, on_chunk):
+            if on_chunk:
+                self.assertEqual(route_http.active_proxy(), "http://task-route")
+                if start < 3 * 256 * 1024:
+                    barrier.wait()
+            return original(reader, start, end, on_chunk)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(remote_zip, "_RANGE_BYTES", 256 * 1024), \
+                patch.object(remote_zip._RemoteRangeFile, "_fetch", fetch):
+            out = Path(tmp)
+            real_open = route_http.urlopen
+
+            def local_open(req, timeout):
+                return real_open(req, timeout, proxy=None)
+
+            def extract():
+                route_http.bind_task_route("http://task-route")
+                return extract_remote_zip_filtered(
+                    url, out, is_clearcote_stripped_member,
+                    progress_callback=lambda pct, msg: progress.append(pct),
+                )
+
+            with patch.object(route_http, "urlopen", local_open):
+                summary = contextvars.copy_context().run(extract)
+            self.assertEqual((out / "chrome.exe").read_bytes(), binary)
+            self.assertEqual((out / "locales/en-US.pak").read_bytes(), b"English")
+            self.assertFalse((out / "locales/fr.pak").exists())
+            self.assertLess(summary["bytes_fetched"], 2 * 1024 * 1024)
+            self.assertEqual(progress, sorted(progress))
+            self.assertEqual(progress[-1], 90)
+
+    def test_rejects_incorrect_or_truncated_range_before_extraction(self) -> None:
+        reader = remote_zip._RemoteRangeFile("https://example.invalid/test.zip", 20)
+        for header in ("bytes 1-10/20", "bytes 0-9/20"):
+            with self.subTest(header=header):
+                response = io.BytesIO(b"short")
+                response.status = 206
+                response.headers = {"Content-Range": header}
+                with patch.object(route_http, "urlopen", return_value=response), self.assertRaises(OSError):
+                    reader.prefetch(0, 9)
 
     def test_clearcote_strip_filter(self) -> None:
         self.assertTrue(is_clearcote_stripped_member("locales/fr.pak"))

@@ -1,0 +1,1023 @@
+{
+  "schema_version": 1,
+  "description": "Real, verified convoluted multi-hop download URLs for Explore v2 empirical gap analysis and live evaluation (zero domain overlap across train / val / frozen_holdout).",
+  "sites": [
+    {
+      "id": "lc-tr-001",
+      "domain": "pessmokepatch.com",
+      "url": "https://pessmokepatch.com/2025/10/faces2627.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_supported_host",
+      "expected_outcome": "multipart_package",
+      "chain_depth_estimate": 4,
+      "expected_terminal_host": "mediafire.com",
+      "name": "SP Football Life 26/27 Facepack (8-Part Multi-Mirror)",
+      "intermediary_families": [
+        "direct-link.net",
+        "link-center.net",
+        "link-hub.net",
+        "mediafire.com",
+        "mega.nz"
+      ]
+    },
+    {
+      "id": "lc-tr-002",
+      "domain": "modbay.org",
+      "url": "https://modbay.org/mods/764-mhafys-ship.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 4,
+      "expected_terminal_host": "curseforge.com",
+      "name": "ModBay \u2014 Mhafy's Ship (Naval Warfare Addon)",
+      "intermediary_families": [
+        "modbay.org",
+        "bstlar.com",
+        "direct-link.net",
+        "curseforge.com"
+      ]
+    },
+    {
+      "id": "lc-tr-003",
+      "domain": "pesmodding.com",
+      "url": "https://www.pesmodding.com/2026/12/efootball-2027-patch-epatch-2027.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "modsfire.com",
+      "name": "PESModding \u2014 ePatch 2027",
+      "intermediary_families": [
+        "pesmodding.com",
+        "modsfire.com"
+      ]
+    },
+    {
+      "id": "lc-tr-004",
+      "domain": "ets2.lt",
+      "url": "https://ets2.lt/en/audi-r8-v10-plus-type-4s-1-62x-v1-2/",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "modsfire.com",
+      "name": "ETS2.lt \u2014 Audi R8 V10 Plus Mod",
+      "intermediary_families": [
+        "modsfire.com"
+      ]
+    },
+    {
+      "id": "lc-tr-005",
+      "domain": "forum.scssoft.com",
+      "url": "https://forum.scssoft.com/viewtopic.php?t=311290",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "sharemods.com",
+      "name": "SCS Forum \u2014 Sud de France Map v2.1",
+      "intermediary_families": [
+        "sharemods.com"
+      ]
+    },
+    {
+      "id": "lc-tr-006",
+      "domain": "9minecraft.net",
+      "url": "https://www.9minecraft.net/mo-structures-9minecraft-mod/",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "9minecraft.net",
+      "name": "9Minecraft \u2014 Mo' Structures Mod",
+      "intermediary_families": [
+        "9minecraft.net"
+      ]
+    },
+    {
+      "id": "lc-tr-007",
+      "domain": "gtaall.com",
+      "url": "https://www.gtaall.com/gta-san-andreas/cars/38744-ferrari-laferrari-v10.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "depositfiles.com",
+      "name": "GTAall \u2014 Ferrari LaFerrari v1.0",
+      "intermediary_families": [
+        "gtaall.com",
+        "depositfiles.com"
+      ]
+    },
+    {
+      "id": "lc-tr-008",
+      "domain": "igg-games.com",
+      "url": "https://igg-games.com/attack-on-titan-3-a-o-t-3-free-download.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "multipart_package",
+      "chain_depth_estimate": 4,
+      "expected_terminal_host": "megaup.net",
+      "name": "IGG-Games \u2014 Attack on Titan 3 (5-Part Multi-Mirror Hub)",
+      "intermediary_families": [
+        "bluemediafiles.com",
+        "megaup.net"
+      ]
+    },
+    {
+      "id": "lc-tr-009",
+      "domain": "pesjkpatch.blogspot.com",
+      "url": "https://pesjkpatch.blogspot.com/2025/02/pes-jk-patch-2025-v1-aio-update.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "multipart_package",
+      "chain_depth_estimate": 4,
+      "expected_terminal_host": "modsfire.com",
+      "name": "PES JK Patch \u2014 2025 v1 AIO Update (18-Part)",
+      "intermediary_families": [
+        "pesjkpatch.blogspot.com",
+        "modsfire.com"
+      ]
+    },
+    {
+      "id": "lc-tr-010",
+      "domain": "ronnelmitra77.wixsite.com",
+      "url": "https://ronnelmitra77.wixsite.com/website/simple-vehicles-addon-addon",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_supported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 4,
+      "expected_terminal_host": "mediafire.com",
+      "name": "Simple Vehicles Addon (Boostellar + LootLabs)",
+      "intermediary_families": [
+        "bstlar.com",
+        "lootdest.org",
+        "mediafire.com"
+      ]
+    },
+    {
+      "id": "lc-tr-011",
+      "domain": "mcpedl.com",
+      "url": "https://mcpedl.com/five-nights-at-freddy-s-forgotten-memories-adventure-map/",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_supported_host",
+      "expected_outcome": "multipart_package",
+      "chain_depth_estimate": 4,
+      "expected_terminal_host": "mediafire.com",
+      "name": "MCPEDL \u2014 Forgotten Memories Adventure Map",
+      "intermediary_families": [
+        "mcpedl.com",
+        "linkvertise.com",
+        "mediafire.com"
+      ]
+    },
+    {
+      "id": "lc-tr-012",
+      "domain": "radiotrucker.com",
+      "url": "https://radiotrucker.com/sislsmegapack/download/",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "sharemods.com",
+      "name": "RadioTrucker \u2014 SiSL Mega Pack",
+      "intermediary_families": [
+        "radiotrucker.com",
+        "sharemods.com"
+      ]
+    },
+    {
+      "id": "lc-tr-013",
+      "domain": "gtaind.com",
+      "url": "https://www.gtaind.com/2015/05/becak-modern.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_supported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "mediafire.com",
+      "name": "GTAind \u2014 Becak Modern (SafeLink)",
+      "intermediary_families": [
+        "gtaind.com",
+        "mediafire.com"
+      ]
+    },
+    {
+      "id": "lc-tr-014",
+      "domain": "modland.net",
+      "url": "https://www.modland.net/beamng.drive-mods/cars/bmw-g20-m340i330i-pack.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "modsfire.com",
+      "name": "ModLand \u2014 BeamNG BMW G20 M340i Pack",
+      "intermediary_families": [
+        "modland.net",
+        "modsfire.com"
+      ]
+    },
+    {
+      "id": "lc-tr-015",
+      "domain": "assettoworld.com",
+      "url": "https://www.assettoworld.com/car/bmw-m4-gr-4-2021-trackday-spec",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "modsfire.com",
+      "name": "AssettoWorld \u2014 BMW M4 Gr.4 Trackday Spec",
+      "intermediary_families": [
+        "assettoworld.com",
+        "modsfire.com"
+      ]
+    },
+    {
+      "id": "lc-tr-016",
+      "domain": "ktasims.com",
+      "url": "https://www.ktasims.com/wood-floors-14",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "js_blob_popup_iframe_shadow",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 2,
+      "expected_terminal_host": "ktasims.com",
+      "name": "KTA Sims \u2014 Wood Floors 14 (SDM Redirector)",
+      "intermediary_families": [
+        "ktasims.com"
+      ]
+    },
+    {
+      "id": "lc-tr-017",
+      "domain": "alainalina.blogspot.com",
+      "url": "https://alainalina.blogspot.com/2022/04/mari-skirt.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "simfileshare.net",
+      "name": "AlainaLina \u2014 Mari Skirt (Sims 4 CC)",
+      "intermediary_families": [
+        "alainalina.blogspot.com",
+        "simfileshare.net"
+      ]
+    },
+    {
+      "id": "lc-tr-018",
+      "domain": "gta5-mods.com",
+      "url": "https://www.gta5-mods.com/vehicles/vigero-custom-add-on-tuning-template",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "js_blob_popup_iframe_shadow",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 2,
+      "expected_terminal_host": "gta5-mods.com",
+      "name": "GTA5-Mods \u2014 Vehicle Hub Multi-Step Download",
+      "intermediary_families": [
+        "gta5-mods.com"
+      ]
+    },
+    {
+      "id": "lc-va-001",
+      "domain": "atsmod.net",
+      "url": "https://atsmod.net/american-truck-simulator-mods/ats-maps/grand-utopia-of-america-map-v1-6-1-62-x/",
+      "split": "val",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "sharemods.com",
+      "name": "ATSMod \u2014 Grand Utopia of America Map v1.6",
+      "intermediary_families": [
+        "modsbase.com",
+        "sharemods.com",
+        "modscloud.net"
+      ]
+    },
+    {
+      "id": "lc-va-002",
+      "domain": "allmods.net",
+      "url": "https://allmods.net/euro-truck-simulator-2/ets-2-maps/promods-iceland-restoration-v0-2/",
+      "split": "val",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "modsfire.com",
+      "name": "AllMods \u2014 ProMods Iceland Restoration v0.2",
+      "intermediary_families": [
+        "mods.to",
+        "modsfire.com",
+        "modscloud.net"
+      ]
+    },
+    {
+      "id": "lc-va-003",
+      "domain": "gamemodding.com",
+      "url": "https://gamemodding.com/en/gta-san-andreas/cars/50703-chevrolet-camaro-vr-ivf.html",
+      "split": "val",
+      "tier": "hard_chain",
+      "archetype": "js_blob_popup_iframe_shadow",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "gamemodding.com",
+      "name": "GameModding \u2014 Chevrolet Camaro VR IVF",
+      "intermediary_families": [
+        "gamemodding.com"
+      ]
+    },
+    {
+      "id": "lc-va-004",
+      "domain": "fs25.net",
+      "url": "https://fs25.net/volvo-fh16-trucks-pack-v1-0/",
+      "split": "val",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "files.fs25.net",
+      "name": "FS25.net \u2014 Volvo FH16 Trucks Pack v1.0",
+      "intermediary_families": [
+        "fs25.net",
+        "files.fs25.net"
+      ]
+    },
+    {
+      "id": "lc-va-005",
+      "domain": "sims4updates.net",
+      "url": "https://sims4updates.net/build-mode/narma-garden-collection-at-dinha-gamer/",
+      "split": "val",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 4,
+      "expected_terminal_host": "simfileshare.net",
+      "name": "Sims4Updates \u2014 Narma Garden Collection Aggregator",
+      "intermediary_families": [
+        "sims4updates.net",
+        "dinha-gamer.blogspot.com",
+        "simfileshare.net"
+      ]
+    },
+    {
+      "id": "lc-va-006",
+      "domain": "gbatemp.net",
+      "url": "https://gbatemp.net/download/cheat-codes-sxos-and-ams-main-cheat-file-updated.36311/",
+      "split": "val",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 2,
+      "expected_terminal_host": "gbatemp.net",
+      "name": "GBAtemp \u2014 Cheat Codes Resource Hub",
+      "intermediary_families": [
+        "gbatemp.net"
+      ]
+    },
+    {
+      "id": "lc-va-007",
+      "domain": "mcpe-planet.com",
+      "url": "https://mcpe-planet.com/mods/knives/",
+      "split": "val",
+      "tier": "hard_chain",
+      "archetype": "js_blob_popup_iframe_shadow",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "mcpe-planet.com",
+      "name": "MCPE-Planet \u2014 Knives Addon Countdown Gate",
+      "intermediary_families": [
+        "mcpe-planet.com"
+      ]
+    },
+    {
+      "id": "lc-ho-001",
+      "domain": "optifine.net",
+      "url": "https://optifine.net/downloads",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "optifine.net",
+      "name": "OptiFine Official Downloads",
+      "intermediary_families": [
+        "adfoc.us",
+        "optifine.net"
+      ]
+    },
+    {
+      "id": "lc-ho-002",
+      "domain": "libertycity.net",
+      "url": "https://libertycity.net/files/gta-5/179502-naturalvision-evolved-graphics-mod.html",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "js_blob_popup_iframe_shadow",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "gofile.io",
+      "name": "LibertyCity \u2014 NaturalVision Evolved Graphics Mod",
+      "intermediary_families": [
+        "libertycity.net",
+        "gofile.io"
+      ]
+    },
+    {
+      "id": "lc-ho-003",
+      "domain": "farmingsimulator22mods.com",
+      "url": "https://farmingsimulator22mods.com/place-anywhere-v1-0-fs22/",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "modsfile.com",
+      "name": "FarmingSimulator22Mods \u2014 Place Anywhere v1.0",
+      "intermediary_families": [
+        "modsfile.com"
+      ]
+    },
+    {
+      "id": "lc-ho-004",
+      "domain": "dinha-gamer.blogspot.com",
+      "url": "https://dinha-gamer.blogspot.com/2022/04/narma-garden-collection.html",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "simfileshare.net",
+      "name": "Dinha Gamer \u2014 Narma Garden Collection (Sims 4 CC)",
+      "intermediary_families": [
+        "simfileshare.net",
+        "patreon.com"
+      ]
+    },
+    {
+      "id": "lc-ho-005",
+      "domain": "mystufforigin.com",
+      "url": "https://www.mystufforigin.com/chain-skirt/",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "simfileshare.net",
+      "name": "My Stuff Origin \u2014 Chain Skirt (Sims 4 CC)",
+      "intermediary_families": [
+        "simfil.es",
+        "mediafire.com",
+        "modthesims.info"
+      ]
+    },
+    {
+      "id": "lc-ho-006",
+      "domain": "modscraft.net",
+      "url": "https://modscraft.net/en/mods/26074-new-crafts-plus.html",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "js_blob_popup_iframe_shadow",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "modscraft.net",
+      "name": "Modscraft \u2014 New Crafts Plus Addon",
+      "intermediary_families": [
+        "modscraft.net"
+      ]
+    },
+    {
+      "id": "lc-ho-007",
+      "domain": "truckymods.io",
+      "url": "https://truckymods.io/euro-truck-simulator-2/maps/jrr-java-road-revolution-indonesia-addon-map",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 2,
+      "expected_terminal_host": "storage.truckymods.io",
+      "name": "TruckyMods \u2014 Java Road Revolution (JRR) Indonesia Map",
+      "intermediary_families": [
+        "truckymods.io",
+        "storage.truckymods.io"
+      ]
+    },
+    {
+      "id": "lc-ho-008",
+      "domain": "planetminecraft.com",
+      "url": "https://www.planetminecraft.com/texture-pack/frutiger-aero-shaders/",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "curseforge.com",
+      "name": "PlanetMinecraft \u2014 Frutiger Aero Shaders",
+      "intermediary_families": [
+        "planetminecraft.com",
+        "curseforge.com"
+      ]
+    },
+    {
+      "id": "lc-ho-009",
+      "domain": "sortitoutsi.net",
+      "url": "https://sortitoutsi.net/graphics/style/1/cut-out-player-faces",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "multipart_package",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "sourceforge.net",
+      "name": "Sortitoutsi \u2014 Cut-Out Player Faces Megapack",
+      "intermediary_families": [
+        "sortitoutsi.net",
+        "sourceforge.net"
+      ]
+    },
+    {
+      "id": "lc-ho-010",
+      "domain": "files.minecraftforge.net",
+      "url": "https://files.minecraftforge.net/net/minecraftforge/forge/index_1.20.1.html",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "direct_file",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "maven.minecraftforge.net",
+      "name": "Minecraft Forge 1.20.1 (adfoc.us interstitial)",
+      "intermediary_families": [
+        "adfoc.us",
+        "maven.minecraftforge.net"
+      ]
+    },
+    {
+      "id": "lc-ho-011",
+      "domain": "sims4.cc",
+      "url": "https://sims4.cc/download/gigi-sunglasses-by-silence-bradford/",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "provider_handoff",
+      "chain_depth_estimate": 3,
+      "expected_terminal_host": "simfileshare.net",
+      "name": "Sims4.cc \u2014 Gigi Sunglasses by Silence Bradford",
+      "intermediary_families": [
+        "sims4.cc",
+        "simfileshare.net"
+      ]
+    },
+    {
+      "id": "lc-tr-019",
+      "domain": "modsfire.com",
+      "url": "https://modsfire.com/Q6989nSOKnT3579",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_supported_host",
+      "expected_outcome": "provider_handoff",
+      "expected_terminal_host": "modsfire.com",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-020",
+      "domain": "modsfile.com",
+      "url": "http://modsfile.com/c0gsmcs4zqhd/FS22_placeAnywhere.zip.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "expected_terminal_host": "modsfile.com",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-021",
+      "domain": "sharemods.com",
+      "url": "https://sharemods.com/v75zn55mxqwq/_v2",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "provider_handoff",
+      "expected_terminal_host": "sharemods.com",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-022",
+      "domain": "mediafire.com",
+      "url": "https://www.mediafire.com/file/wzt44lk56g5fxo6/EvoMod_6.2_Beta.rar/file",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_supported_host",
+      "expected_outcome": "provider_handoff",
+      "expected_terminal_host": "mediafire.com",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-023",
+      "domain": "adfoc.us",
+      "url": "http://adfoc.us/serve/sitelinks/?id=475250&url=http://optifine.net/adloadx?f=OptiFine_1.20.4_HD_U_I7.jar",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "optifine.net",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-024",
+      "domain": "moddb.com",
+      "url": "https://www.moddb.com/mods/mental-omega/downloads",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "waf_multi_mirror_hub",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "moddb.com",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-025",
+      "domain": "modrinth.com",
+      "url": "https://modrinth.com/mod/continuity",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "spa_download_card",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "modrinth.com",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-026",
+      "domain": "fosshub.com",
+      "url": "https://www.fosshub.com/PeaZip.html",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "fosshub.com",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-027",
+      "domain": "sourceforge.net",
+      "url": "https://sourceforge.net/projects/tuxpaint/files/",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "countdown_post_locker",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "sourceforge.net",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-028",
+      "domain": "mods.to",
+      "url": "https://mods.to/ILh16b16bfb8adb0e",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "mods.to",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-029",
+      "domain": "mcpedl.org",
+      "url": "https://mcpedl.org/downloading/",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "mcpedl.org",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-030",
+      "domain": "direct-link.net",
+      "url": "https://direct-link.net/13243/iSUMOsnffDqU",
+      "split": "train",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "captcha_gate",
+      "expected_terminal_host": "direct-link.net",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-tr-031",
+      "domain": "libreoffice.org",
+      "url": "https://www.libreoffice.org/download/download-libreoffice/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "libreoffice.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-032",
+      "domain": "gimp.org",
+      "url": "https://www.gimp.org/downloads/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "gimp.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-033",
+      "domain": "qbittorrent.org",
+      "url": "https://www.qbittorrent.org/download",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "qbittorrent.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-034",
+      "domain": "audacityteam.org",
+      "url": "https://www.audacityteam.org/download/windows/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "audacityteam.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-035",
+      "domain": "linuxmint.com",
+      "url": "https://linuxmint.com/download.php",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "linuxmint.com",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-036",
+      "domain": "postgresql.org",
+      "url": "https://www.postgresql.org/download/windows/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "postgresql.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-037",
+      "domain": "eclipse.org",
+      "url": "https://www.eclipse.org/downloads/packages/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "eclipse.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-038",
+      "domain": "openoffice.org",
+      "url": "https://www.openoffice.org/download/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "openoffice.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-039",
+      "domain": "dumps.wikimedia.org",
+      "url": "https://dumps.wikimedia.org/enwiki/latest/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "open_directory",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "dumps.wikimedia.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-040",
+      "domain": "download.bbbike.org",
+      "url": "https://download.bbbike.org/osm/bbbike/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "open_directory",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "download.bbbike.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-041",
+      "domain": "naturalearthdata.com",
+      "url": "https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-0-countries/",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "naturalearthdata.com",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-tr-042",
+      "domain": "rcsb.org",
+      "url": "https://www.rcsb.org/structure/4HHB",
+      "split": "train",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "rcsb.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-va-008",
+      "domain": "link-hub.net",
+      "url": "https://link-hub.net/13243/949BIQhc8K5V",
+      "split": "val",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "captcha_gate",
+      "expected_terminal_host": "link-hub.net",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-va-009",
+      "domain": "scummvm.org",
+      "url": "https://www.scummvm.org/games/",
+      "split": "val",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "scummvm.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-va-010",
+      "domain": "openra.net",
+      "url": "https://www.openra.net/download/",
+      "split": "val",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "openra.net",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-va-011",
+      "domain": "thedarkmod.com",
+      "url": "https://www.thedarkmod.com/downloads/",
+      "split": "val",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "thedarkmod.com",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-va-012",
+      "domain": "gwosc.org",
+      "url": "https://gwosc.org/eventapi/html/GWTC-1-confident/GW150914/v3/",
+      "split": "val",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "gwosc.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-va-013",
+      "domain": "ons.gov.uk",
+      "url": "https://www.ons.gov.uk/economy/inflationandpriceindices/datasets/consumerpriceinflation",
+      "split": "val",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "ons.gov.uk",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-va-014",
+      "domain": "debian.org",
+      "url": "https://www.debian.org/distrib/",
+      "split": "val",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "debian.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-ho-012",
+      "domain": "link-target.net",
+      "url": "https://link-target.net/13243/mDmLM5VUrF6z",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "captcha_gate",
+      "expected_terminal_host": "link-target.net",
+      "chain_depth_estimate": 3
+    },
+    {
+      "id": "lc-ho-013",
+      "domain": "opendata.cern.ch",
+      "url": "https://opendata.cern.ch/record/6004",
+      "split": "frozen_holdout",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "opendata.cern.ch",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-ho-014",
+      "domain": "data.giss.nasa.gov",
+      "url": "https://data.giss.nasa.gov/gistemp/",
+      "split": "frozen_holdout",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "data.giss.nasa.gov",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-ho-015",
+      "domain": "eso.org",
+      "url": "https://www.eso.org/public/images/eso1242a/",
+      "split": "frozen_holdout",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "eso.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-ho-016",
+      "domain": "faforever.com",
+      "url": "https://www.faforever.com/play",
+      "split": "frozen_holdout",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "faforever.com",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-ho-017",
+      "domain": "learn.microsoft.com",
+      "url": "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist",
+      "split": "frozen_holdout",
+      "tier": "normal",
+      "archetype": "official_installer",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "learn.microsoft.com",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-ho-018",
+      "domain": "census.gov",
+      "url": "https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html",
+      "split": "frozen_holdout",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "census.gov",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-ho-019",
+      "domain": "data.worldbank.org",
+      "url": "https://data.worldbank.org/indicator/SP.POP.TOTL",
+      "split": "frozen_holdout",
+      "tier": "normal",
+      "archetype": "direct_mirror",
+      "expected_outcome": "direct_file",
+      "expected_terminal_host": "data.worldbank.org",
+      "chain_depth_estimate": 1
+    },
+    {
+      "id": "lc-ho-020",
+      "domain": "link-center.net",
+      "url": "https://link-center.net/13243/Z0HtrEN8smZo",
+      "split": "frozen_holdout",
+      "tier": "hard_chain",
+      "archetype": "shortlink_to_unsupported_host",
+      "expected_outcome": "captcha_gate",
+      "expected_terminal_host": "link-center.net",
+      "chain_depth_estimate": 3
+    }
+  ]
+}

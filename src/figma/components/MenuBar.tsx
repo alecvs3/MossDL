@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import type { Page, MenuId } from "../types";
 import { Icon, ic } from "../icons";
 import { devLog } from "../../api";
+import { APP_VERSION } from "../tours/registry";
 
 export interface MenuBarProps {
   setPage: (p: Page) => void;
@@ -17,6 +19,8 @@ export interface MenuBarProps {
   onQuit?: () => void;
   onToggleDevLogs?: () => void;
   onOpenSetupWizard?: () => void;
+  onStartTour?: (tourId: string) => void;
+  onStartWhatsNew?: () => void;
   pauseAllEnabled?: boolean;
   resumeAllEnabled?: boolean;
 }
@@ -35,9 +39,12 @@ export function MenuBar({
   onQuit,
   onToggleDevLogs,
   onOpenSetupWizard,
+  onStartTour,
+  onStartWhatsNew,
   pauseAllEnabled = true,
   resumeAllEnabled = true,
 }: MenuBarProps) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState<MenuId | null>(null);
   const [modalDialog, setModalDialog] = useState<"about" | "shortcuts" | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -75,7 +82,7 @@ export function MenuBar({
       aria-disabled={disabled}
       role="menuitem"
       data-tauri-drag-region="false"
-      title={disabled ? "This action is not available yet" : undefined}
+      title={disabled ? t("shellExt.actionNotAvailableYet") : undefined}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
@@ -103,11 +110,11 @@ export function MenuBar({
   const Sep = () => <div className="menu-sep" />;
 
   const menus: { id: MenuId; label: string }[] = [
-    { id: "file", label: "File" },
-    { id: "view", label: "View" },
-    { id: "tools", label: "Tools" },
-    ...(IS_DEV ? [{ id: "dev" as MenuId, label: "Dev" }] : []),
-    { id: "help", label: "Help" },
+    { id: "file", label: t("shellExt.menuFile") },
+    { id: "view", label: t("shellExt.menuView") },
+    { id: "tools", label: t("shellExt.menuTools") },
+    ...(IS_DEV ? [{ id: "dev" as MenuId, label: t("shellExt.menuDev") }] : []),
+    { id: "help", label: t("shellExt.menuHelp") },
   ];
 
   return (
@@ -134,74 +141,74 @@ export function MenuBar({
               >
                 {m.id === "file" && (
                   <>
-                    <Item icon={ic.plus} label="Add URL…" kbd="Ctrl+N" onClick={onAddUrl} />
+                    <Item icon={ic.plus} label={t("nav.tray.addUrl")} kbd="Ctrl+N" onClick={onAddUrl} />
                     <Item
                       icon={ic.fileDown}
-                      label="Open torrent file…"
+                      label={t("shellExt.openTorrentFile")}
                       kbd="Ctrl+O"
                       onClick={() => setPage("explore")}
                     />
                     <Item
                       icon={ic.clipboardList}
-                      label="Import download list…"
+                      label={t("shellExt.importDownloadList")}
                       onClick={() => setPage("explore")}
                     />
                     <Sep />
                     <Item
                       icon={ic.pause}
-                      label="Pause all"
+                      label={t("nav.pauseAll")}
                       onClick={onPauseAll}
                       disabled={!pauseAllEnabled}
                     />
                     <Item
                       icon={ic.play}
-                      label="Resume all"
+                      label={t("nav.resumeAll")}
                       onClick={onResumeAll}
                       disabled={!resumeAllEnabled}
                     />
                     <Sep />
-                    <Item icon={ic.fileDown} label="Export history…" onClick={() => setPage("history")} />
+                    <Item icon={ic.fileDown} label={t("shellExt.exportHistory")} onClick={() => setPage("history")} />
                     <Sep />
-                    <Item icon={ic.close} label="Quit" kbd="Alt+F4" onClick={onQuit} disabled={!onQuit} />
+                    <Item icon={ic.close} label={t("nav.tray.quit")} kbd="Alt+F4" onClick={onQuit} disabled={!onQuit} />
                   </>
                 )}
                 {m.id === "view" && (
                   <>
-                    <Item icon={ic.download} label="Downloads" onClick={() => setPage("downloads")} />
-                    <Item icon={ic.history} label="History" onClick={() => setPage("history")} />
-                    <Item icon={ic.settings} label="Settings" onClick={() => setPage("settings")} />
-                    <Item icon={ic.terminal} label="Dev Logs Console" kbd="Ctrl+`" onClick={() => onToggleDevLogs?.()} />
+                    <Item icon={ic.download} label={t("nav.downloads")} onClick={() => setPage("downloads")} />
+                    <Item icon={ic.history} label={t("nav.history")} onClick={() => setPage("history")} />
+                    <Item icon={ic.settings} label={t("nav.settings")} onClick={() => setPage("settings")} />
+                    <Item icon={ic.terminal} label={t("shellExt.devLogsConsole")} kbd="Ctrl+`" onClick={() => onToggleDevLogs?.()} />
                     <Sep />
-                    <Item icon={ic.plus} label="Zoom in" kbd="Ctrl++" onClick={onZoomIn} />
-                    <Item icon={ic.minimize} label="Zoom out" kbd="Ctrl+−" onClick={onZoomOut} />
-                    <Item icon={ic.refreshCw} label="Reset zoom" kbd="Ctrl+0" onClick={onZoomReset} />
+                    <Item icon={ic.plus} label={t("shellExt.zoomIn")} kbd="Ctrl++" onClick={onZoomIn} />
+                    <Item icon={ic.minimize} label={t("shellExt.zoomOut")} kbd="Ctrl+−" onClick={onZoomOut} />
+                    <Item icon={ic.refreshCw} label={t("shellExt.resetZoom")} kbd="Ctrl+0" onClick={onZoomReset} />
                   </>
                 )}
                 {m.id === "tools" && (
                   <>
                     <Item
                       icon={ic.clipboardList}
-                      label="Explore"
+                      label={t("shellExt.explore")}
                       onClick={() => setPage("explore")}
                     />
                     <Item
                       check={clipboardWatcherEnabled}
-                      label="Clipboard watcher"
+                      label={t("shellExt.clipboardWatcher")}
                       onClick={onToggleClipboard}
                       disabled={!onToggleClipboard}
                     />
                     <Sep />
                     <Item
                       icon={ic.trash}
-                      label="Clear completed"
+                      label={t("shellExt.clearCompleted")}
                       onClick={onClearCompleted}
                       disabled={!onClearCompleted}
                     />
                     <Sep />
-                    <Item icon={ic.cpu} label="Diagnostics" onClick={() => setPage("settings")} />
+                    <Item icon={ic.cpu} label={t("shellExt.diagnostics")} onClick={() => setPage("settings")} />
                     <Item
                       icon={ic.terminal}
-                      label="Dev Logs Console"
+                      label={t("shellExt.devLogsConsole")}
                       kbd="Ctrl+`"
                       onClick={() => onToggleDevLogs?.()}
                     />
@@ -211,13 +218,13 @@ export function MenuBar({
                   <>
                     <Item
                       icon={ic.play}
-                      label="Launch Setup Wizard…"
+                      label={t("shellExt.launchSetupWizard")}
                       onClick={() => onOpenSetupWizard?.()}
                       disabled={!onOpenSetupWizard}
                     />
                     <Item
                       icon={ic.refreshCw}
-                      label="Reset Wizard State &amp; Rerun"
+                      label={t("shellExt.resetWizardStateRerun")}
                       onClick={() => {
                         localStorage.removeItem("onboarding_complete");
                         onOpenSetupWizard?.();
@@ -227,37 +234,56 @@ export function MenuBar({
                     <Sep />
                     <Item
                       icon={ic.terminal}
-                      label="Dev Logs Console"
+                      label={t("shellExt.devLogsConsole")}
                       kbd="Ctrl+`"
                       onClick={() => onToggleDevLogs?.()}
                     />
                     <Sep />
                     <Item
                       icon={ic.alertTriangle}
-                      label="Trigger Test Diagnostic Error"
+                      label={t("shellExt.triggerTestDiagnosticError")}
                       onClick={() => { throw new Error("[DEV] Test diagnostic error from menu"); }}
                     />
                   </>
                 )}
                 {m.id === "help" && (
                   <>
-                    <Item icon={ic.info} label="About MossDL" onClick={() => setModalDialog("about")} />
+                    <Item
+                      icon={ic.sparkles}
+                      label={t("tours.menu.interactiveTutorial")}
+                      onClick={() => onStartTour?.("onboarding")}
+                      disabled={!onStartTour}
+                    />
+                    <Item
+                      icon={ic.routes}
+                      label={t("tours.menu.advancedTour")}
+                      onClick={() => onStartTour?.("advanced")}
+                      disabled={!onStartTour}
+                    />
+                    <Item
+                      icon={ic.star}
+                      label={t("tours.menu.whatsNew", { version: APP_VERSION })}
+                      onClick={() => onStartWhatsNew?.()}
+                      disabled={!onStartWhatsNew}
+                    />
+                    <Sep />
+                    <Item icon={ic.info} label={t("shellExt.aboutMossdl")} onClick={() => setModalDialog("about")} />
                     <Sep />
                     <Item
                       icon={ic.externalLink}
-                      label="Documentation"
+                      label={t("shellExt.documentation")}
                       kbd="F1"
                       onClick={() => setModalDialog("about")}
                     />
                     <Item
                       icon={ic.alertTriangle}
-                      label="Report a bug…"
+                      label={t("shellExt.reportBug")}
                       onClick={() => setModalDialog("about")}
                     />
                     <Sep />
                     <Item
                       icon={ic.checkSquare}
-                      label="Keyboard shortcuts"
+                      label={t("shellExt.keyboardShortcuts")}
                       kbd="Ctrl+/"
                       onClick={() => setModalDialog("shortcuts")}
                     />
@@ -282,13 +308,14 @@ export function MenuBar({
                   style={{ background: "var(--accent)", boxShadow: "0 0 8px var(--accent-glow)" }}
                 />
                 <h3 style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-primary)" }}>
-                  About MossDL
+                  {t("shellExt.aboutMossdl")}
                 </h3>
               </div>
               <button
                 type="button"
+                className="dlg-close"
+                aria-label={t("shellExt.close")}
                 onClick={() => setModalDialog(null)}
-                style={{ color: "var(--ink-40)" }}
               >
                 <Icon d={ic.close} size={14} />
               </button>
@@ -298,12 +325,10 @@ export function MenuBar({
               style={{ fontSize: "12px", color: "var(--text-secondary)", lineHeight: 1.6 }}
             >
               <p>
-                <strong style={{ color: "var(--text-primary)" }}>MossDL v0.1.0</strong> — High-Performance
-                Download Manager
+                <strong style={{ color: "var(--text-primary)" }}>{t("shellExt.aboutVersionLabel", { version: APP_VERSION })}</strong> {t("shellExt.aboutTagline")}
               </p>
               <p>
-                Powered by a dual-tier architecture: Native desktop shell (Tauri v2 + React 19) coupled to
-                an accelerated direct-to-disk multi-stream engine (Rust + Python backend).
+                {t("shellExt.aboutArchitectureDesc")}
               </p>
               <div
                 className="rounded-md p-3 space-y-1"
@@ -314,14 +339,13 @@ export function MenuBar({
                 }}
               >
                 <div>
-                  <strong>Acceleration:</strong> 32-stream segmented range fetcher
+                  <strong>{t("shellExt.aboutAccelerationLabel")}</strong> {t("shellExt.aboutAccelerationValue")}
                 </div>
                 <div>
-                  <strong>Engine Core:</strong> transfer-core (Rust native)
+                  <strong>{t("shellExt.aboutEngineCoreLabel")}</strong> {t("shellExt.aboutEngineCoreValue")}
                 </div>
                 <div>
-                  <strong>Providers:</strong> Google Drive, Transfer.it, MediaFire, Pixeldrain, 1fichier,
-                  Krakenfiles, CyberDrop, Mega, Direct HTTP/S
+                  <strong>{t("shellExt.aboutProvidersLabel")}</strong> {t("shellExt.aboutProvidersValue")}
                 </div>
               </div>
             </div>
@@ -331,10 +355,10 @@ export function MenuBar({
             >
               <button
                 type="button"
-                className="action-btn primary"
+                className="dlg-button primary"
                 onClick={() => setModalDialog(null)}
               >
-                Close
+                {t("shellExt.close")}
               </button>
             </div>
           </div>
@@ -349,24 +373,25 @@ export function MenuBar({
               style={{ borderBottom: "1px solid var(--line-07)" }}
             >
               <h3 style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-primary)" }}>
-                Keyboard Shortcuts
+                {t("shellExt.keyboardShortcuts")}
               </h3>
               <button
                 type="button"
+                className="dlg-close"
+                aria-label={t("shellExt.close")}
                 onClick={() => setModalDialog(null)}
-                style={{ color: "var(--ink-40)" }}
               >
                 <Icon d={ic.close} size={14} />
               </button>
             </div>
             <div className="px-5 py-3 space-y-2" style={{ fontSize: "12px" }}>
               {[
-                { key: "Ctrl + N", desc: "Open Add URL modal" },
-                { key: "Ctrl + +", desc: "Zoom in" },
-                { key: "Ctrl + −", desc: "Zoom out" },
-                { key: "Ctrl + 0", desc: "Reset zoom" },
-                { key: "F12", desc: "Developer tools & console" },
-                { key: "Alt + F4", desc: "Quit application" },
+                { key: "Ctrl + N", desc: t("shellExt.shortcutOpenAddUrl") },
+                { key: "Ctrl + +", desc: t("shellExt.zoomIn") },
+                { key: "Ctrl + −", desc: t("shellExt.zoomOut") },
+                { key: "Ctrl + 0", desc: t("shellExt.resetZoom") },
+                { key: "F12", desc: t("shellExt.shortcutDevTools") },
+                { key: "Alt + F4", desc: t("shellExt.shortcutQuitApp") },
               ].map((s, i) => (
                 <div
                   key={i}
@@ -374,12 +399,7 @@ export function MenuBar({
                   style={{ borderBottom: "1px solid var(--line-05)" }}
                 >
                   <span style={{ color: "var(--text-secondary)" }}>{s.desc}</span>
-                  <span
-                    className="menu-item-kbd"
-                    style={{ background: "var(--surface-06)", padding: "2px 6px", borderRadius: 4 }}
-                  >
-                    {s.key}
-                  </span>
+                  <span className="shortcut-chip">{s.key}</span>
                 </div>
               ))}
             </div>
@@ -389,10 +409,10 @@ export function MenuBar({
             >
               <button
                 type="button"
-                className="action-btn primary"
+                className="dlg-button primary"
                 onClick={() => setModalDialog(null)}
               >
-                Close
+                {t("shellExt.close")}
               </button>
             </div>
           </div>

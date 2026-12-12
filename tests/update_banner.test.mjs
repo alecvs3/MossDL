@@ -8,10 +8,13 @@ const compiled = await build({
   entryPoints: ['src/figma/ui/UpdateBanner.tsx'], bundle: true, write: false, platform: 'node', format: 'esm',
   jsx: 'automatic', plugins: [{ name: 'update-boundaries', setup(builder) {
     builder.onResolve({ filter: /^react$/ }, () => ({ path: 'react-hooks', namespace: 'test' }));
+    builder.onResolve({ filter: /^react-i18next$/ }, () => ({ path: 'react-i18next', namespace: 'test' }));
     builder.onResolve({ filter: /^react\/jsx-runtime$/ }, () => ({ path: 'jsx', namespace: 'test' }));
     builder.onResolve({ filter: /\/api$/ }, () => ({ path: 'update-api', namespace: 'test' }));
     builder.onLoad({ filter: /.*/, namespace: 'test' }, ({ path }) => ({ contents: path === 'react-hooks'
       ? `export function useState(initial) { const s=globalThis.bannerTest; const i=s.cursor++; if (!(i in s.values)) s.values[i]=initial; return [s.values[i], value=>{s.values[i]=value}]; } export function useEffect(fn) { const s=globalThis.bannerTest; if(!s.mounted)s.effects.push(fn); }`
+      : path === 'react-i18next'
+      ? `export function useTranslation() { return { t: (k, opts) => opts ? k + ' ' + JSON.stringify(opts) : k }; }`
       : path === 'jsx' ? `export const jsx=(type,props)=>({type,props}); export const jsxs=jsx;`
       : `export async function checkForUpdate() { return globalThis.bannerTest.check; } export async function installUpdate() { const s=globalThis.bannerTest; s.installs++; if(s.installError)throw new Error(s.installError); }`, loader: 'js' }));
   } }],

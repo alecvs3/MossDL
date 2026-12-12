@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 from engine.plugin_catalog import loads_jsonc
 from plugins.huggingface.provider import _build_direct_url, parse_hf_url
 
-RECIPE_RS = ROOT / "src-tauri" / "src" / "control_plane" / "recipe.rs"
+RECIPE_RS = ROOT / "src-tauri" / "crates" / "control-plane" / "src" / "control_plane" / "recipe.rs"
 PLUGINS_DIR = ROOT / "plugins"
 
 EXPECTED_RECIPES = {

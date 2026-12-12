@@ -1,0 +1,121 @@
+id,priority,lane,scenario,acceptance,evidence
+ID-01,P0,offline,Correct binary in isolated root,Observed executable and driver match manifest,observed_ids
+ID-02,P0,offline,Broken executable still present,Deep launch fails and no verified status is cached,failure_stage
+ID-03,P0,offline,Unrelated system browser available,No substitution in isolated adapter,process_identity
+ID-04,P0,offline,Stale success after driver change,Reverification required,verification_transition
+ID-05,P0,offline,Version returned but blank local page,Ready signal withheld,nonce_check
+ID-06,P0,offline,Fallback allowed in product adapter,All attempts and final engine correctly attributed,ordered_engine_ids
+ID-07,P0,offline,Unknown artifact hash or wrong architecture,Reject before execution,integrity_result
+PKG-01,P0,offline,Full and slim same version,Manifest difference equals reviewed filter list,inventory_diff
+PKG-02,P0,offline,Large excluded font between files,Excluded payload absent except bounded index or coalescing bytes,range_map
+PKG-03,P0,offline,Excluded locales and nested directories,Required language remains and omitted names absent,member_counts
+PKG-04,P0,offline,Truncated or mismatched range,Reject before activation,failure_stage
+PKG-05,P0,offline,Origin ignores range,No unexpected large transfer without decision,body_bytes
+PKG-06,P0,offline,Archive changes during resume,Discard partial mismatch and surface reason,artifact_identity
+PKG-07,P0,offline,CRC failure or digest mismatch,No new active version,integrity_result
+PKG-08,P0,offline,Invalid path or escaping symlink,No write outside staging,root_audit
+PKG-09,P0,offline,Case collision or oversized expansion,Reject safely within quota,peak_stage_bytes
+PKG-10,P0,offline,Supported executable modes and internal links,Preserve platform-required metadata,metadata_diff
+PKG-11,P1,offline,Identical payload in all codecs,Unpacked tree matches and full cost counted,tree_hash
+PKG-12,P1,offline,Two simultaneous large members,Bound memory across archives and keep progress ordered,peak_private_bytes
+PKG-13,P0,offline,Low disk during staging,Previous version usable and failed staging reclaimed,residual_bytes
+PKG-14,P0,offline,Cancel at extraction or verification,No active incomplete tree or orphan,cleanup_result
+PKG-15,P0,offline,Interrupted activation on restart,Exactly one working supported version,journal_state
+PKG-16,P0,offline,Shared driver missing or incompatible,Install exactly one supported dependency,driver_bytes
+PKG-17,P0,offline,Existing compatible driver,No duplicated dependency cost,driver_source
+PKG-18,P1,offline,Slow storage plus foreground download,Resource consumption and throughput within budget,foreground_rate
+UX-01,P0,offline,Direct-only first launch,No new browser or driver assets and no unnecessary Python wakeup,process_tree
+UX-02,P0,offline,Clearcote alone selected,Only selected browser and required dependency installed,targets
+UX-03,P0,offline,Camoufox alone selected,Only selected browser and required dependency installed,targets
+UX-04,P0,offline,Both selected,One shared driver and independent results,component_results
+UX-05,P0,offline,Both unchecked or Skip,No installation and wizard can finish,install_calls
+UX-06,P0,offline,Replay with existing preferences,Respect stored choices and explicit changes only,settings_diff
+UX-07,P0,offline,Close before Finish,CAPTCHA opt-in not committed,settings_diff
+UX-08,P0,offline,Explore opt-out while download preference enabled,No Explore solve or submission,external_calls
+UX-09,P0,offline,Unknown size or offline metadata,Truthful unavailable state and no fake zero,render_assertions
+UX-10,P0,offline,First feature needs missing optional browser,Offer cost and decline without silent installation,decision_log
+UX-11,P0,offline,One install fails while sibling succeeds,Correct error and single-component retry,component_results
+UX-12,P1,offline,Actual verification takes longer than transfer,Real stage labels no fabricated progress,stage_timeline
+UX-13,P0,offline,Remove managed optional package,External browser cache and sibling driver retained,inventory_diff
+RUN-01,P0,offline,Cold process local page,Expected DOM nonce and verified output,ready_ms
+RUN-02,P0,offline,Warm process new context,Fresh state and valid output,ready_ms
+RUN-03,P0,offline,Three concurrent actor requests,One launch per required engine and isolated results,launch_count
+RUN-04,P0,offline,Cancel one in-flight request,Siblings remain functional and canceled result ignored,request_outcomes
+RUN-05,P0,offline,Crash during launch,Bounded recovery and visible failure or success,recovery_ms
+RUN-06,P0,offline,Crash during active work,No duplicate completion and no lost task,outcome_counts
+RUN-07,P0,offline,Idle cleanup then reuse,Owned browser children gone by deadline and restart works,residual_processes_75s
+RUN-08,P0,offline,Visible prompt remains active past idle deadline,No premature teardown,context_state
+RUN-09,P1,offline,One hundred sequential contexts,No outstanding contexts and bounded growth,private_bytes_slope
+RUN-10,P1,offline,Two-hour mixed workload,Record memory slope and cleanup without unbounded growth,resource_series
+RUN-11,P1,offline,Burst above lane capacity,Bounded queue and feasible cancellation,queue_delay_ms
+RUN-12,P1,offline,Concurrent foreground transfer,Throughput and responsiveness within budget,transfer_delta
+WEB-01,P0,offline,JavaScript-rendered file link,Expected filename and byte digest,output_digest
+WEB-02,P0,offline,Redirect and content disposition,Correct synthetic download handed off once,task_count
+WEB-03,P0,offline,Blob and Unicode filename,Exact expected data and safe name,output_digest
+WEB-04,P0,offline,Cross-origin nested frame,Permitted message received and other origin isolated,origin_assertions
+WEB-05,P0,offline,Cookies and local storage,State stays within intended context,isolation_checks
+WEB-06,P0,offline,IndexedDB and service worker,No next-session access to prior fixture data,isolation_checks
+WEB-07,P0,offline,RTL and CJK and emoji without bundled fonts,Required text legible with functional fallback,glyph_review
+WEB-08,P1,offline,Canvas and software graphics,Required test content renders without crash,render_checks
+WEB-09,P0,offline,Audio and media discovery,Required media and accessible controls functional,media_results
+WEB-10,P0,offline,PDF link and download dialog,Document handed off correctly even without viewer,output_digest
+WEB-11,P1,offline,Filter lists enabled and disabled,Legitimate fixture controls remain usable,interaction_result
+WEB-12,P0,offline,Explore and download overlap,Taskless events never assigned to another task,correlation_result
+WEB-13,P1,offline,Pinned standards subset,Document differences against same-engine parent,expected_delta
+NET-01,P0,offline,Selected mock proxy,All intended traffic stays on configured route,route_counters
+NET-02,P0,offline,Proxy unavailable mid-request,Fail closed and no direct retry,route_counters
+NET-03,P0,offline,Invalid TLS fixture certificate,Reject connection without global exceptions,error_class
+NET-04,P0,offline,Permission prompt denied,No unapproved access and correct recovery,permission_result
+NET-05,P0,offline,Synthetic secrets in error paths,No sensitive values in reports or logs,redaction_count
+NET-06,P0,offline,Offline after prior success,No cached response treated as fresh completion,outcome
+NET-07,P0,offline,Origin rate limit or account quota,Explicit category with no retry storm,retry_count
+NET-08,P1,offline,Slow link with interruption,Count resume bytes and verify same output,duplicate_bytes
+VER-01,P0,offline,Local handoff accepted,Server acceptance resumes only matching request,task_count
+VER-02,P0,offline,Local handoff rejected,No protected fixture file released,release_count
+VER-03,P0,offline,Expired decision,Fresh consent path and no stale completion,release_count
+VER-04,P0,offline,Duplicate callback,At most one matching release,release_count
+VER-05,P0,offline,Delayed success after cancel,No operation resurrected,task_count
+VER-06,P0,offline,Close or decline prompt,Clean teardown without surprise retries,retry_count
+VER-07,P0,offline,Frame unavailable,Actionable message and bounded wait,error_class
+VER-08,P0,offline,Widget script fails to load,No false success and no silent stall,error_class
+VER-09,P0,offline,HTTP success with invalid semantic decision,No release,release_count
+VER-10,P0,offline,Missing or malformed server response,Safe terminal state,error_class
+VER-11,P0,offline,Restart while waiting,No sensitive response retained or resumed automatically,state_audit
+VER-12,P0,offline,Two tasks complete out of order,Independent contexts and correct outputs,correlation_result
+VER-13,P0,offline,Wrong fixture action or hostname,Owned server denies mismatched binding,release_count
+VER-14,P0,offline,Unsupported interactive flow,Clear supported alternative or cancellation,terminal_state
+VER-15,P0,offline,User opts out of external assistance,Zero external solver or transcription calls,route_counters
+VER-16,P1,offline,Friendly Captcha-style expired and duplicate decisions,Correct distinction from transport failure,error_class
+VER-17,P1,offline,AWS-style callback and integration errors,Correct user-facing recovery action,error_class
+VER-18,P1,offline,Score-based application accept review deny,Correct decision on each synthetic input,decision_table
+VER-19,P0,offline,Multi-stage prompt then redirect,Resume exactly once after final server decision,stage_sequence
+VER-20,P0,offline,User attention required in headless mode,Visible accessible path or explicit unsupported outcome,handoff_result
+VEN-01,P1,vendor,Turnstile visible test accept and reject,Correct application response for both,decision_table
+VEN-02,P1,vendor,Turnstile invisible test accept and reject,Correct application response for both,decision_table
+VEN-03,P1,vendor,Turnstile duplicate validation,No duplicate task,task_count
+VEN-04,P1,vendor,Turnstile interactive test mode,Visible handoff and clean return,handoff_result
+VEN-05,P1,vendor,hCaptcha test success on supported host,Owned server receives expected decision,decision_class
+VEN-06,P1,vendor,hCaptcha invalid test input,No release on rejection,release_count
+VEN-07,P1,vendor,reCAPTCHA v2 documented test path,Correct pass handling with test-mode label,decision_class
+VEN-08,P1,vendor,reCAPTCHA v3 isolated test project,Integration exercised without score ranking,integration_status
+VEN-09,P1,vendor,Cloud fixed outcome and unsolvable cases,Supported recovery with no infinite wait,terminal_state
+VEN-10,P1,vendor,Friendly Captcha owned integration,Server validation result respected,decision_class
+VEN-11,P1,vendor,AWS WAF authorized staging,Supported integration outcome recorded,handoff_result
+HUM-01,P0,human,Keyboard-only owned handoff,All actions reachable and focus restored,review_verdict
+HUM-02,P0,human,Screen reader announcements,Status announced once with accessible controls,review_verdict
+HUM-03,P0,human,Escape and decline,Focus returns and no hidden task continues,review_verdict
+HUM-04,P0,human,High contrast and 200 percent scaling,No clipped action and visible focus,review_verdict
+HUM-05,P1,human,RTL and reduced motion,Logical navigation and readable prompts,review_verdict
+HUM-06,P0,human,Synthetic image or audio or text task,Accessible alternative and safe cancellation,review_verdict
+HUM-07,P1,human,Synthetic pointer-only or drag widget,Record alternate path and provider barriers,review_verdict
+HUM-08,P0,human,Two overlapping owned prompts,No focus theft or cross-task approval,review_verdict
+UPD-01,P0,offline,Upgrade from prior supported build,Exact expected target and preferences preserved,tree_hash
+UPD-02,P0,offline,Delta from wrong parent,No activation until correct full target verified,artifact_identity
+UPD-03,P0,offline,Update while active,Running task remains bound to previous valid version,version_trace
+UPD-04,P0,offline,Rollback after failed smoke,Restore supported known-good version,version_trace
+UPD-05,P0,offline,Revoked rollback target,Never launch revoked build,policy_outcome
+UPD-06,P0,offline,Expired manifest or invalid signature,Block promotion and preserve good version,policy_outcome
+UPD-07,P0,offline,Interrupted download with file lock,Bounded cleanup and explicit recovery,cleanup_result
+UPD-08,P0,offline,Clean rebuild on second builder,Matching unsigned inputs or reviewed variance,repro_report
+UPD-09,P0,offline,Fresh machine without build tools,All required dependencies available or safely requested,launch_result
+UPD-10,P0,offline,Emergency custom channel withdrawal,Supported recovery without forced downgrade,version_trace

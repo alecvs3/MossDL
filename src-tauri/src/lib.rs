@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use tauri::{path::BaseDirectory, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -154,6 +155,64 @@ fn provider_count(dir: &Path) -> usize {
 /// flat and nested layouts remain for older bundles. Every rejected candidate is
 /// logged, and an empty result is reported, because an engine without providers
 /// fails every URL with "no installed provider recognizes this URL".
+static SHELL_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_shell_req_id() -> String {
+    format!("rs-{}", SHELL_REQ_SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+fn is_noisy_poll_method(method: &str) -> bool {
+    matches!(
+        method,
+        "ui_snapshot"
+            | "logs_query"
+            | "telemetry_recent"
+            | "cnl_status"
+            | "cnl_get_status"
+            | "list_queues"
+            | "list_archive_jobs"
+            | "capture_review_list"
+            | "capture_inbox_list"
+    )
+}
+
+fn extract_task_id(params: &Value) -> Option<String> {
+    params
+        .get("task_id")
+        .or_else(|| params.get("id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shell_log(
+    app: &tauri::AppHandle,
+    level: &str,
+    tier: &str,
+    subsystem: &str,
+    message: &str,
+    req_id: Option<String>,
+    task_id: Option<String>,
+    duration_ms: Option<f64>,
+    context: Option<Value>,
+    error: Option<Value>,
+) {
+    if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+        cp.dev_log().record(
+            level,
+            tier,
+            subsystem,
+            message,
+            req_id,
+            task_id,
+            duration_ms,
+            context,
+            error,
+        );
+    }
+}
+
 fn resolve_plugin_dir(
     app: &tauri::AppHandle,
     resource_dir: Option<&PathBuf>,
@@ -292,21 +351,56 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
         }
     };
     command.env("TRANSFER_MANAGED_BY_RUST_CONTROL_PLANE", "1");
+    let dev_log_sink = app
+        .try_state::<Arc<RustControlPlane>>()
+        .map(|cp| cp.dev_log());
+    if let Some(ref sink) = dev_log_sink {
+        command.env("MOSSDL_SESSION_ID", sink.session_id());
+    }
     let mut child = apply_no_window(&mut command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("could not start Python engine: {e}"))?;
+    let spawned_pid = child.id();
+    shell_log(
+        app,
+        "INFO",
+        "shell",
+        "shell:engine",
+        &format!("Spawned Python engine process (pid={spawned_pid})"),
+        None,
+        None,
+        None,
+        Some(json!({
+            "pid": spawned_pid,
+            "data_dir": data_dir.to_string_lossy(),
+            "sandboxed": sandboxed,
+            "plugin_dir": plugin_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
+        })),
+        None,
+    );
     let stdin = child.stdin.take().ok_or("engine stdin unavailable")?;
     let stdout = child.stdout.take().ok_or("engine stdout unavailable")?;
     if let Some(stderr) = child.stderr.take() {
+        let stderr_sink = dev_log_sink.clone();
         std::thread::Builder::new()
             .name("engine-stderr-reader".into())
             .spawn(move || {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines().flatten() {
                     eprintln!("[engine:stderr] {}", line);
+                    if let Some(ref sink) = stderr_sink {
+                        let lvl = if line.contains("Traceback") || line.contains("ERROR") || line.contains("FATAL") {
+                            "ERROR"
+                        } else if line.contains("WARN") {
+                            "WARN"
+                        } else {
+                            "INFO"
+                        };
+                        sink.record(lvl, "engine_stderr", "engine:stderr", &line, None, None, None, None, None);
+                    }
                 }
             })
             .ok();
@@ -380,9 +474,10 @@ async fn engine_request(
     app: tauri::AppHandle,
     method: String,
     params: Value,
+    req_id: Option<String>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        engine_request_sync(app.state::<EngineState>(), app.clone(), method, params)
+        engine_request_sync(app.state::<EngineState>(), app.clone(), method, params, req_id)
     }).await.map_err(|error| format!("engine request worker failed: {error}"))?
 }
 
@@ -391,8 +486,11 @@ fn engine_request_sync(
     app: tauri::AppHandle,
     method: String,
     params: Value,
+    req_id_opt: Option<String>,
 ) -> Result<Value, String> {
     let call_start = std::time::Instant::now();
+    let corr_id = req_id_opt.filter(|s| !s.is_empty()).unwrap_or_else(next_shell_req_id);
+    let task_id = extract_task_id(&params);
     let mut params = params;
     if method == "clipboard_set_autostart" || method == "app_set_autostart" {
         if let Some(object) = params.as_object_mut() {
@@ -408,15 +506,60 @@ fn engine_request_sync(
     }
     let python_running = state.0.lock().map(|g| g.is_some()).unwrap_or(false);
     if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
-        match cp.try_handle_native(&method, &params, python_running)? {
-            RouteDecision::Handled(val) => return Ok(val),
-            RouteDecision::ForwardToPython { reason } => {
+        match cp.try_handle_native(&method, &params, python_running) {
+            Ok(RouteDecision::Handled(val)) => {
+                let dur_ms = call_start.elapsed().as_secs_f64() * 1000.0;
+                if (!is_noisy_poll_method(&method) && method != "log_event") || dur_ms > 250.0 {
+                    shell_log(
+                        &app,
+                        if dur_ms > 250.0 { "WARN" } else { "INFO" },
+                        "shell",
+                        "shell:ipc",
+                        &format!("IPC '{method}' handled natively"),
+                        Some(corr_id),
+                        task_id,
+                        Some(dur_ms),
+                        Some(json!({ "method": method, "route": "native" })),
+                        None,
+                    );
+                }
+                return Ok(val);
+            }
+            Ok(RouteDecision::ForwardToPython { reason }) => {
                 if !python_running {
                     eprintln!(
                         "[ControlPlane] Escalating '{}' to lazy Python engine (reason={})",
                         method, reason
                     );
+                    shell_log(
+                        &app,
+                        "INFO",
+                        "control_plane",
+                        "cp:escalate",
+                        &format!("Escalating '{method}' to lazy Python engine (reason={reason})"),
+                        Some(corr_id.clone()),
+                        task_id.clone(),
+                        None,
+                        Some(json!({ "method": method, "reason": reason })),
+                        None,
+                    );
                 }
+            }
+            Err(err) => {
+                let dur_ms = call_start.elapsed().as_secs_f64() * 1000.0;
+                shell_log(
+                    &app,
+                    "ERROR",
+                    "control_plane",
+                    "cp:ipc",
+                    &format!("Native IPC '{method}' failed: {err}"),
+                    Some(corr_id),
+                    task_id,
+                    Some(dur_ms),
+                    Some(json!({ "method": method, "route": "native" })),
+                    Some(json!({ "type": "NativeControlPlaneError", "message": err })),
+                );
+                return Err(err);
             }
         }
     }
@@ -449,8 +592,13 @@ fn engine_request_sync(
     let engine_uptime_secs = engine.started_at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
     engine.request_id += 1;
     let req_id = engine.request_id;
-    let request =
-        json!({ "jsonrpc": "2.0", "id": req_id, "method": method, "params": params });
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "req_id": corr_id,
+        "method": method,
+        "params": params
+    });
 
     // --- Write request to engine stdin ---
     if let Err(e) = writeln!(engine.stdin, "{}", request).and_then(|_| engine.stdin.flush()) {
@@ -470,6 +618,18 @@ fn engine_request_sync(
         }
         eprintln!(" Params:         {}", serde_json::to_string(&params).unwrap_or_default());
         eprintln!("============================================================");
+        shell_log(
+            &app,
+            "ERROR",
+            "shell",
+            "shell:ipc",
+            &format!("Engine pipe failure on '{method}': {e}"),
+            Some(corr_id),
+            task_id,
+            Some(elapsed.as_secs_f64() * 1000.0),
+            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "uptime_s": engine_uptime_secs })),
+            Some(json!({ "type": "EnginePipeFailure", "message": e.to_string() })),
+        );
         *guard = None;
         return Err(format!(
             "engine communication failed: {e} (pid={engine_pid}, uptime={engine_uptime_secs}s, method={method}); will respawn on next request"
@@ -495,6 +655,18 @@ fn engine_request_sync(
         }
         eprintln!(" Partial Read:   {:?}", if line.is_empty() { "(empty)" } else { &line });
         eprintln!("============================================================");
+        shell_log(
+            &app,
+            "ERROR",
+            "shell",
+            "shell:ipc",
+            &format!("Engine read failure on '{method}': {e}"),
+            Some(corr_id),
+            task_id,
+            Some(elapsed.as_secs_f64() * 1000.0),
+            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "uptime_s": engine_uptime_secs })),
+            Some(json!({ "type": "EngineReadFailure", "message": e.to_string() })),
+        );
         *guard = None;
         return Err(format!(
             "failed reading engine response: {e} (pid={engine_pid}, method={method}); will respawn on next request"
@@ -515,6 +687,18 @@ fn engine_request_sync(
         }
         eprintln!(" Params:         {}", serde_json::to_string(&params).unwrap_or_default());
         eprintln!("============================================================");
+        shell_log(
+            &app,
+            "ERROR",
+            "shell",
+            "shell:ipc",
+            &format!("Engine exited unexpectedly on '{method}' (pid={engine_pid})"),
+            Some(corr_id),
+            task_id,
+            Some(elapsed.as_secs_f64() * 1000.0),
+            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "uptime_s": engine_uptime_secs, "exit_status": exit_status.map(|s| s.to_string()) })),
+            Some(json!({ "type": "EngineUnexpectedExit", "message": "empty stdout line" })),
+        );
         *guard = None;
         return Err(format!(
             "engine exited unexpectedly (pid={engine_pid}, uptime={engine_uptime_secs}s, method={method}); will respawn on next request"
@@ -574,22 +758,69 @@ fn engine_request_sync(
             eprintln!("--- End Traceback ---");
         }
         eprintln!("============================================================");
+        shell_log(
+            &app,
+            "ERROR",
+            "shell",
+            "shell:ipc",
+            &format!("Engine RPC error on '{method}': {err_msg}"),
+            Some(corr_id),
+            task_id,
+            Some(elapsed.as_secs_f64() * 1000.0),
+            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "code": err_code })),
+            Some(json!({ "type": err_type.unwrap_or("RpcError"), "message": err_msg, "traceback": traceback })),
+        );
         return Err(err_msg.into());
+    }
+    let dur_ms = call_start.elapsed().as_secs_f64() * 1000.0;
+    if (!is_noisy_poll_method(&method) && method != "log_event") || dur_ms > 250.0 {
+        shell_log(
+            &app,
+            if dur_ms > 250.0 { "WARN" } else { "INFO" },
+            "shell",
+            "shell:ipc",
+            &format!("IPC '{method}' completed via Python"),
+            Some(corr_id),
+            task_id,
+            Some(dur_ms),
+            Some(json!({ "method": method, "route": "python", "rpc_id": req_id })),
+            None,
+        );
     }
     Ok(response.get("result").cloned().unwrap_or(Value::Null))
 }
 
 #[tauri::command]
-fn dev_log(_level: String, _tag: String, _message: String, _details: Option<Value>) {
+fn dev_log(
+    app: tauri::AppHandle,
+    level: String,
+    tag: String,
+    message: String,
+    details: Option<Value>,
+    req_id: Option<String>,
+    task_id: Option<String>,
+) {
     #[cfg(debug_assertions)]
     {
-        eprintln!("[{_level}] [{_tag}] {_message}");
-        if let Some(d) = _details {
-            if let Ok(pretty) = serde_json::to_string_pretty(&d) {
+        eprintln!("[{level}] [{tag}] {message}");
+        if let Some(ref d) = details {
+            if let Ok(pretty) = serde_json::to_string_pretty(d) {
                 eprintln!("  Details: {pretty}");
             }
         }
     }
+    shell_log(
+        &app,
+        &level,
+        "ui",
+        &tag,
+        &message,
+        req_id,
+        task_id,
+        None,
+        details,
+        None,
+    );
 }
 
 #[tauri::command]
@@ -791,11 +1022,24 @@ fn window_action(window: tauri::WebviewWindow, action: String) -> Result<(), Str
 }
 
 #[tauri::command]
-fn pick_directory() -> Result<Option<String>, String> {
+fn pick_directory(title: Option<String>) -> Result<Option<String>, String> {
+    let dialog_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Choose download directory");
     Ok(rfd::FileDialog::new()
-        .set_title("Choose download directory")
+        .set_title(dialog_title)
         .pick_folder()
         .map(|path| path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn tray_set_labels(
+    state: tauri::State<'_, tray::TrayState>,
+    labels: std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    state.set_labels(&labels)
 }
 
 #[tauri::command]
@@ -1099,6 +1343,7 @@ fn solve_multipart_captcha(
             "host": host,
             "page_url": page_url,
         }),
+        None,
     )
 }
 
@@ -1109,6 +1354,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(EngineState(Mutex::new(None)))
+        .manage(tray::TrayState::default())
         .setup(|app| {
             // Initialize native Rust Control Plane immediately (<50ms boot).
             // Python is NOT spawned eagerly when SQLite schema v8 is ready; it
@@ -1216,6 +1462,7 @@ pub fn run() {
             engine_request,
             solve_multipart_captcha,
             pick_directory,
+            tray_set_labels,
             open_path,
             open_with,
             reveal_in_folder,

@@ -53,7 +53,7 @@
     return K.card({ ...o, inner: `<div class="bw-bar"><span class="bw-dots"><i></i><i></i><i></i></span><span class="bw-addr">https://filemirror.net/f/8Kq2/sintel-2010</span><span class="bw-tag">${icon("shield", 11)} ${o.blocked ?? 3} blocked</span></div>
       <div class="bw-page">${ad("100%", 34)}
         <div class="bw-file">${K.kindTile("video", 30)}<div><b>Sintel.2010.1080p.mkv</b><span>${fmt(1223)}</span></div></div>
-        <div class="bw-go"><div class="bw-count"><span class="bw-ring" style="--p:${(n / 15) * 100}"><b>${n}</b></span><span>${n > 0 ? "Your link is ready in" : "Your link is ready"}<br><small>${n > 0 ? `${n} seconds` : "Click to download"}</small></span></div>
+        <div class="bw-go"><div class="bw-count"><span class="bw-ring" style="--p:${(n / 15) * 100}"><b>${n}</b></span><span>${n > 0 ? "Your link is ready in" : "Your link is ready"}<br><small>${n > 0 ? `${n} ${n === 1 ? "second" : "seconds"}` : "Click to download"}</small></span></div>
         <div class="bw-btn${n > 0 ? " off" : ""}${o.press ? " mk-press" : ""}">${icon("download", 13)} ${n > 0 ? "Please wait…" : "Get link"}</div></div>
         ${o.compact ? "" : `<div class="bw-ads">${ad("48%", 52)}${ad("48%", 52)}</div>`}</div>` });
   };

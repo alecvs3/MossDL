@@ -338,6 +338,94 @@ class TestMultipartPipeline(unittest.TestCase):
         self.assertEqual(pkey2, "datanodes.to:archive")
         self.assertEqual(pkey1, pkey2, "Part 1 and Part 2 must retain identical package_keys after Part 1 resolves")
 
+    def test_explore_linked_parts_and_collection_intake(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            root = Path(td)
+            dl_root = root / "downloads"
+            dl_root.mkdir(parents=True, exist_ok=True)
+            svc = EngineService(str(root / "data"))
+            try:
+                p1 = svc.dispatch("add_task", {
+                    "url": "https://bluemediafiles.com/url-generator.php?url=PART1",
+                    "destination": str(dl_root),
+                    "display_name": "Attack on Titan 3 - Part 1",
+                    "package_key": "megaup.net:attack on titan 3",
+                    "package_name": "Attack on Titan 3",
+                    "package_part_number": 1,
+                    "package_part_count": 2,
+                    "package_kind": "archive",
+                    "package_subfolder": True,
+                })
+                p2 = svc.dispatch("add_task", {
+                    "url": "https://bluemediafiles.com/url-generator.php?url=PART2",
+                    "destination": str(dl_root),
+                    "display_name": "Attack on Titan 3 - Part 2",
+                    "package_key": "megaup.net:attack on titan 3",
+                    "package_name": "Attack on Titan 3",
+                    "package_part_number": 2,
+                    "package_part_count": 2,
+                    "package_kind": "archive",
+                    "package_subfolder": True,
+                })
+                self.assertEqual(p1["display_name"], "Attack on Titan 3 - Part 1")
+                self.assertEqual(p1["package_key"], "megaup.net:attack on titan 3")
+                self.assertEqual(Path(p1["destination"]).name, "Attack on Titan 3")
+                self.assertEqual(Path(p2["destination"]).name, "Attack on Titan 3")
+                self.assertEqual(p2["state"], "pending_probe")
+                self.assertEqual(p2["package_leader_id"], p1["id"])
+
+                c1 = svc.dispatch("add_task", {
+                    "url": "https://soundcloud.com/lucybedroque/t1",
+                    "destination": str(dl_root),
+                    "display_name": "01 - Track One",
+                    "package_key": "collection:lucybedroque::c",
+                    "package_name": "c",
+                    "package_part_number": 1,
+                    "package_part_count": 2,
+                    "package_kind": "collection",
+                    "package_subfolder": True,
+                    "media_options": {
+                        "mediaMode": "audio_only",
+                        "trackMetadata": {
+                            "album": "c",
+                            "album_artist": "lucybedroque",
+                            "track_number": 1,
+                            "track_total": 2,
+                        },
+                    },
+                })
+                c2 = svc.dispatch("add_task", {
+                    "url": "https://soundcloud.com/lucybedroque/t2",
+                    "destination": str(dl_root),
+                    "display_name": "02 - Track Two",
+                    "package_key": "collection:lucybedroque::c",
+                    "package_name": "c",
+                    "package_part_number": 2,
+                    "package_part_count": 2,
+                    "package_kind": "collection",
+                    "package_subfolder": True,
+                    "media_options": {
+                        "mediaMode": "audio_only",
+                        "trackMetadata": {
+                            "album": "c",
+                            "album_artist": "lucybedroque",
+                            "track_number": 2,
+                            "track_total": 2,
+                        },
+                    },
+                })
+                self.assertEqual(c1["package_key"], "collection:lucybedroque::c")
+                self.assertEqual(Path(c1["destination"]).resolve(), dl_root.resolve())
+                self.assertEqual(Path(c1["folder_path"]).resolve(), (dl_root / "lucybedroque" / "c").resolve())
+                self.assertEqual(c2["state"], "queued")
+                t1_obj = svc.store.get(c1["id"])
+                self.assertEqual(t1_obj.browser_context["media_options"]["trackMetadata"]["album"], "c")
+            finally:
+                svc.close()
+
 
 if __name__ == "__main__":
     unittest.main()

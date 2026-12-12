@@ -14,6 +14,7 @@ pub struct Peer {
     tunn: Tunn,
     socket: UdpSocket,
     endpoint: SocketAddr,
+    reserved: Option<[u8; 3]>,
     out: Vec<u8>,
 }
 
@@ -31,6 +32,7 @@ impl Peer {
         peer_public_key: [u8; 32],
         preshared_key: Option<[u8; 32]>,
         keepalive: Option<u16>,
+        reserved: Option<[u8; 3]>,
         endpoint: SocketAddr,
         index: u32,
     ) -> Result<Self, String> {
@@ -46,10 +48,15 @@ impl Peer {
             index,
             None,
         );
-        Ok(Self { tunn, socket, endpoint, out: vec![0; BUFFER] })
+        Ok(Self { tunn, socket, endpoint, reserved, out: vec![0; BUFFER] })
     }
 
-    async fn send(socket: &UdpSocket, endpoint: SocketAddr, datagram: &[u8]) {
+    async fn send(socket: &UdpSocket, endpoint: SocketAddr, reserved: Option<[u8; 3]>, datagram: &mut [u8]) {
+        if let Some(res) = reserved {
+            if datagram.len() >= 4 {
+                datagram[1..4].copy_from_slice(&res);
+            }
+        }
         if let Err(error) = socket.send_to(datagram, endpoint).await {
             eprintln!("[tunnel] udp send to {endpoint} failed: {error}");
         }
@@ -58,14 +65,14 @@ impl Peer {
     /// Start the handshake now rather than on the first packet.
     pub async fn initiate(&mut self) {
         if let TunnResult::WriteToNetwork(datagram) = self.tunn.format_handshake_initiation(&mut self.out, false) {
-            Self::send(&self.socket, self.endpoint, datagram).await;
+            Self::send(&self.socket, self.endpoint, self.reserved, datagram).await;
         }
     }
 
     /// Encrypt one IP packet from the stack and send it.
     pub async fn send_packet(&mut self, packet: &[u8]) {
         match self.tunn.encapsulate(packet, &mut self.out) {
-            TunnResult::WriteToNetwork(datagram) => Self::send(&self.socket, self.endpoint, datagram).await,
+            TunnResult::WriteToNetwork(datagram) => Self::send(&self.socket, self.endpoint, self.reserved, datagram).await,
             TunnResult::Err(error) => eprintln!("[tunnel] encapsulate failed: {error:?}"),
             // Done: queued until the handshake completes.
             _ => {}
@@ -105,7 +112,7 @@ impl Peer {
                 TunnResult::WriteToNetwork(reply) => {
                     // A handshake answer or packets queued behind it; keep
                     // draining until boringtun has nothing more to send.
-                    Self::send(&self.socket, self.endpoint, reply).await;
+                    Self::send(&self.socket, self.endpoint, self.reserved, reply).await;
                     input = &[];
                 }
                 TunnResult::WriteToTunnelV4(packet, _) | TunnResult::WriteToTunnelV6(packet, _) => {
@@ -124,7 +131,7 @@ impl Peer {
     /// Handshake renewal and keepalives; call every ~250 ms.
     pub async fn tick(&mut self) {
         match self.tunn.update_timers(&mut self.out) {
-            TunnResult::WriteToNetwork(datagram) => Self::send(&self.socket, self.endpoint, datagram).await,
+            TunnResult::WriteToNetwork(datagram) => Self::send(&self.socket, self.endpoint, self.reserved, datagram).await,
             TunnResult::Err(WireGuardError::ConnectionExpired) => {
                 // boringtun gave up on the session; start over rather than
                 // waiting for the next outgoing packet to notice.

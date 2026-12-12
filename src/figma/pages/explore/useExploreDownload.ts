@@ -3,13 +3,23 @@
 // (which refuses duplicates and says so), everything else via add_task.
 import { useCallback } from "react";
 import type { CaptureImportResult, FileCategory } from "../../../api";
+import type { ArchiveDownloadOptions } from "../../types";
 import { toast } from "../../ui/Toasts";
 import type { ExploreNode } from "./exploreModel";
-import { isDownloadable } from "./exploreView";
+import { isDownloadable, isFollowableTarget } from "./exploreView";
 
 export interface DownloadDeps {
   defaultSavePath: string;
-  onAddUrl?: (url: string, destination?: string, selectedItemIds?: string[], duplicateStrategy?: "skip" | "overwrite" | "rename" | "prompt", displayName?: string, autoExtract?: boolean) => void;
+  onAddUrl?: (
+    url: string,
+    destination?: string,
+    selectedItemIds?: string[],
+    duplicateStrategy?: "skip" | "overwrite" | "rename" | "prompt",
+    displayName?: string,
+    autoExtract?: boolean,
+    shouldRefresh?: boolean,
+    archiveOptions?: ArchiveDownloadOptions,
+  ) => void;
   onCaptureImport?: (params: { batchId: string; candidateId?: string; candidateIndex: number; destination: string; category?: FileCategory; queueId: string; addAnyway?: boolean }) => Promise<CaptureImportResult>;
   onLinkEnqueue?: (ids: string[]) => Promise<void>;
   onPickDirectory?: () => Promise<string | null>;
@@ -18,9 +28,9 @@ export interface DownloadDeps {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export function useExploreDownload(deps: DownloadDeps) {
-  const download = useCallback(async (nodes: ExploreNode[], opts: { pickFolder?: boolean; addAnyway?: boolean } = {}): Promise<void> => {
-    const files = nodes.filter(isDownloadable);
+export function useExploreDownload(deps: DownloadDeps, followControl: (node: ExploreNode) => Promise<string | undefined>) {
+  const download = useCallback(async (nodes: ExploreNode[], opts: { pickFolder?: boolean; addAnyway?: boolean; includeLinks?: boolean } = {}): Promise<void> => {
+    const files = nodes.filter((n) => isDownloadable(n) || (opts.includeLinks && isFollowableTarget(n)));
     if (!files.length) return;
     const destination = opts.pickFolder ? await deps.onPickDirectory?.() : undefined;
     if (opts.pickFolder && !destination) return;
@@ -37,7 +47,60 @@ export function useExploreDownload(deps: DownloadDeps) {
           destination: destination ?? deps.defaultSavePath, queueId: "default", addAnyway: opts.addAnyway });
         if (result.status === "duplicate") duplicates.push(f); else added++;
       } else {
-        deps.onAddUrl?.(f.url!, destination ?? undefined, undefined, undefined, f.label, true);
+        const matrixEl = f.origin.kind === "matrix" ? f.origin.element : undefined;
+        const alreadyResolved = Boolean(matrixEl && f.children.some((c) => c.id.endsWith("/final")) && f.url && f.url !== matrixEl.target_url);
+        const needsFollow = Boolean(matrixEl && f.type === "button" && !alreadyResolved);
+        const targetUrl = needsFollow ? await followControl(f) : f.url;
+        if (!targetUrl) continue;
+        let displayName = f.label;
+        const archiveOptions: import("../../types").ArchiveDownloadOptions = {};
+        if (matrixEl?.media_options) {
+          archiveOptions.mediaOptions = matrixEl.media_options;
+        }
+        if (matrixEl?.is_multipart && (matrixEl.package_name || matrixEl.multipart_base)) {
+          const pkgName = (matrixEl.package_name || matrixEl.multipart_base)!;
+          const mirror = (matrixEl.mirror_host || matrixEl.host || "").toLowerCase();
+          const groupScope = mirror || matrixEl.logical_group_id || "explore";
+          archiveOptions.packageKey = `${groupScope}:${pkgName.toLowerCase()}`;
+          archiveOptions.packageName = pkgName;
+          archiveOptions.packagePartNumber = matrixEl.multipart_part ?? undefined;
+          archiveOptions.packagePartCount = matrixEl.multipart_total ?? undefined;
+          archiveOptions.packageKind = "archive";
+          if (mirror) archiveOptions.mirrorHost = mirror;
+          if (
+            matrixEl.multipart_part &&
+            !/\.(rar|7z|zip|r\d{2}|z\d{2}|\d{3})$/i.test(displayName) &&
+            !displayName.toLowerCase().includes(pkgName.toLowerCase())
+          ) {
+            displayName = `${pkgName} - Part ${matrixEl.multipart_part}`;
+          }
+        } else if (matrixEl?.group_path?.length || (matrixEl?.media_options as { trackMetadata?: Record<string, unknown> } | undefined)?.trackMetadata) {
+          const tm = (matrixEl?.media_options as { trackMetadata?: Record<string, unknown> } | undefined)?.trackMetadata;
+          const album =
+            (typeof tm?.album === "string" && tm.album.trim()) ||
+            matrixEl?.package_name ||
+            matrixEl?.group_path?.[matrixEl.group_path.length - 1] ||
+            "";
+          const albumArtist = typeof tm?.album_artist === "string" ? tm.album_artist.trim() : "";
+          if (album) {
+            archiveOptions.packageKey = `collection:${(albumArtist ? `${albumArtist}::${album}` : album).toLowerCase()}`;
+            archiveOptions.packageName = album;
+            archiveOptions.packagePartNumber = matrixEl?.track_number ?? matrixEl?.multipart_part ?? undefined;
+            archiveOptions.packagePartCount = matrixEl?.multipart_total ?? undefined;
+            archiveOptions.packageKind = "collection";
+          }
+        }
+        const hasArchiveOpts = Object.keys(archiveOptions).length > 0;
+        deps.onAddUrl?.(
+          targetUrl,
+          destination ?? undefined,
+          undefined,
+          undefined,
+          needsFollow && !matrixEl?.is_multipart ? undefined : displayName,
+          true,
+          undefined,
+          hasArchiveOpts ? archiveOptions : undefined,
+        );
         added++;
       }
     }
@@ -52,6 +115,6 @@ export function useExploreDownload(deps: DownloadDeps) {
         action: { label: "Add anyway", run: () => void download(duplicates, { addAnyway: true }) },
       });
     }
-  }, [deps]);
+  }, [deps, followControl]);
   return download;
 }

@@ -37,24 +37,51 @@ _SHARE_LINK_RE = re.compile(
 
 _SIZE_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:[kKmMgGtT][bB]|[kKmMgGtT]i[bB]|bytes)\b")
 _VERSION_RE = re.compile(r"\bv?\d+\.\d+(?:\.\d+)*\b")
-_FILENAME_RE = re.compile(r"([a-zA-Z0-9_\-.]+\.(?:zip|rar|7z|tar|gz|iso|bin|exe|dmg|mp4|mkv|mp3|flac|apk|msi))", re.I)
+_FILENAME_RE = re.compile(r"([a-zA-Z0-9_\-.]+\.(?:zip|rar|7z|tar|gz|iso|bin|exe|dmg|mp4|mkv|mp3|flac|apk|msi))(?=$|[\s\"'<>)\]])", re.I)
 
 _KNOWN_SHORTLINK_DOMAINS = {
     "ouo.io", "ouo.press", "shrink-service.it", "adshnk.com", "ashnk.com", "linkvertise.com",
-    "bit.ly", "tinyurl.com", "t.co", "goo.gl", "adf.ly", "bc.vc", "sh.st",
-    "shortener.com", "cuty.io", "shrinkme.io", "shrinkearn.com", "exe.io",
-    "gplinks.co", "droplink.co"
+    "linkvertise.net", "link-hub.net", "link-target.net", "link-center.net", "direct-link.net",
+    "lootlabs.gg", "lootlinks.co", "loot-link.com", "loot-links.com", "lootdest.org", "lootdest.com",
+    "lootdest.info", "bstlar.com", "boostellar.com", "boostylink.com", "adfoc.us", "work.ink", "rekonise.com",
+    "sub2unlock.com", "sub2unlock.net", "sub4unlock.com", "mboost.me",
+    "bit.ly", "tinyurl.com", "t.co", "goo.gl", "adf.ly", "bc.vc", "sh.st", "shorte.st",
+    "festyy.com", "gestyy.com", "destyy.com", "v.gd", "is.gd", "rb.gy", "cutt.ly", "shorturl.at", "t.ly",
+    "shortener.com", "cuty.io", "cutyion.com", "shrinkme.io", "shrinkme.site", "shrinkearn.com",
+    "exe.io", "exey.io", "gplinks.co", "gplinks.in", "droplink.co", "shrtfly.com", "clicksfly.com",
+    "fc.lc", "clk.sh", "za.gl",
 }
+
+_HTML_PAGE_EXTS = (".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".shtml", ".xhtml")
+_GIT_NON_DOWNLOAD_SEGMENTS = (
+    "/issues", "/pull", "/pulls", "/commits", "/commit/", "/wiki", "/discussions",
+    "/actions", "/security", "/graphs", "/network", "/stargazers", "/watchers",
+    "/forks", "/blob/", "/tree/", "/compare/", "/projects", "/pulse",
+)
+_GIT_DOWNLOAD_SEGMENTS = ("/releases", "/archive/", "/raw/", "/download/", "/packages/")
+_REPO_DOC_STEMS = frozenset({"readme", "changelog", "license", "copying", "notice", "code_of_conduct", "contributing", "security"})
+_LOCALE_PATH_PREFIX_RE = re.compile(
+    r"^/(fr|de|es|it|pt|ru|ja|jp|ko|zh|nl|pl|tr|vi|id|th|ar|sv|cs|ro|hu|el|uk|da|fi|no|he)(?:/|$)",
+    re.I,
+)
+_PREMIUM_UPSELL_RE = re.compile(
+    r"\b(?:upgrade\s+to\s+premium|buy\s+premium|get\s+premium|go\s+premium|go\s+pro|"
+    r"premium\s+(?:download|account|access|membership)|high[- ]speed\s+premium|unlock\s+fast\s+download)\b",
+    re.I,
+)
+_NON_DOWNLOAD_FORM_RE = re.compile(
+    r"(?:/(?:reactions|subscribe|newsletter|contact|report|comment|search|login|register|checkout)(?:$|[/?#])|"
+    r"\b(?:search\s+form|submit\s+message|add\s+comment|post\s+comment|subscribe|sign\s+up|all\s+reactions)\b)",
+    re.I,
+)
 
 _STORAGE_BRAND_DOMAINS = {
     "mediafire": "mediafire.com",
-    "mega": "mega.nz",
     "meganz": "mega.nz",
     "mega.nz": "mega.nz",
     "datanodes": "datanodes.to",
     "terabox": "terabox.com",
     "pixeldrain": "pixeldrain.com",
-    "pixel": "pixeldrain.com",
     "viking": "vikingfile.com",
     "vikingfile": "vikingfile.com",
     "1fichier": "1fichier.com",
@@ -133,6 +160,13 @@ class MatrixElement:
     # Appended: DOM identity hints so follow_download clicks the exact button the user chose.
     element_id: str = ""
     element_classes: list[str] = field(default_factory=list)
+    # Appended: canonical source URL, nested folder path, and media metadata for Explore unification.
+    source_url: str | None = None
+    group_path: list[str] = field(default_factory=list)
+    duration: int | None = None
+    track_number: int | None = None
+    quality_badge: str | None = None
+    media_options: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -335,14 +369,19 @@ class ElementScorer:
         text_lower = (elem.text or "").lower()
         combined_text = f"{elem.text} {elem.target_url} {getattr(elem, 'context_hint', '')}".strip()
 
-        # Detect storage brand mention in button or anchor text
+        # Detect storage brand mention in button or anchor text (external/POST targets only, never on images or same-host catalog pages)
+        source_host = cls.extract_host(source_url) if source_url else ""
+        is_same_host_get = bool(source_host and host == source_host and elem.method.upper() != "POST")
         detected_brand_domain = None
-        for brand, brand_domain in _STORAGE_BRAND_DOMAINS.items():
-            if re.search(r'\b' + re.escape(brand) + r'\b', text_lower):
-                detected_brand_domain = brand_domain
-                break
+        if elem.method.upper() == "POST" and text_lower.strip() == "mega":
+            detected_brand_domain = "mega.nz"
+        elif not getattr(elem, "is_image", False) and not is_same_host_get:
+            for brand, brand_domain in _STORAGE_BRAND_DOMAINS.items():
+                if re.search(r'\b' + re.escape(brand) + r'\b', text_lower):
+                    detected_brand_domain = brand_domain
+                    break
 
-        if detected_brand_domain and (not host or elem.method == "POST" or (source_url and host == cls.extract_host(source_url))):
+        if detected_brand_domain and (not host or elem.method == "POST"):
             host = detected_brand_domain
 
         score = 0
@@ -368,24 +407,86 @@ class ElementScorer:
                     mime_hint = inferred_mime
                     break
 
-        is_storage = cls.is_storage_host(host) or bool(detected_brand_domain)
-        is_direct_file = (
-            any(target_path.lower().endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
+        target_path_lower = (target_path or "").lower()
+        target_query_lower = (parsed_target.query if parsed_target else "").lower()
+        query_has_direct_ext = any(ext in target_query_lower for ext in _DIRECT_FILE_EXTENSIONS)
+        is_html_page_url = target_path_lower.endswith(_HTML_PAGE_EXTS) and not query_has_direct_ext
+        is_git_repo_host = host in ("github.com", "gitlab.com")
+        is_git_non_download = is_git_repo_host and (
+            elem.method.upper() == "POST"
+            or any(seg in target_path_lower for seg in _GIT_NON_DOWNLOAD_SEGMENTS)
+            or (
+                not any(seg in target_path_lower for seg in _GIT_DOWNLOAD_SEGMENTS)
+                and len([p for p in target_path_lower.split("/") if p]) <= 2
+            )
+        )
+        is_google_form = host == "docs.google.com" and "/forms/" in target_path_lower
+        is_direct_api_download = bool(re.search(r"/(?:api/v\d+/mods/\d+/files/\d+/download|files/\d+/download)(?:$|[/?#])", target_path_lower))
+        is_non_download_form = (
+            (elem.method.upper() == "POST" or elem.tag == "form")
+            and (
+                bool(_NON_DOWNLOAD_FORM_RE.search(f"{elem.target_url} {elem.text}"))
+                or "search_block_form" in {str(k).lower() for k in (elem.form_inputs or {}).keys()}
+                or "form_id" in (elem.form_inputs or {}) and "search" in str((elem.form_inputs or {}).get("form_id", "")).lower()
+            )
+        )
+        form_echoes_source = (
+            elem.tag == "form"
+            and bool(source_url)
+            and urllib.parse.urldefrag(source_url)[0] == urllib.parse.urldefrag(elem.target_url)[0]
+            and is_non_download_form
+        )
+        is_blob_viewer = "/blob/" in target_path_lower
+        is_resolve_download = "/resolve/" in target_path_lower or "download=true" in target_query_lower or "download" in attrs
+        raw_text_stem = (elem.text or "").strip().lower().rsplit(".", 1)[0]
+        is_repo_doc = raw_text_stem in _REPO_DOC_STEMS
+        source_path_lower = (urllib.parse.urlsplit(source_url).path or "").lower() if source_url else ""
+        src_locale = _LOCALE_PATH_PREFIX_RE.match(source_path_lower)
+        tgt_locale = _LOCALE_PATH_PREFIX_RE.match(target_path_lower)
+        is_cross_locale_same_host = bool(
+            is_same_host_get
+            and tgt_locale
+            and (not src_locale or src_locale.group(1).lower() != tgt_locale.group(1).lower())
+        )
+        is_locale_switcher = bool(attrs.get("hreflang")) or is_cross_locale_same_host
+        is_premium_upsell = bool(_PREMIUM_UPSELL_RE.search(elem.text or ""))
+
+        is_storage = (cls.is_storage_host(host) and not is_git_non_download and not is_google_form and not is_blob_viewer and not is_non_download_form) or bool(detected_brand_domain) or is_direct_api_download
+        is_direct_file = (not is_html_page_url) and (not form_echoes_source) and (
+            any(target_path_lower.endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
             or any(target_fragment.lower().endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
+            or query_has_direct_ext
         )
         prelim_classification = classify_file(
             mime=mime_hint,
-            filename=filename_hint or None,
-            source_url=elem.target_url,
+            filename=(None if (is_html_page_url or form_echoes_source) else (filename_hint or None)),
+            source_url=("" if (is_html_page_url or form_echoes_source) else elem.target_url),
         )
-        file_kind = prelim_classification.category
+        file_kind = "other" if (is_html_page_url or form_echoes_source) else prelim_classification.category
+        is_checksum_sidecar = file_kind == "checksums"
+        if is_checksum_sidecar:
+            is_direct_file = False
         is_extracted_media = data_source in ("live_dom", "network_sniff", "structured_meta") and file_kind != "other"
 
-        if is_storage or is_direct_file:
+        if (is_storage or is_direct_file) and not is_checksum_sidecar:
             score += 40
+        if is_resolve_download and not is_blob_viewer and not is_non_download_form:
+            score += 20
+        if is_git_non_download or is_blob_viewer or is_repo_doc:
+            score -= 35
+        if is_checksum_sidecar:
+            score -= 45
+        if is_locale_switcher:
+            score -= 45
+        if is_premium_upsell:
+            score -= 60
+        if is_non_download_form:
+            score -= 50
         if is_extracted_media:
             score += 80
-        elif file_kind != "other" and elem.target_url:
+        elif file_kind == "documents" and elem.target_url:
+            score += 30
+        elif file_kind not in ("other", "checksums") and elem.target_url:
             score += 35 if is_direct_file else 70
 
         if not filename_hint and file_kind != "other" and elem.target_url:
@@ -412,11 +513,12 @@ class ElementScorer:
         if is_social_follow:
             score -= 45
 
-        # 2. Button / Keyword Anchor (+25 pts for high-intent, +10 for secondary)
-        high_intent = any(keyword in text_lower for keyword in _HIGH_INTENT_KEYWORDS)
+        # 2. Button / Keyword Anchor (+25 pts for high-intent, +10 for secondary; never on page_media images)
+        is_img_elem = bool(getattr(elem, "is_image", False)) or file_kind == "pictures"
+        high_intent = (not is_img_elem) and any(keyword in text_lower for keyword in _HIGH_INTENT_KEYWORDS)
         if detected_brand_domain or high_intent:
             score += 25
-        elif any(keyword in text_lower for keyword in _SECONDARY_KEYWORDS):
+        elif (not is_img_elem) and any(keyword in text_lower for keyword in _SECONDARY_KEYWORDS):
             score += 10
         # Script-driven download buttons (no href, non-chrome, main content) deserve candidate weight
         # so game/release pages with JS download triggers don't stay stuck at 25% ("winner=none").
@@ -491,9 +593,13 @@ class ElementScorer:
             if s_clean == t_clean:
                 score -= 20
 
-        # 5. Form POST bonus (+15 pts if form has action and tokens)
-        if elem.method == "POST" and elem.form_inputs:
+        # 5. Form POST bonus (+15 pts if form has action and tokens; +25 extra for XFileSharing/download forms)
+        if elem.method == "POST" and elem.form_inputs and not is_non_download_form:
             score += 15
+            form_keys = {str(k).lower() for k in elem.form_inputs.keys()}
+            form_op = str(elem.form_inputs.get("op") or "").lower()
+            if form_op in ("download1", "download2", "download") or "method_free" in form_keys or "dl_token" in form_keys:
+                score += 25
 
         # Clamp score between 0 and 100
         score = max(0, min(100, score))
@@ -513,7 +619,7 @@ class ElementScorer:
         seed = f"{elem.tag}:{elem.method}:{elem.target_url}:{elem.text}"
         elem_id = hashlib.sha256(seed.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
-        final_file_kind = classify_file(
+        final_file_kind = "other" if is_html_page_url else classify_file(
             mime=mime_hint,
             filename=filename_hint or None,
             source_url=elem.target_url,
@@ -589,9 +695,9 @@ class ElementScorer:
 
         # 1. Deduplicate exact duplicate elements (target_url, method, text)
         unique_elements: list[CleanedElement] = []
-        seen_exact: set[tuple[str, str, str]] = set()
+        seen_exact = set()
         for el in elements:
-            key = (el.target_url.strip(), el.method.upper(), el.text.strip())
+            key = (el.target_url.strip(), el.method.upper(), el.text.strip(), tuple(sorted(el.form_inputs.items())))
             if key in seen_exact:
                 continue
             seen_exact.add(key)
@@ -686,6 +792,11 @@ class ElementScorer:
                 "is_known_hoster": cls.is_storage_host(item.host),
                 "size_bytes": None,
                 "base_score": float(item.score),
+                "tag": item.tag,
+                "method": item.method,
+                "is_shortlink": bool(item.is_shortlink),
+                "size_hint": item.size_hint,
+                "element_classes": list(getattr(raw, "element_classes", None) or []),
             })
 
         ranked = rust_explore_rank(
@@ -702,9 +813,13 @@ class ElementScorer:
             ann = annotations.get(item.id)
             if not ann:
                 continue
-            # The ranker caps and demotes (role caps, chrome, weaker mirror sets); it
-            # never lifts a link above what its own wording and URL earned.
-            item.score = min(item.score, int(ann.get("score", item.score)))
+            # Mirror scores are group-level caps. Individual scores already
+            # include the native ranker's bounded control adjustment.
+            score = int(ann.get("score", item.score))
+            if ann.get("gbdt_score") is not None and not ann.get("logical_group_id"):
+                item.score = score
+            else:
+                item.score = min(item.score, score)
             item.payload_role = str(ann.get("role") or "")
             item.is_chrome = bool(ann.get("is_chrome", False))
             item.is_best = bool(ann.get("is_best", False))
@@ -716,7 +831,11 @@ class ElementScorer:
                 item.mirror_host = str(ann["mirror_host"])
             # A release's payload or optional packs (FitGirl `fg-*.bin`) are installer
             # data the classifier cannot name by extension; they are still files to fetch.
-            if item.file_kind == "other" and item.payload_role in _PAYLOAD_FILE_ROLES:
+            if (
+                item.file_kind == "other"
+                and item.payload_role in _PAYLOAD_FILE_ROLES
+                and not urllib.parse.urlsplit(item.target_url).path.lower().endswith(_HTML_PAGE_EXTS)
+            ):
                 item.file_kind = "archives"
             # Demote chrome (<aside>/<nav>/<footer>) and incidental page images
             # when real downloads exist so they never flood "Detected downloads".
@@ -728,6 +847,20 @@ class ElementScorer:
                 item.category = "candidate"
             else:
                 item.category = "secondary"
+
+        # Log top GBDT feature attributions for the leading non-chrome candidate (explainability).
+        top_non_chrome = max((it for it in results if not it.is_chrome), key=lambda it: it.score, default=None)
+        if top_non_chrome is not None:
+            top_ann = annotations.get(top_non_chrome.id) or {}
+            top_feats = top_ann.get("gbdt_top_features")
+            if top_feats:
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:explore",
+                    message=f"[EXPLORE_GBDT_EXPLAIN] top={top_non_chrome.text[:40] or top_non_chrome.target_url[:40]} score={top_non_chrome.score} gbdt={top_ann.get('gbdt_score')}",
+                    context={"url": source_url, "id": top_non_chrome.id, "gbdt_score": top_ann.get("gbdt_score"), "top_features": top_feats},
+                    tier="engine",
+                )
 
         # A star on a set that scores below another real download would mislead;
         # drop it and let the UI star the top score instead.
@@ -752,7 +885,11 @@ class ElementScorer:
         page_has_real = any(
             (e.get("dom_region", "").lower() not in chrome_regions)
             and not e.get("is_image")
-            and (e.get("file_kind") in {"archives", "applications", "disk_images"} or e.get("is_known_hoster"))
+            and e.get("file_kind") != "pictures"
+            and (e.get("file_kind") in {"archives", "applications", "disk_images"}
+                 or e.get("is_known_hoster") or e.get("is_shortlink") or e.get("method") == "POST"
+                 or (e.get("tag") == "button" and re.search(
+                     r"download|get file|generate link|create link", e.get("text") or "", re.I)))
             for e in elements
         )
         annotations: list[dict[str, Any]] = []

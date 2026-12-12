@@ -39,14 +39,15 @@ export function TypeChip({ type }: { type: string }) {
     <span
       style={{
         color,
-        fontSize: "8px",
+        fontSize: "9px",
         fontWeight: 700,
         letterSpacing: "0.07em",
         flexShrink: 0,
         lineHeight: 1,
         userSelect: "none",
         display: "inline-block",
-        width: "28px",
+        minWidth: "28px",
+        padding: "0 4px",
         textAlign: "center",
       }}
     >

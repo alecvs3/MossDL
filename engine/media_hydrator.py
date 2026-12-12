@@ -132,7 +132,13 @@ def hydrate_soundcloud_entries(info: dict[str, Any], raw_entries: list[dict[str,
     return out or None
 
 
-def hydrate_bandcamp_album(url: str, timeout: float = 8.0) -> dict[str, Any] | None:
+def hydrate_bandcamp_album(
+    url: str,
+    timeout: float = 8.0,
+    *,
+    cookies: dict[str, str] | None = None,
+    user_agent: str | None = None,
+) -> dict[str, Any] | None:
     """Fetch a Bandcamp album page once (via curl_cffi) and parse all tracks from data-tralbum."""
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
     if not (host == "bandcamp.com" or host.endswith(".bandcamp.com")):
@@ -141,9 +147,11 @@ def hydrate_bandcamp_album(url: str, timeout: float = 8.0) -> dict[str, Any] | N
         return None
     try:
         from curl_cffi import requests as cffi_requests
-        proxy = route_http.active_proxy()
-        proxies = {"http": proxy, "https": proxy} if proxy else None
-        resp = cffi_requests.get(url, impersonate="chrome", timeout=timeout, proxies=proxies)
+        headers = {"User-Agent": user_agent} if user_agent else None
+        resp = cffi_requests.get(url, proxies=route_http.curl_proxies(),
+            impersonate="chrome", timeout=timeout,
+            cookies=cookies or None, headers=headers,
+        )
         if resp.status_code != 200:
             return None
         body = resp.text

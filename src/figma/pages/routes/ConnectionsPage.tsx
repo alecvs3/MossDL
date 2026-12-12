@@ -1,6 +1,7 @@
 // Connections: VPN locations, proxies and switching rules on one page.
 // Replaces the old multi-tab Routes/VPN page.
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { RouteProfile } from "../../../api";
 import { useConnections } from "./useConnections";
 import { ConnectionsTab } from "./ConnectionsTab";
@@ -11,11 +12,6 @@ import { PageTabs, type PageTab } from "../../ui/PageTabs";
 import "./connections.css";
 
 type Tab = "connections" | "proxies" | "settings";
-const TABS: PageTab<Tab>[] = [
-  { id: "connections", label: "Connections" },
-  { id: "proxies", label: "Proxies" },
-  { id: "settings", label: "Settings" },
-];
 
 
 export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChange }: {
@@ -23,9 +19,15 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
   settings: RouteSettings;
   onSettingChange: (key: keyof RouteSettings, value: string | boolean) => void;
 }) {
+  const { t } = useTranslation();
   const data = useConnections(initialRoutes);
   const [tab, setTab] = useState<Tab>("connections");
   const proxies = useMemo(() => data.routes.filter(isProxyRoute), [data.routes]);
+  const tabs = useMemo<PageTab<Tab>[]>(() => [
+    { id: "connections", label: t("routesExt.connections") },
+    { id: "proxies", label: t("routesExt.proxies"), count: proxies.length },
+    { id: "settings", label: t("routesExt.settings") },
+  ], [t, proxies.length]);
   const active = data.routes.find((r) => r.id === settings.activeLocation);
   const activeHealth = active ? data.health[active.id] : undefined;
 
@@ -35,17 +37,27 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
 
 
 
-  const useRoute = (route: RouteProfile) => onSettingChange("activeLocation", route.id);
+  const useRoute = (route: RouteProfile) => {
+    void data.connect(route, (id) => onSettingChange("activeLocation", id));
+  };
+
+  const defaultRoute = data.routes.find((r) => r.id === data.defaultVpnId);
+  const onDirect = !active || active.kind === "direct";
 
   return (
     <div className="page-shell">
       <div className="page-head">
-        <PageTabs label="Connections" idPrefix="cx" value={tab} onChange={setTab}
-          tabs={TABS.map((t) => (t.id === "proxies" ? { ...t, count: proxies.length } : t))} />
+        <PageTabs label={t("routesExt.connections")} idPrefix="cx" value={tab} onChange={setTab} tabs={tabs} />
         <span className="grow" />
+        {defaultRoute && onDirect && (
+          <button type="button" className="ui-primary" style={{ alignSelf: "center", height: 26, fontSize: 11, marginRight: 8 }}
+            onClick={() => useRoute(defaultRoute)} title={t("routesExt.connectToDefaultVpnTitle", { name: routeLabel(defaultRoute) })}>
+            {t("routesExt.connectRoute", { name: routeLabel(defaultRoute) })}
+          </button>
+        )}
         <span className="cx-now" title={activeHealth?.error ?? undefined}>
           <span className={`ui-dot ${!active || active.kind === "direct" ? "muted" : activeHealth?.checking ? "busy" : activeHealth?.healthy ? "ok" : activeHealth ? "bad" : "muted"}`} aria-hidden="true" />
-          Downloads use <b>{routeLabel(active)}</b>
+          {t("routesExt.downloadsUse")} <b>{routeLabel(active)}</b>
         </span>
         <span className="cx-sep" aria-hidden="true" />
         <button
@@ -53,10 +65,10 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
           role="switch"
           aria-checked={settings.autoSwitchOnQuota}
           className="head-switch"
-          title="When a host's download limit is hit, move the download to another connection"
+          title={t("routesExt.autoSwitchOnQuotaHeaderTitle")}
           onClick={() => onSettingChange("autoSwitchOnQuota", !settings.autoSwitchOnQuota)}
         >
-          Auto-switch on quota <span className={`mini-switch${settings.autoSwitchOnQuota ? " on" : ""}`} aria-hidden="true" />
+          {t("routesExt.autoSwitchOnQuota")} <span className={`mini-switch${settings.autoSwitchOnQuota ? " on" : ""}`} aria-hidden="true" />
         </button>
       </div>
 

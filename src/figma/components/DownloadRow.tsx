@@ -2,10 +2,11 @@
 // height and density; all three render through the shared column layout, so
 // they honour the same column order, widths and hidden columns as the header.
 import React from "react";
+import { useTranslation } from "react-i18next";
 import { HostCell, ProgressCell, SizeCell, progressTone } from "../ui/DownloadCells";
 import { KindTile } from "../ui/KindTile";
 import type { DownloadStatus, DownloadWithHistory } from "../types";
-import { fmtBytes, isGenuinelyDownloading, pct } from "../types";
+import { fmtBytes, isArchiveStage, isGenuinelyDownloading, pct } from "../types";
 import { Icon, ic, detectProvider, providerLabel } from "../icons";
 import { ColumnCells, type ColumnLayout } from "../ui/ColumnHeader";
 import { StatusBadge } from "../ui/StatusBadge";
@@ -55,13 +56,29 @@ export function DownloadRow({
   d, size, columns, showSpeeds, focused, rename,
   onClick, onDoubleClick, onContextMenu, onSelect, onToggle, onRestart, onOpenFile, onRevealFolder, onRemove,
 }: Props) {
+  const { t } = useTranslation();
   const p = pct(d);
   const small = size === "small";
   const provider = detectProvider(d.url, d.provider);
   const live = isGenuinelyDownloading(d);
-  const accent = STATUS_ACCENT[d.status];
-  const fill = d.status === "error" ? "rgba(220,80,80,0.55)" : d.status === "paused" ? "rgba(200,140,30,0.5)" : undefined;
-  const btn = small ? "w-5 h-5" : "w-6 h-6";
+  const extracting = isArchiveStage(d.stage);
+  const accent = extracting
+    ? "#c084fc"
+    : d.stage === "archive_failed"
+      ? "var(--danger)"
+      : d.stage === "archive_needs_user"
+        ? "#fbbf24"
+        : STATUS_ACCENT[d.status];
+  const fill = extracting
+    ? "rgba(192,132,252,0.75)"
+    : d.stage === "archive_failed" || d.status === "error"
+      ? "rgba(220,80,80,0.55)"
+      : d.stage === "archive_needs_user"
+        ? "rgba(251,191,36,0.65)"
+        : d.status === "paused"
+          ? "rgba(200,140,30,0.5)"
+          : undefined;
+  const btn = small ? "w-5 h-5" : "w-[22px] h-[22px]";
   const iconSize = small ? 9 : 10;
 
   return (
@@ -73,10 +90,10 @@ export function DownloadRow({
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
     >
-      {accent && <div className="dl-row-accent" style={{ background: accent, boxShadow: small ? undefined : `0 0 4px ${accent}44` }} />}
+      {accent && <div className="dl-row-accent" style={{ background: accent, boxShadow: small ? undefined : `0 0 4px color-mix(in srgb, ${accent} 32%, transparent)` }} />}
       <div className="dl-row-progress" style={small ? { height: "1px" } : undefined}>
         <div
-          className={`dl-row-progress-fill ${live ? "progress-shimmer" : ""}`}
+          className={`dl-row-progress-fill ${live || extracting ? "progress-shimmer" : ""}`}
           style={{ width: `${p}%`, ...(fill ? { background: fill } : {}), boxShadow: live && !small ? "0 0 3px rgba(77,166,245,0.2)" : undefined }}
         />
       </div>
@@ -87,19 +104,19 @@ export function DownloadRow({
             <button
               type="button"
               className={`download-select-trigger${d.selected ? " selected" : ""}`}
-              aria-label={`${d.selected ? "Deselect" : "Select"} ${d.name}`}
+              aria-label={d.selected ? t("shellExt.deselectItem", { name: d.name }) : t("shellExt.selectItem", { name: d.name })}
               aria-pressed={d.selected}
-              title={d.selected ? "Deselect download" : "Select download"}
+              title={d.selected ? t("shellExt.deselectDownload") : t("shellExt.selectDownload")}
               onClick={(e) => { e.stopPropagation(); onSelect(e); }}
             >
-              {d.selected ? <Icon d={ic.check} size={small ? 11 : 12} /> : <KindTile category={d.category} size={small ? 18 : 22} />}
+              {d.selected ? <Icon d={ic.check} size={small ? 11 : 12} /> : <KindTile category={d.category} size={small ? 18 : size === "large" ? 26 : 22} />}
             </button>
           ),
           name: rename ? (
             <input
               autoFocus
               className="win-input"
-              aria-label="New file name"
+              aria-label={t("shellExt.newFileName")}
               style={{ fontSize: "11px", fontWeight: 600, width: "100%", padding: "1px 4px" }}
               value={rename.value}
               onChange={(e) => rename.onChange(e.target.value)}
@@ -113,11 +130,11 @@ export function DownloadRow({
             />
           ) : (
             <div className="min-w-0">
-              <p className="truncate" style={{ fontSize: small ? "10.5px" : "11px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1 }} title={d.name}>
+              <p className="truncate" style={{ fontSize: small ? "11px" : size === "large" ? "12.5px" : "12px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1.25 }} title={d.name}>
                 {d.name}
               </p>
               {!small && (
-                <p className="truncate" style={{ fontSize: "8.5px", color: "var(--ink-20)", marginTop: "2px" }}>
+                <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-45)", marginTop: "2px" }}>
                   {providerLabel(provider)} · {d.added}
                 </p>
               )}
@@ -139,7 +156,7 @@ export function DownloadRow({
           type: <TypeChip type={d.type} />,
           speed: !showSpeeds ? null : small || !live ? (
             <span style={{ ...mono, fontSize: "9px", color: live ? accent ?? "var(--ink-30)" : "var(--ink-20)" }}>
-              {live ? `${fmtBytes(d.speed)}/s` : d.status === "paused" ? "Paused" : "—"}
+              {live ? `${fmtBytes(d.speed)}/s` : d.status === "paused" ? t("shellExt.paused") : "—"}
             </span>
           ) : (
             <Sparkline history={d.speedHistory} color="var(--success)" />
@@ -156,10 +173,9 @@ export function DownloadRow({
                 <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onRestart(); }}
-                  className={`${btn} rounded flex items-center justify-center transition-colors`}
-                  style={{ background: "rgba(239,68,68,0.15)", color: "var(--danger)" }}
-                  title="Retry download"
-                  aria-label={`Retry ${d.name}`}
+                  className={`${btn} rounded flex items-center justify-center row-action-btn row-action-btn-retry`}
+                  title={t("shellExt.retryDownload")}
+                  aria-label={t("shellExt.retryItem", { name: d.name })}
                 >
                   <Icon d={ic.refreshCw} size={iconSize} />
                 </button>
@@ -168,8 +184,8 @@ export function DownloadRow({
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onToggle(); }}
                   className={`${btn} rounded flex items-center justify-center row-action-btn row-action-btn-primary`}
-                  title={live ? "Pause" : "Resume"}
-                  aria-label={`${live ? "Pause" : "Resume"} ${d.name}`}
+                  title={live ? t("shellExt.toolbarPause") : t("shellExt.toolbarResume")}
+                  aria-label={live ? t("shellExt.pauseItem", { name: d.name }) : t("shellExt.resumeItem", { name: d.name })}
                 >
                   <Icon d={live ? ic.pause : ic.play} size={iconSize} />
                 </button>
@@ -180,8 +196,8 @@ export function DownloadRow({
                       type="button"
                       onClick={(e) => { e.stopPropagation(); onOpenFile(); }}
                       className={`${btn} rounded flex items-center justify-center row-action-btn row-action-btn-primary`}
-                      title="Open file"
-                      aria-label={`Open ${d.name}`}
+                      title={t("shellExt.openFile")}
+                      aria-label={t("shellExt.openItem", { name: d.name })}
                     >
                       <Icon d={ic.externalLink} size={iconSize} />
                     </button>
@@ -191,8 +207,8 @@ export function DownloadRow({
                       type="button"
                       onClick={(e) => { e.stopPropagation(); onRevealFolder(); }}
                       className={`${btn} rounded flex items-center justify-center row-action-btn`}
-                      title="Show in folder"
-                      aria-label={`Show ${d.name} in folder`}
+                      title={t("shellExt.showInFolder")}
+                      aria-label={t("shellExt.showItemInFolder", { name: d.name })}
                     >
                       <Icon d={ic.folder} size={iconSize} />
                     </button>
@@ -203,8 +219,8 @@ export function DownloadRow({
                 type="button"
                 onClick={(e) => { e.stopPropagation(); onRemove(); }}
                 className={`${btn} rounded flex items-center justify-center row-action-btn row-action-btn-danger`}
-                title="Remove download"
-                aria-label={`Remove ${d.name}`}
+                title={t("shellExt.removeDownload")}
+                aria-label={t("shellExt.removeItem", { name: d.name })}
               >
                 <Icon d={ic.trash} size={iconSize} />
               </button>

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { HostCell } from "../ui/DownloadCells";
 import type { HistoryItem, HistoryStatus } from "../types";
 import { fmtBytes } from "../types";
@@ -35,20 +36,21 @@ type RowProps = {
 };
 
 function ActivityChips({ counts }: { counts?: TaskActivityCounts[string] }) {
+  const { t } = useTranslation();
   if (!counts || (!counts.captchas && !counts.hops)) {
     return <span style={{ fontSize: "9.5px", color: "var(--ink-20)" }}>—</span>;
   }
   return (
-    <span className="flex items-center gap-1">
+    <span className="flex items-center gap-1" style={{ fontVariantNumeric: "tabular-nums" }}>
       {counts.captchas > 0 && (
         <span
           className="inline-flex items-center gap-0.5 px-1.5 rounded"
           style={{
             fontSize: "9.5px",
             background: counts.captchas_failed ? "rgba(251,191,36,0.14)" : "rgba(52,211,153,0.12)",
-            color: counts.captchas_failed ? "#fbbf24" : "#6ee7b7",
+            color: counts.captchas_failed ? "var(--warning)" : "var(--success)",
           }}
-          title={`${counts.captchas} captcha${counts.captchas === 1 ? "" : "s"}${counts.captchas_failed ? `, ${counts.captchas_failed} failed or stalled` : ""}`}
+          title={`${t("exploreExt.historyCaptchaCount", { count: counts.captchas })}${counts.captchas_failed ? t("exploreExt.historyCaptchaFailedSuffix", { count: counts.captchas_failed }) : ""}`}
         >
           <Icon d={ic.captchas} size={9} />
           {counts.captchas}
@@ -57,8 +59,8 @@ function ActivityChips({ counts }: { counts?: TaskActivityCounts[string] }) {
       {counts.hops > 0 && (
         <span
           className="inline-flex items-center gap-0.5 px-1.5 rounded"
-          style={{ fontSize: "9.5px", background: "rgba(96,165,250,0.12)", color: "#93c5fd" }}
-          title={`${counts.hops} shortlink step${counts.hops === 1 ? "" : "s"}`}
+          style={{ fontSize: "9.5px", background: "rgba(96,165,250,0.12)", color: "var(--accent-light)" }}
+          title={t("exploreExt.historyShortlinkStepCount", { count: counts.hops })}
         >
           <Icon d={ic.link} size={9} />
           {counts.hops}
@@ -69,6 +71,7 @@ function ActivityChips({ counts }: { counts?: TaskActivityCounts[string] }) {
 }
 
 function TimelinePanel({ taskId, url }: { taskId: string; url: string }) {
+  const { t } = useTranslation();
   const [timeline, setTimeline] = useState<TaskTimeline | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -81,27 +84,28 @@ function TimelinePanel({ taskId, url }: { taskId: string; url: string }) {
   return (
     <div
       className="mx-2 mb-2 mt-0.5 px-3 py-3 rounded-lg"
-      style={{ background: "rgba(0,0,0,0.22)", border: "1px solid var(--line-05)" }}
+      style={{ background: "var(--surface-04)", border: "1px solid var(--line-05)" }}
       onClick={(event) => event.stopPropagation()}
     >
       <div className="flex items-center gap-2 mb-2">
-        <span className="truncate flex-1" style={{ fontSize: "10px", color: "var(--ink-35)", fontFamily: "'JetBrains Mono',monospace" }} title={url}>
+        <span className="truncate flex-1" style={{ fontSize: "10px", color: "var(--ink-45)", fontFamily: "var(--font-mono)" }} title={url}>
           {url}
         </span>
-        <InspectButton url={/^https?:\/\//.test(url) ? url : null} label="Open the source page" />
+        <InspectButton url={/^https?:\/\//.test(url) ? url : null} label={t("exploreExt.historyOpenSourcePage")} />
       </div>
       {error ? (
-        <p style={{ fontSize: "11px", color: "var(--danger)" }}>Could not load history: {error}</p>
+        <p style={{ fontSize: "11px", color: "var(--danger)" }}>{t("exploreExt.historyLoadError", { error })}</p>
       ) : timeline ? (
         <TaskTimelineView timeline={timeline} />
       ) : (
-        <p style={{ fontSize: "11px", color: "var(--ink-35)" }}>Loading history…</p>
+        <p style={{ fontSize: "11px", color: "var(--ink-35)" }}>{t("exploreExt.historyLoading")}</p>
       )}
     </div>
   );
 }
 
 function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRetry, nested = false, columns }: RowProps) {
+  const { t } = useTranslation();
   return (
     <div
       className={`hist-card${selected ? " selected" : ""}${expanded ? " expanded" : ""}${nested ? " nested" : ""}`}
@@ -132,13 +136,13 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
               <button
                 type="button"
                 aria-expanded={expanded}
-                aria-label={expanded ? "Hide download history" : "Show download history"}
-                title={expanded ? "Hide details" : "Show everything that happened to this download"}
+                aria-label={expanded ? t("exploreExt.historyHideDetailsAria") : t("exploreExt.historyShowDetailsAria")}
+                title={expanded ? t("exploreExt.historyHideDetailsTitle") : t("exploreExt.historyShowDetailsTitle")}
                 onClick={(event) => {
                   event.stopPropagation();
                   onToggle();
                 }}
-                className="flex items-center justify-center rounded hover:bg-white/10"
+                className="flex items-center justify-center rounded hover:bg-[var(--surface-08)]"
                 style={{ width: 22, height: 22, color: expanded ? "var(--warning)" : "var(--ink-45)" }}
               >
                 <Icon d={expanded ? ic.chevronDown : ic.chevronRight} size={13} />
@@ -148,12 +152,12 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
               <div className="flex items-center gap-2 min-w-0" style={{ paddingLeft: nested ? 16 : 0 }}>
                 <KindTile category={item.category} size={20} />
                 <div className="min-w-0">
-                  <p className="truncate" style={{ fontSize: "11px", fontWeight: 500, color: "var(--ink-85)" }} title={item.name}>
+                  <p className="truncate" style={{ fontSize: "11.5px", fontWeight: 500, color: "var(--ink-85)", lineHeight: 1.25 }} title={item.name}>
                     {item.name}
                   </p>
                   <p
                     className="truncate"
-                    style={{ fontSize: "9px", color: item.status === "failed" && item.error ? "rgba(248,113,113,0.8)" : "var(--ink-25)", marginTop: "1px" }}
+                    style={{ fontSize: "10px", color: item.status === "failed" && item.error ? "var(--danger)" : "var(--ink-45)", marginTop: "1px" }}
                     title={item.error || item.savedTo}
                   >
                     {item.status === "failed" && item.error ? item.error : item.savedTo}
@@ -198,15 +202,15 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
                   onRetry(item);
                 }}
               >
-                Retry
+                {t("exploreExt.historyRetry")}
               </button>
             ) : item.status === "completed" && item.savedTo ? (
               <div className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                 <button
                   type="button"
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                  title="Open file"
-                  aria-label={`Open ${item.name}`}
+                  title={t("exploreExt.historyOpenFile")}
+                  aria-label={t("exploreExt.historyOpenFileAria", { name: item.name })}
                   onClick={(event) => {
                     event.stopPropagation();
                     void openDownloadedFile({ name: item.name, destination: item.savedTo, status: item.status });
@@ -217,8 +221,8 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
                 <button
                   type="button"
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn"
-                  title="Show in folder"
-                  aria-label={`Show ${item.name} in folder`}
+                  title={t("exploreExt.historyShowInFolder")}
+                  aria-label={t("exploreExt.historyShowInFolderAria", { name: item.name })}
                   onClick={(event) => {
                     event.stopPropagation();
                     void revealDownloadedFile({ name: item.name, destination: item.savedTo, status: item.status });
@@ -244,6 +248,7 @@ function PackageGroup({ pkg, children, statusSummary, columns, selectedIds, onSe
   selectedIds: string[];
   onSelectPackage: (event: React.MouseEvent, items: HistoryItem[]) => void;
 }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const failed = pkg.items.some((item) => item.status === "failed");
   const totalSize = pkg.items.reduce((sum, item) => sum + (item.size || 0), 0);
@@ -263,7 +268,7 @@ function PackageGroup({ pkg, children, statusSummary, columns, selectedIds, onSe
           event.stopPropagation();
           setOpen((value) => !value);
         }}
-        className="dt-row w-full py-1.5 text-left rounded-lg hover:bg-white/[0.03] cursor-pointer group"
+        className="dt-row w-full py-1.5 text-left rounded-lg cursor-pointer group"
       >
         <ColumnCells
           layout={columns}
@@ -272,14 +277,14 @@ function PackageGroup({ pkg, children, statusSummary, columns, selectedIds, onSe
               <button
                 type="button"
                 aria-expanded={open}
-                aria-label={open ? `Collapse ${pkg.name}` : `Expand ${pkg.name}`}
-                title={open ? "Collapse parts" : "Expand parts"}
+                aria-label={open ? t("exploreExt.historyCollapsePackageAria", { name: pkg.name }) : t("exploreExt.historyExpandPackageAria", { name: pkg.name })}
+                title={open ? t("exploreExt.historyCollapseParts") : t("exploreExt.historyExpandParts")}
                 onClick={(event) => {
                   event.stopPropagation();
                   setOpen((value) => !value);
                 }}
                 onDoubleClick={(event) => event.stopPropagation()}
-                className="flex items-center justify-center rounded hover:bg-white/10"
+                className="flex items-center justify-center rounded hover:bg-[var(--surface-08)]"
                 style={{ width: 22, height: 22, color: "var(--ink-45)" }}
               >
                 <Icon d={open ? ic.chevronDown : ic.chevronRight} size={12} />
@@ -288,25 +293,25 @@ function PackageGroup({ pkg, children, statusSummary, columns, selectedIds, onSe
             name: (
               <span className="flex items-center gap-2 min-w-0">
                 <KindTile category="archives" size={20} />
-                <span className="px-1.5 rounded" style={{ fontSize: "8.5px", fontWeight: 700, background: "rgba(192,132,252,0.15)", color: "#d8b4fe" }}>
-                  {pkg.items.length} PARTS
+                <span className="px-1.5 rounded shrink-0" style={{ fontSize: "9px", fontWeight: 700, background: "rgba(192,132,252,0.15)", color: "#d8b4fe" }}>
+                  {t("exploreExt.historyPartsBadge", { count: pkg.items.length })}
                 </span>
-                <span className="truncate" style={{ fontSize: "11px", fontWeight: 600, color: "var(--ink-85)" }} title={pkg.name}>
+                <span className="truncate" style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1.25 }} title={pkg.name}>
                   {pkg.name}
                 </span>
               </span>
             ),
-            activity: <span style={{ fontSize: "9.5px", color: "var(--ink-30)" }}>{statusSummary}</span>,
+            activity: <span className="whitespace-nowrap truncate" style={{ fontSize: "9.5px", color: "var(--ink-45)", fontVariantNumeric: "tabular-nums" }}>{statusSummary}</span>,
             size: (
-              <span style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)" }}>{fmtBytes(totalSize)}</span>
+              <span className="whitespace-nowrap truncate" style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>{fmtBytes(totalSize)}</span>
             ),
             actions: folderItem?.savedTo ? (
               <div className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                 <button
                   type="button"
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                  title="Open package folder"
-                  aria-label={`Open folder for ${pkg.name}`}
+                  title={t("exploreExt.historyOpenPackageFolder")}
+                  aria-label={t("exploreExt.historyOpenPackageFolderAria", { name: pkg.name })}
                   onClick={(event) => {
                     event.stopPropagation();
                     void openDownloadFolder({ name: folderItem.name, destination: folderItem.savedTo, status: folderItem.status });
@@ -428,6 +433,7 @@ export function HistoryPage({
     />
   );
 
+  const { t } = useTranslation();
   const filterColor: Record<"all" | HistoryStatus, string> = {
     all: "var(--accent-light)",
     completed: STATUS_ACCENT.completed,
@@ -442,24 +448,24 @@ export function HistoryPage({
         style={{ borderBottom: "1px solid var(--line-07)" }}
       >
         <div className="flex items-center gap-2.5">
-          <h1 style={{ fontSize: "12.5px", fontWeight: 700, color: "var(--ink-90)" }}>History</h1>
+          <h1 style={{ fontSize: "12.5px", fontWeight: 700, color: "var(--ink-90)" }}>{t("history.title")}</h1>
           <div className="flex items-center gap-1">
             {FILTERS.map((f) => (
               <button
                 key={f}
                 onClick={() => setFilter(f)}
-                className="px-2 py-0.5 rounded-md capitalize transition-all flex items-center gap-1 cursor-pointer"
+                className="px-2 py-0.5 rounded-md transition-all flex items-center gap-1 cursor-pointer"
                 style={{
                   fontSize: "10.5px",
                   fontWeight: 600,
-                  background: filter === f ? "rgba(255,255,255,0.08)" : "transparent",
-                  color: filter === f ? "rgba(255,255,255,0.95)" : "rgba(255,255,255,0.4)",
-                  border: filter === f ? `1px solid ${filterColor[f]}44` : "1px solid transparent",
+                  background: filter === f ? "var(--surface-08)" : "transparent",
+                  color: filter === f ? "var(--ink-90)" : "var(--ink-40)",
+                  border: filter === f ? `1px solid color-mix(in srgb, ${filterColor[f]} 32%, transparent)` : "1px solid transparent",
                 }}
               >
                 {f !== "all" && <span className="w-1.5 h-1.5 rounded-full" style={{ background: filterColor[f] }} />}
-                {f === "all" ? "All" : f}
-                <span style={{ fontFamily: "'JetBrains Mono',monospace", fontSize: "9.5px", color: "var(--ink-35)" }}>
+                {t(`history.filters.${f}`)}
+                <span style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", fontSize: "9.5px", color: "var(--ink-35)" }}>
                   {totals[f]}
                 </span>
               </button>
@@ -468,8 +474,8 @@ export function HistoryPage({
         </div>
 
         <div className="ml-auto flex items-center gap-3">
-          <span style={{ fontSize: "10px", color: "var(--ink-35)", fontFamily: "'JetBrains Mono',monospace" }}>
-            {totals.completed} finished · {fmtBytes(totals.bytes)}
+          <span style={{ fontSize: "10px", color: "var(--ink-35)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
+            {t("exploreExt.historyFinishedSummary", { count: totals.completed, size: fmtBytes(totals.bytes) })}
           </span>
           <div className="relative">
             <div className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: "var(--ink-30)" }}>
@@ -478,7 +484,7 @@ export function HistoryPage({
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search history…"
+              placeholder={t("exploreExt.historySearchPlaceholder")}
               className="win-input"
               style={{ paddingLeft: "26px", width: "168px", paddingTop: "3px", paddingBottom: "3px", fontSize: "11px" }}
             />
@@ -489,9 +495,10 @@ export function HistoryPage({
         layout={columns}
         header={<ColumnHeader layout={columns} />}
         className="px-3 pb-1.5 space-y-0.5"
+        style={{ paddingBottom: selectedIds.length > 0 ? "58px" : undefined }}
         role="grid"
         tabIndex={0}
-        aria-label="Download history"
+        aria-label={t("exploreExt.historyGridAria")}
         aria-multiselectable="true"
         onKeyDown={(e) => {
           if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
@@ -508,7 +515,7 @@ export function HistoryPage({
           <div className="flex flex-col items-center justify-center py-16 gap-2" style={{ color: "var(--ink-30)" }}>
             <Icon d={ic.history} size={28} />
             <p style={{ fontSize: "11.5px" }}>
-              {items.length === 0 ? "Finished, failed and cancelled downloads will show up here." : "Nothing matches this filter."}
+              {items.length === 0 ? t("exploreExt.historyEmptyAll") : t("exploreExt.historyEmptyFiltered")}
             </p>
           </div>
         )}
@@ -518,7 +525,7 @@ export function HistoryPage({
             <PackageGroup
               key={pkg.key}
               pkg={pkg}
-              statusSummary={`${done}/${pkg.items.length} done`}
+              statusSummary={t("exploreExt.historyPackageDone", { done, total: pkg.items.length })}
               columns={columns}
               selectedIds={selectedIds}
               onSelectPackage={selectPackageRow}
@@ -531,11 +538,11 @@ export function HistoryPage({
       </TableScroll>
       {selectedIds.length > 0 && (
         <div className="dl-select-bar">
-          <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--ink-70)" }}>
-            {selectedIds.length} selected
+          <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--ink-70)", fontVariantNumeric: "tabular-nums" }}>
+            {t("exploreExt.historySelectedCount", { count: selectedIds.length })}
           </span>
           <button type="button" onClick={() => onRemove?.(selectedIds)} className="history-action danger">
-            Delete
+            {t("exploreExt.historyDelete")}
           </button>
           <button
             type="button"
@@ -551,12 +558,12 @@ export function HistoryPage({
             }}
             className="history-action"
           >
-            Retry failed
+            {t("exploreExt.historyRetryFailed")}
           </button>
           <button type="button" onClick={onClear} className="history-action">
-            Clear completed
+            {t("exploreExt.historyClearCompleted")}
           </button>
-          <button type="button" onClick={clearSelection} className="history-clear" aria-label="Clear selection">
+          <button type="button" onClick={clearSelection} className="history-clear" aria-label={t("exploreExt.historyClearSelectionAria")}>
             ×
           </button>
         </div>

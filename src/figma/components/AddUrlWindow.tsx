@@ -1,9 +1,10 @@
 // The one place links come in. Paste anything — a file-host link, a direct
 // file, a folder, a shortlink, a video page, any other web page, or a pile of
 // links — and the window works out what it is and shows the matching choices.
-// A web page no plugin or yt-dlp handles is saved as HTML by default; finding
-// the links on it is Explore's job, one click away.
+// A web page no plugin or yt-dlp handles defaults to Open in Explore, with
+// saving the page itself as HTML available as a secondary option.
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   analyzeLink,
   enumerateProvider,
@@ -13,8 +14,8 @@ import {
 } from "../../api";
 import { Icon, ic, ProviderIcon, detectProvider, providerLabel } from "../icons";
 import { fmtBytes, type ArchiveDownloadOptions } from "../types";
-import { ProviderTreePicker } from "./DownloadModal";
-import { DEFAULT_MEDIA_OPTIONS, MediaOptionsPanel } from "./MediaOptionsPanel";
+import { ProviderTreePicker } from "./ProviderTreePicker";
+import { DEFAULT_MEDIA_OPTIONS, MediaOptionsPanel, type SelectedPlaylistItem } from "./MediaOptionsPanel";
 import { SiteIcon } from "../ui/SiteIcon";
 import { allFileIds, buildPickerTree } from "../../treePicker";
 import { detectMultiPart } from "../../lib/multipart";
@@ -56,7 +57,13 @@ export type AddUrlWindowProps = {
 };
 
 type Entry = { url: string; state: "checking" | "done" | "error"; analysis?: IntakeAnalysis; error?: string };
-type PlannedAdd = { url: string; displayName?: string; selectedItemIds?: string[]; autoExtract?: boolean };
+type PlannedAdd = {
+  url: string;
+  displayName?: string;
+  selectedItemIds?: string[];
+  autoExtract?: boolean;
+  trackMetadata?: Record<string, unknown>;
+};
 
 const KIND_LABEL: Record<IntakeAnalysis["kind"], string> = {
   hoster: "File host",
@@ -107,9 +114,9 @@ function Section({ title, right, children }: { title: string; right?: React.Reac
 
 function Notice({ tone, children }: { tone: "info" | "warn" | "error"; children: React.ReactNode }) {
   const palette = {
-    info: { bg: "rgba(96,165,250,0.08)", border: "rgba(96,165,250,0.25)", color: "#bfdbfe" },
-    warn: { bg: "rgba(251,191,36,0.08)", border: "rgba(251,191,36,0.3)", color: "#fde68a" },
-    error: { bg: "rgba(248,113,113,0.08)", border: "rgba(248,113,113,0.3)", color: "#fecaca" },
+    info: { bg: "rgba(96,165,250,0.08)", border: "rgba(96,165,250,0.25)", color: "var(--accent-light)" },
+    warn: { bg: "rgba(251,191,36,0.08)", border: "rgba(251,191,36,0.3)", color: "var(--warning)" },
+    error: { bg: "rgba(248,113,113,0.08)", border: "rgba(248,113,113,0.3)", color: "var(--danger)" },
   }[tone];
   return (
     <div className="rounded-lg px-3 py-2 flex items-start gap-2" style={{ background: palette.bg, border: `1px solid ${palette.border}`, color: palette.color, fontSize: "11px" }}>
@@ -136,11 +143,12 @@ function ArchiveOptionsPanel({
   onDeleteArchivesAfterExtract: (value: boolean) => void;
   extractLabel: string;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="space-y-1.5">
       <label className="flex items-center gap-2 cursor-pointer" style={{ fontSize: "11px", color: "var(--ink-80)" }}>
         <input type="checkbox" checked={packageSubfolder} onChange={(event) => onPackageSubfolder(event.target.checked)} className="accent-blue-400" />
-        Keep archive files inside a single package folder only
+        {t("shellExt.archiveKeepInSingleFolder")}
       </label>
       <label className="flex items-center gap-2 cursor-pointer" style={{ fontSize: "11px", color: "var(--ink-80)" }}>
         <input type="checkbox" checked={autoExtract} onChange={(event) => onAutoExtract(event.target.checked)} className="accent-blue-400" />
@@ -154,7 +162,7 @@ function ArchiveOptionsPanel({
             onChange={(event) => onDeleteArchivesAfterExtract(event.target.checked)}
             className="accent-blue-400"
           />
-          Delete .rar / split part files once extracted
+          {t("shellExt.archiveDeletePartsAfterExtract")}
         </label>
       )}
     </div>
@@ -178,6 +186,7 @@ function SingleFileView({
   onSaveMediaAsDefaultChange,
   selectedPlaylistUrls,
   onSelectedPlaylistUrlsChange,
+  onSelectedPlaylistItemsChange,
   onDiscoveredTitle,
   onOpenMediaSettings,
 }: {
@@ -196,9 +205,11 @@ function SingleFileView({
   onSaveMediaAsDefaultChange: (value: boolean) => void;
   selectedPlaylistUrls?: string[] | null;
   onSelectedPlaylistUrlsChange?: (urls: string[] | null) => void;
+  onSelectedPlaylistItemsChange?: (items: SelectedPlaylistItem[] | null) => void;
   onDiscoveredTitle?: (title: string) => void;
   onOpenMediaSettings?: () => void;
 }) {
+  const { t } = useTranslation();
   const provider = detectProvider(analysis.url, analysis.provider_id);
   const multipart = detectMultiPart(name || analysis.url);
   const isMedia = analysis.provider_id === "media";
@@ -207,6 +218,7 @@ function SingleFileView({
       {isMedia ? (
         <MediaOptionsPanel
           url={analysis.url}
+          isAudioOnly={analysis.media_kind === "audio"}
           name={name}
           onNameChange={onNameChange}
           options={mediaOptions}
@@ -215,6 +227,7 @@ function SingleFileView({
           onSaveAsDefaultChange={onSaveMediaAsDefaultChange}
           selectedPlaylistUrls={selectedPlaylistUrls}
           onSelectedPlaylistUrlsChange={onSelectedPlaylistUrlsChange}
+          onSelectedPlaylistItemsChange={onSelectedPlaylistItemsChange}
           onDiscoveredTitle={onDiscoveredTitle}
           onOpenMediaSettings={onOpenMediaSettings}
         />
@@ -226,12 +239,12 @@ function SingleFileView({
               className="win-input w-full"
               value={name}
               onChange={(event) => onNameChange(event.target.value)}
-              placeholder="Name is picked up automatically when the download starts"
+              placeholder={t("shellExt.addUrlNamePlaceholder")}
               style={{ fontSize: "12px", fontWeight: 500 }}
-              aria-label="File name"
+              aria-label={t("shellExt.addUrlFileNameAria")}
             />
             <p className="mt-1 truncate" style={{ fontSize: "10px", color: "var(--ink-40)" }}>
-              {analysis.kind === "hoster" ? `${analysis.provider_name || providerLabel(provider)} link` : KIND_LABEL[analysis.kind]}
+              {analysis.kind === "hoster" ? t("shellExt.addUrlHosterLink", { provider: analysis.provider_name || providerLabel(provider) }) : KIND_LABEL[analysis.kind]}
               {analysis.file?.size ? ` · ${fmtBytes(analysis.file.size / (1024 * 1024))}` : ""}
               {analysis.file?.mime ? ` · ${analysis.file.mime}` : ""}
               {" · "}
@@ -248,15 +261,16 @@ function SingleFileView({
           onPackageSubfolder={onPackageSubfolder}
           deleteArchivesAfterExtract={deleteArchivesAfterExtract}
           onDeleteArchivesAfterExtract={onDeleteArchivesAfterExtract}
-          extractLabel={`Part ${multipart.part} of a multi-part archive. Extract automatically once every part is in.`}
+          extractLabel={t("shellExt.addUrlMultipartExtractLabel", { part: multipart.part })}
         />
       )}
     </div>
   );
 }
 
-/** A web page: saved as HTML unless the user takes it to Explore. */
+/** A web page: Explore is the primary path; saving as HTML is the secondary option. */
 function PageView({ analysis, canExplore }: { analysis: IntakeAnalysis; canExplore: boolean }) {
+  const { t } = useTranslation();
   const page = analysis.page!;
   return (
     <div className="space-y-3">
@@ -265,12 +279,20 @@ function PageView({ analysis, canExplore }: { analysis: IntakeAnalysis; canExplo
         <SiteIcon url={page.url} />
         <div className="min-w-0 flex-1">
           <p className="truncate" style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-90)" }} title={page.title}>{page.title}</p>
-          <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-35)" }}>Web page · {hostOf(page.url)}</p>
+          <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-35)" }}>{t("shellExt.addUrlWebPageHost", { host: hostOf(page.url) })}</p>
         </div>
       </div>
       <Notice tone="info">
-        Saves this page as <span style={{ fontFamily: "'JetBrains Mono',monospace" }}>{page.save_as}</span>.
-        {canExplore && " To download the images, videos or files it links to, open it in Explore."}
+        {canExplore ? (
+          <>
+            {t("shellExt.addUrlPageExplorePrefix")} <strong>{t("shellExt.explore")}</strong> {t("shellExt.addUrlPageExploreSuffix")}{" "}
+            <span style={{ fontFamily: "'JetBrains Mono',monospace" }}>{page.save_as}</span>.
+          </>
+        ) : (
+          <>
+            {t("shellExt.addUrlSavesPageAs")} <span style={{ fontFamily: "'JetBrains Mono',monospace" }}>{page.save_as}</span>.
+          </>
+        )}
       </Notice>
     </div>
   );
@@ -282,8 +304,9 @@ function BatchView({ entries, unchecked, onToggle, onOpen }: {
   onToggle: (url: string) => void;
   onOpen: (url: string) => void;
 }) {
+  const { t } = useTranslation();
   return (
-    <Section title={`${entries.length} links`}>
+    <Section title={t("shellExt.addUrlBatchLinksCount", { count: entries.length })}>
       <div className="rounded-lg overflow-hidden divide-y divide-[var(--line-05)]" style={{ border: "1px solid var(--line-06)" }}>
         {entries.map((entry) => {
           const analysis = entry.analysis;
@@ -311,19 +334,19 @@ function BatchView({ entries, unchecked, onToggle, onOpen }: {
                 </p>
                 <p className="truncate" style={{ fontSize: "9.5px", color: entry.state === "error" || analysis?.kind === "unsupported" ? "var(--danger)" : "var(--ink-35)" }}>
                   {entry.state === "checking"
-                    ? "Checking…"
+                    ? t("shellExt.addUrlCheckingEllipsis")
                     : entry.state === "error"
                     ? entry.error
                     : analysis?.kind === "page"
-                    ? "Web page · review it to save or explore"
+                    ? t("shellExt.addUrlBatchWebPageHint")
                     : analysis?.kind === "unsupported"
                     ? analysis.message
                     : `${analysis?.kind === "hoster" ? analysis.provider_name : KIND_LABEL[analysis!.kind]} · ${hostOf(analysis!.url)}`}
                 </p>
               </div>
               {analysis?.kind === "page" && (
-                <button type="button" onClick={() => onOpen(entry.url)} className="shrink-0 px-2 py-0.5 rounded-md hover:bg-[var(--surface-10)]" style={{ fontSize: "10.5px", color: "#93c5fd" }}>
-                  Review →
+                <button type="button" onClick={() => onOpen(entry.url)} className="shrink-0 px-2 py-0.5 rounded-md hover:bg-[var(--surface-10)] cursor-pointer" style={{ fontSize: "10.5px", color: "var(--accent-light)" }}>
+                  {t("shellExt.addUrlReviewArrow")}
                 </button>
               )}
             </div>
@@ -353,6 +376,7 @@ export function AddUrlWindow({
   onSaveMediaDefaults,
   onOpenMediaSettings,
 }: AddUrlWindowProps) {
+  const { t } = useTranslation();
   const [text, setText] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [savePath, setSavePath] = useState(defaultSavePath);
@@ -364,6 +388,7 @@ export function AddUrlWindow({
   const [mediaOptions, setMediaOptions] = useState<MediaOptions>({ ...DEFAULT_MEDIA_OPTIONS, ...mediaDefaults });
   const [saveMediaAsDefault, setSaveMediaAsDefault] = useState(false);
   const [selectedPlaylistUrls, setSelectedPlaylistUrls] = useState<string[] | null>(null);
+  const [selectedPlaylistItems, setSelectedPlaylistItems] = useState<SelectedPlaylistItem[] | null>(null);
   const [unchecked, setUnchecked] = useState<Set<string>>(new Set());
   const [treeItems, setTreeItems] = useState<ProviderTreeItem[]>([]);
   const [treeSelected, setTreeSelected] = useState<string[]>([]);
@@ -371,6 +396,7 @@ export function AddUrlWindow({
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const requestRef = useRef(0);
+  const immediateRef = useRef(false);
 
   const links = useMemo(() => splitPastedLinks(text), [text]);
   const linksKey = links.join("\n");
@@ -388,10 +414,12 @@ export function AddUrlWindow({
     setMediaOptions({ ...DEFAULT_MEDIA_OPTIONS, ...mediaDefaults });
     setSaveMediaAsDefault(false);
     setSelectedPlaylistUrls(null);
+    setSelectedPlaylistItems(null);
     setSubmitting(false);
     setPastedFromClipboard(false);
 
     if (initialUrl) {
+      immediateRef.current = true;
       setText(initialUrl.trim());
       return;
     }
@@ -404,6 +432,7 @@ export function AddUrlWindow({
         if (cancelled) return;
         const links = splitPastedLinks(clip || "");
         if (!links.length) return;
+        immediateRef.current = true;
         setText(links.join(String.fromCharCode(10)));
         setPastedFromClipboard(true);
       })
@@ -438,6 +467,8 @@ export function AddUrlWindow({
       return;
     }
     setEntries(links.map((url) => ({ url, state: "checking" })));
+    const delay = immediateRef.current ? 0 : 350;
+    immediateRef.current = false;
     const timer = window.setTimeout(() => {
       links.forEach((url) => {
         analyzeLink(url)
@@ -450,7 +481,7 @@ export function AddUrlWindow({
             setEntries((current) => current.map((entry) => (entry.url === url ? { url, state: "error", error: errorText(error) } : entry)));
           });
       });
-    }, 350);
+    }, delay);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linksKey]);
@@ -500,24 +531,32 @@ export function AddUrlWindow({
         // The page itself, as HTML. Its links are Explore's job.
         return analysis.page ? [{ url: analysis.page.url, displayName: analysis.page.save_as, autoExtract: false }] : [];
       default:
+        if (analysis.provider_id === "media" && selectedPlaylistItems !== null) {
+          return selectedPlaylistItems.map((item) => ({
+            url: item.url,
+            displayName: item.displayName,
+            autoExtract: false,
+            trackMetadata: item.trackMetadata,
+          }));
+        }
         if (analysis.provider_id === "media" && selectedPlaylistUrls !== null) {
           return selectedPlaylistUrls.map((u) => ({ url: u, autoExtract: false }));
         }
         // Only override the engine's filename when the user typed one.
         return [{ url: analysis.url, displayName: nameEdited && name.trim() ? name.trim() : undefined, autoExtract }];
     }
-  }, [entries, unchecked, analysis, single, treeItems.length, treeSelected, name, nameEdited, autoExtract, selectedPlaylistUrls]);
+  }, [entries, unchecked, analysis, single, treeItems.length, treeSelected, name, nameEdited, autoExtract, selectedPlaylistUrls, selectedPlaylistItems]);
 
   const checking = entries.some((entry) => entry.state === "checking");
   const actionLabel = (() => {
-    if (analysis?.kind === "page") return "Download HTML";
-    if (plan.length > 1) return `Download ${plan.length} files`;
-    if (single?.state === "error") return "Add anyway";
-    return "Download";
+    if (analysis?.kind === "page") return t("shellExt.addUrlDownloadHtml");
+    if (plan.length > 1) return t("shellExt.addUrlDownloadFilesCount", { count: plan.length });
+    if (single?.state === "error") return t("shellExt.addUrlAddAnyway");
+    return t("shellExt.addUrlDownload");
   })();
 
   // A web page that is not a file, a file host, a video or a shortlink to one:
-  // Download HTML is the default, Explore the alternative.
+  // Open in Explore is the primary highlighted route; Download HTML stays available.
   const explorePage = Boolean(onExplore && analysis?.kind === "page" && analysis.page);
   const bringToExplore = () => {
     if (!analysis?.page || !onExplore) return;
@@ -536,6 +575,14 @@ export function AddUrlWindow({
       for (let i = 0; i < plan.length; i++) {
         const item = plan[i];
         const isLast = i === plan.length - 1;
+        const tm = item.trackMetadata;
+        const album = typeof tm?.album === "string" ? tm.album.trim() : "";
+        const albumArtist = typeof tm?.album_artist === "string" ? tm.album_artist.trim() : "";
+        const collectionKey = album
+          ? `collection:${(albumArtist ? `${albumArtist}::${album}` : album).toLowerCase()}`
+          : undefined;
+        const trackNumber = typeof tm?.track_number === "number" ? tm.track_number : (collectionKey ? i + 1 : undefined);
+        const trackTotal = typeof tm?.track_total === "number" ? tm.track_total : (collectionKey ? plan.length : undefined);
         await onAdd(
           item.url,
           savePath,
@@ -548,7 +595,22 @@ export function AddUrlWindow({
             packageSubfolder,
             deleteArchivesAfterExtract,
             ...(captureBatchId ? { captureBatchId } : {}),
-            ...(isMediaSingle ? { mediaOptions } : {}),
+            ...(collectionKey
+              ? {
+                  packageKey: collectionKey,
+                  packageName: album,
+                  packagePartNumber: trackNumber,
+                  packagePartCount: trackTotal,
+                  packageKind: "collection" as const,
+                }
+              : {}),
+            ...(isMediaSingle || tm
+              ? {
+                  mediaOptions: tm
+                    ? { ...mediaOptions, trackMetadata: tm }
+                    : mediaOptions,
+                }
+              : {}),
           }
         );
       }
@@ -564,16 +626,16 @@ export function AddUrlWindow({
 
   return (
     <div className="modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="modal-panel flex flex-col" role="dialog" aria-modal="true" aria-label="Add download" style={{ width: 640 }}>
+      <div className="modal-panel flex flex-col" role="dialog" aria-modal="true" aria-label={t("shellExt.addUrlTitle")} style={{ width: 640 }}>
         <div className="dlg-header shrink-0">
-          <span className="dlg-header-icon" style={lockedUrl ? { background: "rgba(14, 165, 233, 0.2)", color: "#38bdf8" } : undefined}>
+          <span className="dlg-header-icon" style={lockedUrl ? { background: "var(--accent-soft)", color: "var(--accent-light)" } : undefined}>
             <Icon d={lockedUrl ? ic.sparkles : ic.plus} size={15} />
           </span>
           <div className="flex-1 min-w-0">
-            <h2 className="dlg-title">{lockedUrl ? "Review Captured Download" : "Add download"}</h2>
-            <p className="dlg-subtitle">{lockedUrl ? "Review items, folder tree, and destination before queuing" : "Links, file hosts, folders, videos and web pages"}</p>
+            <h2 className="dlg-title">{lockedUrl ? t("shellExt.addUrlReviewCapturedTitle") : t("shellExt.addUrlTitle")}</h2>
+            <p className="dlg-subtitle">{lockedUrl ? t("shellExt.addUrlReviewCapturedSubtitle") : t("shellExt.addUrlSubtitle")}</p>
           </div>
-          <button type="button" onClick={onClose} title="Close (Esc)" aria-label="Close" className="dlg-close">
+          <button type="button" onClick={onClose} title={t("shellExt.closeEsc")} aria-label={t("shellExt.close")} className="dlg-close">
             <Icon d={ic.close} size={15} />
           </button>
         </div>
@@ -581,12 +643,12 @@ export function AddUrlWindow({
         <div className="px-5 pt-4 shrink-0">
           <div className="flex items-center justify-between mb-1">
             <label className="dlg-label" htmlFor="add-url-input">
-              {lockedUrl ? "Captured URL" : "Link"}
+              {lockedUrl ? t("shellExt.addUrlCapturedUrlLabel") : t("shellExt.addUrlLinkLabel")}
             </label>
             {lockedUrl && (
-              <span className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold tracking-wide" style={{ background: "rgba(14, 165, 233, 0.15)", border: "1px solid rgba(14, 165, 233, 0.35)", color: "#38bdf8" }}>
+              <span className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold tracking-wide" style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-line)", color: "var(--accent-light)" }}>
                 <Icon d={ic.sparkles} size={10} />
-                Browser Intercept
+                {t("shellExt.addUrlBrowserIntercept")}
               </span>
             )}
           </div>
@@ -596,18 +658,26 @@ export function AddUrlWindow({
             readOnly={lockedUrl}
             autoFocus={!lockedUrl}
             value={text}
+            onPaste={() => {
+              if (!lockedUrl) immediateRef.current = true;
+            }}
             onChange={(event) => !lockedUrl && setText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && plan.length && !checking) {
-                event.preventDefault();
-                void submit();
+              if (event.key === "Enter" && !event.shiftKey && !checking) {
+                if (explorePage) {
+                  event.preventDefault();
+                  bringToExplore();
+                } else if (plan.length) {
+                  event.preventDefault();
+                  void submit();
+                }
               }
             }}
             rows={links.length > 1 ? 4 : 2}
-            placeholder={lockedUrl ? "Captured download link" : "Paste a link or several links"}
+            placeholder={lockedUrl ? t("shellExt.addUrlCapturedPlaceholder") : t("shellExt.addUrlPastePlaceholder")}
             className="dlg-input"
             spellCheck={false}
-            aria-label="Links to download"
+            aria-label={t("shellExt.addUrlLinksAria")}
             style={lockedUrl ? { background: "var(--surface-03)", color: "var(--ink-70)", cursor: "default" } : undefined}
           />
           {/* One status line, always present, so nothing below it shifts. */}
@@ -615,12 +685,14 @@ export function AddUrlWindow({
             {checking ? (
               <>
                 <span className="spin"><Icon d={ic.refreshCw} size={11} /></span>
-                Checking {single ? hostOf(single.url) : `${links.length} links`}…
+                {single
+                  ? t("shellExt.addUrlCheckingHost", { host: hostOf(single.url) })
+                  : t("shellExt.addUrlCheckingLinks", { count: links.length })}
               </>
             ) : pastedFromClipboard ? (
               <>
                 <Icon d={ic.clipboardList} size={11} />
-                Pasted from your clipboard
+                {t("shellExt.addUrlPastedFromClipboard")}
                 <button
                   type="button"
                   className="underline"
@@ -631,13 +703,13 @@ export function AddUrlWindow({
                     inputRef.current?.focus();
                   }}
                 >
-                  clear
+                  {t("shellExt.addUrlClearLink")}
                 </button>
               </>
             ) : links.length > 1 ? (
               <>
                 <Icon d={ic.link} size={11} />
-                {links.length} links found
+                {t("shellExt.addUrlLinksFound", { count: links.length })}
               </>
             ) : null}
           </div>
@@ -646,10 +718,10 @@ export function AddUrlWindow({
           {!entries.length && (
             <div className="dlg-card">
               {[
-                [ic.download, "File hosts", "DataNodes, Mega, Gofile, Pixeldrain… one file or a whole folder"],
-                [ic.globe, "Videos and web pages", "Video sites download the video; other pages save as HTML or open in Explore"],
-                [ic.link, "Direct files and shortlinks", "Shortlinks are unwrapped before anything downloads"],
-                [ic.clipboardList, "Many links at once", "Paste a list and add them all in one go"],
+                [ic.download, t("shellExt.addUrlHintHostsTitle"), t("shellExt.addUrlHintHostsBody")],
+                [ic.globe, t("shellExt.addUrlHintMediaTitle"), t("shellExt.addUrlHintMediaBody")],
+                [ic.link, t("shellExt.addUrlHintDirectTitle"), t("shellExt.addUrlHintDirectBody")],
+                [ic.clipboardList, t("shellExt.addUrlHintBatchTitle"), t("shellExt.addUrlHintBatchBody")],
               ].map(([icon, title, body]) => (
                 <div key={title} className="dlg-card-row">
                   <span className="dlg-card-icon"><Icon d={icon} size={13} /></span>
@@ -663,15 +735,17 @@ export function AddUrlWindow({
           )}
 
           {single?.state === "error" && (
-            <Notice tone="warn">Couldn't check this link ({single.error}). You can still add it and the engine will try.</Notice>
+            <Notice tone="warn">{t("shellExt.addUrlCheckFailedNotice", { error: single.error })}</Notice>
           )}
 
           {analysis?.via_shortlink && (
             <Notice tone="info">
-              Unwrapped from {hostOf(analysis.via_shortlink.url)} in {analysis.via_shortlink.hops} step{analysis.via_shortlink.hops === 1 ? "" : "s"}.
+              {analysis.via_shortlink.hops === 1
+                ? t("shellExt.addUrlUnwrappedOneStep", { host: hostOf(analysis.via_shortlink.url) })
+                : t("shellExt.addUrlUnwrappedManySteps", { host: hostOf(analysis.via_shortlink.url), hops: analysis.via_shortlink.hops })}
             </Notice>
           )}
-          {analysis?.redirected_from && <Notice tone="info">Redirected from {hostOf(analysis.redirected_from)}.</Notice>}
+          {analysis?.redirected_from && <Notice tone="info">{t("shellExt.addUrlRedirectedFrom", { host: hostOf(analysis.redirected_from) })}</Notice>}
           {(analysis?.kind === "unsupported" || analysis?.kind === "shortlink" || analysis?.kind === "unknown") && analysis.message && (
             <Notice tone={analysis.kind === "unsupported" ? "error" : "warn"}>{analysis.message}</Notice>
           )}
@@ -696,6 +770,7 @@ export function AddUrlWindow({
               onSaveMediaAsDefaultChange={setSaveMediaAsDefault}
               selectedPlaylistUrls={selectedPlaylistUrls}
               onSelectedPlaylistUrlsChange={setSelectedPlaylistUrls}
+              onSelectedPlaylistItemsChange={setSelectedPlaylistItems}
               onDiscoveredTitle={(title) => {
                 if (!nameEdited && !name.trim()) setName(title);
               }}
@@ -708,13 +783,13 @@ export function AddUrlWindow({
               <div className="flex items-center gap-2">
                 <ProviderIcon provider={detectProvider(analysis.url, analysis.provider_id)} size={20} />
                 <p style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-90)" }}>
-                  {analysis.provider_name} folder
+                  {t("shellExt.addUrlProviderFolder", { provider: analysis.provider_name })}
                 </p>
               </div>
               {treeState.loading && (
-                <div className="provider-tree-status"><span className="spin"><Icon d={ic.refreshCw} size={11} /></span> Loading files…</div>
+                <div className="provider-tree-status"><span className="spin"><Icon d={ic.refreshCw} size={11} /></span> {t("shellExt.addUrlLoadingFiles")}</div>
               )}
-              {treeState.error && <Notice tone="warn">Couldn't list this folder ({treeState.error}). Downloading will fetch everything in it.</Notice>}
+              {treeState.error && <Notice tone="warn">{t("shellExt.addUrlFolderListError", { error: treeState.error })}</Notice>}
               {!treeState.loading && treeItems.length > 0 && (
                 <ProviderTreePicker items={treeItems} selectedIds={treeSelected} onSelectionChange={setTreeSelected} />
               )}
@@ -748,7 +823,7 @@ export function AddUrlWindow({
                   onPackageSubfolder={setPackageSubfolder}
                   deleteArchivesAfterExtract={deleteArchivesAfterExtract}
                   onDeleteArchivesAfterExtract={setDeleteArchivesAfterExtract}
-                  extractLabel="Extract multi-part archives automatically once every part is in"
+                  extractLabel={t("shellExt.addUrlBatchMultipartExtractLabel")}
                 />
               )}
             </div>
@@ -758,7 +833,7 @@ export function AddUrlWindow({
         <div className="dlg-footer shrink-0">
           <div className="flex items-center gap-2">
             <label htmlFor="add-save-path" className="shrink-0" style={{ fontSize: "11px", color: "var(--ink-45)" }}>
-              Save to
+              {t("shellExt.saveTo")}
             </label>
             <Icon d={ic.folder} size={13} style={{ color: "var(--ink-35)", flexShrink: 0 }} />
             <input
@@ -767,7 +842,7 @@ export function AddUrlWindow({
               value={savePath}
               onChange={(event) => setSavePath(event.target.value)}
               style={{ padding: "6px 9px", fontSize: "11px" }}
-              aria-label="Save to folder"
+              aria-label={t("shellExt.saveToFolderAria")}
             />
             {onPickDirectory && (
               <button
@@ -776,35 +851,48 @@ export function AddUrlWindow({
                 className="dlg-button shrink-0"
                 style={{ minWidth: 0, height: 28 }}
               >
-                Browse…
+                {t("shellExt.browseEllipsis")}
               </button>
             )}
           </div>
           <div className="dlg-commands">
-            <span className="dlg-hint">Enter to add · Esc to close</span>
+            <span className="dlg-hint">{explorePage ? t("shellExt.addUrlHintEnterExplore") : t("shellExt.addUrlHintEnterAdd")}</span>
             <span className="flex-1" />
             <button type="button" onClick={onClose} className="dlg-button">
-              Cancel
+              {t("shellExt.cancel")}
             </button>
-            {explorePage && (
+            {explorePage ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void submit()}
+                  disabled={!plan.length || checking || submitting || !savePath.trim()}
+                  className="dlg-button"
+                  title={t("shellExt.addUrlDownloadHtmlTitle")}
+                >
+                  {submitting ? t("shellExt.addUrlAddingEllipsis") : actionLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={bringToExplore}
+                  disabled={checking || submitting}
+                  className="dlg-button primary"
+                  title={t("shellExt.addUrlOpenInExploreTitle")}
+                >
+                  {t("shellExt.openInExplore")}
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
-                onClick={bringToExplore}
-                className="dlg-button"
-                title="Open in Explore to find images, videos, links, and download buttons on this page"
+                onClick={() => void submit()}
+                disabled={!plan.length || checking || submitting || !savePath.trim()}
+                className="dlg-button primary"
+                title={analysis?.kind === "page" ? t("shellExt.addUrlDownloadHtmlTitle") : undefined}
               >
-                Open in Explore
+                {submitting ? t("shellExt.addUrlAddingEllipsis") : checking ? t("shellExt.addUrlCheckingEllipsis") : actionLabel}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => void submit()}
-              disabled={!plan.length || checking || submitting || !savePath.trim()}
-              className="dlg-button primary"
-              title={analysis?.kind === "page" ? "Download the page itself as an HTML file" : undefined}
-            >
-              {submitting ? "Adding…" : checking ? "Checking…" : actionLabel}
-            </button>
           </div>
         </div>
       </div>

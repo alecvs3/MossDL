@@ -26,8 +26,8 @@ from urllib.parse import urlsplit
 
 from .db import EngineInstanceLock, EngineInstanceLockedError, RevisionConflict, TaskStore
 from .archive_backend import ArchiveBackend, completion_sentinel_path
-from .errors import (DownloadCanceled, DownloadPaused, NeedsCaptcha, NeedsUser, QuotaExceeded,
-                     ProviderMappedError, ProviderUnavailable, classify_provider_failure)
+from .errors import (DownloadCanceled, DownloadPaused, NeedsCaptcha, NeedsUser,
+                     ProviderMappedError, ProviderUnavailable, classify_provider_failure, is_account_quota)
 from .captcha import CaptchaChallenge, CaptchaManager, CaptchaStatus, CaptchaType, solution_token
 from .archive_joiner import ArchiveOrchestrator, BinaryPartJoiner, MultiPartDetector, produced_file_manifest
 from .shortlink_resolver import RecursiveShortlinkResolver
@@ -68,7 +68,7 @@ from .notifications import deliver
 from .url_cleanup import strip_tracking_params
 from .linkgrabber import ClipboardWatcher, extract_urls, new_link
 from .autostart import get_user_autostart, set_user_autostart
-from .reliability import FailureClass, RetryPolicy, classify_failure, decide_retry, verify_file
+from .reliability import FailureClass, RetryPolicy, classify_failure, decide_retry, failure_http_status, verify_file
 from .download_logger import download_loggers
 from .backend_selection import BackendSelector, capability_snapshot
 from . import transport_fallback
@@ -77,7 +77,7 @@ from .file_classifier import category_for_item
 from .secrets import SecretManager
 from .platform import API_VERSION, api_description, request_hash, worker_hello
 from .workflows import make_job, transition as workflow_transition
-from .telemetry import telemetry_bus, install_telemetry_hooks
+from .telemetry import bind_log_context, telemetry_bus, install_telemetry_hooks
 from . import critical_trace
 from . import lifecycle
 from .lifecycle import TaskStage
@@ -411,7 +411,13 @@ class EngineService:
         self.plugins = PluginRegistry(health_store=self.store)
         self.secrets = SecretManager()
         self.routes = RouteManager(self.store)
-        self.tunnels = TunnelSupervisor(lambda ref: self.secrets.resolve_operation(ref))
+        from . import vpn_providers
+        from .vpn_orchestrator import VpnRotationOrchestrator
+        self.tunnels = TunnelSupervisor(
+            lambda ref: self.secrets.resolve_operation(ref),
+            prepare_config=vpn_providers.prepare_tunnel_config,
+        )
+        self.vpn_orchestrator = VpnRotationOrchestrator()
         self.routes.tunnel_address = self.tunnels.ensure
         self.routes.resolve_secret = lambda ref: self.secrets.resolve_operation(ref)
         # The browser asks per solve, so turning blocking off applies at once.
@@ -882,7 +888,7 @@ class EngineService:
                 "autoStart": True, "systemTray": True, "startWithWindows": False,
                 "clearOnExit": False, "clearOnStartup": False, "confirmClear": True, "hotkeys": "", "savePath": "", "maxConcurrent": _DEFAULT_MAX_CONCURRENT, "clipboardWatcher": False, "clickNLoad": False,
                 "retryFailed": True, "retryCount": 3, "onboardingCompleted": False,
-                "packageSubfolder": True, "deleteArchivesAfterExtract": True,
+                "autoExtractArchives": True, "packageSubfolder": True, "deleteArchivesAfterExtract": True,
                 # Which breaker gates hosts: "python", "shadow" (Python decides, Rust
                 # is compared) or "rust" (engine/host_control.py).
                 "hostControl": _HOST_CONTROL_DEFAULT,
@@ -911,7 +917,7 @@ class EngineService:
                 "captcha2captcha": False, "captchaFlare": False,
                 "captchaFlareEndpoint": "http://127.0.0.1:8191",
                 "captchaAutoOpenManual": False, "captchaShowAutoBanner": True,
-                "captchaAutoSolve": False,
+                "captchaAutoSolve": False, "captchaAutoSolveExplore": True,
             },
             "routes": {"routeType": "Direct", "activeLocation": "auto",
                        # Quota handling: rotate to another route, which kinds may be used.
@@ -1299,8 +1305,10 @@ class EngineService:
         route_profiles = self.routes.profiles()
         labels = {"Direct": "direct", "SOCKS5": "socks5", "HTTP Proxy": "http_proxy",
                   "System VPN": "system_vpn", "WireGuard": "wireguard"}
+        canonical_kinds = set(labels.values())
         if "routes" in changes and "routeType" in changes["routes"]:
-            kind = labels.get(str(routes.get("routeType")))
+            raw_route = str(routes.get("routeType"))
+            kind = raw_route if raw_route in canonical_kinds else labels.get(raw_route)
             profile = next((item for item in route_profiles if item.get("kind") == kind and item.get("enabled", True)), None)
             if profile is None:
                 raise ValueError(f"no enabled {routes.get('routeType')} route profile is configured")
@@ -1465,19 +1473,18 @@ class EngineService:
             clearance_cache.quarantine(host.lower())
 
     def _mullvad_account(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Mullvad by account number: one location per city, one shared device key."""
-        from . import mullvad
-        if params.get("provider", mullvad.PROVIDER_ID) != mullvad.PROVIDER_ID:
-            raise ValueError("only Mullvad supports signing in with an account number")
-        existing = [p for p in self.routes.profiles() if p["id"].startswith(f"wg-{mullvad.PROVIDER_ID}-")
+        """Native VPN provider account sign-in, server refresh, and sign-out."""
+        from . import vpn_providers
+        provider = str(params.get("provider") or "mullvad").strip().lower()
+        if provider not in vpn_providers.SUPPORTED_ACCOUNT_PROVIDERS:
+            raise ValueError(f"native sign-in is not supported for provider {provider!r}")
+        existing = [p for p in self.routes.profiles() if p["id"].startswith(f"wg-{provider}-")
                     and p.get("peer_public_key") and p.get("credential_ref")]
         ref = existing[0]["credential_ref"] if existing else None
         if method == "provider_account_logout":
             existing_ids = {p["id"] for p in existing}
             active_id = str(self.store.get_setting("active_route_profile", "direct") or "direct")
             if active_id in existing_ids or route_http._active.profile_id in existing_ids:
-                # Never deadlock sign-out behind a broken/connecting tunnel belonging
-                # to the very Mullvad account being disconnected.
                 self.store.set_setting("active_route_profile", "direct")
                 route_http.set_active_route("direct", None)
             for profile in existing:
@@ -1485,7 +1492,14 @@ class EngineService:
             if ref:
                 device_text = self.secrets.resolve_operation(ref)
                 if device_text:
-                    mullvad.unregister(json.loads(device_text))
+                    try:
+                        vpn_providers.unregister(provider, json.loads(device_text))
+                    except Exception as exc:
+                        telemetry_bus.record(
+                            level="WARN", subsystem=f"engine:{provider}", tier="engine",
+                            message=f"{provider} device unregister failed during sign-out (continuing local cleanup): {exc}",
+                            context={"provider": provider},
+                        )
             for profile in existing:
                 self.routes.delete(profile["id"])
             if ref:
@@ -1493,23 +1507,37 @@ class EngineService:
             self._sync_active_route()
             return {"removed": len(existing)}
         if method == "provider_account_login":
-            device = mullvad.register(str(params.get("account_number") or ""))
+            old_ref = ref
+            if old_ref:
+                old_text = self.secrets.resolve_operation(old_ref)
+                if old_text:
+                    try:
+                        vpn_providers.unregister(provider, json.loads(old_text))
+                    except Exception as exc:
+                        telemetry_bus.record(
+                            level="WARN", subsystem=f"engine:{provider}", tier="engine",
+                            message=f"Previous {provider} device unregister failed before re-login: {exc}",
+                            context={"provider": provider},
+                        )
+            device = vpn_providers.register(provider, params)
             ref = self.secrets.put(json.dumps(device), kind="wireguard_device")
+            if old_ref and old_ref != ref:
+                self.secrets.delete(old_ref)
         elif not ref:
-            raise ValueError("not signed in to Mullvad")
-        fresh = mullvad.city_routes(mullvad.relay_list(), ref)
+            raise ValueError(f"not signed in to {provider}")
+        else:
+            device = json.loads(self.secrets.resolve_operation(ref) or "{}")
+        fresh = vpn_providers.fetch_routes(provider, device, ref)
         for route in fresh:
             self.routes.save(route)
-        # A city Mullvad no longer serves is removed; running tunnels use the
-        # new server on their next start.
         fresh_ids = {route["id"] for route in fresh}
         for profile in existing:
             if profile["id"] not in fresh_ids:
                 self.routes.delete(profile["id"])
             self.tunnels.stop(profile["id"])
         self._sync_active_route()
-        device = json.loads(self.secrets.resolve_operation(ref) or "{}")
-        return {"locations": len(fresh), "device_name": device.get("device_name")}
+        saved_device = json.loads(self.secrets.resolve_operation(ref) or "{}")
+        return {"locations": len(fresh), "device_name": saved_device.get("device_name")}
 
     def _connect_active_tunnel(self, profile_id: str) -> None:
         try:
@@ -1605,7 +1633,8 @@ class EngineService:
                 pending = self.captcha.list_pending_challenges()
                 cap_rev = hashlib.blake2b(
                     json.dumps(
-                        [(c.get("id"), c.get("generation"), c.get("state")) for c in pending],
+                        [(c.get("id"), c.get("status"), c.get("lifecycle"),
+                          (c.get("params") or {}).get("coordinator_state")) for c in pending],
                         separators=(",", ":"),
                     ).encode("utf-8"),
                     digest_size=8,
@@ -2065,7 +2094,13 @@ class EngineService:
     def dispatch(self, method: str, params: dict[str, Any] | None = None) -> Any:
         start_time = time.time()
         try:
-            result = self._dispatch_internal(method, params)
+            progress_id = (params or {}).get("explore_progress_id")
+            if progress_id and method in {"crawl_page_matrix", "follow_download", "shortlink_resolve"}:
+                from .explore_captcha import report_verification
+                with report_verification(self, progress_id):
+                    result = self._dispatch_internal(method, params)
+            else:
+                result = self._dispatch_internal(method, params)
             duration_ms = (time.time() - start_time) * 1000
             _POLL_METHODS = {
                 "logs_query", "list_events", "list_collection_plans",
@@ -2370,9 +2405,16 @@ class EngineService:
             if not target_url:
                 raise ValueError("url is required")
             opts = normalize_media_options(params.get("media_options"), self._ui_settings().get("media"))
-            res = MediaExtractor().inspect_media(target_url, media_options=opts)
+            host = (urlsplit(target_url).hostname or "").lower()
+            sess = self.get_host_session(host) if host else {}
+            login_cookies, login_ua = self.get_browser_login_cookies(target_url)
+            merged_cookies = {**(login_cookies or {}), **(sess.get("cookies") or {})} or None
+            ua = sess.get("user_agent") or login_ua
+            me = MediaExtractor()
+            res = me.inspect_media(target_url, media_options=opts, cookies=merged_cookies, user_agent=ua)
             if not res:
-                raise ValueError("Could not inspect media formats for this URL")
+                detail = str(me.last_error or "").strip()
+                raise ValueError(f"Could not inspect media formats: {detail[:200]}" if detail else "Could not inspect media formats for this URL")
             return res
         if method == "media_inspect_start":
             from .media_extractor import MediaExtractor
@@ -2381,6 +2423,11 @@ class EngineService:
             if not target_url:
                 raise ValueError("url is required")
             opts = normalize_media_options(params.get("media_options"), self._ui_settings().get("media"))
+            host = (urlsplit(target_url).hostname or "").lower()
+            sess = self.get_host_session(host) if host else {}
+            login_cookies, login_ua = self.get_browser_login_cookies(target_url)
+            merged_cookies = {**(login_cookies or {}), **(sess.get("cookies") or {})} or None
+            ua = sess.get("user_agent") or login_ua
             jobs = getattr(self, "_media_inspect_jobs", None)
             if jobs is None:
                 jobs = self._media_inspect_jobs = {}
@@ -2389,16 +2436,19 @@ class EngineService:
                     jobs.pop(old_key, None)
             job_id = str(uuid4())
             jobs[job_id] = {"status": "running", "result": None, "error": None}
-            def _run_inspect(jid: str, u: str, o: dict[str, Any]) -> None:
+            def _run_inspect(jid: str, u: str, o: dict[str, Any], c: dict[str, str] | None, agent: str | None) -> None:
                 try:
-                    res = MediaExtractor().inspect_media(u, media_options=o)
+                    me = MediaExtractor()
+                    res = me.inspect_media(u, media_options=o, cookies=c, user_agent=agent)
                     if res:
                         jobs[jid] = {"status": "done", "result": res, "error": None}
                     else:
-                        jobs[jid] = {"status": "error", "result": None, "error": "Could not inspect media formats for this URL"}
+                        detail = str(me.last_error or "").strip()
+                        msg = f"Could not inspect media formats: {detail[:200]}" if detail else "Could not inspect media formats for this URL"
+                        jobs[jid] = {"status": "error", "result": None, "error": msg}
                 except Exception as exc:
                     jobs[jid] = {"status": "error", "result": None, "error": str(exc)}
-            threading.Thread(target=_run_inspect, args=(job_id, target_url, opts), daemon=True).start()
+            threading.Thread(target=_run_inspect, args=(job_id, target_url, opts, merged_cookies, ua), daemon=True).start()
             return {"job_id": job_id}
         if method == "media_inspect_poll":
             jid = str(params.get("job_id") or "")
@@ -2925,13 +2975,19 @@ class EngineService:
             target_url = _normalize_input_url(params["url"])
             eff_auth = resolve_effective_auth(target_url, params.get("auth"), self.secrets)
             button_hint = params.get("button_hint") if isinstance(params.get("button_hint"), dict) else None
-            return solver_daemon.follow_download_sync(
-                target_url,
-                timeout_seconds=float(params.get("timeout", 150)),
-                initial_cookies=eff_auth.playwright_cookies(target_url) or None,
-                http_credentials=eff_auth.playwright_credentials(),
-                button_hint=button_hint,
-            )
+            from .explore_captcha import run_with_verification
+
+            def follow(verified_url: str) -> dict[str, Any]:
+                return solver_daemon.follow_download_sync(
+                    target_url,
+                    timeout_seconds=float(params.get("timeout", 30)),
+                    initial_cookies=eff_auth.playwright_cookies(target_url, verified_url=verified_url) or None,
+                    http_credentials=eff_auth.playwright_credentials(),
+                    button_hint=button_hint,
+                )
+
+            return run_with_verification(self, target_url, eff_auth, follow)
+
         if method == "resolve_chain":
             return [item.to_dict() for item in self.plugins.resolve_chain(_normalize_input_url(params["url"]), params.get("secrets"), int(params.get("max_hops", 8)))]
         if method == "shortlink_catalog":
@@ -3377,8 +3433,114 @@ class EngineService:
             return self._adblock().update()
         if method == "tunnel_status":
             return self.tunnels.status()
+        if method == "vpn_connect":
+            profile_id = str(params.get("profile_id") or "").strip()
+            if not profile_id:
+                raise ValueError("profile_id is required")
+            profile = next((p for p in self.routes.profiles() if p["id"] == profile_id), None)
+            if profile is None:
+                raise KeyError(f"route profile {profile_id!r} not found")
+            if profile["kind"] == "system_vpn" and profile_id.startswith("sys-expressvpn-"):
+                from .vpn_providers import expressvpn
+                started = expressvpn.connect_saved(profile_id)
+                if started:
+                    self._express_region = started
+            self.store.set_setting("active_route_profile", profile_id)
+            self._sync_active_route()
+            health = self.routes.health(profile_id, force=True)
+            tunnels = self.tunnels.status()
+            if health.get("healthy"):
+                self.vpn_orchestrator.record_used(route_id=profile_id, ip=health.get("public_ip"))
+            return {
+                "active_route_id": profile_id,
+                "connected": bool(health.get("healthy")),
+                "health": health,
+                "tunnel": tunnels.get(profile_id),
+            }
+        if method == "vpn_disconnect":
+            prev_id = str(self.store.get_setting("active_route_profile", "direct") or "direct")
+            owned = getattr(self, "_express_region", None)
+            if owned and prev_id.startswith("sys-expressvpn-"):
+                from .vpn_providers import expressvpn
+                current = expressvpn.status()
+                if current.get("error"):
+                    raise RuntimeError(current["error"])
+                if current.get("connected") and current.get("region") == owned:
+                    if expressvpn.disconnect().get("connected"):
+                        raise RuntimeError("ExpressVPN is still connected.")
+                self._express_region = None
+            self.store.set_setting("active_route_profile", "direct")
+            route_http.set_active_route("direct", None)
+            if prev_id != "direct":
+                self.tunnels.stop(prev_id)
+            self._retain_tunnels("direct")
+            return {"active_route_id": "direct", "connected": False, "previous_route_id": prev_id}
+        if method == "vpn_status":
+            active_id = str(self.store.get_setting("active_route_profile", "direct") or "direct")
+            tunnels = self.tunnels.status()
+            return {
+                "active_route_id": active_id,
+                "route_state": {
+                    "profile_id": route_http._active.profile_id,
+                    "proxy": bool(route_http._active.proxy),
+                    "error": route_http._active.error,
+                },
+                "tunnels": tunnels,
+            }
         if method in {"provider_account_login", "provider_account_refresh", "provider_account_logout"}:
             return self._mullvad_account(method, params)
+        if method == "tailscale_status":
+            from .vpn_providers import tailscale
+            return tailscale.status()
+        if method == "tailscale_set_exit_node":
+            from .vpn_providers import tailscale
+            return tailscale.set_exit_node(params.get("node"), allow_lan=bool(params.get("allow_lan", True)))
+        if method == "expressvpn_status":
+            from .vpn_providers import expressvpn
+            return expressvpn.status()
+        if method == "expressvpn_login":
+            from .vpn_providers import expressvpn
+            return expressvpn.login_with_code(str(params.get("activation_code") or ""))
+        if method == "expressvpn_logout":
+            from .vpn_providers import expressvpn
+            return expressvpn.logout()
+        if method == "expressvpn_install":
+            from .vpn_providers import expressvpn
+            return expressvpn.install_app()
+        if method == "expressvpn_connect":
+            from .vpn_providers import expressvpn
+            return expressvpn.connect(params.get("region"))
+        if method == "expressvpn_disconnect":
+            from .vpn_providers import expressvpn
+            result = expressvpn.disconnect()
+            self._express_region = None
+            return result
+        if method == "vpn_get_default":
+            return {"default_route_id": self.store.get_setting("default_vpn_route", "") or ""}
+        if method == "vpn_set_default":
+            rid = str(params.get("profile_id") or "").strip()
+            self.store.set_setting("default_vpn_route", rid)
+            return {"default_route_id": rid}
+        if method == "tor_detect":
+            from .vpn_providers import tor
+            return {"instances": tor.detect()}
+        if method == "tor_rotate_circuit":
+            from .vpn_providers import tor
+            profile_id = str(params.get("profile_id") or "").strip()
+            profile = next((p for p in self.routes.profiles() if p["id"] == profile_id), None)
+            if profile is None:
+                raise KeyError(f"route profile {profile_id!r} not found")
+            cred = tor.new_isolation_credential()
+            if profile.get("credential_ref"):
+                cred_ref = self.secrets.rotate(profile["credential_ref"], cred)
+            else:
+                cred_ref = self.secrets.put(cred, kind="proxy")
+                profile = dict(profile)
+                profile["credential_ref"] = cred_ref
+                self.routes.save(profile)
+            self._sync_active_route()
+            health = self.routes.health(profile_id, force=True)
+            return {"rotated": True, "profile_id": profile_id, "health": health}
         if method == "route_health":
             return self.routes.health(params["profile_id"])
         if method in {"fetch_public_proxies", "routes_fetch_public_proxies"}:
@@ -3389,16 +3551,16 @@ class EngineService:
             return {"urls": extract_urls(str(params.get("text", "")))}
         if method == "favicons_get":
             return {"icons": self._favicons().get_many([str(h) for h in params.get("hosts", [])])}
-        if method == "route_next_healthy":
-            # "Next best" in Connections: same ranking and settings as quota switching.
+        if method in {"route_next_healthy", "vpn_rotate"}:
+            # Definitive IP-verified rotation across ExpressVPN, Tor, Tailscale, WireGuard & Proxies.
             route_settings = self._ui_settings().get("routes", {})
-            nxt = self.routes.next_healthy_route(
-                "ui:next-best", current_route_id=params.get("current"),
+            return self.vpn_orchestrator.rotate(
+                self,
+                current_id=params.get("current"),
                 include_proxies=bool(params.get("include_proxies", route_settings.get("switchIncludesProxies", True))),
-                allow_direct=bool(params.get("allow_direct", route_settings.get("allowDirectFallback", True))),
+                allow_direct=bool(params.get("allow_direct", route_settings.get("allowDirectFallback", False))),
+                activate=bool(params.get("activate", True)),
             )
-            from dataclasses import asdict
-            return {"route": asdict(nxt) if nxt else None}
         if method in {"test_proxy_download", "routes_test_proxy_download"}:
             from .routes import test_proxy_download, with_proxy_credentials
             endpoint = params["endpoint"]
@@ -3609,7 +3771,7 @@ class EngineService:
                     task.user_challenge = {
                         **(task.user_challenge or {}),
                         "solver_active": True,
-                        "solver_engine": "Clearcote",
+                        "solver_engine": None, "solver_stage": "solver_queued", "solver_error": None,
                     }
                     self.store.save(task)
                     self.events.emit("TaskUpdated", task.id, {"user_challenge": task.user_challenge})
@@ -3621,8 +3783,7 @@ class EngineService:
                         if not target_url and task and task.source_url:
                             target_url = task.source_url
                         if not target_url:
-                            logger.error("Background captcha solve worker: No target URL for task %s", challenge.task_id if challenge else "unknown")
-                            return
+                            raise ValueError("No target URL for the browser solver")
                         cookies = (challenge.params or {}).get("cookies") if challenge else None
                         task_id = challenge.task_id if challenge else None
                         if challenge is not None and bool((challenge.params or {}).get("provider_resume")):
@@ -3834,18 +3995,26 @@ class EngineService:
                                                   params.get("policy") or self.resources.policy.to_dict())
             return {"state": "completed", "input": str(path), "output_directory": output, **result}
         if method in {"shortlink_resolve_recursive", "shortlink_resolve"}:
+            from .explore_captcha import explore_auto_solve
+            explore = params.get("explore") is True
             future = asyncio.run_coroutine_threadsafe(
                 self.shortlink_resolver.resolve_chain(
                     strip_tracking_params(params["url"]),
                     params.get("task_id"),
                     method=params.get("method", "GET"),
                     form_data=params.get("form_data"),
+                    **({"allow_captcha": explore_auto_solve(self)} if explore else {}),
                 ),
                 self._loop,
             )
             final_url, hops = future.result(timeout=60)
             from dataclasses import asdict
-            return {"final_url": final_url, "hops": [asdict(h) for h in hops]}
+            result = {"final_url": final_url, "hops": [asdict(h) for h in hops]}
+            if explore and hops and hops[-1].strategy == "captcha_failed":
+                result["captcha"] = True
+            if hops and hops[-1].error:
+                result["error"] = hops[-1].error
+            return result
         if method == "shortlink_bypass_vip_config":
             if hasattr(self.shortlink_resolver, "bypass_vip"):
                 self.shortlink_resolver.bypass_vip.configure(
@@ -3909,7 +4078,8 @@ class EngineService:
             if not url:
                 raise ValueError("Missing 'url' parameter")
             force_headless = bool(params.get("force_headless", False))
-            return self.crawl_page_matrix(url, force_headless=force_headless, auth=params.get("auth"))
+            return self.crawl_page_matrix(url, force_headless=force_headless, auth=params.get("auth"),
+                                          source_url=str(params.get("source_url") or ""))
         if method == "audio_solver_configure":
             solver = getattr(self.captcha, "audio_solver", None)
             if solver:
@@ -4028,6 +4198,9 @@ class EngineService:
             for flag_key in ("auto_extract", "package_subfolder", "delete_archives_after_extract"):
                 if flag_key in params and params[flag_key] is not None:
                     browser_context[flag_key] = bool(params[flag_key])
+            for meta_key in ("package_name", "package_kind", "mirror_host"):
+                if params.get(meta_key):
+                    browser_context[meta_key] = str(params[meta_key]).strip()
             if isinstance(params.get("media_options"), dict):
                 from .media_tools import normalize_media_options
                 browser_context["media_options"] = normalize_media_options(
@@ -4045,9 +4218,26 @@ class EngineService:
                                 browser_context=browser_context,
                                 selected_item_ids=list(params["selected_item_ids"]) if "selected_item_ids" in params and params["selected_item_ids"] is not None else None,
                                 account_ref=params.get("account_ref") or browser_context.get("account_ref"))
-            # Score the display_name; upgrade it if the raw value is a hash/slug/missing
+            if params.get("package_key"):
+                raw_pkey = str(params["package_key"]).strip()
+                if raw_pkey and not (os.path.isabs(raw_pkey) or ":\\" in raw_pkey):
+                    task.package_key = raw_pkey
+            if params.get("package_part_number") is not None:
+                try:
+                    task.package_part_number = int(params["package_part_number"])
+                except (ValueError, TypeError):
+                    pass
+            if params.get("package_part_count") is not None:
+                try:
+                    task.package_part_count = int(params["package_part_count"])
+                except (ValueError, TypeError):
+                    pass
+            # Score the display_name; include explicit display_name as provider candidate so web script endpoints never clobber it.
             _url_cands = _title_scorer.extract_url_candidates(input_url)
-            _scored_name = _title_scorer.best_title(_url_cands, task.display_name or "")
+            _intake_cands = list(_url_cands)
+            if task.display_name and "://" not in task.display_name:
+                _intake_cands.insert(0, _title_scorer.TitleCandidate(task.display_name, "provider"))
+            _scored_name = _title_scorer.best_title(_intake_cands, task.display_name or "")
             if _scored_name and _scored_name != task.display_name:
                 task.display_name = _scored_name
             if not self.store.get_queue(task.queue_id):
@@ -4066,12 +4256,44 @@ class EngineService:
                         message="[SIZE_IGNORED] Non-numeric size hint ignored during task intake",
                         context={"task_id": task.id, "size": str(params.get("size"))[:64]},
                     )
-            is_mp, pkey, pnum, part1 = self._multipart_intake_identity(task)
+            _tm_intake = (browser_context.get("media_options") or {}).get("trackMetadata") or {}
+            is_collection = (
+                browser_context.get("package_kind") == "collection"
+                or (isinstance(_tm_intake, dict) and bool(_tm_intake.get("album")))
+            )
+            if is_collection:
+                _col_album = str(browser_context.get("package_name") or _tm_intake.get("album") or "").strip()
+                _col_artist = str(_tm_intake.get("album_artist") or _tm_intake.get("artist") or "").strip()
+                if not task.package_key and _col_album:
+                    _scope = f"{_col_artist}::{_col_album}" if _col_artist else _col_album
+                    task.package_key = f"collection:{_scope.lower()}"
+                if task.package_part_number is None and _tm_intake.get("track_number") is not None:
+                    try:
+                        task.package_part_number = int(_tm_intake["track_number"])
+                    except (ValueError, TypeError):
+                        pass
+                if task.package_part_count is None and _tm_intake.get("track_total") is not None:
+                    try:
+                        task.package_part_count = int(_tm_intake["track_total"])
+                    except (ValueError, TypeError):
+                        pass
+                if self._package_subfolder_enabled([task]) and _col_album and not params.get("folder_path"):
+                    _safe_album = self._package_folder_name(_col_album)
+                    _safe_artist = self._package_folder_name(_col_artist) if _col_artist else ""
+                    _rel_col = Path(_safe_artist, _safe_album) if _safe_artist else Path(_safe_album)
+                    _dest_path = Path(task.destination)
+                    if not self._already_in_package_folder(_dest_path, _col_album):
+                        _col_dir = (_dest_path / _rel_col).resolve()
+                        _col_dir.mkdir(parents=True, exist_ok=True)
+                        task.folder_path = str(_col_dir)
+                is_mp, pkey, pnum, part1 = False, task.package_key or "", task.package_part_number or 1, None
+            else:
+                is_mp, pkey, pnum, part1 = self._multipart_intake_identity(task)
             critical_trace.mark(
                 "multipart.intake",
                 event="state",
                 identity=critical_trace.TraceIdentity(
-                    package_id=pkey or None, task_id=task.id,
+                    package_id=(pkey or task.package_key) or None, task_id=task.id,
                     part_number=pnum if is_mp else None,
                     attempt_id=task.retry_count + 1,
                 ),
@@ -4084,13 +4306,14 @@ class EngineService:
                     if part1 and part1.destination and Path(part1.destination).is_absolute():
                         task.destination = part1.destination
                     else:
-                        base_name = self._package_key_base(pkey)
+                        base_name = str(browser_context.get("package_name") or "").strip() or self._package_key_base(pkey)
                         dest_path = Path(task.destination)
                         if base_name and not self._already_in_package_folder(dest_path, base_name):
                             folder_name = self._package_folder_name(base_name)
                             nested = (dest_path / folder_name).resolve()
                             nested.mkdir(parents=True, exist_ok=True)
                             task.destination = str(nested)
+                            task.folder_path = str(nested)
                 part1_pnum = (part1.package_part_number or self._task_multipart_info(part1)[2]) if part1 else 1
                 if pnum > 1 and (part1 is None or part1_pnum >= pnum):
                     # Out-of-order intake: a non-leader never dispatches before Part 1.
@@ -4815,6 +5038,8 @@ class EngineService:
             return
         challenge_update = dict(task.user_challenge or {})
         challenge_update["solver_stage"] = stage
+        if stage == "solver_queued" or data.get("engine"):
+            challenge_update["solver_engine"] = activity_history.solver_label(data.get("engine"))
         if "countdown_seconds" in data:
             challenge_update["countdown_seconds"] = data["countdown_seconds"]
         if "direct_url" in data:
@@ -4827,7 +5052,8 @@ class EngineService:
                 # what the solver is doing, but leave the task's stage alone:
                 # rewriting it per micro-step is what made a single CAPTCHA look
                 # like solving -> getting metadata -> solving -> waiting timer.
-                detail = {**(task.stage_detail or {}), "source": "solver", "solver_step": stage}
+                detail = {**(task.stage_detail or {}), "source": "solver", "solver_step": stage,
+                          "solver_engine": challenge_update.get("solver_engine")}
                 if data.get("countdown_seconds") is not None:
                     detail["countdown_seconds"] = int(data["countdown_seconds"])
                 self._transition_stage(task, task.stage, detail,
@@ -4878,10 +5104,11 @@ class EngineService:
             "coordinator_state": coordinator_state,
             "challenge_id": params.get("challenge_id") or params.get("id"),
             "solver": params.get("solver"),
+            "solver_step": None, "solver_engine": None,
         }
         if coordinator_state == "manual_required":
             detail["manual_required"] = True
-            detail["manual_reason"] = params.get("manual_reason", "Clearcote did not finish the challenge")
+            detail["manual_reason"] = params.get("manual_reason", "Automatic verification did not finish")
         self._transition_stage(task, canonical, detail, source=f"captcha:{coordinator_state}")
 
     def _captcha_auto_solve_enabled(self) -> bool:
@@ -4967,7 +5194,12 @@ class EngineService:
 
     @staticmethod
     def _task_multipart_info(task: DownloadTask) -> tuple[bool, str, int]:
-        """Detects if a task belongs to a multipart package and returns (is_multipart, pkg_key, part_number)."""
+        """Detects if a task belongs to a multipart archive package and returns (is_multipart, pkg_key, part_number)."""
+        bc = task.browser_context if isinstance(task.browser_context, dict) else {}
+        if bc.get("package_kind") == "collection" or (
+            isinstance(task.package_key, str) and task.package_key.startswith("collection:")
+        ):
+            return False, "", 1
         name = task.display_name or (urlsplit(task.source_url or "").path.split("/")[-1] if task.source_url else "")
         info = MultiPartDetector.detect(name) if name else None
         if not (info and info.is_multipart) and task.source_url:
@@ -4992,7 +5224,7 @@ class EngineService:
                 key = info.base_name.lower()
             return True, key, info.part_number
         if task.package_key and not (os.path.isabs(task.package_key) or ":\\" in task.package_key):
-            m = re.search(r"[._-]part(\d+)", name, re.IGNORECASE) if name else None
+            m = re.search(r"(?:[._\s-]|^)part\s*(\d+)", name, re.IGNORECASE) if name else None
             pnum = int(m.group(1)) if m else (task.package_part_number or 1)
             return True, task.package_key, pnum
         if task.folder_path and name:
@@ -5580,7 +5812,7 @@ class EngineService:
             member.user_challenge = {
                 **(member.user_challenge or {}),
                 "solver_active": True,
-                "solver_engine": "Clearcote",
+                "solver_engine": None, "solver_stage": "solver_queued", "solver_error": None,
             }
             self.store.save(member)
             self.events.emit("TaskUpdated", member.id, {"user_challenge": member.user_challenge})
@@ -6562,16 +6794,48 @@ class EngineService:
                             _it.postprocess["output_name"] = _custom
                     task.display_name = _custom
             else:
-                if not task.display_name or "://" in task.display_name:
-                    task.display_name = _title_scorer.name_from_items(task.resolved) or task.display_name
+                _resolved_name = _title_scorer.name_from_items(task.resolved)
+                _res_first_name = task.resolved[0].display_name if task.resolved else ""
+                _res_mp = MultiPartDetector.detect(_res_first_name) if _res_first_name else None
+                _cur_mp = MultiPartDetector.detect(task.display_name or "") if task.display_name else None
+                _is_explore_part_label = bool(
+                    task.display_name
+                    and (
+                        re.fullmatch(r"(?:.*-\s*)?Part\s+\d+", task.display_name.strip(), re.I)
+                        or (_res_mp and _res_mp.is_multipart and not (_cur_mp and _cur_mp.is_multipart) and not Path(task.display_name).suffix)
+                    )
+                )
+                if (
+                    not task.display_name
+                    or "://" in task.display_name
+                    or task.display_name.strip().lower() in _title_scorer._CDN_VARIANT_WORDS
+                    or _is_explore_part_label
+                ):
+                    task.display_name = _resolved_name or task.display_name
                 if len(task.resolved) == 1 and task.display_name:
+                    # Preserve the resolved file's extension if display_name lacks one
+                    # (e.g. user typed a clean title or Explore passed an extensionless label).
+                    _res_ext = Path(task.resolved[0].display_name or "").suffix
+                    _cur_ext = Path(task.display_name).suffix
+                    if _res_ext and not _cur_ext and len(_res_ext) <= 8:
+                        task.display_name = f"{task.display_name}{_res_ext}"
                     task.resolved[0].display_name = task.display_name
             task.provider = task.resolved[0].provider if task.resolved else None
             if task.resolved and not task.category:
                 task.category = category_for_item(task.resolved[0]).category
             if task.resolved:
+                _pkg_sub_on = self._package_subfolder_enabled([task])
                 _is_staged_mux = bool(_mux_spec.get("type") == "media_mux")
-                relative = "" if _is_staged_mux else (task.resolved[0].relative_path or "")
+                if not _pkg_sub_on:
+                    for _it in task.resolved:
+                        if not _is_staged_mux:
+                            _it.relative_path = ""
+                        if isinstance(_it.metadata, dict) and isinstance(_it.metadata.get("media_mux"), dict):
+                            _it.metadata["media_mux"].pop("output_subfolder", None)
+                        if isinstance(_it.postprocess, dict):
+                            _it.postprocess.pop("output_subfolder", None)
+                    _mux_spec = {k: v for k, v in _mux_spec.items() if k != "output_subfolder"}
+                relative = str(_mux_spec.get("output_subfolder") or "") if _is_staged_mux else (task.resolved[0].relative_path or "")
                 display = task.resolved[0].display_name or ""
                 # `relative_path` is sometimes a directory and sometimes the full
                 # filename. Resolve the containing directory precisely: taking
@@ -6713,7 +6977,11 @@ class EngineService:
             # Reserve quota only after all local preflight checks pass.  A
             # rejected destination must not consume the user's daily budget.
             if not self.store.reserve_daily_quota(task.size or 0, self.resources.policy.daily_byte_quota):
-                raise ValueError("daily download byte quota exceeded")
+                message = "Daily download byte limit reached. Raise the limit or retry after the daily reset."
+                self._log_task(task, "warn", "daily_quota_reached", message,
+                               {"limit_bytes": self.resources.policy.daily_byte_quota, "requested_bytes": task.size})
+                self._transition(task, "needs_user", "TaskNeedsUser", message)
+                return
             self.store.save_plan(task.id, task.provider, task.destination, task.size,
                                  self.resources.policy.to_dict(), task.password_ref,
                                  {"task_id": task.id, "items": [self.store._persisted_item(item) for item in task.resolved]})
@@ -6887,9 +7155,30 @@ class EngineService:
                         self.storage_concurrency.register_stream(
                             storage_host, stream_id, expected_bytes=int(item.size or 0), admitted=False)
                         try:
-                            downloaded_path = await self._download_item_with_refresh(
-                                task, item_index, item, task.destination, item_progress, control,
-                                route_profile, backend_name, secrets, metrics)
+                            _item_attempts = 4 if len(task.resolved) > 1 else 1
+                            for _att in range(_item_attempts):
+                                try:
+                                    downloaded_path = await self._download_item_with_refresh(
+                                        task, item_index, item, task.destination, item_progress, control,
+                                        route_profile, backend_name, secrets, metrics)
+                                    break
+                                except Exception as _item_exc:
+                                    if classify_failure(_item_exc) == FailureClass.QUOTA:
+                                        raise
+                                    _msg = str(_item_exc).lower()
+                                    _is_rate_limit = any(
+                                        k in _msg for k in ("429", "rate_limit", "throttle", "retry_after", "503", "too many")
+                                    )
+                                    if _att + 1 < _item_attempts and _is_rate_limit and not control.canceled:
+                                        _delay = min(12.0, 2.0 * (_att + 1))
+                                        self._log_task(
+                                            task, "info", "retry",
+                                            f"Item {item_index + 1} rate-limited; waiting {_delay:.0f}s before retrying item in place",
+                                            {"item_index": item_index, "attempt": _att + 1, "delay_s": _delay},
+                                        )
+                                        await asyncio.sleep(_delay)
+                                        continue
+                                    raise
                         finally:
                             self.storage_concurrency.unregister_stream(storage_host, stream_id)
                 total_items = len(task.resolved) if task.resolved else 1
@@ -7088,7 +7377,11 @@ class EngineService:
                     (_dest_root / (it.relative_path or "") / it.display_name).resolve()
                     for it in task.resolved
                 ]
-                _final_out = (_dest_root / str(_mux_pp["output_name"])).resolve()
+                _out_sub = str(_mux_pp.get("output_subfolder") or "").strip("/\\")
+                _final_out = (
+                    (_dest_root / _out_sub / str(_mux_pp["output_name"])).resolve()
+                    if _out_sub else (_dest_root / str(_mux_pp["output_name"])).resolve()
+                )
                 if _dest_root != _final_out and _dest_root not in _final_out.parents:
                     raise ValueError("media output path escapes task destination")
                 _muxed = await asyncio.to_thread(
@@ -7114,6 +7407,66 @@ class EngineService:
                     pass
                 self._log_task(task, "info", "postprocess", f"FFmpeg {_mux_pp.get('action', 'mux')} completed",
                                {"output": str(_muxed), "action": _mux_pp.get("action")})
+                _tag_target_path: Path | None = _muxed
+            else:
+                _tag_target_path = None
+                if task.resolved and len(task.resolved) == 1:
+                    _single_item = task.resolved[0]
+                    _tag_target_path = (
+                        Path(task.destination).resolve() / (_single_item.relative_path or "") / _single_item.display_name
+                    ).resolve()
+
+            # Apply Spotify/Apple Music-ready mutagen metadata + cover art tags on media outputs.
+            _first_meta = (task.resolved[0].metadata or {}) if task.resolved else {}
+            _raw_media_tags = _first_meta.get("media_tags")
+            if (
+                _tag_target_path is not None
+                and _tag_target_path.is_file()
+                and isinstance(_raw_media_tags, dict)
+                and _first_meta.get("embed_metadata", True)
+            ):
+                try:
+                    from .media_classifier import MediaTagRecord
+                    from .media_tagger import fetch_and_cache_cover, tag_media_file
+                    from .media_tools import find_ffmpeg
+
+                    _tag_rec = MediaTagRecord(**{
+                        k: v for k, v in _raw_media_tags.items()
+                        if k in MediaTagRecord.__dataclass_fields__
+                    })
+                    _route_http = getattr(self, "route_http", None)
+
+                    def _fetch_cover_via_route(thumb_url: str) -> bytes | None:
+                        if _route_http is not None:
+                            try:
+                                resp = _route_http.get(thumb_url, route_profile=route, timeout=8)
+                                if getattr(resp, "status_code", 0) == 200 and getattr(resp, "content", None):
+                                    return bytes(resp.content)
+                            except Exception:
+                                pass
+                        return None
+
+                    _cover_bytes = await asyncio.to_thread(
+                        fetch_and_cache_cover,
+                        _tag_rec.thumbnail_url,
+                        _tag_target_path.parent,
+                        content_class=_tag_rec.content_class,
+                        http_get=_fetch_cover_via_route if _route_http is not None else None,
+                    )
+                    _ff_custom = str(((task.browser_context or {}).get("media_options") or {}).get("mediaFfmpegPath")
+                                     or self._ui_settings().get("media", {}).get("mediaFfmpegPath") or "")
+                    _tagged = await asyncio.to_thread(
+                        tag_media_file,
+                        _tag_target_path,
+                        _tag_rec,
+                        cover_bytes=_cover_bytes,
+                        ffmpeg_path=find_ffmpeg(_ff_custom),
+                    )
+                    if _tagged:
+                        self._log_task(task, "info", "postprocess", "Embedded media metadata and cover art",
+                                       {"output": str(_tag_target_path), "class": _tag_rec.content_class, "cover": bool(_cover_bytes)})
+                except Exception as _tag_exc:
+                    self._log_task(task, "warning", "postprocess", f"Metadata tagging skipped: {_tag_exc}", {})
             for lease_id in leases:
                 self.store.release_lease(lease_id)
             # Publish the terminal transport snapshot before committing the
@@ -7319,6 +7672,8 @@ class EngineService:
                         self.store.save(bg_task)
                         self._transition(bg_task, "queued", "TaskQueued", "Captcha answered, checking it with the site")
 
+                        solved_cookies = solution.get("cookies") if isinstance(solution, dict) and isinstance(solution.get("cookies"), dict) else {}
+                        merged_cookies = {**(bg_secrets.get("cookies") or {}), **solved_cookies} if (bg_secrets.get("cookies") or solved_cookies) else None
                         resumed_secrets = {
                             **bg_secrets,
                             "captcha_solution": solution,
@@ -7326,6 +7681,7 @@ class EngineService:
                             "cf-turnstile-response": token_val,
                             "cf_clearance": solution.get("cf_clearance") if isinstance(solution, dict) else None,
                             "user_agent": solution.get("user_agent") if isinstance(solution, dict) else None,
+                            **({"cookies": merged_cookies} if merged_cookies else {}),
                         }
                         self._futures[bg_task.id] = asyncio.run_coroutine_threadsafe(
                             self._enqueue_task(bg_task.id, resumed_secrets, bg_control, bg_backend, bg_group),
@@ -7410,7 +7766,7 @@ class EngineService:
             self._provider_continuations.pop(task.id, None)
 
             text = str(exc).lower()
-            status = getattr(exc, "status_code", None) or getattr(exc, "code", None) or getattr(exc, "status", None)
+            status = failure_http_status(exc)
             failure_class = classify_failure(exc, status)
 
             is_mp, pkey, pnum = self._task_multipart_info(task)
@@ -7494,7 +7850,8 @@ class EngineService:
                         transfer_host_nm = dh
                         break
             host_nm = transfer_host_nm or source_host_nm
-            if source_host_nm and not transfer_host_nm:
+            is_quota = failure_class == FailureClass.QUOTA
+            if source_host_nm and not transfer_host_nm and not is_quota:
                 next_delay = self.resolve_stagger.observe_rejection(
                     source_host_nm,
                     status_code=int(status) if status is not None else None,
@@ -7512,12 +7869,8 @@ class EngineService:
                     outcome="failure", status=int(status) if status is not None else None,
                     next_delay_seconds=next_delay,
                 )
-            quota_typed = (
-                isinstance(exc, QuotaExceeded) or
-                (isinstance(exc, ProviderMappedError) and getattr(exc, "category", "") == "quota")
-            )
             pressure_reason: str | None = None
-            if host_nm and not quota_typed:
+            if host_nm and not is_quota:
                 pressure_reason = host_control.pressure_failure(
                     host_nm, task.id,
                     stage="data" if transfer_host_nm else "resolve",
@@ -7527,37 +7880,32 @@ class EngineService:
                     error_text=text[:512],
                     partial_chunks=int(getattr(exc, "partial_chunks", 0) or 0),
                 )
-            # Only lock permanent account/IP quota for explicit quota errors or
-            # unambiguous quota messages — never misclassify transient 429 rate
-            # limits ("too many requests", "download limit" under concurrency burst)
-            # as permanent account quota.
-            is_quota = (
-                quota_typed or
-                (
-                    status not in {429, 503}
-                    and pressure_reason is None
-                    and any(marker in text for marker in ("quota", "traffic exhausted", "daily limit", "account limit"))
-                )
-            )
-
             if is_quota:
-                # 1. Permanently lock quota for this provider / URL (no backtracking)
+                attempt_provider = getattr(exc, "provider_id", None) or attempt_provider
+                route_id = task.route_profile_id or "direct"
+                account_quota = is_account_quota(exc)
+                signal = {"provider": attempt_provider, "route_profile_id": route_id,
+                          "status_code": status, "retry_after": getattr(exc, "retry_after", None),
+                          "scope": "account" if account_quota else "provider_or_ip"}
+                if not account_quota:
+                    self.routes.record_attempt(task.id, route_id, "quota_exceeded", attempt_provider)
                 self.fallback.lock_quota(
                     task.id,
                     attempt_provider,
                     task.source_url,
-                    route_profile_id=task.route_profile_id or "direct",
+                    route_profile_id=route_id,
                     retry_after=getattr(exc, "retry_after", None),
-                    error=str(exc)[:500],
+                    status_code=status, error=str(_redact_diagnostic(redact(str(exc), secrets)))[:500],
                 )
                 self._log_task(task, "warn", "quota_locked", f"Provider {attempt_provider} hit quota. Excluded from future task attempts.",
-                               {"provider": attempt_provider, "url": task.source_url, "error": str(exc)})
+                               signal)
+                self.events.emit("TaskQuotaExceeded", task.id, signal)
 
                 # 2. Check for alternative mirror URLs that have not been quota'd
                 alternate_candidates = self.fallback.candidates(
                     task.id,
                     task.alternate_urls or [],
-                    route_profile_id=task.route_profile_id or "direct",
+                    route_profile_id=route_id,
                     strict_quota_exclusion=True,
                 )
 
@@ -7589,9 +7937,11 @@ class EngineService:
                 # 3. If no alternative mirrors exist, attempt VPN route rotation (new IP address)
                 route_settings = self._ui_settings().get("routes", {})
                 next_route = None
-                if route_settings.get("autoSwitchOnQuota", True):
+                if account_quota:
+                    self._log_task(task, "info", "route_rotation_skipped", "Account quota applies across routes", signal)
+                elif route_settings.get("autoSwitchOnQuota", True):
                     next_route = self.routes.next_healthy_route(
-                        task.id, current_route_id=task.route_profile_id,
+                        task.id, current_route_id=route_id,
                         include_proxies=bool(route_settings.get("switchIncludesProxies", True)),
                         allow_direct=bool(route_settings.get("allowDirectFallback", True)),
                     )
@@ -7616,7 +7966,8 @@ class EngineService:
 
                 # 4. If no alternative mirror or route rotation is available, transition to needs_user with clear guidance
                 prov_label = "Google" if "google" in str(attempt_provider).lower() or "gdrive" in str(attempt_provider).lower() else str(attempt_provider)
-                quota_msg = f"Download quota reached: Add a {prov_label} account or switch VPN to retry"
+                quota_msg = (f"{prov_label} account quota reached. Change accounts or wait for the quota to reset."
+                             if account_quota else f"Download quota reached: Add a {prov_label} account or switch VPN to retry")
                 task.error = quota_msg
                 self.store.save(task)
                 self._transition(task, "needs_user", "TaskNeedsUser", quota_msg)
@@ -7847,6 +8198,13 @@ class EngineService:
         norm_leaf = re.sub(r"[^a-z0-9]+", "", leaf)
         norm_base = re.sub(r"[^a-z0-9]+", "", raw)
         return bool(norm_leaf and norm_base and (norm_leaf == norm_base or norm_base.startswith(norm_leaf)))
+
+    def _auto_extract_enabled(self, tasks: list[DownloadTask]) -> bool:
+        for t in tasks:
+            ctx = t.browser_context or {}
+            if "auto_extract" in ctx and ctx["auto_extract"] is not None:
+                return bool(ctx["auto_extract"])
+        return bool(self._ui_settings()["general"].get("autoExtractArchives", True))
 
     def _package_subfolder_enabled(self, tasks: list[DownloadTask]) -> bool:
         for t in tasks:
@@ -8142,6 +8500,7 @@ class EngineService:
                 return
 
         packages: dict[str, tuple[Any, list[Path]]] = {}
+        single_archives: dict[str, tuple[str, str, Path]] = {}
         for item in task.resolved:
             rel = item.relative_path or item.display_name or ""
             if item.relative_path and item.display_name and Path(item.relative_path).name != item.display_name:
@@ -8156,9 +8515,31 @@ class EngineService:
                 continue
             info = MultiPartDetector.detect(candidate.name)
             if not info:
-                self._log_task(task, "debug", "archive",
-                               "[ARCHIVE_ITEM_NOT_MULTIPART] Item is not part of a multi-part archive",
-                               {"item": candidate.name})
+                single = MultiPartDetector.detect_single_archive(candidate.name)
+                if not single:
+                    self._log_task(task, "debug", "archive",
+                                   "[ARCHIVE_ITEM_NOT_ARCHIVE] Item is not a supported archive",
+                                   {"item": candidate.name})
+                    continue
+                base_name, single_format = single
+                # Defer legacy multi-part header files (.rar with .r00 siblings, .zip with .z01 siblings)
+                if single_format == "rar" and len(MultiPartDetector.find_package_siblings(candidate.parent, base_name, "numbered_rar")) > 1:
+                    self._log_task(task, "debug", "archive",
+                                   "[ARCHIVE_DEFERRED_NUMBERED_RAR] Found numbered .rXX siblings; deferring to multi-part path",
+                                   {"item": candidate.name})
+                    continue
+                if single_format == "zip" and len(MultiPartDetector.find_package_siblings(candidate.parent, base_name, "multipart_zip")) > 1:
+                    self._log_task(task, "debug", "archive",
+                                   "[ARCHIVE_DEFERRED_MULTIPART_ZIP] Found .zXX siblings; deferring to multi-part path",
+                                   {"item": candidate.name})
+                    continue
+                if not candidate.is_file():
+                    self._log_task(task, "warning", "archive",
+                                   "[ARCHIVE_SINGLE_MISSING] Single archive file missing on disk after completion",
+                                   {"item": candidate.name, "path": str(candidate)})
+                    continue
+                single_key = f"single:{task.id}:{candidate.name}"
+                single_archives.setdefault(single_key, (base_name, single_format, candidate))
                 continue
             complete, parts = MultiPartDetector.is_package_complete(candidate.parent, info.base_name, info.format_type)
             if complete and len(parts) > 1:
@@ -8184,7 +8565,7 @@ class EngineService:
                         for number, path in MultiPartDetector.find_package_siblings(first.parent, info.base_name, info.format_type)]
             expected_size = sum(int(part["size"]) for part in manifest)
 
-            auto_extract = any((t.browser_context or {}).get("auto_extract", True) is not False for t in pkg_tasks)
+            auto_extract = self._auto_extract_enabled(pkg_tasks)
             if auto_extract is False:
                 self.events.emit(
                     "ArchiveChoiceRequired",
@@ -8223,6 +8604,40 @@ class EngineService:
                                f"[ARCHIVE_JOB_EXISTS] Package already has a {persisted.state} archive job; "
                                "not starting another",
                                {"job_id": persisted.id, "package_key": package_key, "state": persisted.state,
+                                "error": persisted.error})
+
+        for single_key, (base_name, single_format, candidate) in single_archives.items():
+            if not self._auto_extract_enabled([task]):
+                self._log_task(task, "info", "archive",
+                               "[ARCHIVE_AUTO_EXTRACT_DISABLED] Skipping automatic extraction because autoExtractArchives is disabled",
+                               {"item": candidate.name, "format": single_format})
+                continue
+            if not self.archive_backend.available():
+                self._log_task(task, "warning", "archive",
+                               "[ARCHIVE_BACKEND_UNAVAILABLE] archive-worker is unavailable; cannot auto-extract single archive",
+                               {"item": candidate.name, "format": single_format})
+                continue
+            if self._package_subfolder_enabled([task]) and not self._already_in_package_folder(candidate.parent, base_name):
+                output_directory = str((candidate.parent / self._package_folder_name(base_name)).resolve())
+            else:
+                output_directory = str(candidate.parent)
+            size_bytes = candidate.stat().st_size
+            manifest = [{"part_number": 1, "path": str(candidate), "size": size_bytes}]
+            job = ArchiveJob(
+                id=str(uuid4()), task_id=task.id, input_path=str(candidate), output_directory=output_directory,
+                format=single_format, password_ref=task.password_ref,
+                policy=self.resources.policy.to_dict(), state="queued", package_key=single_key,
+                operation="extract", part_manifest=manifest, expected_size=size_bytes,
+            )
+            persisted, created = self.store.insert_or_get_archive_job(job)
+            if created:
+                self._archive_event("ArchiveQueued", persisted)
+            if persisted.state == "queued":
+                self._schedule_archive_job(persisted.id)
+            elif not created:
+                self._log_task(task, "info", "archive",
+                               f"[ARCHIVE_JOB_EXISTS] Archive already has a {persisted.state} job; not starting another",
+                               {"job_id": persisted.id, "package_key": single_key, "state": persisted.state,
                                 "error": persisted.error})
 
     async def _run_archive_job(self, job_id: str) -> None:
@@ -8900,6 +9315,7 @@ class EngineService:
         url: str,
         force_headless: bool = False,
         auth: dict[str, Any] | None = None,
+        source_url: str = "",
     ) -> dict[str, Any]:
         from .browser_solver import solver_daemon
         from .explore_auth import resolve_effective_auth
@@ -8911,18 +9327,25 @@ class EngineService:
         if media_extractor is None:
             media_extractor = self._media_extractor = MediaExtractor()
         adblock = self._adblock() if self._ui_settings()["network"].get("adblock", True) else None
-        return orchestrate_explore(
-            url,
-            force_headless=force_headless,
-            auth=eff_auth,
-            plugins=self.plugins,
-            media_extractor=media_extractor,
-            solver_daemon=solver_daemon,
-            flaresolverr=self.flaresolverr,
-            event_loop=self._loop,
-            adblock=adblock,
-            favicons=self._favicons(),
-        )
+        from .explore_captcha import run_with_verification
+
+        def crawl(verified_url: str) -> dict[str, Any]:
+            return orchestrate_explore(
+                url,
+                source_url=source_url,
+                verified_url=verified_url,
+                force_headless=force_headless,
+                auth=eff_auth,
+                plugins=self.plugins,
+                media_extractor=media_extractor,
+                solver_daemon=solver_daemon,
+                flaresolverr=self.flaresolverr,
+                event_loop=self._loop,
+                adblock=adblock,
+                favicons=self._favicons(),
+            )
+
+        return run_with_verification(self, url, eff_auth, crawl)
 
     def _logs_query(self, params: dict[str, Any]) -> dict[str, Any]:
         since_id = params.get("since_id")
@@ -8955,6 +9378,8 @@ class EngineService:
         error = params.get("error") if isinstance(params.get("error"), dict) else None
         duration_ms = float(params["duration_ms"]) if "duration_ms" in params and params["duration_ms"] is not None else None
         tier = str(params.get("tier", "ui"))
+        req_id = str(params["req_id"]) if isinstance(params.get("req_id"), str) and params["req_id"] else None
+        task_id = str(params["task_id"]) if isinstance(params.get("task_id"), str) and params["task_id"] else None
         seq_id = telemetry_bus.record(
             level=level,
             subsystem=subsystem,
@@ -8963,6 +9388,8 @@ class EngineService:
             error=error,
             duration_ms=duration_ms,
             tier=tier,
+            req_id=req_id,
+            task_id=task_id,
         )
         return {"recorded": True, "seq_id": seq_id}
 
@@ -9000,6 +9427,10 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
                 tier="engine",
             )
             bridge_server = None
+    if input_stream is None and hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    if output_stream is None and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     input_stream = input_stream or sys.stdin
     output_stream = output_stream or sys.stdout
     bootstrap_token = token or os.environ.get("TRANSFER_MANAGER_API_TOKEN")
@@ -9020,38 +9451,54 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
             if not line.strip():
                 continue
             request = json.loads(line)
-            try:
-                if session is None:
-                    if request.get("method") == "hello":
-                        params = request.get("params") or {}
-                        if not isinstance(params, dict) or params.get("protocol_version", API_VERSION) != API_VERSION:
-                            raise ValueError("unsupported stdio protocol version")
-                        requested_client = str(params.get("client_id") or request.get("client_id") or "")
-                        if not requested_client:
-                            raise ValueError("stdio hello requires client_id")
-                        auth_context = authenticate_headless_token(service, token_from({**request, **params}), bootstrap_token)
-                        if auth_context is None or requested_client != str(auth_context["client_id"]):
-                            raise PermissionError("invalid stdio credentials")
-                        session = auth_context
-                        result = {"type": "hello_ack", "protocol_version": API_VERSION,
-                                  "client_id": auth_context["client_id"],
-                                  "scopes": sorted(auth_context["scopes"])}
-                    elif bootstrap_token is not None:
-                        raise PermissionError("stdio hello is required before dispatch")
+            corr_req_id = str(request.get("req_id")) if isinstance(request, dict) and request.get("req_id") else None
+            raw_params = request.get("params") if isinstance(request, dict) else None
+            corr_task_id = None
+            if isinstance(raw_params, dict):
+                tid = raw_params.get("task_id") or raw_params.get("id")
+                if isinstance(tid, str) and tid:
+                    corr_task_id = tid
+            with bind_log_context(req_id=corr_req_id, task_id=corr_task_id):
+                try:
+                    if session is None:
+                        if request.get("method") == "hello":
+                            params = request.get("params") or {}
+                            if not isinstance(params, dict) or params.get("protocol_version", API_VERSION) != API_VERSION:
+                                raise ValueError("unsupported stdio protocol version")
+                            requested_client = str(params.get("client_id") or request.get("client_id") or "")
+                            if not requested_client:
+                                raise ValueError("stdio hello requires client_id")
+                            auth_context = authenticate_headless_token(service, token_from({**request, **params}), bootstrap_token)
+                            if auth_context is None or requested_client != str(auth_context["client_id"]):
+                                raise PermissionError("invalid stdio credentials")
+                            session = auth_context
+                            result = {"type": "hello_ack", "protocol_version": API_VERSION,
+                                      "client_id": auth_context["client_id"],
+                                      "scopes": sorted(auth_context["scopes"])}
+                        elif bootstrap_token is not None:
+                            raise PermissionError("stdio hello is required before dispatch")
+                        else:
+                            result = service.dispatch(request["method"], request.get("params", {}))
                     else:
-                        result = service.dispatch(request["method"], request.get("params", {}))
-                else:
-                    if str(request.get("client_id") or "") != str(session["client_id"]):
-                        raise PermissionError("stdio client identity does not match hello")
-                    result = pre_dispatch(service, request, session)
-                response = {"jsonrpc": "2.0", "id": request.get("id"), "result": result}
-            except Exception as exc:
-                import traceback
-                trace = traceback.format_exc()
-                method_name = request.get("method") if isinstance(request, dict) else "unknown"
-                print(f"[ENGINE ERROR] RPC '{method_name}' failed: {type(exc).__name__}: {exc}\n{trace}", file=sys.stderr, flush=True)
-                response = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None, "error": {
-                    "type": type(exc).__name__, "message": _redact_diagnostic(str(exc)), "traceback": trace}}
+                        if str(request.get("client_id") or "") != str(session["client_id"]):
+                            raise PermissionError("stdio client identity does not match hello")
+                        result = pre_dispatch(service, request, session)
+                    response = {"jsonrpc": "2.0", "id": request.get("id"), "result": result}
+                except Exception as exc:
+                    import traceback
+                    trace = traceback.format_exc()
+                    method_name = request.get("method") if isinstance(request, dict) else "unknown"
+                    print(f"[ENGINE ERROR] RPC '{method_name}' failed: {type(exc).__name__}: {exc}\n{trace}", file=sys.stderr, flush=True)
+                    telemetry_bus.record(
+                        level="ERROR",
+                        subsystem="engine:rpc",
+                        message=f"RPC '{method_name}' failed: {type(exc).__name__}: {exc}",
+                        context={"method": method_name},
+                        error={"type": type(exc).__name__, "message": _redact_diagnostic(str(exc)), "traceback": trace},
+                        tier="engine",
+                    )
+                    response = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None, "error": {
+                        "type": type(exc).__name__, "message": _redact_diagnostic(str(exc)), "traceback": trace}}
             emit(response)
     finally:
         if bridge_server is not None:

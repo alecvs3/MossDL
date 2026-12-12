@@ -102,20 +102,13 @@ export function ConfirmDialog({
         )}
 
         <div
-          className="flex items-center justify-end gap-2 px-5 py-3"
+          className="dlg-footer flex items-center justify-end gap-2.5"
           style={{ borderTop: "1px solid var(--line-06)", background: "var(--surface-02)" }}
         >
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-1.5 rounded-md"
-            style={{
-              fontSize: "11.5px",
-              fontWeight: 600,
-              color: "var(--ink-80)",
-              background: "var(--surface-08)",
-              border: "1px solid var(--line-09)",
-            }}
+            className="dlg-button"
           >
             {cancelLabel}
           </button>
@@ -123,14 +116,7 @@ export function ConfirmDialog({
             type="button"
             autoFocus
             onClick={() => onConfirm(remember)}
-            className="px-4 py-1.5 rounded-md flex items-center gap-1.5"
-            style={{
-              fontSize: "11.5px",
-              fontWeight: 700,
-              color: tone === "danger" ? "#fff" : "var(--on-accent)",
-              background: tone === "danger" ? "var(--danger)" : "var(--accent)",
-              border: "1px solid transparent",
-            }}
+            className={`dlg-button ${tone === "danger" ? "danger" : "primary"}`}
           >
             {confirmIcon && <Icon d={confirmIcon} size={12} />}
             {confirmLabel}

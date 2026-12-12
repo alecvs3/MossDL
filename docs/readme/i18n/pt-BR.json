@@ -1,0 +1,113 @@
+{
+  "code": "pt-BR",
+  "name": "Português (Brasil)",
+  "language": "Idioma",
+  "skip": "Ir para o conteúdo",
+  "home": "Início",
+  "nav": "Navegação principal",
+  "footer": "Rodapé",
+  "download": "Baixar",
+  "website": "Site",
+  "app": "Aplicativo",
+  "features": "Recursos",
+  "bench": "Desempenho",
+  "guide": "Guia",
+  "faq": "Dúvidas",
+  "support": "Suporte",
+  "privacy": "Privacidade",
+  "source": "Código-fonte",
+  "extension": "Extensão do navegador",
+  "license": "Licença",
+  "contribute": "Contribuir",
+  "credits": "Créditos",
+  "request": "Solicitar um site",
+  "install": "Instalação",
+  "policy": "Assinatura de código",
+  "method": "Metodologia",
+  "limits": "Compatibilidade",
+  "project": "O projeto",
+  "contact": "Perguntar no GitHub",
+  "free": "Gratuito e de código aberto",
+  "title": "Um gerenciador para todos os seus downloads",
+  "intro": "Encontre arquivos em uma página, escolha a conexão de cada download e organize a fila no Windows, macOS ou Linux.",
+  "demo": "O MossDL segue um link alternativo, aguarda a contagem regressiva e mostra o progresso e o arquivo no histórico.",
+  "cards": [
+    [
+      "Downloads em partes",
+      "Use várias conexões por arquivo e retome transferências interrompidas. Defina limites de velocidade e de downloads simultâneos."
+    ],
+    [
+      "Explore uma página",
+      "Cole um link para ver os arquivos, as pastas e os servidores disponíveis. Selecione apenas o que quiser baixar."
+    ],
+    [
+      "Acompanhe as novidades",
+      "Assine canais e coleções para baixar novos arquivos automaticamente."
+    ],
+    [
+      "Escolha a conexão",
+      "Atribua a cada download uma interface de rede, um proxy HTTP ou SOCKS5 ou um túnel WireGuard."
+    ],
+    [
+      "Gerencie os CAPTCHAs",
+      "O MossDL aguarda a contagem regressiva e avisa quando o site precisa de uma ação sua. Conclua a verificação no navegador."
+    ]
+  ],
+  "extra": "O mecanismo em Rust usa 8 conexões por padrão e aceita até 32. Ele calcula o SHA-256 de cada arquivo e verifica os códigos MD5 ou SHA-1 fornecidos pelo servidor. Há suporte para links diretos, pastas na nuvem, Click’N’Load e transmissões HLS e DASH sem criptografia. O bloqueador de anúncios filtra as páginas durante a busca.",
+  "archives": "A extração automática é opcional. Os arquivos ZIP, 7z, TAR e gzip são extraídos primeiro em uma pasta temporária. Para RAR, instale o 7-Zip.",
+  "desktop": "Altere o idioma, o tema, a escala e a densidade das linhas no aplicativo. Organize os arquivos em pacotes e consulte o histórico de downloads concluídos.",
+  "benchTitle": "Primeiro lugar nos sete testes sem limite de velocidade",
+  "results": "Comparamos nove gerenciadores no Windows 11 com um servidor local e verificamos os arquivos com SHA-256. Confira os resultados e os dados em CSV.",
+  "single": "Um arquivo de 1 GiB",
+  "batch": "Lote de 100 arquivos de 10 MiB em comparação com o IDM",
+  "drops": "Interrupções forçadas a cada 16 MiB",
+  "browser": "O MossDL Capture envia links e downloads do Chrome, Edge, Brave e Firefox ao aplicativo pelo canal de mensagens local do navegador.",
+  "capture": "Clique com o botão direito para enviar um link, uma seleção ou todos os links da página.",
+  "sync": "Quando for preciso entrar em uma conta, você pode compartilhar os cookies daquele site com o aplicativo.",
+  "stream": "Identifique mídias e transmissões HLS ou DASH.",
+  "verify": "Os instaladores ainda não têm assinatura de código. Baixe o pacote na página oficial de versões e compare o SHA-256 com o valor em SHA256SUMS.txt antes de abrir o arquivo. O Windows SmartScreen ou o Gatekeeper do macOS podem exibir um aviso.",
+  "updates": "Procure novas versões em Configurações → Atualizações.",
+  "start": "Primeiros passos",
+  "steps": [
+    [
+      "Adicione um link",
+      "Cole uma URL direta ou abra a opção Explorar para analisar uma página."
+    ],
+    [
+      "Escolha os arquivos",
+      "Confira as pastas e os servidores e adicione a seleção à fila."
+    ],
+    [
+      "Acompanhe o download",
+      "Confira a velocidade, pause ou retome a transferência e encontre o resultado no histórico."
+    ]
+  ],
+  "questions": [
+    [
+      "Onde posso baixar o MossDL?",
+      "Escolha o instalador para o seu sistema na seção GitHub Releases do repositório oficial."
+    ],
+    [
+      "Como instalo a extensão?",
+      "Procure o MossDL Capture na Chrome Web Store ou no Firefox Add-ons. Também é possível acessar a extensão nas configurações do aplicativo."
+    ],
+    [
+      "Funciona com todos os sites?",
+      "O MossDL aceita links diretos e muitos serviços de hospedagem, mas nem todos os sites. Não há suporte para torrents, links magnet ou conteúdo protegido por DRM."
+    ],
+    [
+      "Posso retomar um download?",
+      "Sim. O progresso é salvo para continuar após uma queda de rede ou reinicialização, se o servidor permitir."
+    ],
+    [
+      "MossDownloader, MossDL e MDL são o mesmo projeto?",
+      "Sim. MossDownloader é o nome completo, MossDL é o nome curto e MDL é a abreviação."
+    ]
+  ],
+  "data": "O aplicativo não exige conta nem envia estatísticas de uso ou relatórios de falhas. Os registros ficam no computador e as credenciais são salvas no cofre do sistema. Listas de filtros, ícones de sites, buscas por atualizações e serviços opcionais de CAPTCHA podem gerar solicitações externas.",
+  "connections": "Se a conexão escolhida falhar, a transferência para. Quando a cota acaba, o MossDL pode mudar para outra conexão, inclusive a direta. Se você depende de uma VPN, desative a opção de usar a conexão direta como alternativa nas configurações de conexão.",
+  "build": "Instale o Node.js 22.6 ou posterior, Rust estável, Python 3 no PATH e os pré-requisitos do Tauri. A interface usa React e Tauri, o mecanismo de transferência usa Rust e os plugins de sites usam Python.",
+  "help": "Relate erros ou sugira melhorias no GitHub. Execute as verificações antes de enviar alterações. Comunique problemas de segurança em particular.",
+  "requestText": "Inclua um link de exemplo e explique o que acontece ao tentar baixar o arquivo.",
+  "featureTitle": "Controle cada download"
+}

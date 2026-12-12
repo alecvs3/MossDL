@@ -135,6 +135,14 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client, String> {
     build_client_inner(proxy, false)
 }
 
+fn normalize_proxy_url(endpoint: &str) -> std::borrow::Cow<'_, str> {
+    if endpoint.len() >= 9 && endpoint[..9].eq_ignore_ascii_case("socks5://") {
+        std::borrow::Cow::Owned(format!("socks5h://{}", &endpoint[9..]))
+    } else {
+        std::borrow::Cow::Borrowed(endpoint)
+    }
+}
+
 fn build_client_inner(proxy: Option<&str>, allow_h2: bool) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent("transfer-manager-rust-core/0.1")
@@ -153,9 +161,12 @@ fn build_client_inner(proxy: Option<&str>, allow_h2: bool) -> Result<Client, Str
         builder = builder.http1_only();
     }
     if let Some(endpoint) = proxy.map(str::trim).filter(|value| !value.is_empty()) {
+        // Always route DNS through SOCKS5 proxies (socks5h://) to prevent ISP
+        // DNS leaks and allow .onion destinations.
+        let normalized = normalize_proxy_url(endpoint);
         // no_proxy is deliberately not honoured: the route profile is an
         // explicit user choice, so leaking around it would defeat the point.
-        let proxy = reqwest::Proxy::all(endpoint)
+        let proxy = reqwest::Proxy::all(normalized.as_ref())
             .map_err(|error| format!("route proxy {endpoint} is unusable: {error}"))?;
         builder = builder.proxy(proxy);
     } else {

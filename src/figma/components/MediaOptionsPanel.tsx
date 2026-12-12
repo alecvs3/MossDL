@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   getMediaCapabilities,
   getMediaPreview,
@@ -14,8 +15,17 @@ import {
   type MediaPlaylistMode,
   type MediaPreview,
   type MediaSubtitlesMode,
+  type ProviderTreeItem,
 } from "../../api";
+import { allFileIds, buildPickerTree } from "../../treePicker";
 import { Icon, ic } from "../icons";
+import { ProviderTreePicker } from "./ProviderTreePicker";
+
+export type SelectedPlaylistItem = {
+  url: string;
+  displayName?: string;
+  trackMetadata?: Record<string, unknown>;
+};
 
 export const DEFAULT_MEDIA_OPTIONS: Required<
   Pick<
@@ -52,7 +62,12 @@ const RES_OPTIONS: Array<{ value: MediaMaxResolution; label: string; height: num
 
 export function looksLikePlaylistUrl(url: string): boolean {
   const lower = url.toLowerCase();
-  return lower.includes("list=") || lower.includes("/playlist") || lower.includes("/sets/");
+  return (
+    lower.includes("list=") ||
+    lower.includes("/playlist") ||
+    lower.includes("/sets/") ||
+    lower.includes("/album/")
+  );
 }
 
 function fmtDuration(seconds: number | null | undefined): string {
@@ -74,13 +89,13 @@ function hostLabel(url: string): string {
   }
 }
 
-function summarizeOptions(opts: MediaOptions, ffOk: boolean): string {
+function summarizeOptions(opts: MediaOptions, ffOk: boolean, isAudioCollection = false): string {
   const mode = opts.mediaMode ?? "video_audio";
-  if (mode === "audio_only") {
+  if (mode === "audio_only" || isAudioCollection) {
     const fmt = (opts.mediaAudioFormat ?? "best").toUpperCase();
     const label = fmt === "BEST" ? "Best audio" : fmt;
     const br = ["MP3", "M4A", "OPUS"].includes(fmt) && ffOk ? ` · ${opts.mediaAudioBitrate ?? "192"}k` : "";
-    return `Audio only · ${label}${br}`;
+    return `${isAudioCollection && mode !== "audio_only" ? "Audio" : "Audio only"} · ${label}${br}`;
   }
   const res = opts.mediaMaxResolution ?? "best";
   const resLabel = res === "best" ? "Best available" : `${res}p`;
@@ -90,8 +105,39 @@ function summarizeOptions(opts: MediaOptions, ffOk: boolean): string {
   return `${resLabel} · ${contLabel} · ${modeLabel}`;
 }
 
+function buildSelectedItemsFromTree(
+  treeItems: ProviderTreeItem[],
+  selectedIds: string[],
+  inspection: MediaInspection
+): SelectedPlaylistItem[] {
+  const selectedSet = new Set(selectedIds);
+  const totalFiles = treeItems.filter((item) => item.metadata?.type !== "folder" && !item.drm_protected).length;
+  const items: SelectedPlaylistItem[] = [];
+  for (const item of treeItems) {
+    if (item.metadata?.type === "folder" || item.drm_protected) continue;
+    const id = item.item_id || "";
+    if (!selectedSet.has(id)) continue;
+    const url = item.source_url || String(item.metadata?.source_url || "");
+    if (!url) continue;
+    items.push({
+      url,
+      displayName: item.display_name,
+      trackMetadata: {
+        ...(item.metadata || {}),
+        album: item.metadata?.album || inspection.title || undefined,
+        album_artist: item.metadata?.album_artist || inspection.uploader || undefined,
+        track_number: item.track_number ?? item.metadata?.track_number,
+        track_total: item.metadata?.track_total ?? (totalFiles > 1 ? totalFiles : undefined),
+        thumbnail: item.thumbnail || inspection.thumbnail || undefined,
+      },
+    });
+  }
+  return items;
+}
+
 export function MediaOptionsPanel({
   url,
+  isAudioOnly = false,
   name,
   onNameChange,
   options,
@@ -100,10 +146,12 @@ export function MediaOptionsPanel({
   onSaveAsDefaultChange,
   selectedPlaylistUrls,
   onSelectedPlaylistUrlsChange,
+  onSelectedPlaylistItemsChange,
   onDiscoveredTitle,
   onOpenMediaSettings,
 }: {
   url: string;
+  isAudioOnly?: boolean;
   name: string;
   onNameChange: (value: string) => void;
   options: MediaOptions;
@@ -112,15 +160,19 @@ export function MediaOptionsPanel({
   onSaveAsDefaultChange: (value: boolean) => void;
   selectedPlaylistUrls?: string[] | null;
   onSelectedPlaylistUrlsChange?: (urls: string[] | null) => void;
+  onSelectedPlaylistItemsChange?: (items: SelectedPlaylistItem[] | null) => void;
   onDiscoveredTitle?: (title: string) => void;
   onOpenMediaSettings?: () => void;
 }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [caps, setCaps] = useState<MediaCapabilities | null>(null);
   const [preview, setPreview] = useState<MediaPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [inspecting, setInspecting] = useState(false);
   const [inspection, setInspection] = useState<MediaInspection | null>(null);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+  const [selectedTreeIds, setSelectedTreeIds] = useState<string[]>([]);
 
   useEffect(() => {
     let alive = true;
@@ -138,6 +190,7 @@ export function MediaOptionsPanel({
     let alive = true;
     setPreview(null);
     setInspection(null);
+    setInspectError(null);
     setPreviewLoading(true);
     setInspecting(false);
 
@@ -160,16 +213,45 @@ export function MediaOptionsPanel({
         const res = await inspectMedia(url, options);
         if (alive && res) {
           setInspection(res);
+          setInspectError(null);
           if (res.title && onDiscoveredTitle) onDiscoveredTitle(res.title);
-          if (res.is_playlist && res.entries && res.entries.length > 0 && onSelectedPlaylistUrlsChange) {
-            const initial = res.entries.slice(0, res.entries.length <= 30 ? res.entries.length : 10).map((e) => e.url);
-            onSelectedPlaylistUrlsChange(initial);
-          } else if (onSelectedPlaylistUrlsChange) {
-            onSelectedPlaylistUrlsChange(null);
+          if (res.tree_items && res.tree_items.length > 0) {
+            const roots = buildPickerTree(res.tree_items);
+            const allDownloadable = allFileIds(roots);
+            const initialIds = allDownloadable.length <= 50 ? allDownloadable : allDownloadable.slice(0, 20);
+            setSelectedTreeIds(initialIds);
+            const selectedItems = buildSelectedItemsFromTree(res.tree_items, initialIds, res);
+            onSelectedPlaylistItemsChange?.(selectedItems);
+            onSelectedPlaylistUrlsChange?.(selectedItems.map((item) => item.url));
+          } else if (res.is_playlist && res.entries && res.entries.length > 0) {
+            const slice = res.entries.filter((e) => !e.drm_protected).slice(0, res.entries.length <= 30 ? res.entries.length : 10);
+            onSelectedPlaylistItemsChange?.(
+              slice.map((e, idx) => ({
+                url: e.url,
+                displayName: e.title,
+                trackMetadata: {
+                  album: e.album || res.title || undefined,
+                  album_artist: e.album_artist || e.artist || res.uploader || undefined,
+                  artist: e.artist || undefined,
+                  track_number: e.track_number ?? (idx + 1),
+                  track_total: slice.length,
+                  release_year: e.release_year ?? undefined,
+                  genre: e.genre ?? undefined,
+                  thumbnail: e.thumbnail || res.thumbnail || undefined,
+                },
+              }))
+            );
+            onSelectedPlaylistUrlsChange?.(slice.map((e) => e.url));
+          } else {
+            setSelectedTreeIds([]);
+            onSelectedPlaylistItemsChange?.(null);
+            onSelectedPlaylistUrlsChange?.(null);
           }
         }
-      } catch {
-        // Non-fatal: Download still resolves fresh if needed.
+      } catch (err) {
+        if (alive) {
+          setInspectError(err instanceof Error ? err.message : String(err || "Stream inspection failed"));
+        }
       } finally {
         if (alive) setInspecting(false);
       }
@@ -190,8 +272,18 @@ export function MediaOptionsPanel({
   const embedMeta = options.mediaEmbedMetadata ?? true;
   const playlist: MediaPlaylistMode = options.mediaPlaylist ?? "single";
   const isPlaylistUrl = useMemo(() => looksLikePlaylistUrl(url) || Boolean(inspection?.is_playlist), [url, inspection]);
-  const showBitrate = mode === "audio_only" && ["mp3", "m4a", "opus"].includes(audioFmt) && ffOk;
-  const summary = useMemo(() => summarizeOptions(options, ffOk), [options, ffOk]);
+  const isAudioCollection = Boolean(isAudioOnly || inspection?.is_audio_collection);
+  const effectiveMode: MediaMode = isAudioCollection ? "audio_only" : mode;
+  const showBitrate = effectiveMode === "audio_only" && ["mp3", "m4a", "opus"].includes(audioFmt) && ffOk;
+  const summary = useMemo(() => summarizeOptions(options, ffOk, isAudioCollection), [options, ffOk, isAudioCollection]);
+
+  const handleTreeSelectionChange = (ids: string[]) => {
+    setSelectedTreeIds(ids);
+    if (!inspection?.tree_items?.length) return;
+    const items = buildSelectedItemsFromTree(inspection.tree_items, ids, inspection);
+    onSelectedPlaylistItemsChange?.(items);
+    onSelectedPlaylistUrlsChange?.(items.map((item) => item.url));
+  };
 
   const patch = (partial: Partial<MediaOptions>) => onChange({ ...options, ...partial });
 
@@ -215,7 +307,7 @@ export function MediaOptionsPanel({
             width: 136,
             height: 76,
             background: "var(--surface-05)",
-            border: "1px solid var(--line-08)",
+            border: "1px solid var(--line-09)",
           }}
         >
           {preview?.thumbnail_data_url ? (
@@ -253,13 +345,17 @@ export function MediaOptionsPanel({
             className="win-input w-full"
             value={name}
             onChange={(event) => onNameChange(event.target.value)}
-            placeholder={previewLoading ? "Fetching video title…" : "Name is picked up automatically when the download starts"}
+            placeholder={
+              previewLoading
+                ? (isAudioCollection ? "Fetching track title…" : "Fetching video title…")
+                : "Name is picked up automatically when the download starts"
+            }
             style={{ fontSize: "12.5px", fontWeight: 600, padding: "4px 8px" }}
-            aria-label="Video title"
+            aria-label={isAudioCollection ? "Track title" : "Video title"}
           />
-          <div className="flex items-center gap-1.5 min-w-0 flex-wrap" style={{ fontSize: "10.5px", color: "var(--ink-55)" }}>
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap" style={{ fontSize: "10.5px", color: "var(--ink-50)" }}>
             {author && (
-              <span className="truncate font-medium" style={{ color: "var(--ink-75)", maxWidth: 200 }}>
+              <span className="truncate font-medium" style={{ color: "var(--ink-70)", maxWidth: 200 }}>
                 {author}
               </span>
             )}
@@ -275,15 +371,34 @@ export function MediaOptionsPanel({
                   lineHeight: 1.1,
                 }}
               >
-                Up to {maxAvailableHeight}p
+                {t("shellExt.mediaUpToHeight", { height: maxAvailableHeight })}
+              </span>
+            ) : isAudioCollection && !inspecting ? (
+              <span
+                className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold"
+                style={{
+                  background: "var(--accent-soft)",
+                  color: "var(--accent-light)",
+                  border: "1px solid var(--accent-line)",
+                  lineHeight: 1.1,
+                }}
+              >
+                {t("shellExt.mediaAudioOnly")}
               </span>
             ) : inspecting ? (
               <span className="flex items-center gap-1" style={{ fontSize: "10px", color: "var(--ink-40)" }}>
                 <span className="spin"><Icon d={ic.refreshCw} size={9} /></span>
-                Checking streams…
+                {t("shellExt.mediaCheckingStreams")}
               </span>
             ) : null}
           </div>
+          {inspectError && !inspecting && (
+            <p className="truncate" style={{ fontSize: "10px", color: "var(--warning)" }} title={inspectError}>
+              {/client challenge|captcha|cloudflare|verify you are human/i.test(inspectError)
+                ? t("shellExt.mediaAntiBotChallenge")
+                : inspectError}
+            </p>
+          )}
           {description && (
             <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-40)" }} title={description}>
               {description}
@@ -292,16 +407,30 @@ export function MediaOptionsPanel({
         </div>
       </div>
 
-      {/* Selectable track/video list when yt-dlp detects a playlist, set, or artist profile */}
-      {inspection?.is_playlist && inspection.entries && inspection.entries.length > 0 && onSelectedPlaylistUrlsChange && (
+      {/* Unified ProviderTreePicker for albums, playlists, sets, and artist profiles */}
+      {inspection?.tree_items && inspection.tree_items.length > 0 ? (
+        <div style={{ borderTop: "1px solid var(--line-06)", background: "var(--surface-02)" }}>
+          <ProviderTreePicker
+            items={inspection.tree_items}
+            selectedIds={selectedTreeIds}
+            onSelectionChange={handleTreeSelectionChange}
+            heading={isAudioCollection ? t("shellExt.mediaAlbumTracks") : t("shellExt.mediaPlaylistItems")}
+            itemNoun={isAudioCollection ? t("shellExt.mediaTracksNoun") : t("shellExt.mediaItemsNoun")}
+            totalCountHint={inspection.playlist_count}
+            embedded
+          />
+        </div>
+      ) : inspection?.is_playlist && inspection.entries && inspection.entries.length > 0 && onSelectedPlaylistUrlsChange ? (
         <div
           className="px-3 py-2 space-y-1.5"
           style={{ borderTop: "1px solid var(--line-06)", background: "var(--surface-02)" }}
         >
           <div className="flex items-center justify-between gap-2">
-            <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--ink-75)" }}>
-              {selectedPlaylistUrls?.length ?? 0} of {inspection.entries.length}
-              {inspection.playlist_count > inspection.entries.length ? ` (showing first ${inspection.entries.length} of ${inspection.playlist_count})` : ""} items selected
+            <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--ink-70)" }}>
+              {t("shellExt.mediaPlaylistSelectedSummary", { selected: selectedPlaylistUrls?.length ?? 0, total: inspection.entries.length })}
+              {inspection.playlist_count > inspection.entries.length
+                ? ` ${t("shellExt.providerShowingFirst", { shown: inspection.entries.length, total: inspection.playlist_count })}`
+                : ""}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -310,7 +439,7 @@ export function MediaOptionsPanel({
                 style={{ fontSize: "10px", color: "var(--accent-light)" }}
                 onClick={() => onSelectedPlaylistUrlsChange(inspection.entries!.map((e) => e.url))}
               >
-                All
+                {t("shellExt.all")}
               </button>
               <button
                 type="button"
@@ -318,7 +447,7 @@ export function MediaOptionsPanel({
                 style={{ fontSize: "10px", color: "var(--ink-50)" }}
                 onClick={() => onSelectedPlaylistUrlsChange([])}
               >
-                None
+                {t("shellExt.none")}
               </button>
             </div>
           </div>
@@ -349,7 +478,7 @@ export function MediaOptionsPanel({
             })}
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Compact always-visible preset bar */}
       <div
@@ -367,34 +496,52 @@ export function MediaOptionsPanel({
             <span
               className="px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0"
               style={{
-                background: playlist === "all" ? "var(--accent-soft)" : "var(--surface-05)",
-                color: playlist === "all" ? "var(--accent-light)" : "var(--ink-50)",
-                border: `1px solid ${playlist === "all" ? "var(--accent-line)" : "var(--line-08)"}`,
+                background:
+                  inspection?.tree_items?.length || playlist === "all"
+                    ? "var(--accent-soft)"
+                    : "var(--surface-05)",
+                color:
+                  inspection?.tree_items?.length || playlist === "all"
+                    ? "var(--accent-light)"
+                    : "var(--ink-50)",
+                border: `1px solid ${
+                  inspection?.tree_items?.length || playlist === "all"
+                    ? "var(--accent-line)"
+                    : "var(--line-09)"
+                }`,
               }}
             >
-              {playlist === "all"
-                ? `Playlist${inspection?.playlist_count ? ` (${inspection.playlist_count})` : ""}`
-                : "Single video"}
+              {inspection?.tree_items?.length
+                ? (isAudioCollection
+                    ? t("shellExt.mediaAlbumRatio", { selected: selectedTreeIds.length, total: inspection.playlist_count || selectedTreeIds.length })
+                    : t("shellExt.mediaPlaylistRatio", { selected: selectedTreeIds.length, total: inspection.playlist_count || selectedTreeIds.length }))
+                : playlist === "all"
+                ? (inspection?.playlist_count
+                    ? t("shellExt.mediaPlaylistCount", { count: inspection.playlist_count })
+                    : t("shellExt.mediaPlaylist"))
+                : isAudioCollection
+                ? t("shellExt.mediaSingleTrack")
+                : t("shellExt.mediaSingleVideo")}
             </span>
           )}
           {caps && !caps.ffmpeg_available && (
             <span
               className="px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0"
-              title="Install FFmpeg to unlock HD/4K DASH muxing and audio conversion"
-              style={{ background: "rgba(245,158,11,0.14)", color: "#fbbf24", border: "1px solid rgba(245,158,11,0.3)" }}
+              title={t("shellExt.mediaInstallFfmpegTitle")}
+              style={{ background: "rgba(245,158,11,0.14)", color: "var(--warning)", border: "1px solid rgba(245,158,11,0.3)" }}
             >
-              No FFmpeg
+              {t("shellExt.mediaNoFfmpeg")}
             </span>
           )}
         </div>
         <button
           type="button"
-          className="win-btn shrink-0 flex items-center gap-1"
+          className="ui-btn shrink-0 flex items-center gap-1"
           style={{ fontSize: "11px", padding: "3px 9px" }}
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
         >
-          <span>{expanded ? "Hide options" : "Options"}</span>
+          <span>{expanded ? t("shellExt.mediaHideOptions") : t("shellExt.mediaOptions")}</span>
           <span style={{ display: "inline-flex", transform: expanded ? "rotate(180deg)" : undefined, transition: "transform 150ms ease" }}>
             <Icon d={ic.chevronDown} size={11} />
           </span>
@@ -407,57 +554,62 @@ export function MediaOptionsPanel({
           className="px-3 pb-3 pt-2.5 space-y-3"
           style={{ borderTop: "1px solid var(--line-06)", background: "var(--surface-02)" }}
         >
-          {/* Mode segmented control */}
-          <div className="flex items-center justify-between gap-2">
-            <div
-              className="inline-flex rounded-lg p-0.5"
-              style={{ background: "var(--surface-04)", border: "1px solid var(--line-07)" }}
-              role="radiogroup"
-              aria-label="Media mode"
-            >
-              {(
-                [
-                  ["video_audio", "Video + Audio"],
-                  ["audio_only", "Audio only"],
-                  ["video_only", "Video only"],
-                ] as Array<[MediaMode, string]>
-              ).map(([value, label]) => {
-                const active = mode === value;
-                return (
-                  <button
-                    key={value}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => patch({ mediaMode: value })}
-                    className="px-2.5 py-1 rounded-md transition-colors"
-                    style={{
-                      fontSize: "11px",
-                      fontWeight: active ? 600 : 500,
-                      background: active ? "var(--accent-soft)" : "transparent",
-                      color: active ? "var(--accent-light)" : "var(--ink-55)",
-                      border: active ? "1px solid var(--accent-line)" : "1px solid transparent",
-                    }}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+          {/* Mode segmented control (hidden for inherently audio-only sites) */}
+          {!isAudioCollection && (
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className="inline-flex rounded-lg p-0.5"
+                style={{ background: "var(--surface-04)", border: "1px solid var(--line-07)" }}
+                role="radiogroup"
+                aria-label={t("shellExt.mediaModeAria")}
+              >
+                {(
+                  [
+                    ["video_audio", t("shellExt.mediaVideoAudio")],
+                    ["audio_only", t("shellExt.mediaAudioOnly")],
+                    ["video_only", t("shellExt.mediaVideoOnly")],
+                  ] as Array<[MediaMode, string]>
+                ).map(([value, label]) => {
+                  const active = mode === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => patch({ mediaMode: value })}
+                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                        active ? "" : "hover:bg-[var(--surface-06)]"
+                      }`}
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: active ? 600 : 500,
+                        background: active ? "var(--accent-soft)" : undefined,
+                        color: active ? "var(--accent-light)" : "var(--ink-50)",
+                        border: active ? "1px solid var(--accent-line)" : "1px solid transparent",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
 
-            {inspection?.available_heights && inspection.available_heights.length > 0 && (
-              <span className="truncate text-[10px]" style={{ color: "var(--ink-45)" }}>
-                {inspection.available_heights.slice(0, 5).map((h) => `${h}p`).join(" · ")}
-              </span>
-            )}
-          </div>
+              {inspection?.available_heights && inspection.available_heights.length > 0 && (
+                <span className="truncate text-[10px]" style={{ color: "var(--ink-45)" }}>
+                  {inspection.available_heights.slice(0, 5).map((h) => `${h}p`).join(" · ")}
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Dynamic 2-column format controls */}
-          {mode !== "audio_only" ? (
+          {effectiveMode !== "audio_only" ? (
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block">
                 <span className="block mb-1" style={{ fontSize: "10px", fontWeight: 600, color: "var(--ink-50)" }}>
-                  Max quality
+                  {t("shellExt.mediaMaxQuality")}
                 </span>
                 <select
                   className="win-select w-full"
@@ -469,7 +621,7 @@ export function MediaOptionsPanel({
                     const unavailable = maxAvailableHeight !== null && opt.height !== null && opt.height > maxAvailableHeight;
                     return (
                       <option key={opt.value} value={opt.value} disabled={unavailable && maxRes !== opt.value}>
-                        {opt.label}{unavailable ? " (not available)" : ""}
+                        {opt.label}{unavailable ? ` ${t("shellExt.mediaNotAvailable")}` : ""}
                       </option>
                     );
                   })}
@@ -478,7 +630,7 @@ export function MediaOptionsPanel({
 
               <label className="block">
                 <span className="block mb-1" style={{ fontSize: "10px", fontWeight: 600, color: "var(--ink-50)" }}>
-                  Container
+                  {t("shellExt.mediaContainer")}
                 </span>
                 <select
                   className="win-select w-full"
@@ -486,10 +638,10 @@ export function MediaOptionsPanel({
                   value={container}
                   onChange={(e) => patch({ mediaContainer: e.target.value as MediaContainer })}
                 >
-                  <option value="auto">Auto (best)</option>
-                  <option value="mp4" disabled={!ffOk && container !== "mp4"}>MP4 (compatible){!ffOk ? " — needs FFmpeg" : ""}</option>
-                  <option value="mkv" disabled={!ffOk && container !== "mkv"}>MKV (lossless){!ffOk ? " — needs FFmpeg" : ""}</option>
-                  <option value="webm" disabled={!ffOk && container !== "webm"}>WebM{!ffOk ? " — needs FFmpeg" : ""}</option>
+                  <option value="auto">{t("shellExt.mediaContainerAuto")}</option>
+                  <option value="mp4" disabled={!ffOk && container !== "mp4"}>{t("shellExt.mediaContainerMp4")}{!ffOk ? ` ${t("shellExt.mediaNeedsFfmpegSuffix")}` : ""}</option>
+                  <option value="mkv" disabled={!ffOk && container !== "mkv"}>{t("shellExt.mediaContainerMkv")}{!ffOk ? ` ${t("shellExt.mediaNeedsFfmpegSuffix")}` : ""}</option>
+                  <option value="webm" disabled={!ffOk && container !== "webm"}>{t("shellExt.mediaContainerWebm")}{!ffOk ? ` ${t("shellExt.mediaNeedsFfmpegSuffix")}` : ""}</option>
                 </select>
               </label>
             </div>
@@ -497,26 +649,31 @@ export function MediaOptionsPanel({
             <div className={`grid gap-2.5 ${showBitrate ? "grid-cols-2" : "grid-cols-1"}`}>
               <label className="block">
                 <span className="block mb-1" style={{ fontSize: "10px", fontWeight: 600, color: "var(--ink-50)" }}>
-                  Audio format
+                  {t("shellExt.mediaAudioFormat")}
                 </span>
                 <select
                   className="win-select w-full"
                   style={{ fontSize: "11.5px" }}
                   value={audioFmt}
-                  onChange={(e) => patch({ mediaAudioFormat: e.target.value as MediaAudioFormat })}
+                  onChange={(e) =>
+                    patch({
+                      mediaAudioFormat: e.target.value as MediaAudioFormat,
+                      ...(isAudioCollection ? { mediaMode: "audio_only" } : {}),
+                    })
+                  }
                 >
-                  <option value="best">Best (original stream)</option>
-                  <option value="mp3" disabled={!ffOk && audioFmt !== "mp3"}>MP3{!ffOk ? " — needs FFmpeg" : ""}</option>
-                  <option value="m4a" disabled={!ffOk && audioFmt !== "m4a"}>M4A (AAC){!ffOk ? " — needs FFmpeg" : ""}</option>
-                  <option value="flac" disabled={!ffOk && audioFmt !== "flac"}>FLAC (lossless){!ffOk ? " — needs FFmpeg" : ""}</option>
-                  <option value="opus" disabled={!ffOk && audioFmt !== "opus"}>Opus{!ffOk ? " — needs FFmpeg" : ""}</option>
+                  <option value="best">{t("shellExt.mediaAudioBest")}</option>
+                  <option value="mp3" disabled={!ffOk && audioFmt !== "mp3"}>{t("shellExt.mediaAudioMp3")}{!ffOk ? ` ${t("shellExt.mediaNeedsFfmpegSuffix")}` : ""}</option>
+                  <option value="m4a" disabled={!ffOk && audioFmt !== "m4a"}>{t("shellExt.mediaAudioM4a")}{!ffOk ? ` ${t("shellExt.mediaNeedsFfmpegSuffix")}` : ""}</option>
+                  <option value="flac" disabled={!ffOk && audioFmt !== "flac"}>{t("shellExt.mediaAudioFlac")}{!ffOk ? ` ${t("shellExt.mediaNeedsFfmpegSuffix")}` : ""}</option>
+                  <option value="opus" disabled={!ffOk && audioFmt !== "opus"}>{t("shellExt.mediaAudioOpus")}{!ffOk ? ` ${t("shellExt.mediaNeedsFfmpegSuffix")}` : ""}</option>
                 </select>
               </label>
 
               {showBitrate && (
                 <label className="block">
                   <span className="block mb-1" style={{ fontSize: "10px", fontWeight: 600, color: "var(--ink-50)" }}>
-                    Bitrate
+                    {t("shellExt.mediaBitrate")}
                   </span>
                   <select
                     className="win-select w-full"
@@ -524,9 +681,9 @@ export function MediaOptionsPanel({
                     value={audioBitrate}
                     onChange={(e) => patch({ mediaAudioBitrate: e.target.value as MediaAudioBitrate })}
                   >
-                    <option value="320">320 kbps</option>
-                    <option value="192">192 kbps</option>
-                    <option value="128">128 kbps</option>
+                    <option value="320">{t("shellExt.mediaBitrateKbps", { rate: 320 })}</option>
+                    <option value="192">{t("shellExt.mediaBitrateKbps", { rate: 192 })}</option>
+                    <option value="128">{t("shellExt.mediaBitrateKbps", { rate: 128 })}</option>
                   </select>
                 </label>
               )}
@@ -535,18 +692,18 @@ export function MediaOptionsPanel({
 
           {/* Contextual toggles row */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-0.5">
-            {mode !== "audio_only" && (
-              <label className="flex items-center gap-1.5" style={{ fontSize: "11px", color: "var(--ink-65)" }}>
-                <span>Subtitles:</span>
+            {effectiveMode !== "audio_only" && (
+              <label className="flex items-center gap-1.5" style={{ fontSize: "11px", color: "var(--ink-60)" }}>
+                <span>{t("shellExt.mediaSubtitlesLabel")}</span>
                 <select
                   className="win-select"
                   style={{ fontSize: "11px", padding: "2px 6px" }}
                   value={subtitles}
                   onChange={(e) => patch({ mediaSubtitles: e.target.value as MediaSubtitlesMode })}
                 >
-                  <option value="off">Off</option>
-                  <option value="embed" disabled={!ffOk && subtitles !== "embed"}>Embed</option>
-                  <option value="sidecar">Separate</option>
+                  <option value="off">{t("shellExt.mediaSubtitlesOff")}</option>
+                  <option value="embed" disabled={!ffOk && subtitles !== "embed"}>{t("shellExt.mediaSubtitlesEmbed")}</option>
+                  <option value="sidecar">{t("shellExt.mediaSubtitlesSeparate")}</option>
                 </select>
               </label>
             )}
@@ -554,7 +711,7 @@ export function MediaOptionsPanel({
             <label
               className="flex items-center gap-1.5 cursor-pointer"
               style={{ fontSize: "11px", color: ffOk ? "var(--ink-70)" : "var(--ink-35)" }}
-              title={ffOk ? "Write title & creator tags into the muxed file" : "Requires FFmpeg"}
+              title={ffOk ? t("shellExt.mediaEmbedMetadataTitle") : t("shellExt.mediaRequiresFfmpeg")}
             >
               <input
                 type="checkbox"
@@ -562,7 +719,7 @@ export function MediaOptionsPanel({
                 disabled={!ffOk}
                 onChange={(e) => patch({ mediaEmbedMetadata: e.target.checked })}
               />
-              <span>Embed metadata</span>
+              <span>{t("shellExt.mediaEmbedMetadata")}</span>
             </label>
 
             <label
@@ -574,16 +731,16 @@ export function MediaOptionsPanel({
                 checked={playlist === "all"}
                 onChange={(e) => patch({ mediaPlaylist: e.target.checked ? "all" : "single" })}
               />
-              <span>Download full playlist</span>
+              <span>{t("shellExt.mediaDownloadFullPlaylist")}</span>
             </label>
           </div>
 
           {caps && !caps.ffmpeg_available && (
             <div
               className="rounded-lg px-2.5 py-1.5"
-              style={{ fontSize: "10.5px", background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.28)", color: "#fbbf24" }}
+              style={{ fontSize: "10.5px", background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.28)", color: "var(--warning)" }}
             >
-              FFmpeg wasn&apos;t found — downloads use single-file streams (up to 360p on YouTube). Install FFmpeg or set its path in Media settings to unlock 1080p/4K and audio conversion.
+              {t("shellExt.mediaFfmpegMissingBanner")}
             </div>
           )}
 
@@ -592,13 +749,13 @@ export function MediaOptionsPanel({
             className="pt-2 flex items-center justify-between gap-2"
             style={{ borderTop: "1px solid var(--line-06)" }}
           >
-            <label className="flex items-center gap-1.5 cursor-pointer" style={{ fontSize: "11px", color: "var(--ink-75)" }}>
+            <label className="flex items-center gap-1.5 cursor-pointer" style={{ fontSize: "11px", color: "var(--ink-70)" }}>
               <input
                 type="checkbox"
                 checked={saveAsDefault}
                 onChange={(e) => onSaveAsDefaultChange(e.target.checked)}
               />
-              <span>Save as default for future videos</span>
+              <span>{t("shellExt.mediaSaveAsDefault")}</span>
             </label>
 
             {onOpenMediaSettings && (
@@ -608,7 +765,7 @@ export function MediaOptionsPanel({
                 style={{ fontSize: "10.5px", color: "var(--accent-light)" }}
                 onClick={onOpenMediaSettings}
               >
-                Media settings…
+                {t("shellExt.mediaSettingsLink")}
               </button>
             )}
           </div>

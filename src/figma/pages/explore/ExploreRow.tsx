@@ -2,6 +2,8 @@
 // site/page rows are bands with a favicon tile and a summary, groups are
 // small headings, files are indented with a muted file-type tile.
 import React from "react";
+import { useTranslation } from "react-i18next";
+import i18n from "../../../i18n";
 import { formatBytes } from "../../../lib/format";
 import { Icon, ic } from "../../icons";
 import { SiteIcon } from "../../ui/SiteIcon";
@@ -13,9 +15,16 @@ import type { CheckState, Row, summarize } from "./exploreView";
 const TYPE_ICON: Partial<Record<ExploreNode["type"], string>> = {
   button: ic.cursor, step: ic.step, folder: ic.folder, link: ic.link,
 };
-const TYPE_WORD: Record<ExploreNode["type"], string> = {
-  site: "Site", source: "Page", group: "Group", button: "Button", step: "Step", folder: "Folder", link: "Link", file: "File",
-};
+const TYPE_WORD_KEY = {
+  site: "exploreExt.rowTypeSite",
+  source: "exploreExt.rowTypePage",
+  group: "exploreExt.rowTypeGroup",
+  button: "exploreExt.rowTypeButton",
+  step: "exploreExt.rowTypeStep",
+  folder: "exploreExt.rowTypeFolder",
+  link: "exploreExt.rowTypeLink",
+  file: "exploreExt.rowTypeFile",
+} as const satisfies Record<ExploreNode["type"], string>;
 const INDENT = 18;
 
 export function HostIcon({ host, size = 14 }: { host?: string; size?: number }) {
@@ -25,16 +34,15 @@ export function HostIcon({ host, size = 14 }: { host?: string; size?: number }) 
 export function ago(ms?: number): string {
   if (!ms) return "";
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  if (s < 45) return "just now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} d ago`;
+  if (s < 45) return i18n.t("exploreExt.timeJustNow");
+  if (s < 3600) return i18n.t("exploreExt.timeMinAgo", { count: Math.round(s / 60) });
+  if (s < 86400) return i18n.t("exploreExt.timeHourAgo", { count: Math.round(s / 3600) });
+  return i18n.t("exploreExt.timeDayAgo", { count: Math.round(s / 86400) });
 }
-
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function ExploreRow({
   row, columns, check, open, focused, fresh, queued, summary, onToggleOpen, onCheck, onPrimary, onMenu,
+  canDownloadFolder,
 }: {
   row: Row;
   columns: ColumnLayout;
@@ -46,11 +54,13 @@ export function ExploreRow({
   fresh: boolean;
   /** Totals for header rows (site, page, group). */
   summary?: ReturnType<typeof summarize>;
+  canDownloadFolder?: boolean;
   onToggleOpen: () => void;
   onCheck: (e: React.MouseEvent) => void;
   onPrimary: () => void;
   onMenu: (e: React.MouseEvent) => void;
 }) {
+  const { t } = useTranslation();
   const n = row.node;
   const header = n.type === "site" || n.type === "source";
   // A page under its site's header is named by its path; the site is already said.
@@ -59,11 +69,24 @@ export function ExploreRow({
   const hasKids = n.children.length > 0 || Boolean(n.busy);
   const canFollow = Boolean(n.followable && n.type !== "file");
   const canDownload = n.type === "file" && Boolean(n.url);
-  const canPrimary = canFollow || canDownload || (header && Boolean(summary?.files));
-  const primaryLabel = canFollow ? "Follow" : header ? "Download best match" : "Add to Downloads";
+  const canPrimary = canFollow || canDownload || (header && (Boolean(summary?.files) || Boolean(canDownloadFolder))) || (n.type === "folder" && Boolean(canDownloadFolder));
+  const primaryLabel = canFollow
+    ? t("exploreExt.rowFollow")
+    : header
+      ? t("exploreExt.rowDownloadBestMatch")
+      : n.type === "folder"
+        ? t("exploreExt.rowDownloadAllParts")
+        : t("exploreExt.rowAddToDownloads");
   const size = n.size ?? (header && summary?.size ? summary.size : null);
   const match = n.match ?? (header ? summary?.best : undefined);
-  const label = [TYPE_WORD[n.type], n.label, size ? formatBytes(size) : n.sizeText, n.host, match ? `${match}% match` : "", queued ? "in Downloads" : ""]
+  const label = [
+    t(TYPE_WORD_KEY[n.type]),
+    n.label,
+    size ? formatBytes(size) : n.sizeText,
+    n.host,
+    match ? t("exploreExt.rowMatchPercent", { match }) : "",
+    queued ? t("exploreExt.rowInDownloadsLower") : "",
+  ]
     .filter(Boolean).join(", ");
 
   const icon = header ? (
@@ -93,7 +116,7 @@ export function ExploreRow({
               className={`xp-check ${check}`}
               data-check
               onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); onCheck(e); }}
-              title={check === "on" ? "Unselect" : "Select"}
+              title={check === "on" ? t("exploreExt.rowUnselect") : t("exploreExt.rowSelect")}
               aria-hidden="true"
             />
           ),
@@ -102,29 +125,29 @@ export function ExploreRow({
               <span
                 className={`xp-chev${hasKids ? "" : " none"}${open ? " open" : ""}`}
                 onMouseDown={(e) => { e.stopPropagation(); if (hasKids) onToggleOpen(); }}
-                title={open ? "Collapse" : "Expand"}
+                title={open ? t("exploreExt.rowCollapse") : t("exploreExt.rowExpand")}
                 aria-hidden="true"
               >
                 <Icon d={ic.chevronRight} size={10} />
               </span>
               {icon}
               <span className="xp-label" title={n.url ? `${title}\n${n.url}` : title}>{title}</span>
-              {fresh && <span className="xp-new">New</span>}
-              {n.best && <span className="xp-star" title="Best match" aria-label="Best match">★</span>}
+              {fresh && <span className="xp-new">{t("exploreExt.rowNew")}</span>}
+              {n.best && <span className="xp-star" title={t("exploreExt.rowBestMatch")} aria-label={t("exploreExt.rowBestMatch")}>★</span>}
               {header && summary && (
                 <span className="xp-count-chip">
-                  {summary.pages ? `${plural(summary.pages, "page")} · ` : ""}{plural(summary.files, "file")}
+                  {summary.pages ? `${t("exploreExt.rowPageCount", { count: summary.pages })} · ` : ""}{t("exploreExt.rowFileCount", { count: summary.files })}
                 </span>
               )}
               {n.type === "group" && <span className="xp-count-chip">{n.children.length}</span>}
               {n.via && n.type === "source" && <span className={`xp-tag${n.via === "Captured" ? " info" : ""}`}>{n.via}</span>}
-              {queued && <span className="xp-tag ok"><Icon d={ic.check} size={9} /> In Downloads</span>}
+              {queued && <span className="xp-tag ok"><Icon d={ic.check} size={9} /> {t("exploreExt.rowInDownloads")}</span>}
               {n.tag && <span className={`xp-tag ${n.tag.tone}`} title={n.tag.text}>{n.tag.text}</span>}
               {n.sub && !pathLabel && <span className="xp-sub" title={n.sub}>{n.sub}</span>}
               {n.busy && <><span className="xp-spin" aria-hidden="true" /><span className="xp-sub">{n.busy}</span></>}
-              {!n.busy && n.followable && n.type !== "file" && <span className="xp-hint">Double-click to follow</span>}
+              {!n.busy && n.followable && n.type !== "file" && <span className="xp-hint">{t("exploreExt.rowDoubleClickFollow")}</span>}
               {!n.busy && !n.followable && n.terminalReason && n.type !== "file" && !header && <span className="xp-hint">{n.terminalReason}</span>}
-              {!n.busy && n.type === "file" && !queued && <span className="xp-hint">Double-click to download</span>}
+              {!n.busy && n.type === "file" && !queued && <span className="xp-hint">{t("exploreExt.rowDoubleClickDownload")}</span>}
             </div>
           ),
           kind: n.ext ? <span className="xp-kind">{n.ext}</span> : null,
@@ -133,7 +156,7 @@ export function ExploreRow({
             <span className="xp-host"><HostIcon host={n.host} /><span className="truncate">{n.host}</span></span>
           ) : null,
           match: match ? (
-            <span className={`xp-match${match >= 85 ? " hi" : ""}`} title={`${match}% match`}>
+            <span className={`xp-match${match >= 85 ? " hi" : ""}`} title={t("exploreExt.rowMatchPercent", { match })}>
               <span className="xp-bar" aria-hidden="true"><span style={{ width: `${match}%` }} /></span>
               <b>{match}%</b>
             </span>
@@ -148,7 +171,7 @@ export function ExploreRow({
                   <Icon d={canFollow ? ic.play : ic.download} size={12} />
                 </button>
               )}
-              <button type="button" className="xp-act-menu" tabIndex={-1} title="More actions (Shift+F10)" aria-label="More actions"
+              <button type="button" className="xp-act-menu" tabIndex={-1} title={t("exploreExt.rowMoreActionsTitle")} aria-label={t("exploreExt.rowMoreActionsAria")}
                 onClick={(e) => { e.stopPropagation(); onMenu(e); }}>
                 <Icon d={ic.dots} size={12} />
               </button>

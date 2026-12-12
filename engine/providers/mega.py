@@ -172,7 +172,9 @@ class MegaProvider:
             # nodes. Using `n` here can produce MEGA's misleading -9 response.
             payload, context = cls._download_request(handle)
             response = cls._api(payload, context)
-            node = response[0] if response and isinstance(response[0], dict) else {"h": handle, "t": 0}
+            node = dict(response[0]) if response and isinstance(response[0], dict) else {"h": handle, "t": 0}
+            node.setdefault("h", handle)
+            node.setdefault("t", 0)
             nodes = [node]
         names = {str(node["h"]): cls._node_name(node, public_key) for node in nodes}
         paths: dict[str, str] = {}

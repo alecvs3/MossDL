@@ -651,6 +651,7 @@ def check_active_plugins(plugin_root: Path | str, cyberdrop_root: Path | str, *,
     Reports contain counts, statuses, and safe filenames only; URLs and raw
     provider errors are intentionally excluded.
     """
+    from .extractor_index import DEMOTED_TO_MEDIA_PLUGINS
     from .plugin_contracts import validate_plugin_contract
     from .plugins import PluginRegistry
 
@@ -669,8 +670,11 @@ def check_active_plugins(plugin_root: Path | str, cyberdrop_root: Path | str, *,
             try:
                 validate_plugin_contract(root / record.provider_id)
                 routing_is_synthetic = record.routing_fixture_url == "http://fixture.example.invalid/fixture"
+                expected_provider = (
+                    "generic" if record.provider_id in DEMOTED_TO_MEDIA_PLUGINS else record.provider_id
+                )
                 if (record.routing_fixture_url and not routing_is_synthetic
-                        and registry.provider_for(record.routing_fixture_url) != record.provider_id):
+                        and registry.provider_for(record.routing_fixture_url) != expected_provider):
                     raise AssertionError("routing fixture selected a different provider")
                 entry["contract"] = "passed"
             except Exception as exc:

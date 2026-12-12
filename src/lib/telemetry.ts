@@ -16,6 +16,9 @@ export interface LogEvent {
   tier: string;
   subsystem: string;
   message: string;
+  session_id?: string;
+  req_id?: string;
+  task_id?: string;
   context?: Record<string, unknown> | null;
   error?: LogErrorDetails | null;
   duration_ms?: number | null;
@@ -108,6 +111,11 @@ export async function emitLog(
       }
     }
 
+    const reqId = typeof context?.req_id === "string" ? context.req_id : undefined;
+    const taskId = typeof context?.task_id === "string"
+      ? context.task_id
+      : (typeof context?.id === "string" ? context.id : undefined);
+
     const payload = {
       level: String(level).toUpperCase(),
       subsystem,
@@ -116,28 +124,32 @@ export async function emitLog(
       error: errorObj || null,
       duration_ms: duration_ms ?? null,
       tier: "ui",
+      ...(reqId ? { req_id: reqId } : {}),
+      ...(taskId ? { task_id: taskId } : {}),
     };
 
-    // Forward to Tauri native stderr for instant local visibility
-    try {
-      await invoke("dev_log", {
-        level: payload.level,
-        tag: subsystem,
-        message,
-        details: context ? { ...context, ...(errorObj ? { error: errorObj } : {}) } : errorObj,
-      });
-    } catch {
-      // Ignore Tauri invoke failures during early boot
-    }
-
-    // Forward to Engine telemetry bus via engine_request
+    // Route through engine_request("log_event"): handled natively by Rust Control Plane
+    // (shell.jsonl) without waking lazy Python, or by Python telemetry_bus (engine.jsonl)
+    // once Python is active. Falls back to dev_log only if engine_request fails.
     try {
       await invoke("engine_request", {
         method: "log_event",
         params: payload,
+        ...(reqId ? { reqId } : {}),
       });
     } catch {
-      // Ignore engine dispatch failure
+      try {
+        await invoke("dev_log", {
+          level: payload.level,
+          tag: subsystem,
+          message,
+          details: context ? { ...context, ...(errorObj ? { error: errorObj } : {}) } : errorObj,
+          ...(reqId ? { reqId } : {}),
+          ...(taskId ? { taskId } : {}),
+        });
+      } catch {
+        // Ignore Tauri invoke failures during early boot
+      }
     }
   } catch (err) {
     console.error("[telemetry] failed to emit log event:", err);

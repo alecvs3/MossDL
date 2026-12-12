@@ -129,8 +129,14 @@ def check_ui_rpc_parity() -> List[str]:
     for m in re.findall(r"[\"']([a-zA-Z0-9_]+)[\"']\s*:\s*self\._", service_content):
         handled_methods.add(m)
 
+    rust_router = ROOT / "src-tauri" / "crates" / "control-plane" / "src" / "control_plane" / "router.rs"
+    if rust_router.exists():
+        router_content = rust_router.read_text(encoding="utf-8", errors="replace")
+        for m in re.findall(r"\"([a-zA-Z0-9_]+)\"\s*(?:\|[^=]*?)?=>", router_content):
+            handled_methods.add(m)
+
     missing = sorted(list(ui_methods - handled_methods))
-    return [f"UI calls '{m}' in src/api.ts but no handler exists in service.py" for m in missing]
+    return [f"UI calls '{m}' in src/api.ts but no handler exists in service.py or Rust router.rs" for m in missing]
 
 
 def scan_orphaned_boundary_methods() -> List[Tuple[str, str, str]]:

@@ -1,6 +1,7 @@
 // Captchas: what is waiting for you, what happened before, shortlinks, and the
 // solvers that answer them. Everything shown comes from the engine.
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { getUiSettings, updateUiSettings, type CaptchaChallenge } from "../../api";
 import { emitLog } from "../../lib/telemetry";
 import { PageTabs, type PageTab } from "../ui/PageTabs";
@@ -15,6 +16,7 @@ type Tab = "waiting" | "history" | "shortlinks" | "solvers";
 
 interface CaptchasPageProps {
   captchaPending?: CaptchaChallenge[];
+  solverProgress?: ReadonlyMap<string, string>;
   onCaptchaSolve?: (id: string, solution: Record<string, unknown>, generation?: number) => Promise<void>;
   onCaptchaSkip?: (id: string, generation?: number) => Promise<void>;
   onAddUrl?: (url: string) => void;
@@ -22,7 +24,8 @@ interface CaptchasPageProps {
   onAutoSolveChange?: (enabled: boolean) => void;
 }
 
-export function CaptchasPage({ captchaPending = [], onCaptchaSolve, onCaptchaSkip, onAddUrl, autoSolve = false, onAutoSolveChange }: CaptchasPageProps) {
+export function CaptchasPage({ captchaPending = [], solverProgress, onCaptchaSolve, onCaptchaSkip, onAddUrl, autoSolve = false, onAutoSolveChange }: CaptchasPageProps) {
+  const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>(captchaPending.length ? "waiting" : "history");
   const [autoOpen, setAutoOpen] = useState<boolean | null>(null);
   const pendingKey = captchaPending.map((c) => `${c.id}:${c.status}`).join(",");
@@ -40,34 +43,34 @@ export function CaptchasPage({ captchaPending = [], onCaptchaSolve, onCaptchaSki
     try { await updateUiSettings({ captcha: { captchaAutoOpenManual: next } }); }
     catch (e) {
       setAutoOpen(!next);
-      toast(`Couldn't save: ${e instanceof Error ? e.message : String(e)}`, { tone: "danger" });
+      toast(t("routesExt.couldNotSave", { error: e instanceof Error ? e.message : String(e) }), { tone: "danger" });
     }
   };
 
   const tabs: PageTab<Tab>[] = [
-    { id: "waiting", label: "Waiting", count: captchaPending.length, alert: captchaPending.length > 0 },
-    { id: "history", label: "History" },
-    { id: "shortlinks", label: "Shortlinks" },
-    { id: "solvers", label: "Solvers" },
+    { id: "waiting", label: t("routesExt.tabWaiting"), count: captchaPending.length, alert: captchaPending.length > 0 },
+    { id: "history", label: t("routesExt.tabHistory") },
+    { id: "shortlinks", label: t("routesExt.tabShortlinks") },
+    { id: "solvers", label: t("routesExt.solvers") },
   ];
 
   return (
     <div className="page-shell">
       <div className="page-head">
-        <PageTabs label="Captchas" idPrefix="cp" value={tab} onChange={setTab} tabs={tabs} />
+        <PageTabs label={t("routesExt.captchas")} idPrefix="cp" value={tab} onChange={setTab} tabs={tabs} />
         <span className="grow" />
         <button type="button" role="switch" aria-checked={autoSolve} className="head-switch" disabled={!onAutoSolveChange}
-          title="Hand new captchas to the solvers without asking" onClick={() => onAutoSolveChange?.(!autoSolve)}>
-          Solve automatically <span className={`mini-switch${autoSolve ? " on" : ""}`} aria-hidden="true" />
+          title={t("routesExt.solveAutomaticallyTitle")} onClick={() => onAutoSolveChange?.(!autoSolve)}>
+          {t("routesExt.solveAutomatically")} <span className={`mini-switch${autoSolve ? " on" : ""}`} aria-hidden="true" />
         </button>
         <button type="button" role="switch" aria-checked={!!autoOpen} className="head-switch" disabled={autoOpen === null}
-          title="Open a captcha that needs you in your own browser" onClick={() => void toggleAutoOpen()}>
-          Open in browser <span className={`mini-switch${autoOpen ? " on" : ""}`} aria-hidden="true" />
+          title={t("routesExt.openInBrowserTitle")} onClick={() => void toggleAutoOpen()}>
+          {t("routesExt.openInBrowser")} <span className={`mini-switch${autoOpen ? " on" : ""}`} aria-hidden="true" />
         </button>
       </div>
 
       <section id="cp-panel-waiting" role="tabpanel" aria-labelledby="cp-tab-waiting" hidden={tab !== "waiting"} className="page-panel">
-        {tab === "waiting" && <div className="cp-body"><CaptchaQueue pending={captchaPending} onSolve={onCaptchaSolve} onSkip={onCaptchaSkip} /></div>}
+        {tab === "waiting" && <div className="cp-body"><CaptchaQueue pending={captchaPending} solverProgress={solverProgress} onSolve={onCaptchaSolve} onSkip={onCaptchaSkip} /></div>}
       </section>
       <section id="cp-panel-history" role="tabpanel" aria-labelledby="cp-tab-history" hidden={tab !== "history"} className="page-panel">
         {tab === "history" && <CaptchaHistoryTab refreshKey={pendingKey} />}

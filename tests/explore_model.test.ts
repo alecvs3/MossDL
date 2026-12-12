@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { compileSearch } from "../src/figma/pages/explore/exploreSearch.ts";
 import { buildTree, siteOf, walk, type ExploreData, type ExploreNode } from "../src/figma/pages/explore/exploreModel.ts";
 import {
-  applySearch, checkState, facetCounts, initialView, isOpen, selectedFiles, setChecked, visibleRows, type ViewState,
+  applySearch, checkState, facetCounts, followablesUnder, initialView, isOpen, selectedFiles, selectedFollowables, setChecked, visibleRows, type ViewState,
 } from "../src/figma/pages/explore/exploreView.ts";
 
 const el = (id: string, o: Record<string, unknown>) => ({
@@ -18,7 +18,8 @@ const data: ExploreData = {
       elements: [
         el("movie", { target_url: "https://gofile.io/d/x/movie.mkv", filename_hint: "movie.mkv", file_kind: "video", score: 95, category: "high_utility" }),
         el("song", { target_url: "https://cdn.test/song.flac", file_kind: "music", score: 80, category: "high_utility" }),
-        el("btn", { tag: "button", text: "Get Link", target_url: "https://short.test/abc", is_shortlink: true, score: 70 }),
+        el("btn", { tag: "button", text: "Get Link", target_url: "https://short.test/abc", method: "POST",
+          form_data: { link_key: "2b_3" }, file_kind: "archives", is_shortlink: true, score: 70 }),
         el("about", { target_url: "https://blog.test/about", category: "secondary", score: 5 }),
         el("p1", { target_url: "https://m.test/pack.part1.rar", file_kind: "archives", is_multipart: true, package_name: "pack", category: "high_utility" }),
         el("p2", { target_url: "https://m.test/pack.part2.rar", file_kind: "archives", is_multipart: true, package_name: "pack", category: "high_utility" }),
@@ -45,6 +46,7 @@ const ids: string[] = [];
 walk(tree, (n) => ids.push(n.id));
 assert.ok(ids.includes("crawl:c2"), "followed crawl hangs under the row it came from");
 const btn = tree[0].children.flatMap((g) => g.children).find((n) => n.id === "m:c1:btn");
+assert.equal(btn?.type, "button", "a POST mirror control with an archive hint must be followed");
 assert.equal(btn?.children[0]?.id, "crawl:c2");
 assert.equal(btn?.children[0]?.busy, "Opening in browser…");
 
@@ -107,11 +109,14 @@ assert.equal(facets.kinds.video, 2);
 const byKind = visibleRows(tree, { ...initialView, groupBy: "kind" }).filter((r) => r.node.type === "group").map((r) => r.node.label);
 assert.deepEqual(byKind.sort(), ["Archives", "Audio", "Video"]);
 
-// A resolved shortlink ending at a host root is a link, not a file named after the host.
+// A resolved shortlink ending at a host root is a link, not a file named after the host,
+// and does not duplicate the destination URL as both a hop step and final child.
 const resolved = buildTree({ ...data, crawls: [data.crawls[0]], batches: [], resolutions: {
   "m:c1:btn": { final_url: "https://1fichier.com/?abc", hops: [{ hop_number: 1, input_url: "https://short.test/abc", output_url: "https://1fichier.com/?abc", strategy: "redirect", status: "ok" }] },
 } });
-const finalNode = resolved[0].children.flatMap((g) => g.children).find((n) => n.id === "m:c1:btn")!.children.at(-1)!;
+const resolvedBtn = resolved[0].children.flatMap((g) => g.children).find((n) => n.id === "m:c1:btn")!;
+assert.equal(resolvedBtn.children.length, 1);
+const finalNode = resolvedBtn.children.at(-1)!;
 assert.equal(finalNode.type, "link");
 assert.equal(finalNode.label, "1fichier.com/?abc");
 
@@ -122,6 +127,8 @@ const reached = followed({ final_url: "https://cdn.test/dl?id=9", direct_url: "h
   hops: [{ hop_number: 1, input_url: "https://a.test/", output_url: "https://cdn.test/dl?id=9", strategy: "clicked “Free Download”", status: "ok" }] });
 assert.equal(reached.children.at(-1)!.label, "Game v1.2.zip");
 assert.equal(reached.children.at(-1)!.type, "file");
+const wrapper = followed({ final_url: "https://host.test/game.zip.html", hops: [] });
+assert.equal(wrapper.children.at(-1)!.type, "link");
 const stopped = followed({ final_url: "https://a.test/wait", hops: [], captcha: true, error: null });
 assert.equal(stopped.tag?.tone, "warn");
 
@@ -214,6 +221,39 @@ assert.deepEqual(twoHosts.sort(), ["movie.mkv", "v.mp4"]);
   assert.deepEqual(opt.children.map((f) => f.label).sort(), ["datanodes.to", "fuckingfast.co"], "one subfolder per hoster");
   assert.ok(!fg[0].children.filter((g) => g.label !== "Other links").flatMap((g) => g.children).some((n) => n.label.includes("rdr2")),
     "sidebar chrome is only in Other links");
+}
+
+// Linked-parts mirrors (e.g. bluemediafiles wrappers with file_kind="other") remain selectable and actionable as a group.
+{
+  const linked = (host: string, best = false) => Array.from({ length: 3 }, (_, i) => el(`${host}-${i + 1}`, {
+    target_url: `https://bluemediafiles.com/url-generator.php?part=${host}-${i + 1}`,
+    text: `Part ${i + 1}`,
+    host: "bluemediafiles.com",
+    mirror_host: host,
+    file_kind: "other",
+    is_multipart: true,
+    multipart_format: "linked_parts",
+    multipart_part: i + 1,
+    multipart_total: 3,
+    package_name: "Attack on Titan 3",
+    logical_group_id: "row:megaup",
+    payload_role: "core_payload",
+    category: "high_utility",
+    score: 98,
+    is_best: best,
+  }));
+  const igg = buildTree({ ...data, batches: [], crawls: [{ id: "igg", url: "https://igg-games.com/aot3.html", loading: false, headless: false, startedAt: 1,
+    response: { url: "https://igg-games.com/aot3.html", title: "Attack on Titan 3", total_elements: 6, ads_stripped: 0, used_headless: false, has_countdown_timer: false,
+      elements: [...linked("megaup.net", true), ...linked("1fichier", false)] } as never }] });
+  const det = igg[0].children.find((g) => g.label === "Detected downloads")!;
+  const megaup = det.children[0].children.find((m) => m.label === "megaup.net")!;
+  assert.equal(followablesUnder(megaup, initialView).length, 3);
+  let sel = setChecked(new Set(), [megaup], true, initialView);
+  assert.equal(checkState(megaup, sel, initialView), "on");
+  assert.equal(selectedFollowables(igg, sel, initialView).length, 3);
+  sel = setChecked(sel, [megaup.children[0]], false, initialView);
+  assert.equal(checkState(megaup, sel, initialView), "mixed");
+  assert.equal(selectedFollowables(igg, sel, initialView).length, 2);
 }
 
 console.log("Explore model tests passed");

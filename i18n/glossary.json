@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "dnt": [
+    "MossDL",
+    "MossDL Capture",
+    "Click'N'Load",
+    "CNL",
+    "CNL2",
+    "yt-dlp",
+    "FFmpeg",
+    "Clearcote",
+    "Camoufox",
+    "uBlock Origin",
+    "SOCKS5",
+    "WireGuard",
+    "HTTP",
+    "HTTPS",
+    "HLS",
+    "DASH",
+    "M3U8",
+    "MP4",
+    "MKV",
+    "JSON",
+    "JSONL",
+    "SHA-256",
+    "MD5",
+    "VPN",
+    "URL",
+    "API",
+    "CLI",
+    "Node.js"
+  ],
+  "terms": [
+    {
+      "id": "resume",
+      "en": "Resume",
+      "pos": "verb",
+      "context": "Continue a paused download transfer from its last byte offset.",
+      "disambiguation": "NOT a job CV / curriculum vitae.",
+      "locales": {
+        "de": { "approved": ["Fortsetzen", "Fortfahren"], "forbidden": ["Lebenslauf", "Resümee"] },
+        "fr": { "approved": ["Reprendre"], "forbidden": ["\\bCV\\b", "Curriculum"] },
+        "es": { "approved": ["Reanudar"], "forbidden": ["Currículum", "\\bCV\\b"] },
+        "ru": { "approved": ["Возобновить"], "forbidden": ["Резюме"] },
+        "ja": { "approved": ["再開"], "forbidden": ["履歴書"] },
+        "zh-Hans": { "approved": ["继续", "恢复"], "forbidden": ["简历"] }
+      }
+    },
+    {
+      "id": "clear_list",
+      "en": "Clear",
+      "pos": "verb",
+      "context": "Remove items from the UI list without deleting files on disk.",
+      "disambiguation": "Must be distinct from 'Delete' (which deletes files from disk).",
+      "keyPrefixScope": ["downloads.actions.clear", "downloads.toolbar.clear", "history.clear", "common.clear"],
+      "locales": {
+        "de": { "approved": ["Leeren", "Entfernen", "Bereinigen"], "forbidden": ["Löschen"] },
+        "fr": { "approved": ["Effacer", "Vider"], "forbidden": ["Supprimer"] }
+      }
+    },
+    {
+      "id": "extract",
+      "en": "Extract",
+      "pos": "verb",
+      "context": "Decompress .zip/.rar/.7z archive files.",
+      "locales": {
+        "de": { "approved": ["Entpacken", "Extrahieren"], "forbidden": [] },
+        "fr": { "approved": ["Extraire"], "forbidden": [] },
+        "es": { "approved": ["Extraer"], "forbidden": [] },
+        "ru": { "approved": ["Распаковать", "Извлечь"], "forbidden": [] },
+        "ja": { "approved": ["展開", "解凍"], "forbidden": [] },
+        "zh-Hans": { "approved": ["解压"], "forbidden": [] }
+      }
+    },
+    {
+      "id": "queue",
+      "en": "Queue",
+      "pos": "noun",
+      "context": "Ordered list of pending/active downloads.",
+      "locales": {
+        "de": { "approved": ["Warteschlange"], "forbidden": [] },
+        "fr": { "approved": ["File d'attente"], "forbidden": [] },
+        "es": { "approved": ["Cola"], "forbidden": [] },
+        "ru": { "approved": ["Очередь"], "forbidden": [] },
+        "ja": { "approved": ["キュー"], "forbidden": [] },
+        "zh-Hans": { "approved": ["队列"], "forbidden": [] }
+      }
+    }
+  ]
+}

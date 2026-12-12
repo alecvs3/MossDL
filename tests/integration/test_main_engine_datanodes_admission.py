@@ -23,6 +23,9 @@ class _ConcurrentRustBackend:
         self.priorities: list[int] = []
         self.last_segments = 1
 
+    def available(self) -> bool:
+        return True
+
     def download(self, item, destination, _progress, _control, route_profile=None, *, planner_priority=0):
         with self.lock:
             self.active += 1

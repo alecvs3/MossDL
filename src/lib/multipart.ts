@@ -141,30 +141,83 @@ export function getMultiPartFolder(rawNameOrUrl: string): string | null {
   return sanitizePackageFolderName(pkgName);
 }
 
+function packageKeyDisplayBase(rawKey: string, destinations: Array<string | undefined>): string {
+  let body = rawKey.trim();
+  if (body.startsWith("collection:")) {
+    body = body.slice("collection:".length);
+    const sepIdx = body.indexOf("::");
+    if (sepIdx >= 0) {
+      const artist = body.slice(0, sepIdx).trim();
+      const album = body.slice(sepIdx + 2).trim();
+      if (artist && album) return `${artist} — ${album}`;
+      body = album || artist;
+    }
+  } else {
+    const colonIdx = body.indexOf(":");
+    if (colonIdx > 0 && !/^[A-Za-z]:[/\\]/.test(body)) {
+      body = body.slice(colonIdx + 1);
+    }
+  }
+  const normalizedBody = body.replace(/[._-]+/g, " ").trim();
+  for (const dest of destinations) {
+    const cleanDest = (dest || "").replace(/[/\\]+$/, "");
+    if (!cleanDest) continue;
+    const leaf = cleanDest.split(/[/\\]/).pop() || "";
+    if (leaf && leaf.toLowerCase() === normalizedBody.toLowerCase()) {
+      return leaf;
+    }
+  }
+  return normalizedBody || rawKey;
+}
+
 /**
- * Generic multi-part partitioner: groups items belonging to the same host & multi-part archive
- * into unified packages. Items with only 1 part are preserved as standalone.
+ * Generic multi-part partitioner: groups items belonging to the same engine packageKey
+ * or host & multi-part archive into unified packages. Single-item buckets stay standalone.
  * When `groupRelatedFiles` is enabled (default), companion files sharing the package's
  * base name on the same host or residing in the package's dedicated subfolder are folded
  * into the package so they only appear inside the package folder.
  */
-export function partitionMultiPartItems<T extends { name: string; url?: string; provider?: string; destination?: string }>(
+export function partitionMultiPartItems<T extends {
+  name: string;
+  url?: string;
+  provider?: string;
+  destination?: string;
+  packageKey?: string | null;
+  packagePartNumber?: number | null;
+}>(
   items: T[],
   sortItemsFn?: (list: T[]) => T[],
   options?: { groupRelatedFiles?: boolean }
 ): PartitionedItems<T> {
   const sorted = sortItemsFn ? sortItemsFn(items) : items;
   const groupRelated = options?.groupRelatedFiles ?? true;
-  const packageBuckets = new Map<string, { provider: string; baseName: string; rawBases: Set<string>; items: T[] }>();
+  const packageBuckets = new Map<string, {
+    provider: string;
+    baseName: string;
+    explicitKey: boolean;
+    rawBases: Set<string>;
+    items: T[];
+  }>();
   const standalone: T[] = [];
 
   for (const item of sorted) {
+    const explicitPkg = (item.packageKey || "").trim();
     const multi = detectMultiPart(item.name) || (item.url ? detectMultiPart(item.url) : null);
-    if (multi) {
+    if (explicitPkg) {
+      const prov = detectProvider(item.url || "", item.provider);
+      const pkgKey = `pkg::${explicitPkg}`;
+      const existing = packageBuckets.get(pkgKey);
+      const baseName = existing?.baseName || (multi ? normalizePackageName(multi.base) : packageKeyDisplayBase(explicitPkg, [item.destination]));
+      const bucket = existing || { provider: prov, baseName, explicitKey: true, rawBases: new Set<string>(), items: [] };
+      if (multi) bucket.rawBases.add(multi.base.toLowerCase());
+      bucket.rawBases.add(baseName.toLowerCase());
+      bucket.items.push(item);
+      packageBuckets.set(pkgKey, bucket);
+    } else if (multi) {
       const prov = detectProvider(item.url || "", item.provider);
       const pkgName = normalizePackageName(multi.base);
       const pkgKey = `${prov}::${pkgName.toLowerCase()}`;
-      const bucket = packageBuckets.get(pkgKey) || { provider: prov, baseName: pkgName, rawBases: new Set<string>(), items: [] };
+      const bucket = packageBuckets.get(pkgKey) || { provider: prov, baseName: pkgName, explicitKey: false, rawBases: new Set<string>(), items: [] };
       bucket.rawBases.add(multi.base.toLowerCase());
       bucket.rawBases.add(pkgName.toLowerCase());
       bucket.items.push(item);
@@ -178,13 +231,25 @@ export function partitionMultiPartItems<T extends { name: string; url?: string; 
   const packageMeta: Array<{ pkg: MultiPartPackage<T>; rawBases: Set<string>; folderPaths: Set<string> }> = [];
   for (const [pkgKey, bucket] of packageBuckets.entries()) {
     if (bucket.items.length > 1) {
+      if (bucket.explicitKey) {
+        const refreshedBase = packageKeyDisplayBase(
+          pkgKey.slice("pkg::".length),
+          bucket.items.map((i) => i.destination)
+        );
+        if (refreshedBase) bucket.baseName = refreshedBase;
+      }
       const partNames = bucket.items.map((i) => i.name);
-      const cleanName = bestPackageTitle(partNames, bucket.baseName);
+      const cleanName = bucket.explicitKey && pkgKey.startsWith("pkg::collection:")
+        ? bucket.baseName
+        : bestPackageTitle(partNames, bucket.baseName);
+      const orderedItems = bucket.items.some((i) => typeof i.packagePartNumber === "number")
+        ? [...bucket.items].sort((a, b) => (a.packagePartNumber ?? 999999) - (b.packagePartNumber ?? 999999))
+        : bucket.items;
       const pkg: MultiPartPackage<T> = {
         key: pkgKey,
         name: cleanName,
         provider: bucket.provider,
-        items: bucket.items,
+        items: orderedItems,
       };
       const expectedFolder = sanitizePackageFolderName(bucket.baseName).toLowerCase();
       const folderPaths = new Set<string>();

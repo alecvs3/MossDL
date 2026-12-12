@@ -17,7 +17,7 @@ HOST_NAME = "ai.transfer.manager.browser"
 BROWSERS = ("chrome", "edge", "firefox")
 DEFAULT_CONFIG = {
     "schema": 1,
-    "extension_version": "0.3.3",
+    "extension_version": "0.4.0",
     "protocol_version": PROTOCOL_VERSION,
     "native_host_name": HOST_NAME,
     "extension_ids": {

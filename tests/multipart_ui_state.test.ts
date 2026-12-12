@@ -102,6 +102,16 @@ console.log("--- Running Multipart UI State Tests ---");
   assert.equal(taskToFigmaDownload(makeTask("resolving", "hoster_wait_timer", { countdown_seconds: 15 })).detailedStatus, "Waiting timer (15s)...");
   assert.equal(taskToFigmaDownload(makeTask("resolving", "captcha_solving", { solver: "Clearcote" })).detailedStatus, "Solving CAPTCHA (Clearcote)");
 
+  for (const [solver_step, solver_engine, label] of [
+    ["browser_start", "Clearcote", "starting browser"],
+    ["browser_fallback", "Camoufox", "switching browsers"],
+    ["browser_reuse", "Camoufox", "reusing browser"],
+    ["browser_check", "Camoufox", "checking page"],
+  ]) {
+    const task = makeTask("resolving", "captcha_solving", { solver_step, solver_engine });
+    assert.equal(taskToFigmaDownload(task).detailedStatus, `${solver_engine} — ${label}`);
+  }
+
   console.log("  [PASS] 12-State Matrix & Stage Badges");
 }
 
@@ -570,6 +580,57 @@ console.log("--- Running Multipart UI State Tests ---");
   const noSub = resolveDestinationWithPackage("N:\\dl's", "https://cdn.jsdelivr.net/gh/example/rar5-vols.part1.rar", undefined, false);
   assert.equal(noSub, "N:\\dl's");
   console.log("  [PASS] Related Companion File Grouping & Subfolder Toggle");
+}
+
+// 13. Explore linked_parts & playlist/album grouping via engine packageKey
+{
+  const linkedParts = [1, 2, 3].map((part) =>
+    taskToFigmaDownload({
+      id: `igg-p${part}`,
+      source_url: `https://bluemediafiles.com/url-generator.php?url=tok${part}`,
+      destination: "N:\\dl's\\Attack on Titan 3",
+      folder_path: "N:\\dl's\\Attack on Titan 3",
+      display_name: `Attack on Titan 3 - Part ${part}`,
+      state: part === 1 ? "resolving" : "pending_probe",
+      completed_bytes: 0,
+      size: 0,
+      package_key: "megaup.net:attack on titan 3",
+      package_part_number: part,
+      package_part_count: 3,
+    } as Task)
+  );
+  const groupedLinked = partitionMultiPartItems(linkedParts);
+  assert.equal(groupedLinked.packages.length, 1, "linked_parts must group by packageKey even before .partN.rar resolves");
+  assert.equal(groupedLinked.packages[0].name, "Attack on Titan 3");
+  assert.deepEqual(
+    groupedLinked.packages[0].items.map((i) => i.packagePartNumber),
+    [1, 2, 3]
+  );
+
+  const albumTracks = [2, 1].map((num) =>
+    taskToFigmaDownload({
+      id: `sc-${num}`,
+      source_url: `https://soundcloud.com/lucybedroque/track-${num}`,
+      destination: "N:\\dl's",
+      folder_path: "N:\\dl's\\lucybedroque\\c",
+      display_name: `0${num} - Track ${num}.m4a`,
+      state: "queued",
+      completed_bytes: 0,
+      size: 0,
+      package_key: "collection:lucybedroque::c",
+      package_part_number: num,
+      package_part_count: 2,
+    } as Task)
+  );
+  const groupedAlbum = partitionMultiPartItems(albumTracks);
+  assert.equal(groupedAlbum.packages.length, 1, "collection tracks sharing packageKey must group into one package");
+  assert.equal(groupedAlbum.packages[0].name, "lucybedroque — c");
+  assert.deepEqual(
+    groupedAlbum.packages[0].items.map((i) => i.packagePartNumber),
+    [1, 2],
+    "tracks inside a collection package sort by packagePartNumber"
+  );
+  console.log("  [PASS] Explicit packageKey Grouping (Explore Linked Parts & Media Collections)");
 }
 
 console.log("All Multipart UI State Tests Passed Successfully!");

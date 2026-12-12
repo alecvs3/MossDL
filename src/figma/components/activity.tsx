@@ -1,6 +1,8 @@
 // Shared presentation for captcha, shortlink and per-download activity history.
 // Used by the Captchas page and the History page so both read the same way.
 import React from "react";
+import { useTranslation } from "react-i18next";
+import i18n from "../../i18n";
 import {
   openPath,
   type CaptchaHistoryEntry,
@@ -21,11 +23,19 @@ export const OUTCOME_STYLE: Record<CaptchaOutcome, { label: string; color: strin
   pending: { label: "Waiting", color: "var(--accent-light)", bg: "rgba(96,165,250,0.12)", border: "rgba(96,165,250,0.3)" },
 };
 
+const OUTCOME_LABEL_KEY = {
+  solved: "exploreExt.activityOutcomeSolved",
+  failed: "exploreExt.activityOutcomeFailed",
+  stalled: "exploreExt.activityOutcomeStalled",
+  skipped: "exploreExt.activityOutcomeSkipped",
+  pending: "exploreExt.activityOutcomePending",
+} as const satisfies Record<CaptchaOutcome, string>;
+
 const TONE_COLOR: Record<TimelineTone, string> = {
   success: "var(--success)",
   error: "var(--danger)",
-  warning: "#fbbf24",
-  neutral: "rgba(255,255,255,0.35)",
+  warning: "var(--warning)",
+  neutral: "var(--ink-35)",
 };
 
 export function fmtDuration(seconds?: number | null): string {
@@ -40,9 +50,9 @@ export function fmtDuration(seconds?: number | null): string {
 export function fmtWhen(epochSeconds?: number | null, now = Date.now() / 1000): string {
   if (!epochSeconds) return "—";
   const ago = now - epochSeconds;
-  if (ago < 60) return "just now";
-  if (ago < 3600) return `${Math.floor(ago / 60)}m ago`;
-  if (ago < 86400) return `${Math.floor(ago / 3600)}h ago`;
+  if (ago < 60) return i18n.t("exploreExt.activityJustNow");
+  if (ago < 3600) return i18n.t("exploreExt.activityMinAgo", { count: Math.floor(ago / 60) });
+  if (ago < 86400) return i18n.t("exploreExt.activityHourAgo", { count: Math.floor(ago / 3600) });
   return new Date(epochSeconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
@@ -53,12 +63,13 @@ export function fmtClock(epochSeconds?: number | null): string {
 
 /** Simplified brand marks so each captcha is recognisable at a glance. */
 export function CaptchaVendorLogo({ vendor, size = 18 }: { vendor: CaptchaVendor; size?: number }) {
+  const { t } = useTranslation();
   const common = { width: size, height: size, viewBox: "0 0 24 24", "aria-hidden": true } as const;
   switch (vendor) {
     case "cloudflare":
       return (
         <svg {...common}>
-          <title>Cloudflare</title>
+          <title>{t("exploreExt.activityVendorCloudflare")}</title>
           <path fill="#F38020" d="M16.9 16.5H5.2a3.2 3.2 0 0 1-.4-6.4 4.6 4.6 0 0 1 8.7-1.9 3.6 3.6 0 0 1 5.5 2.6 3 3 0 0 1-.2 5.7z" />
           <path fill="#FBAD41" d="M19.3 16.5h-2.1l.6-2.1a1.7 1.7 0 0 0-1.6-2.2h-.6a2.9 2.9 0 0 1 5.4 1.4 2.9 2.9 0 0 1-1.7 2.9z" />
         </svg>
@@ -66,7 +77,7 @@ export function CaptchaVendorLogo({ vendor, size = 18 }: { vendor: CaptchaVendor
     case "google":
       return (
         <svg {...common}>
-          <title>reCAPTCHA</title>
+          <title>{t("exploreExt.activityVendorRecaptcha")}</title>
           <path fill="none" stroke="#4A90E2" strokeWidth="2.4" strokeLinecap="round" d="M19.5 12a7.5 7.5 0 0 1-12.8 5.3" />
           <path fill="none" stroke="#1C3AA9" strokeWidth="2.4" strokeLinecap="round" d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3" />
           <path fill="#1C3AA9" d="M17.8 3.2v5.1h-5.1z" />
@@ -77,7 +88,7 @@ export function CaptchaVendorLogo({ vendor, size = 18 }: { vendor: CaptchaVendor
     case "hcaptcha":
       return (
         <svg {...common}>
-          <title>hCaptcha</title>
+          <title>{t("exploreExt.activityVendorHcaptcha")}</title>
           <rect x="3" y="3" width="18" height="18" rx="4" fill="#0074BF" />
           <path fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" d="M9 7.5v9M15 7.5v9M9 12h6" />
         </svg>
@@ -85,7 +96,7 @@ export function CaptchaVendorLogo({ vendor, size = 18 }: { vendor: CaptchaVendor
     default:
       return (
         <svg {...common}>
-          <title>Image captcha</title>
+          <title>{t("exploreExt.activityVendorImageCaptcha")}</title>
           <rect x="3" y="4" width="18" height="16" rx="3" fill="rgba(148,163,184,0.25)" stroke="#94a3b8" strokeWidth="1.5" />
           <path fill="none" stroke="#cbd5e1" strokeWidth="1.8" strokeLinecap="round" d="M7 14.5l2.5-3 2.5 3 2-2 3 3" />
           <circle cx="15.5" cy="8.5" r="1.4" fill="#cbd5e1" />
@@ -95,6 +106,7 @@ export function CaptchaVendorLogo({ vendor, size = 18 }: { vendor: CaptchaVendor
 }
 
 export function OutcomePill({ outcome }: { outcome: CaptchaOutcome }) {
+  const { t } = useTranslation();
   const style = OUTCOME_STYLE[outcome];
   return (
     <span
@@ -102,18 +114,20 @@ export function OutcomePill({ outcome }: { outcome: CaptchaOutcome }) {
       style={{ color: style.color, background: style.bg, border: `1px solid ${style.border}` }}
     >
       <span className="w-1.5 h-1.5 rounded-full" style={{ background: style.color }} />
-      {style.label}
+      {t(OUTCOME_LABEL_KEY[outcome])}
     </span>
   );
 }
 
 /** The ↗ "open in browser" affordance used wherever a page can be inspected. */
-export function InspectButton({ url, label = "Inspect in browser", compact = false }: {
+export function InspectButton({ url, label, compact = false }: {
   url?: string | null;
   label?: string;
   compact?: boolean;
 }) {
+  const { t } = useTranslation();
   if (!url) return null;
+  const resolvedLabel = label ?? t("exploreExt.activityInspectInBrowser");
   return (
     <button
       type="button"
@@ -121,19 +135,20 @@ export function InspectButton({ url, label = "Inspect in browser", compact = fal
         event.stopPropagation();
         void openPath(url);
       }}
-      title={`${label}: ${url}`}
-      aria-label={label}
-      className={`inline-flex items-center gap-1 rounded-md text-[10.5px] font-medium text-sky-300 hover:text-white hover:bg-sky-500/20 transition-colors shrink-0 ${
-        compact ? "p-1.5" : "px-2.5 py-1.5 bg-sky-500/10 border border-sky-400/20"
+      title={`${resolvedLabel}: ${url}`}
+      aria-label={resolvedLabel}
+      className={`inline-flex items-center gap-1 rounded-md text-[10.5px] font-medium text-[var(--accent-light)] hover:text-[var(--ink-90)] hover:bg-[var(--accent-soft)] transition-colors shrink-0 ${
+        compact ? "p-1.5" : "px-2.5 py-1.5 bg-[var(--accent-soft)] border border-[var(--line-10)]"
       }`}
     >
       <Icon d={ic.externalLink} size={compact ? 12 : 11} />
-      {!compact && <span>Inspect</span>}
+      {!compact && <span>{t("exploreExt.activityInspect")}</span>}
     </button>
   );
 }
 
 export function ShortlinkChainSteps({ chain }: { chain: ShortlinkHistoryChain }) {
+  const { t } = useTranslation();
   return (
     <div className="flex items-center flex-wrap gap-1">
       {chain.hops.map((hop, index) => {
@@ -144,13 +159,13 @@ export function ShortlinkChainSteps({ chain }: { chain: ShortlinkHistoryChain })
             <span
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono"
               style={{
-                background: failed ? "rgba(248,113,113,0.12)" : "rgba(255,255,255,0.05)",
-                color: failed ? "#fca5a5" : "rgba(255,255,255,0.7)",
+                background: failed ? "rgba(248,113,113,0.12)" : "var(--surface-05)",
+                color: failed ? "var(--danger)" : "var(--ink-70)",
               }}
               title={hop.error || hop.state || ""}
             >
               <span className="text-[var(--ink-30)]">{hop.hop + 1}</span>
-              {hop.host || "unknown"}
+              {hop.host || t("exploreExt.activityUnknownHost")}
             </span>
           </React.Fragment>
         );
@@ -160,15 +175,16 @@ export function ShortlinkChainSteps({ chain }: { chain: ShortlinkHistoryChain })
 }
 
 export function ShortlinkHistoryList({ chains }: { chains: ShortlinkHistoryChain[] }) {
+  const { t } = useTranslation();
   if (chains.length === 0) {
-    return <p className="text-[11px] text-[var(--ink-35)] px-1 py-4 text-center">No shortlinks unravelled yet.</p>;
+    return <p className="text-[11px] text-[var(--ink-35)] px-1 py-4 text-center">{t("exploreExt.activityNoShortlinks")}</p>;
   }
   return (
     <div className="rounded-xl border border-[var(--line-05)] overflow-hidden divide-y divide-[var(--line-05)]">
       {chains.map((chain) => (
         <div
           key={chain.task_id}
-          className="px-3 py-2 bg-white/[0.015] space-y-1"
+          className="px-3 py-2 bg-[var(--surface-02)] space-y-1"
           style={{ boxShadow: `inset 3px 0 0 ${chain.failed ? "var(--danger)" : "var(--success)"}` }}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -176,7 +192,7 @@ export function ShortlinkHistoryList({ chains }: { chains: ShortlinkHistoryChain
               {chain.task_name || chain.task_id}
             </span>
             <span className="text-[10px] text-[var(--ink-35)] whitespace-nowrap">
-              {chain.hops.length} step{chain.hops.length === 1 ? "" : "s"} · {fmtWhen(chain.updated_at)}
+              {t("exploreExt.activityShortlinkSteps", { count: chain.hops.length })} · {fmtWhen(chain.updated_at)}
             </span>
           </div>
           <ShortlinkChainSteps chain={chain} />
@@ -196,32 +212,35 @@ const KIND_ICON: Record<TaskTimelineEvent["kind"], string> = {
 };
 
 export function TaskTimelineView({ timeline }: { timeline: TaskTimeline }) {
+  const { t } = useTranslation();
   const origin = timeline.started_at ?? timeline.events[0]?.at ?? 0;
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2 flex-wrap text-[10.5px]">
-        <SummaryChip label="Total time" value={fmtDuration(timeline.duration_seconds)} />
+        <SummaryChip label={t("exploreExt.activityTotalTime")} value={fmtDuration(timeline.duration_seconds)} />
         <SummaryChip
-          label="Captchas"
-          value={timeline.captchas.total ? `${timeline.captchas.solved}/${timeline.captchas.total} solved` : "none"}
+          label={t("exploreExt.activityCaptchas")}
+          value={timeline.captchas.total
+            ? t("exploreExt.activityCaptchasSolved", { solved: timeline.captchas.solved, total: timeline.captchas.total })
+            : t("exploreExt.activityNone")}
           tone={timeline.captchas.failed ? "warning" : timeline.captchas.total ? "success" : "neutral"}
         />
-        <SummaryChip label="Shortlink steps" value={String(timeline.shortlink_hops)} />
-        {timeline.stalled_at && <SummaryChip label="Stalled at" value={timeline.stalled_at} tone="warning" />}
-        {timeline.error && <SummaryChip label="Error" value={timeline.error} tone="error" />}
+        <SummaryChip label={t("exploreExt.activityShortlinkHops")} value={String(timeline.shortlink_hops)} />
+        {timeline.stalled_at && <SummaryChip label={t("exploreExt.activityStalledAt")} value={timeline.stalled_at} tone="warning" />}
+        {timeline.error && <SummaryChip label={t("exploreExt.activityError")} value={timeline.error} tone="error" />}
       </div>
       {timeline.events.length === 0 ? (
-        <p className="text-[11px] text-[var(--ink-35)]">No activity was recorded for this download.</p>
+        <p className="text-[11px] text-[var(--ink-35)]">{t("exploreExt.activityNoRecorded")}</p>
       ) : (
         <ol className="relative ml-2 border-l border-[var(--line-10)] space-y-1.5">
           {timeline.events.map((event, index) => (
             <li key={`${event.kind}-${index}`} className="relative pl-4">
               <span
-                className="absolute -left-[5px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[#15181d]"
+                className="absolute -left-[5px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--app-bg)]"
                 style={{ background: TONE_COLOR[event.tone] }}
               />
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-[9.5px] font-mono text-[var(--ink-30)] w-12 shrink-0 text-right" title={fmtClock(event.at)}>
+                <span className="text-[9.5px] font-mono tabular-nums text-[var(--ink-30)] w-12 shrink-0 text-right" title={fmtClock(event.at)}>
                   +{fmtDuration(Math.max(0, event.at - origin))}
                 </span>
                 {event.captcha ? (
@@ -231,23 +250,23 @@ export function TaskTimelineView({ timeline }: { timeline: TaskTimeline }) {
                 )}
                 <span
                   className="text-[11px] truncate"
-                  style={{ color: event.tone === "neutral" ? "rgba(255,255,255,0.75)" : TONE_COLOR[event.tone] }}
+                  style={{ color: event.tone === "neutral" ? "var(--ink-70)" : TONE_COLOR[event.tone] }}
                   title={event.title}
                 >
                   {event.title}
                 </span>
                 {event.stalled && (
-                  <span className="px-1 rounded text-[9px] font-bold uppercase bg-amber-500/20 text-amber-300">stalled</span>
+                  <span className="px-1 rounded text-[9px] font-bold uppercase bg-amber-500/20 text-amber-300">{t("exploreExt.activityStalledBadge")}</span>
                 )}
                 {event.duration_seconds !== undefined && event.duration_seconds !== null && (
-                  <span className="text-[10px] font-mono text-[var(--ink-35)] whitespace-nowrap">{fmtDuration(event.duration_seconds)}</span>
+                  <span className="text-[10px] font-mono tabular-nums text-[var(--ink-35)] whitespace-nowrap">{fmtDuration(event.duration_seconds)}</span>
                 )}
                 {event.captcha && (
                   <>
                     <span className="text-[9.5px] font-mono text-[var(--ink-25)] select-all" title={event.captcha.id}>
                       {event.captcha.id.slice(0, 8)}
                     </span>
-                    <InspectButton url={event.captcha.page_url} label="Open the page that showed this captcha" compact />
+                    <InspectButton url={event.captcha.page_url} label={t("exploreExt.activityOpenCaptchaPage")} compact />
                   </>
                 )}
               </div>
@@ -265,11 +284,11 @@ export function TaskTimelineView({ timeline }: { timeline: TaskTimeline }) {
 function SummaryChip({ label, value, tone = "neutral" }: { label: string; value: string; tone?: TimelineTone }) {
   return (
     <span
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.04] border border-[var(--line-05)] max-w-[320px]"
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--surface-04)] border border-[var(--line-05)] max-w-[320px]"
       title={`${label}: ${value}`}
     >
       <span className="text-[var(--ink-35)]">{label}</span>
-      <span className="font-medium truncate" style={{ color: tone === "neutral" ? "rgba(255,255,255,0.8)" : TONE_COLOR[tone] }}>
+      <span className="font-medium truncate tabular-nums" style={{ color: tone === "neutral" ? "var(--ink-80)" : TONE_COLOR[tone] }}>
         {value}
       </span>
     </span>

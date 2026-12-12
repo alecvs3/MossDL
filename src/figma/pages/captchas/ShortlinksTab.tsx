@@ -1,6 +1,7 @@
 // Shortlinks: unravel one by hand to see every hop, and the chains recent
 // downloads took on their way to the file host.
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { getShortlinkHistory, resolveShortlinkChain, type ShortlinkHistoryChain, type ShortlinkResolutionResult } from "../../../api";
 import { emitLog } from "../../../lib/telemetry";
 import { ShortlinkHistoryList } from "../../components/activity";
@@ -10,6 +11,7 @@ import { copyText } from "../../ui/copyText";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function ShortlinksTab({ onAddUrl }: { onAddUrl?: (url: string) => void }) {
+  const { t } = useTranslation();
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ShortlinkResolutionResult | null>(null);
@@ -36,13 +38,13 @@ export function ShortlinksTab({ onAddUrl }: { onAddUrl?: (url: string) => void }
   return (
     <div className="cp-body">
       <section className="cp-section">
-        <h3>Unravel a shortlink</h3>
-        <p className="cp-sub">See every hop a shortlink takes before it reaches the file host.</p>
+        <h3>{t("routesExt.unravelShortlink")}</h3>
+        <p className="cp-sub">{t("routesExt.unravelShortlinkDesc")}</p>
         <form className="ui-inline" onSubmit={unravel}>
-          <input className="ui-input" value={url} onChange={(e) => setUrl(e.target.value)} aria-label="Shortlink"
-            placeholder="ouo.io, adshrink.it, tinyurl, rekonise…" />
+          <input className="ui-input" value={url} onChange={(e) => setUrl(e.target.value)} aria-label={t("routesExt.shortlink")}
+            placeholder={t("routesExt.shortlinkPlaceholder")} />
           <button type="submit" className="btn-accent ui-primary" disabled={busy || !url.trim()}>
-            <Icon d={ic.zap} size={12} /> {busy ? "Unravelling…" : "Unravel"}
+            <Icon d={ic.zap} size={12} /> {busy ? t("routesExt.unravelling") : t("routesExt.unravel")}
           </button>
         </form>
         {error && <div role="alert" className="cp-error" style={{ marginTop: 10 }}><Icon d={ic.alertTriangle} size={13} />{error}</div>}
@@ -50,11 +52,15 @@ export function ShortlinksTab({ onAddUrl }: { onAddUrl?: (url: string) => void }
           <div className="cp-chain">
             <div className="cp-chain-final">
               <div className="grow">
-                <div className="ui-chip ok">Reached after {result.hops.length} {result.hops.length === 1 ? "hop" : "hops"}</div>
+                <span className="ui-chip ok" style={{ display: "inline-block", marginBottom: 4 }}>
+                  {result.hops.length === 1
+                    ? t("routesExt.reachedAfterHopsOne", { count: result.hops.length })
+                    : t("routesExt.reachedAfterHopsOther", { count: result.hops.length })}
+                </span>
                 <div className="u" title={result.final_url}>{result.final_url}</div>
               </div>
-              <button type="button" className="ui-btn sm" onClick={() => copyText(result.final_url, "link")}><Icon d={ic.copy} size={11} /> Copy</button>
-              {onAddUrl && <button type="button" className="btn-accent ui-primary" onClick={() => onAddUrl(result.final_url)}><Icon d={ic.plus} size={11} /> Download</button>}
+              <button type="button" className="ui-btn sm" onClick={() => copyText(result.final_url, t("routesExt.link"))}><Icon d={ic.copy} size={11} /> {t("routesExt.copy")}</button>
+              {onAddUrl && <button type="button" className="btn-accent ui-primary" onClick={() => onAddUrl(result.final_url)}><Icon d={ic.plus} size={11} /> {t("routesExt.download")}</button>}
             </div>
             {result.hops.map((hop) => (
               <div key={hop.hop_number} className="cp-hop">
@@ -62,7 +68,7 @@ export function ShortlinksTab({ onAddUrl }: { onAddUrl?: (url: string) => void }
                 <div style={{ minWidth: 0 }}>
                   <div className="cp-item-sub">
                     <span className="ui-chip">{hop.strategy.replace(/_/g, " ")}</span>
-                    {hop.delay_seconds ? ` · waited ${hop.delay_seconds}s` : ""}{hop.captcha_encountered ? " · captcha" : ""}
+                    {hop.delay_seconds ? t("routesExt.waitedSecondsSuffix", { seconds: hop.delay_seconds }) : ""}{hop.captcha_encountered ? t("routesExt.captchaSuffix") : ""}
                   </div>
                   <div className="u" title={hop.input_url}>{hop.input_url}</div>
                   <div className="u out" title={hop.output_url}>→ {hop.output_url}</div>
@@ -74,8 +80,8 @@ export function ShortlinksTab({ onAddUrl }: { onAddUrl?: (url: string) => void }
         )}
       </section>
       <section className="cp-section">
-        <h3>Recent chains</h3>
-        <p className="cp-sub">The hops recent downloads took to reach their file host.</p>
+        <h3>{t("routesExt.recentChains")}</h3>
+        <p className="cp-sub">{t("routesExt.recentChainsDesc")}</p>
         <ShortlinkHistoryList chains={history} />
       </section>
     </div>

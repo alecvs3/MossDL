@@ -93,7 +93,7 @@ impl Tunnels {
         let index = self.next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 8;
         let peer = wg::Peer::connect(
             resolved.private_key, resolved.peer_public_key, resolved.preshared_key,
-            resolved.keepalive, resolved.endpoint, index,
+            resolved.keepalive, resolved.reserved, resolved.endpoint, index,
         ).await?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("socks bind: {e}"))?;
         let socks_addr = listener.local_addr().map_err(|e| e.to_string())?;

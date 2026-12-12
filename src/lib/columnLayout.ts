@@ -22,6 +22,8 @@ export interface ColumnDef {
   id: string;
   /** Header label. Empty for affordance columns such as selection. */
   title: string;
+  /** Optional i18n key for live-localized column header rendering. */
+  titleKey?: string;
   /** Starting width in px. A flexible column ignores it until it is dragged. */
   size?: number;
   minSize?: number;

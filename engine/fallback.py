@@ -36,6 +36,7 @@ class ProviderFallback:
         route_profile_id: str = "direct",
         retry_after: float | None = None,
         error: str | None = None,
+        status_code: int | None = 429,
     ) -> None:
         """
         Locks out a provider / mirror URL due to quota or bandwidth exhaustion.
@@ -48,7 +49,7 @@ class ProviderFallback:
             provider_id,
             route_profile_id,
             outcome="quota_exceeded",
-            status_code=429,
+            status_code=status_code,
             retry_after=retry_after,
             error=error or "Quota/bandwidth limit reached",
         )

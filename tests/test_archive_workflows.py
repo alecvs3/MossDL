@@ -17,6 +17,9 @@ from engine.service import EngineService
 
 
 class _FakeArchiveBackend:
+    def available(self) -> bool:
+        return True
+
     def __init__(self, *, needs_user: bool = False, cancellable: bool = False):
         self.needs_user = needs_user
         self.cancellable = cancellable
@@ -404,6 +407,7 @@ class ArchiveWorkflowTests(unittest.TestCase):
             service = EngineService(root)
             try:
                 settings = service.dispatch("ui_settings_get", {})
+                self.assertTrue(settings["general"]["autoExtractArchives"])
                 self.assertTrue(settings["general"]["packageSubfolder"])
                 self.assertTrue(settings["general"]["deleteArchivesAfterExtract"])
 
@@ -453,6 +457,130 @@ class ArchiveWorkflowTests(unittest.TestCase):
             finally:
                 service.close()
 
+
+    def test_single_part_archive_auto_extracts_and_respects_setting(self) -> None:
+        from engine.archive_joiner import MultiPartDetector
+        from engine.models import ResolvedItem
+
+        self.assertEqual(MultiPartDetector.detect_single_archive("[Ryuugames] RY-3328540.rar"), ("[Ryuugames] RY-3328540", "rar"))
+        self.assertEqual(MultiPartDetector.detect_single_archive("bundle.tar.gz"), ("bundle", "tar.gz"))
+        self.assertEqual(MultiPartDetector.detect_single_archive("bundle.tgz"), ("bundle", "tar.gz"))
+        self.assertEqual(MultiPartDetector.detect_single_archive("pack.7z"), ("pack", "7z"))
+        self.assertEqual(MultiPartDetector.detect_single_archive("pack.zip"), ("pack", "zip"))
+        self.assertIsNone(MultiPartDetector.detect_single_archive("pack.part1.rar"))
+        self.assertIsNone(MultiPartDetector.detect_single_archive("pack.r00"))
+        self.assertIsNone(MultiPartDetector.detect_single_archive("movie.001"))
+        self.assertIsNone(MultiPartDetector.detect_single_archive("video.mp4"))
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            service = EngineService(root)
+            try:
+                service.archive_backend = _FakeArchiveBackend()
+
+                # 1. Default ON: single-part .rar auto-extracts into its subfolder, updates stages, and cleans up source
+                rar_path = downloads / "SinglePack.rar"
+                rar_path.write_bytes(b"rar payload")
+                task = DownloadTask(
+                    "https://cdn.jsdelivr.net/gh/example/SinglePack.rar",
+                    str(downloads),
+                    id="single-rar-task",
+                    display_name="SinglePack.rar",
+                    state="completed",
+                    stage="completed",
+                    integrity_state="size_verified",
+                    resolved=[ResolvedItem(
+                        provider="generic",
+                        source_url="https://cdn.jsdelivr.net/gh/example/SinglePack.rar",
+                        display_name="SinglePack.rar",
+                        relative_path="SinglePack.rar",
+                        size=rar_path.stat().st_size,
+                    )],
+                )
+                service.store.save(task)
+                asyncio.run(service._on_download_completed(task))
+
+                jobs = service.store.list_archive_jobs()
+                self.assertEqual(len(jobs), 1)
+                job = jobs[0]
+                self.assertEqual(job["task_id"], task.id)
+                self.assertEqual(job["operation"], "extract")
+                self.assertEqual(job["format"], "rar")
+                self.assertEqual(Path(job["output_directory"]).name, "SinglePack")
+                queued_task = service.store.get(task.id)
+                self.assertIn(queued_task.stage, {"unraring_pending", "unraring_extracting", "verifying_integrity", "archive_cleanup", "completed"})
+
+                deadline = time.monotonic() + 5.0
+                completed_job = service.store.get_archive_job(job["id"])
+                while completed_job and completed_job.state not in {"completed", "failed", "canceled"} and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    completed_job = service.store.get_archive_job(job["id"])
+                self.assertEqual(completed_job.state, "completed")
+                self.assertFalse(rar_path.exists(), "source .rar should be deleted when deleteArchivesAfterExtract is True")
+                self.assertTrue((downloads / "SinglePack" / "safe.txt").exists())
+
+                final_task = service.store.get(task.id)
+                self.assertEqual(final_task.stage, "completed")
+                stages = [entry["to"] for entry in (final_task.stage_history or [])]
+                self.assertIn("unraring_pending", stages)
+                self.assertIn("unraring_extracting", stages)
+                self.assertIn("archive_cleanup", stages)
+                self.assertEqual(stages[-1], "completed")
+
+                # 2. Setting OFF: single-part .rar is NOT auto-extracted
+                service.dispatch("ui_settings_update", {"settings": {"general": {"autoExtractArchives": False}}})
+                kept_rar = downloads / "OptOut.rar"
+                kept_rar.write_bytes(b"rar payload 2")
+                opt_out_task = DownloadTask(
+                    "https://cdn.jsdelivr.net/gh/example/OptOut.rar",
+                    str(downloads),
+                    id="single-rar-opt-out",
+                    display_name="OptOut.rar",
+                    state="completed",
+                    stage="completed",
+                    integrity_state="size_verified",
+                    resolved=[ResolvedItem(
+                        provider="generic",
+                        source_url="https://cdn.jsdelivr.net/gh/example/OptOut.rar",
+                        display_name="OptOut.rar",
+                        relative_path="OptOut.rar",
+                        size=kept_rar.stat().st_size,
+                    )],
+                )
+                service.store.save(opt_out_task)
+                asyncio.run(service._on_download_completed(opt_out_task))
+                self.assertEqual(len(service.store.list_archive_jobs()), 1, "no new archive job when autoExtractArchives is False")
+                self.assertTrue(kept_rar.exists())
+
+                # 3. Legacy numbered .rar with .r00 sibling is NOT treated as a single archive
+                service.dispatch("ui_settings_update", {"settings": {"general": {"autoExtractArchives": True}}})
+                legacy_rar = downloads / "LegacySet.rar"
+                legacy_r00 = downloads / "LegacySet.r00"
+                legacy_rar.write_bytes(b"rar header")
+                legacy_r00.write_bytes(b"rar vol 2")
+                legacy_task = DownloadTask(
+                    "https://cdn.jsdelivr.net/gh/example/LegacySet.rar",
+                    str(downloads),
+                    id="legacy-rar-header",
+                    display_name="LegacySet.rar",
+                    state="completed",
+                    stage="completed",
+                    integrity_state="size_verified",
+                    resolved=[ResolvedItem(
+                        provider="generic",
+                        source_url="https://cdn.jsdelivr.net/gh/example/LegacySet.rar",
+                        display_name="LegacySet.rar",
+                        relative_path="LegacySet.rar",
+                        size=legacy_rar.stat().st_size,
+                    )],
+                )
+                service.store.save(legacy_task)
+                asyncio.run(service._on_download_completed(legacy_task))
+                self.assertEqual(len(service.store.list_archive_jobs()), 1, "legacy .rar with .r00 sibling should defer to multi-part")
+            finally:
+                service.close()
 
 if __name__ == "__main__":
     unittest.main()

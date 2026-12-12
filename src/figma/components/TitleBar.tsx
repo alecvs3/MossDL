@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { windowAction, logsQuery } from "../../api";
 import { Icon, ic } from "../icons";
@@ -20,6 +21,7 @@ export function TitleBar({
   /** Menus rendered inside the title bar, the way Notepad and Terminal do. */
   children?: React.ReactNode;
 }) {
+  const { t } = useTranslation();
   const [appWindow] = useState(() => {
     try {
       return typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__ ? getCurrentWindow() : null;
@@ -119,12 +121,11 @@ export function TitleBar({
           );
         }
       }}
-      style={{ background: "var(--titlebar-bg)", borderBottom: "1px solid var(--border-subtle)" }}
     >
       <div className="flex items-center gap-2 min-w-0">
         <img src={logoUrl} alt="" width={16} height={16} draggable={false} className="shrink-0" style={{ borderRadius: 4 }} />
         <span
-          className="shrink-0"
+          className="app-titlebar-brand shrink-0"
           style={{
             fontSize: "11.5px",
             fontWeight: 700,
@@ -137,7 +138,7 @@ export function TitleBar({
         {children}
       </div>
 
-      <div className="flex items-center">
+      <div className="flex items-center h-full">
         {/* Diagnostic Error & Warning Badge (development builds only) */}
         {SHOW_DIAGNOSTIC_BADGE && onToggleDevLogs && (
           <button
@@ -146,10 +147,10 @@ export function TitleBar({
             onClick={() => onToggleDevLogs(errorCount > 0 ? "ERROR" : "ALL")}
             title={
               errorCount > 0
-                ? `${errorCount} error${errorCount > 1 ? "s" : ""}, ${warnCount} warning${warnCount > 1 ? "s" : ""} recorded — Click to open Dev Logs`
+                ? t("shellExt.titlebarDiagErrors", { errorCount, warnCount })
                 : warnCount > 0
-                ? `${warnCount} warning${warnCount > 1 ? "s" : ""} recorded — Click to open Dev Logs`
-                : "Diagnostics: Clean — Click to open Dev Logs"
+                ? t("shellExt.titlebarDiagWarns", { warnCount })
+                : t("shellExt.titlebarDiagClean")
             }
             style={{
               display: "flex",
@@ -160,7 +161,8 @@ export function TitleBar({
               borderRadius: "4px",
               fontSize: "10px",
               fontWeight: 600,
-              fontFamily: "'JetBrains Mono', Consolas, monospace",
+              fontFamily: "var(--font-mono)",
+              fontVariantNumeric: "tabular-nums",
               cursor: "pointer",
               border: errorCount > 0
                 ? "1px solid rgba(239, 68, 68, 0.4)"
@@ -205,7 +207,7 @@ export function TitleBar({
             ) : (
               <>
                 <span style={{ fontSize: "8px", color: "var(--success)" }}>●</span>
-                <span style={{ opacity: 0.8 }}>Logs</span>
+                <span style={{ opacity: 0.8 }}>{t("shellExt.titlebarLogs")}</span>
               </>
             )}
           </button>
@@ -213,13 +215,14 @@ export function TitleBar({
 
         {/* Window control buttons */}
         {[
-          { d: ic.minimize, hov: "var(--control-hover)" },
-          { d: maximized ? ic.restore : ic.maximize, hov: "var(--control-hover)" },
-          { d: ic.close, hov: "var(--close-hover)" },
+          { d: ic.minimize },
+          { d: maximized ? ic.restore : ic.maximize },
+          { d: ic.close },
         ].map((b, i) => (
           <button
             key={i}
-            className={`window-control flex items-center justify-center w-11 h-8 transition-colors${
+            type="button"
+            className={`window-control flex items-center justify-center w-11 h-full transition-colors${
               i === 2 ? " close" : ""
             }`}
             onClick={() =>
@@ -230,16 +233,8 @@ export function TitleBar({
                 })
                 .catch((error) => console.error("Could not apply window action", error))
             }
-            aria-label={i === 0 ? "Minimize" : i === 1 ? (maximized ? "Restore" : "Maximize") : "Close"}
-            title={i === 0 ? "Minimize" : i === 1 ? (maximized ? "Restore" : "Maximize") : "Close"}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = b.hov;
-              e.currentTarget.style.color = "var(--text-primary)";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = "transparent";
-              e.currentTarget.style.color = "var(--text-muted)";
-            }}
+            aria-label={i === 0 ? t("nav.minimize") : i === 1 ? (maximized ? t("nav.restore") : t("nav.maximize")) : t("nav.closeWindow")}
+            title={i === 0 ? t("nav.minimize") : i === 1 ? (maximized ? t("nav.restore") : t("nav.maximize")) : t("nav.closeWindow")}
           >
             <Icon d={b.d} size={11} />
           </button>

@@ -16,8 +16,8 @@ if str(REPO_ROOT) not in sys.path:
 from engine.download_logger import DownloadSessionLogger
 from engine.telemetry import EngineTelemetryBus, LOG_LEVELS
 
-TELEMETRY_SINK_RS = REPO_ROOT / "src-tauri" / "src" / "transfer_core" / "telemetry_sink.rs"
-CONTROL_PLANE_EVENTS_RS = REPO_ROOT / "src-tauri" / "src" / "control_plane" / "events.rs"
+TELEMETRY_SINK_RS = REPO_ROOT / "src-tauri" / "crates" / "transfer-core" / "src" / "transfer_core" / "telemetry_sink.rs"
+CONTROL_PLANE_EVENTS_RS = REPO_ROOT / "src-tauri" / "crates" / "control-plane" / "src" / "control_plane" / "events.rs"
 
 ISO8601_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 REQUIRED_JSONL_FIELDS = {"ts", "epoch_ms", "level", "subsystem", "event", "task_id", "context"}

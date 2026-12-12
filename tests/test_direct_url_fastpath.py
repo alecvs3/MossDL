@@ -12,8 +12,9 @@ if str(REPO_ROOT) not in sys.path:
 from engine.plugins import PluginRegistry
 
 PLUGINS_INDEX = REPO_ROOT / "plugins" / "plugins_index.json"
-PLUGIN_MATCHER_RS = REPO_ROOT / "src-tauri" / "src" / "control_plane" / "plugin_matcher.rs"
-DIRECT_URL_RS = REPO_ROOT / "src-tauri" / "src" / "control_plane" / "direct_url.rs"
+CONTROL_PLANE = REPO_ROOT / "src-tauri" / "crates" / "control-plane" / "src" / "control_plane"
+PLUGIN_MATCHER_RS = CONTROL_PLANE / "plugin_matcher.rs"
+DIRECT_URL_RS = CONTROL_PLANE / "direct_url.rs"
 
 
 class TestDirectUrlFastpath(unittest.TestCase):
@@ -29,6 +30,8 @@ class TestDirectUrlFastpath(unittest.TestCase):
             "^/.+",
             "^/(file|folder)/",
             "^/(?:d/|t/|[^/]+)",
+            "^/(mod|plugin|datapack|shader|resourcepack|modpack|project)/[^/]+",
+            "^/(?:projects/[^/]+/files/.+/download/?|project/[^/]+/.+)$",
         }
         for entry in data["plugins"]:
             self.assertIsInstance(entry.get("dir"), str)

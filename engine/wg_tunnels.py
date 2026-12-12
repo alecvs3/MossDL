@@ -52,18 +52,36 @@ def config_for(secret: str, profile: dict[str, Any]) -> dict[str, Any]:
         device = json.loads(secret)
         if not profile.get("peer_public_key") or not profile.get("endpoint"):
             raise RuntimeError(f"location {profile.get('id')!r} does not name its server")
-        return {
+        peer: dict[str, Any] = {
+            "public_key": profile["peer_public_key"],
+            "endpoint": profile["endpoint"],
+        }
+        if device.get("preshared_key"):
+            peer["preshared_key"] = device["preshared_key"]
+        if device.get("persistent_keepalive") is not None:
+            peer["persistent_keepalive"] = int(device["persistent_keepalive"])
+        if device.get("reserved") is not None:
+            peer["reserved"] = list(device["reserved"])
+        config: dict[str, Any] = {
             "private_key": device["private_key"],
             "addresses": list(device["addresses"]),
-            "dns": list(device.get("dns") or ["10.64.0.1"]),
-            "peer": {"public_key": profile["peer_public_key"], "endpoint": profile["endpoint"]},
+            "dns": list(device.get("dns") or []),
+            "peer": peer,
         }
+        if device.get("mtu") is not None:
+            config["mtu"] = int(device["mtu"])
+        return config
     return core_config(secret)
 
 
 class TunnelSupervisor:
-    def __init__(self, resolve_secret: Callable[[str], str | None]) -> None:
+    def __init__(
+        self,
+        resolve_secret: Callable[[str], str | None],
+        prepare_config: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
+    ) -> None:
         self._resolve_secret = resolve_secret
+        self._prepare_config = prepare_config
         self._lock = threading.Lock()
         self._route_locks: dict[str, threading.Lock] = {}
         # route id -> (core process generation, "127.0.0.1:port")
@@ -105,8 +123,13 @@ class TunnelSupervisor:
             secret = self._resolve_secret(str(profile["credential_ref"]))
             if not secret:
                 raise RuntimeError(f"the WireGuard keys for {route_id!r} are missing from the secret store")
+            tunnel_cfg = (
+                self._prepare_config(profile, secret)
+                if self._prepare_config is not None
+                else config_for(secret, profile)
+            )
             result, generation = session.request(
-                "tunnel_start", {"tunnel_id": route_id, "config": config_for(secret, profile)}, timeout=START_TIMEOUT)
+                "tunnel_start", {"tunnel_id": route_id, "config": tunnel_cfg}, timeout=START_TIMEOUT)
             socks = str(result["socks"])
             with self._lock:
                 self._running[route_id] = (generation, socks)

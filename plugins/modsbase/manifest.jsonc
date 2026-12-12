@@ -1,0 +1,15 @@
+{
+  "category": "file-host",
+  "schema_version": 2,
+  "roles": ["resolver"],
+  "id": "modsbase",
+  "version": "1.0.0",
+  "display_name": "ModsBase",
+  "implementation": "python",
+  "hosts": ["modsbase.com", "www.modsbase.com"],
+  "match": { "schemes": ["https", "http"], "path_regex": ".*" },
+  "capabilities": { "folders": false, "http": true, "refresh": true, "ranges": true },
+  "limits": { "max_concurrent_items": 2, "requests_per_second": 2 },
+  "permissions": { "hosts": ["modsbase.com", "www.modsbase.com"], "secrets": [] },
+  "hooks": { "resolve": "resolve", "refresh": "refresh" }
+}

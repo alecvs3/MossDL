@@ -1,6 +1,7 @@
 // Explore's search bar: filters the tree as you type, with property filters
 // (see exploreSearch.ts). Enter moves to the results; a pasted address explores.
 import React, { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../../icons";
 import { ActionMenu } from "../../ui/ActionMenu";
 import { asUrl, SEARCH_HELP } from "./exploreSearch";
@@ -14,6 +15,7 @@ export function ExploreSearchBar({ query, canEnter, inputRef, onChange, onExplor
   onExplore: (url: string) => void;
   onEnterResults: () => void;
 }) {
+  const { t } = useTranslation();
   const [help, setHelp] = useState<{ x: number; y: number } | null>(null);
   const url = asUrl(query);
 
@@ -45,24 +47,24 @@ export function ExploreSearchBar({ query, canEnter, inputRef, onChange, onExplor
 
   return (
     <>
-      <label className="xp-url" role="search" title={url ? "Enter to explore this address" : "Search (Ctrl+F)"}>
+      <label className="xp-url" role="search" title={url ? t("exploreExt.searchBarExploreTitle") : t("exploreExt.searchBarDefaultTitle")}>
         <Icon d={ic.search} size={13} />
         <input
           ref={inputRef}
           value={query}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Search Explore"
-          aria-label="Search everything in Explore"
+          placeholder={t("exploreExt.searchBarPlaceholder")}
+          aria-label={t("exploreExt.searchBarAriaLabel")}
           spellCheck={false}
         />
         {query && (
-          <button type="button" className="xp-recent-btn" title="Clear search (Esc)" aria-label="Clear search"
+          <button type="button" className="xp-recent-btn" title={t("exploreExt.searchBarClearTitle")} aria-label={t("exploreExt.searchBarClearAria")}
             onClick={() => { onChange(""); inputRef.current?.focus(); }}>
             <Icon d={ic.close} size={11} />
           </button>
         )}
-        <button type="button" className="xp-recent-btn" title="Search filters" aria-label="Search filters" aria-haspopup="menu"
+        <button type="button" className="xp-recent-btn" title={t("exploreExt.searchBarFilters")} aria-label={t("exploreExt.searchBarFilters")} aria-haspopup="menu"
           onClick={(e) => {
             const r = (e.currentTarget.closest(".xp-url") as HTMLElement).getBoundingClientRect();
             setHelp({ x: r.left, y: r.bottom + 4 });
@@ -71,9 +73,9 @@ export function ExploreSearchBar({ query, canEnter, inputRef, onChange, onExplor
         </button>
       </label>
       {help && (
-        <ActionMenu x={help.x} y={help.y} label="Search filters" onClose={() => setHelp(null)}
+        <ActionMenu x={help.x} y={help.y} label={t("exploreExt.searchBarFilters")} onClose={() => setHelp(null)}
           items={[
-            { heading: "Narrow the search" },
+            { heading: t("exploreExt.searchBarNarrowHeading") },
             ...SEARCH_HELP.map((h) => ({ label: h.what, onSelect: () => insert(h.insert) })),
           ]} />
       )}

@@ -76,6 +76,7 @@ export interface ExploreData {
   resolutions: Record<string, ShortlinkResolutionResult>;
   resolveErrors: Record<string, string>;
   resolving: Set<string>;
+  progress?: Record<string, string>;
   /** Nodes checked and confirmed terminal (no further followable links). */
   terminalNodes?: Record<string, string>;
   batches: CaptureBatch[];
@@ -131,16 +132,23 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
   const id = `m:${crawl.id}:${el.id}`;
   const origin: Origin = { kind: "matrix", element: el, crawlId: crawl.id };
   const resolution = data.resolutions[id];
-  const url = resolution?.final_url || el.target_url;
+  const url = resolution?.final_url || el.source_url || el.target_url;
   const kind = displayKind(el.file_kind);
   const fileName = el.filename_hint || leafName(url);
   const host = hostOf(url) || el.host;
   const common = { url, host, match: Math.round(el.score), sizeText: el.size_hint || undefined };
-  const busy = data.resolving.has(id) ? "Following…" : undefined;
+  const busy = data.resolving.has(id) ? data.progress?.[id] ?? "Following…" : undefined;
   const error = data.resolveErrors[id];
 
   if (resolution) {
-    const steps = resolution.hops.map((hop, i) =>
+    const resolvedTarget = resolution.direct_url || resolution.final_url;
+    const lastHop = resolution.hops.at(-1);
+    const lastHopDuplicatesFinal = Boolean(
+      lastHop && !lastHop.captcha_encountered && !lastHop.error &&
+      lastHop.output_url && resolvedTarget && lastHop.output_url === resolvedTarget,
+    );
+    const visibleHops = lastHopDuplicatesFinal ? resolution.hops.slice(0, -1) : resolution.hops;
+    const steps = visibleHops.map((hop, i) =>
       node(`${id}/hop:${i}`, "step", shortUrl(hop.output_url || hop.input_url), { kind: "none" }, {
         url: hop.output_url, host: hostOf(hop.output_url), sub: hop.strategy.replace(/_/g, " "),
         tag: hop.captcha_encountered ? { tone: "warn", text: "captcha" } : hop.error ? { tone: "danger", text: hop.error } : undefined,
@@ -148,12 +156,14 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
     // Button-following names the file itself (Content-Disposition); a stop
     // short of a file says why instead.
     const stopped = resolution.error && !resolution.direct_url;
-    const finalName = stopped ? "" : resolution.filename || leafName(resolution.final_url);
+    const finalName = stopped || resolution.captcha ? "" : resolution.filename || (resolution.direct_url ? leafName(resolution.direct_url) || "Download" : "");
     const finalId = `${id}/final`;
     const finalTerminal = data.terminalNodes?.[finalId];
     const finalFollowable = !finalName && !finalTerminal && isHttpUrl(resolution.final_url);
     const finalNode = node(finalId, finalName ? "file" : "link", finalName || shortUrl(resolution.final_url), origin, {
-      ...common, kind: finalName ? displayKind(el.file_kind !== "other" ? el.file_kind : undefined) : undefined,
+      ...common, url: resolvedTarget,
+      sub: lastHopDuplicatesFinal && lastHop?.strategy ? lastHop.strategy.replace(/_/g, " ") : undefined,
+      kind: finalName ? displayKind(el.file_kind !== "other" ? el.file_kind : undefined) : undefined,
       ext: extensionOf(finalName), followable: finalFollowable,
       terminalReason: finalTerminal,
       tag: finalTerminal ? { tone: "muted", text: "final" } : undefined,
@@ -165,7 +175,7 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
         : { tone: "ok", text: `${plural(resolution.hops.length, "step")}` },
     });
   }
-  if (kind !== "other" && isHttpUrl(url)) {
+  if (el.method !== "POST" && kind !== "other" && isHttpUrl(url)) {
     const label = fileName || el.text || shortUrl(url);
     return node(id, "file", label, origin, { ...common, kind, ext: extensionOf(fileName || label), busy });
   }
@@ -237,7 +247,9 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   const other: ExploreNode[] = [];
 
   // Option A nested grouping: payloadKey -> hostKey -> { files, optional, hasBest }
-  type MirrorBucket = { host: string; children: ExploreNode[]; hasBest: boolean; maxMatch: number };
+  type MirrorBucket = { host: string; children: ExploreNode[]; hasBest: boolean; maxMatch: number; expected: number; indices: Set<number> };
+  const partCount = (m: MirrorBucket) => m.expected > m.indices.size
+    ? `${m.indices.size} of ${m.expected} parts linked` : plural(m.children.length, "part");
   type PayloadBucket = {
     key: string;
     label: string;
@@ -248,10 +260,40 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   const payloads = new Map<string, PayloadBucket>();
   const site = siteOf(crawl.url);
 
+  // Nested structured collection folders (albums, galleries, S3 buckets, RSS feeds).
+  const groupRootFolders: ExploreNode[] = [];
+  const groupFolderByPath = new Map<string, ExploreNode>();
+  const ensureGroupFolder = (segments: string[]): ExploreNode => {
+    let parent: ExploreNode | null = null;
+    let accum = "";
+    for (const seg of segments) {
+      accum = accum ? `${accum}/${seg}` : seg;
+      let folder = groupFolderByPath.get(accum);
+      if (!folder) {
+        folder = node(`${crawl.id}/grp:${accum}`, "folder", seg, { kind: "none" }, {
+          openByDefault: true,
+          hot: true,
+          match: 95,
+          children: [],
+        });
+        groupFolderByPath.set(accum, folder);
+        if (parent) parent.children.push(folder);
+        else groupRootFolders.push(folder);
+      }
+      parent = folder;
+    }
+    return parent!;
+  };
+
   for (const el of res.elements) {
     const n = elementNode(el, crawl, data);
     if (el.is_best) n.best = true;
     const opt = isOptionalRole(el);
+    if (el.group_path && el.group_path.length > 0) {
+      const targetFolder = ensureGroupFolder(el.group_path);
+      targetFolder.children.push(n);
+      continue;
+    }
     if (el.is_multipart && (el.package_name || el.multipart_base)) {
       // The Rust ranker's logical group joins mirrors whose stems differ (`_--_` vs `_-_`).
       const label = el.package_name || el.multipart_base!;
@@ -265,12 +307,16 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
       if (!opt) payload.optional = false;
       let mirror = payload.mirrors.get(mHost);
       if (!mirror) {
-        mirror = { host: mHost, children: [], hasBest: false, maxMatch: 0 };
+        mirror = { host: mHost, children: [], hasBest: false, maxMatch: 0, expected: 0, indices: new Set() };
         payload.mirrors.set(mHost, mirror);
       }
       if (el.is_best) mirror.hasBest = true;
       mirror.maxMatch = Math.max(mirror.maxMatch, n.match ?? 0);
       mirror.children.push(n);
+      if (el.multipart_format === "linked_parts") {
+        mirror.expected = Math.max(mirror.expected, el.multipart_total || 0);
+        mirror.indices.add(el.multipart_part || 0);
+      }
       continue;
     }
     // Detected = engine rated it highly (and not chrome noise), or real non-secondary file.
@@ -307,7 +353,7 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
       folderNode = node(`${crawl.id}/pkg:${payload.key}`, "folder", payload.label, { kind: "none" }, {
         kind: payload.kind,
         host: only.host,
-        sub: plural(only.children.length, "part"),
+        sub: partCount(only),
         match: only.maxMatch,
         best: only.hasBest && !payload.optional,
         children: only.children,
@@ -318,7 +364,7 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
         node(`${crawl.id}/pkg:${payload.key}/${m.host}`, "folder", m.host, { kind: "none" }, {
           kind: payload.kind,
           host: m.host,
-          sub: plural(m.children.length, "part"),
+          sub: partCount(m),
           match: m.maxMatch,
           best: m.hasBest && !payload.optional,
           tag: m.hasBest && !payload.optional ? { tone: "ok", text: "recommended mirror" } : undefined,
@@ -327,7 +373,7 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
       const topMirror = mirrorList[0];
       folderNode = node(`${crawl.id}/pkg:${payload.key}`, "folder", payload.label, { kind: "none" }, {
         kind: payload.kind,
-        sub: `${plural(mirrorList.length, "mirror")} · ${plural(topMirror.children.length, "part")}`,
+        sub: `${plural(mirrorList.length, "mirror")} · ${partCount(topMirror)}`,
         match: Math.max(...mirrorList.map((m) => m.maxMatch)),
         openByDefault: !payload.optional,
         hot: !payload.optional,
@@ -348,7 +394,29 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   });
   optFolders.sort((a, b) => (b.match ?? 0) - (a.match ?? 0));
 
-  const detectedOrdered = [...coreFolders, ...detected];
+  // Finalize structured group folders: preserve track_number order and attach counts.
+  const finalizeGroupFolder = (folder: ExploreNode): number => {
+    let count = 0;
+    folder.children.sort((a, b) => {
+      const aFolder = a.type === "folder" ? 1 : 0;
+      const bFolder = b.type === "folder" ? 1 : 0;
+      if (aFolder !== bFolder) return bFolder - aFolder;
+      const aTrack = a.origin.kind === "matrix" && typeof a.origin.element.track_number === "number"
+        ? a.origin.element.track_number : Number.POSITIVE_INFINITY;
+      const bTrack = b.origin.kind === "matrix" && typeof b.origin.element.track_number === "number"
+        ? b.origin.element.track_number : Number.POSITIVE_INFINITY;
+      if (aTrack !== bTrack) return aTrack - bTrack;
+      return a.label.localeCompare(b.label);
+    });
+    for (const child of folder.children) {
+      count += child.type === "folder" ? finalizeGroupFolder(child) : 1;
+    }
+    folder.sub = plural(count, "item");
+    return count;
+  };
+  groupRootFolders.forEach(finalizeGroupFolder);
+
+  const detectedOrdered = [...groupRootFolders, ...coreFolders, ...detected];
   const optionalOrdered = [...optFolders, ...byMirrorHost(crawl.id, optionalItems)];
 
   // High-confidence matches (>= PROMISING_MATCH) stay expanded and starred;
@@ -391,7 +459,7 @@ function crawlNode(crawl: CrawlRecord, data: ExploreData): ExploreNode {
     : undefined;
   return node(`crawl:${crawl.id}`, "source", res?.title || hostOf(crawl.url) || crawl.url, { kind: "crawl", crawlId: crawl.id }, {
     sub: shortUrl(crawl.url), url: crawl.url, host: hostOf(crawl.url), via: "Explored", meta,
-    busy: crawl.loading ? (crawl.headless ? "Opening in browser…" : "Exploring…") : undefined,
+    busy: crawl.loading ? data.progress?.[crawl.id] ?? (crawl.headless ? "Opening in browser…" : "Exploring…") : undefined,
     tag: crawl.error ? { tone: "danger", text: crawl.error } : undefined,
     children: crawlChildren(crawl, data),
   });

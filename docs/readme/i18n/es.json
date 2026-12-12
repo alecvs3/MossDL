@@ -1,0 +1,113 @@
+{
+  "code": "es",
+  "name": "Español",
+  "language": "Idioma",
+  "skip": "Saltar al contenido",
+  "home": "Inicio",
+  "nav": "Navegación principal",
+  "footer": "Pie de página",
+  "download": "Descargar",
+  "website": "Sitio web",
+  "app": "Demo",
+  "features": "Funciones",
+  "bench": "Rendimiento",
+  "guide": "Guía",
+  "faq": "Preguntas frecuentes",
+  "support": "Ayuda",
+  "privacy": "Privacidad",
+  "source": "Código fuente",
+  "extension": "Extensión del navegador",
+  "license": "Licencia",
+  "contribute": "Contribuir",
+  "credits": "Créditos",
+  "request": "Solicitar un sitio",
+  "install": "Instalación",
+  "policy": "Firma de código",
+  "method": "Metodología",
+  "limits": "Compatibilidad",
+  "project": "El proyecto",
+  "contact": "Preguntar en GitHub",
+  "free": "Gratis y de código abierto",
+  "title": "Un gestor para todas tus descargas",
+  "intro": "Encuentra archivos en una página, elige la conexión para cada descarga y organiza la cola en Windows, macOS y Linux.",
+  "demo": "MossDL sigue un enlace alternativo, espera a que termine la cuenta atrás y muestra el progreso y el archivo en el historial.",
+  "cards": [
+    [
+      "Descargas por segmentos",
+      "Descarga cada archivo con varias conexiones y reanuda las transferencias interrumpidas. Ajusta la velocidad máxima y el número de descargas simultáneas."
+    ],
+    [
+      "Explora una página",
+      "Pega un enlace para ver los archivos, las carpetas y los servidores alternativos. Selecciona solo lo que quieres guardar."
+    ],
+    [
+      "Sigue las novedades",
+      "Suscríbete a canales y colecciones para descargar automáticamente los archivos nuevos."
+    ],
+    [
+      "Elige la conexión",
+      "Asigna a cada descarga una interfaz de red, un proxy HTTP o SOCKS5 o un túnel WireGuard."
+    ],
+    [
+      "Gestiona los CAPTCHA",
+      "MossDL espera durante la cuenta atrás y te avisa cuando un sitio requiere tu intervención. Puedes completar la verificación en el navegador."
+    ]
+  ],
+  "extra": "El motor en Rust usa 8 conexiones por defecto y admite hasta 32. Calcula el SHA-256 de cada archivo y comprueba los valores MD5 o SHA-1 que proporcione el servidor. Admite enlaces directos, carpetas en la nube, Click’N’Load y transmisiones HLS y DASH sin cifrar. El bloqueador de anuncios filtra las páginas durante la exploración.",
+  "archives": "La extracción automática es opcional. Los archivos ZIP, 7z, TAR y gzip se extraen primero en una carpeta temporal. Para RAR, instala 7-Zip.",
+  "desktop": "Cambia de idioma, tema, escala y densidad de filas sin salir de la aplicación. Agrupa los archivos en paquetes y consulta el historial al terminar.",
+  "benchTitle": "Primer puesto en las siete pruebas sin límite de velocidad",
+  "results": "Comparamos nueve gestores en Windows 11 con un servidor local y verificamos los archivos con SHA-256. Consulta los resultados y los datos CSV.",
+  "single": "Un archivo de 1 GiB",
+  "batch": "Lote de 100 archivos de 10 MiB frente a IDM",
+  "drops": "Cortes forzados cada 16 MiB",
+  "browser": "MossDL Capture envía enlaces y descargas a la aplicación desde Chrome, Edge, Brave y Firefox mediante mensajería local.",
+  "capture": "Haz clic con el botón derecho para enviar un enlace, una selección o todos los enlaces de la página.",
+  "sync": "Si necesitas iniciar sesión, puedes compartir las cookies de ese sitio con la aplicación.",
+  "stream": "Detecta contenido multimedia y transmisiones HLS o DASH.",
+  "verify": "Los instaladores aún no tienen firma de código. Descarga el paquete desde la página oficial de versiones y compara su SHA-256 con SHA256SUMS.txt antes de abrirlo. Windows SmartScreen o macOS Gatekeeper pueden mostrar una advertencia.",
+  "updates": "Busca nuevas versiones en Ajustes → Actualizaciones.",
+  "start": "Cómo empezar",
+  "steps": [
+    [
+      "Añade un enlace",
+      "Pega una URL directa o abre Explorar para analizar una página."
+    ],
+    [
+      "Elige los archivos",
+      "Revisa las carpetas y los servidores disponibles y añade los archivos a la cola."
+    ],
+    [
+      "Sigue la descarga",
+      "Consulta la velocidad, pausa o reanuda la transferencia y busca el resultado en el historial."
+    ]
+  ],
+  "questions": [
+    [
+      "¿Dónde descargo MossDL?",
+      "Elige el instalador para tu sistema en GitHub Releases. Los archivos se publican en el repositorio oficial."
+    ],
+    [
+      "¿Cómo instalo la extensión?",
+      "Busca MossDL Capture en Chrome Web Store o Firefox Add-ons. También puedes abrir la sección de extensiones en los ajustes de la aplicación."
+    ],
+    [
+      "¿Funciona con todos los sitios?",
+      "Admite muchos servidores y enlaces directos, pero no todos los sitios. No admite torrents, enlaces magnet ni contenido protegido con DRM."
+    ],
+    [
+      "¿Puedo reanudar una descarga?",
+      "Sí. MossDL guarda el progreso para continuar después de un corte de red o un reinicio si el servidor lo permite."
+    ],
+    [
+      "¿MossDownloader, MossDL y MDL son lo mismo?",
+      "Sí. MossDownloader es el nombre completo del proyecto, MossDL es el nombre corto y MDL es la abreviatura."
+    ]
+  ],
+  "data": "La aplicación no requiere cuenta ni envía estadísticas de uso o informes de fallos. Los registros se guardan en el equipo y los secretos en el almacén de credenciales del sistema. Las listas de filtros, los iconos de sitios, las comprobaciones de actualizaciones y los servicios CAPTCHA opcionales pueden realizar solicitudes externas.",
+  "connections": "Si se interrumpe la conexión elegida, la transferencia se detiene. Si se agota la cuota, MossDL puede pasar a otra conexión, incluso la directa. Si dependes de una VPN, desactiva la opción de recurrir a la conexión directa en los ajustes de conexión.",
+  "build": "Instala Node.js 22.6 o posterior, Rust estable, Python 3 en el PATH y los requisitos de Tauri. La interfaz usa React y Tauri, el motor de transferencia usa Rust y los complementos de sitios usan Python.",
+  "help": "Informa de errores o propone mejoras en GitHub. Antes de enviar cambios, ejecuta las comprobaciones. Comunica los problemas de seguridad por privado.",
+  "requestText": "Incluye un enlace de ejemplo y explica qué ocurre al intentar descargarlo.",
+  "featureTitle": "Controla cada descarga"
+}

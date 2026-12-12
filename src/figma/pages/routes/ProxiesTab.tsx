@@ -1,6 +1,8 @@
 // Proxies: every proxy route in one table on the shared column system, with
 // checkbox selection, bulk actions and engine-run checks.
 import React, { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import type { RouteProfile } from "../../../api";
 import { Icon, ic } from "../../icons";
 import { ColumnCells, ColumnHeader, TableScroll, useColumnLayout } from "../../ui/ColumnHeader";
@@ -13,11 +15,16 @@ import { healthDot, latencyClass } from "./ProviderLocations";
 import type { useConnections } from "./useConnections";
 
 type Data = ReturnType<typeof useConnections>;
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const address = (r: RouteProfile) => r.endpoint?.replace(/^\w+:\/\//, "") ?? r.id;
-const ago = (ms?: number) => { if (!ms) return "—"; const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+const ago = (t: TFunction, ms?: number) => {
+  if (!ms) return "—";
+  const s = Math.round((Date.now() - ms) / 1000);
+  return s < 60 ? t("routesExt.justNow") : s < 3600 ? t("routesExt.minAgo", { count: Math.round(s / 60) }) : t("routesExt.hoursAgo", { count: Math.round(s / 3600) });
+};
 
 export function ProxiesTab({ data, proxies, activeId, onUse }: { data: Data; proxies: RouteProfile[]; activeId: string; onUse: (r: RouteProfile) => void }) {
+  const { t } = useTranslation();
+  const pluralProxy = (n: number) => (n === 1 ? t("routesExt.proxyCountOne", { count: n }) : t("routesExt.proxyCountOther", { count: n }));
   const columns = useColumnLayout(PROXY_COLUMNS_KEY, PROXY_COLUMNS);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -46,23 +53,23 @@ export function ProxiesTab({ data, proxies, activeId, onUse }: { data: Data; pro
 
   const removeRoutes = (list: RouteProfile[]) => {
     toggle(list.map((r) => r.id), false);
-    data.remove(list, list.length === 1 ? address(list[0]) : plural(list.length, "proxy"));
+    data.remove(list, list.length === 1 ? address(list[0]) : pluralProxy(list.length));
   };
   const targets = (r: RouteProfile) => (selectedIds.has(r.id) && selected.length > 1 ? selected : [r]);
   const rowMenu = (r: RouteProfile): MenuEntry[] => {
-    const t = targets(r); const many = t.length > 1;
+    const list = targets(r); const many = list.length > 1;
     return [
-      ...(many ? [{ heading: plural(t.length, "proxy") }] : []),
-      { label: many ? `Check ${t.length} now` : "Check now", icon: ic.refreshCw, kbd: "Enter", onSelect: () => void data.checkMany(t) },
-      ...(!many ? [{ label: "Use for downloads", icon: ic.power, checked: r.id === activeId, onSelect: () => onUse(r) }] : []),
-      many ? { label: "Enable all", onSelect: () => t.forEach((x) => void data.setEnabled(x, true)) }
-           : { label: "Enabled", kbd: "Space", checked: r.enabled !== false, onSelect: () => void data.setEnabled(r, r.enabled === false) },
-      ...(many ? [{ label: "Disable all", onSelect: () => t.forEach((x) => void data.setEnabled(x, false)) }] : []),
+      ...(many ? [{ heading: pluralProxy(list.length) }] : []),
+      { label: many ? t("routesExt.checkManyNow", { count: list.length }) : t("routesExt.checkNow"), icon: ic.refreshCw, kbd: "Enter", onSelect: () => void data.checkMany(list) },
+      ...(!many ? [{ label: t("routesExt.useForDownloads"), icon: ic.power, checked: r.id === activeId, onSelect: () => onUse(r) }] : []),
+      many ? { label: t("routesExt.enableAll"), onSelect: () => list.forEach((x) => void data.setEnabled(x, true)) }
+           : { label: t("routesExt.enabled"), kbd: "Space", checked: r.enabled !== false, onSelect: () => void data.setEnabled(r, r.enabled === false) },
+      ...(many ? [{ label: t("routesExt.disableAll"), onSelect: () => list.forEach((x) => void data.setEnabled(x, false)) }] : []),
       "-",
-      { label: many ? `Copy ${t.length} addresses` : "Copy address", icon: ic.copy, kbd: "Ctrl+C", onSelect: () => copyText(t.map(address).join("\n"), many ? "addresses" : "address") },
-      { label: "Copy as URL", onSelect: () => copyText(t.map((x) => x.endpoint ?? "").join("\n"), "URL") },
+      { label: many ? t("routesExt.copyManyAddresses", { count: list.length }) : t("routesExt.copyAddress"), icon: ic.copy, kbd: "Ctrl+C", onSelect: () => copyText(list.map(address).join("\n"), many ? t("routesExt.addresses") : t("routesExt.address")) },
+      { label: t("routesExt.copyAsUrl"), onSelect: () => copyText(list.map((x) => x.endpoint ?? "").join("\n"), "URL") },
       "-",
-      { label: many ? `Remove ${t.length} proxies` : "Remove", icon: ic.trash, kbd: "Del", danger: true, onSelect: () => void removeRoutes(t) },
+      { label: many ? t("routesExt.removeManyProxies", { count: list.length }) : t("routesExt.remove"), icon: ic.trash, kbd: "Del", danger: true, onSelect: () => void removeRoutes(list) },
     ];
   };
 
@@ -86,40 +93,40 @@ export function ProxiesTab({ data, proxies, activeId, onUse }: { data: Data; pro
     else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); void removeRoutes(targets(r)); }
     else if (e.key === "Escape") setSelectedIds(new Set());
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); toggle(rows.map((x) => x.id), true); }
-    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") { e.preventDefault(); copyText(targets(r).map(address).join("\n"), "addresses"); }
-    else if (isMenuKey(e)) { e.preventDefault(); const el = document.getElementById(`px-${r.id}`); if (el) setMenu({ ...menuAnchor(el), items: rowMenu(r), label: `Actions for ${address(r)}` }); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") { e.preventDefault(); copyText(targets(r).map(address).join("\n"), t("routesExt.addresses")); }
+    else if (isMenuKey(e)) { e.preventDefault(); const el = document.getElementById(`px-${r.id}`); if (el) setMenu({ ...menuAnchor(el), items: rowMenu(r), label: t("routesExt.actionsFor", { name: address(r) }) }); }
   };
 
   const allState = rows.length && selected.length === rows.length ? "on" : selected.length ? "mixed" : "off";
 
   return (
     <div className="cx-proxies">
-      <div className="cx-toolbar" role="toolbar" aria-label="Proxy actions">
-        <button type="button" className="btn-accent ui-primary" onClick={() => setSheet(true)}><Icon d={ic.plus} size={12} />Add proxies</button>
-        <button type="button" className="ui-btn" disabled={!proxies.length} onClick={() => void data.checkMany(proxies)}><Icon d={ic.refreshCw} size={12} />Check all</button>
+      <div className="cx-toolbar" role="toolbar" aria-label={t("routesExt.proxyActions")}>
+        <button type="button" className="btn-accent ui-primary" onClick={() => setSheet(true)}><Icon d={ic.plus} size={12} />{t("routesExt.addProxies")}</button>
+        <button type="button" className="ui-btn" disabled={!proxies.length} onClick={() => void data.checkMany(proxies)}><Icon d={ic.refreshCw} size={12} />{t("routesExt.checkAll")}</button>
         <span className="grow" />
         <span className="cx-summary" aria-live="polite">
-          {counts.alive > 0 && <span><span className="ui-dot ok" aria-hidden="true" />{counts.alive} working</span>}
-          {counts.dead > 0 && <span><span className="ui-dot bad" aria-hidden="true" />{counts.dead} failing</span>}
-          {counts.unchecked > 0 && <span><span className="ui-dot muted" aria-hidden="true" />{counts.unchecked} not checked</span>}
+          {counts.alive > 0 && <span><span className="ui-dot ok" aria-hidden="true" />{t("routesExt.countWorking", { count: counts.alive })}</span>}
+          {counts.dead > 0 && <span><span className="ui-dot bad" aria-hidden="true" />{t("routesExt.countFailing", { count: counts.dead })}</span>}
+          {counts.unchecked > 0 && <span><span className="ui-dot muted" aria-hidden="true" />{t("routesExt.countNotChecked", { count: counts.unchecked })}</span>}
         </span>
       </div>
       {selected.length > 0 && (
-        <div className="cx-bulk" role="toolbar" aria-label="Selected proxies">
-          <span><b>{selected.length}</b> selected</span>
-          <button type="button" className="ui-btn ghost" onClick={() => void data.checkMany(selected)}><Icon d={ic.refreshCw} size={12} />Check</button>
-          <button type="button" className="ui-btn ghost" onClick={() => selected.forEach((r) => void data.setEnabled(r, true))}>Enable</button>
-          <button type="button" className="ui-btn ghost" onClick={() => selected.forEach((r) => void data.setEnabled(r, false))}>Disable</button>
-          <button type="button" className="ui-btn ghost" onClick={() => copyText(selected.map(address).join("\n"), "addresses")}><Icon d={ic.copy} size={12} />Copy</button>
-          <button type="button" className="ui-btn ghost danger" onClick={() => void removeRoutes(selected)}><Icon d={ic.trash} size={12} />Remove</button>
-          <button type="button" className="ui-btn ghost" onClick={() => setSelectedIds(new Set())} title="Clear selection (Esc)">Clear</button>
+        <div className="cx-bulk" role="toolbar" aria-label={t("routesExt.selectedProxies")}>
+          <span><b>{selected.length}</b> {t("routesExt.selected")}</span>
+          <button type="button" className="ui-btn ghost" onClick={() => void data.checkMany(selected)}><Icon d={ic.refreshCw} size={12} />{t("routesExt.check")}</button>
+          <button type="button" className="ui-btn ghost" onClick={() => selected.forEach((r) => void data.setEnabled(r, true))}>{t("routesExt.enable")}</button>
+          <button type="button" className="ui-btn ghost" onClick={() => selected.forEach((r) => void data.setEnabled(r, false))}>{t("routesExt.disable")}</button>
+          <button type="button" className="ui-btn ghost" onClick={() => copyText(selected.map(address).join("\n"), t("routesExt.addresses"))}><Icon d={ic.copy} size={12} />{t("routesExt.copy")}</button>
+          <button type="button" className="ui-btn ghost danger" onClick={() => void removeRoutes(selected)}><Icon d={ic.trash} size={12} />{t("routesExt.remove")}</button>
+          <button type="button" className="ui-btn ghost" onClick={() => setSelectedIds(new Set())} title={t("routesExt.clearSelectionTitle")}>{t("routesExt.clear")}</button>
         </div>
       )}
       <div className="cx-proxies-body">
         <TableScroll
           layout={columns}
           role="grid"
-          aria-label="Proxies"
+          aria-label={t("routesExt.proxies")}
           aria-multiselectable="true"
           tabIndex={0}
           aria-activedescendant={focusedId ? `px-${focusedId}` : undefined}
@@ -128,12 +135,12 @@ export function ProxiesTab({ data, proxies, activeId, onUse }: { data: Data; pro
           header={<ColumnHeader layout={columns} sortKey={sort.key} sortDir={sort.dir === 1 ? "asc" : "desc"}
             onSort={(key) => setSort((s) => ({ key, dir: s.key === key ? (s.dir === 1 ? -1 : 1) : 1 }))}
             leading={{ select: <button type="button" className={`xp-check ${allState}`} role="checkbox" aria-checked={allState === "mixed" ? "mixed" : allState === "on"}
-              aria-label="Select all proxies" onClick={() => (allState === "on" ? setSelectedIds(new Set()) : toggle(rows.map((r) => r.id), true))} /> }} />}
+              aria-label={t("routesExt.selectAllProxies")} onClick={() => (allState === "on" ? setSelectedIds(new Set()) : toggle(rows.map((r) => r.id), true))} /> }} />}
         >
           {!rows.length && (
             <div className="ui-empty-table">
-              <p>No proxies yet.</p>
-              <button type="button" className="ui-link" onClick={() => setSheet(true)}>Paste a list</button>
+              <p>{t("routesExt.noProxiesYet")}</p>
+              <button type="button" className="ui-link" onClick={() => setSheet(true)}>{t("routesExt.pasteAList")}</button>
             </div>
           )}
           {rows.map((r) => {
@@ -148,34 +155,36 @@ export function ProxiesTab({ data, proxies, activeId, onUse }: { data: Data; pro
                 className={`dt-row cx-row${on ? " selected" : ""}${focusedId === r.id ? " focused" : ""}${r.enabled === false ? " off" : ""}${r.id === activeId ? " current" : ""}`}
                 onMouseDown={(e) => { if (e.button === 0 && !(e.target as HTMLElement).closest("button")) clickSelect(r, e, false); }}
                 onDoubleClick={() => void data.check(r)}
-                onContextMenu={(e) => { e.preventDefault(); setFocusedId(r.id); setMenu({ x: e.clientX, y: e.clientY, items: rowMenu(r), label: `Actions for ${address(r)}` }); }}
+                onContextMenu={(e) => { e.preventDefault(); setFocusedId(r.id); setMenu({ x: e.clientX, y: e.clientY, items: rowMenu(r), label: t("routesExt.actionsFor", { name: address(r) }) }); }}
               >
                 <ColumnCells
                   layout={columns}
                   cells={{
                     select: <span className={`xp-check ${on ? "on" : "off"}`} aria-hidden="true" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); clickSelect(r, e, true); }} />,
-                    status: <span className={`ui-dot ${healthDot(h)}`} title={h?.error ?? (h ? (h.healthy ? "Working" : "Failing") : "Not checked")} />,
+                    status: <span className={`ui-dot ${healthDot(h)}`} title={h?.error ?? (h ? (h.healthy ? t("routesExt.working") : t("routesExt.failing")) : t("routesExt.notChecked"))} />,
                     address: (
                       <span className="cx-cell-name">
                         <span className="mono truncate">{address(r)}</span>
-                        {r.credential_ref && <span title="Uses a login" aria-label="Uses a login"><Icon d={ic.key} size={11} /></span>}
-                        {r.id === activeId && <span className="ui-chip ok">in use</span>}
+                        {r.credential_ref && <span title={t("routesExt.usesALogin")} aria-label={t("routesExt.usesALogin")}><Icon d={ic.key} size={11} /></span>}
+                        {r.id === activeId && <span className="ui-chip ok">{t("routesExt.inUseLower")}</span>}
                         {h && !h.healthy && h.error && <span className="cx-err truncate" title={h.error}>{h.error}</span>}
                       </span>
                     ),
                     type: <span className="cx-type">{r.kind === "http_proxy" ? "HTTP" : "SOCKS5"}</span>,
                     latency: <span className={`mono ${latencyClass(h?.latencyMs)}`}>{h?.checking ? "…" : h?.latencyMs != null && h.healthy ? `${h.latencyMs} ms` : "—"}</span>,
                     ip: <span className="mono cx-muted">{h?.ip ?? "—"}</span>,
-                    checked: <span className="cx-muted">{h?.checking ? "checking…" : ago(h?.checkedAt)}</span>,
+                    checked: <span className="cx-muted">{h?.checking ? t("routesExt.checkingLower") : ago(t, h?.checkedAt)}</span>,
                     enabled: (
-                      <button type="button" role="switch" aria-checked={r.enabled !== false} aria-label={`Use ${address(r)}`} tabIndex={-1}
+                      <button type="button" role="switch" aria-checked={r.enabled !== false} aria-label={t("routesExt.useItem", { name: address(r) })} tabIndex={-1}
                         className={`mini-switch${r.enabled !== false ? " on" : ""}`} onClick={() => void data.setEnabled(r, r.enabled === false)} />
                     ),
                     actions: (
-                      <button type="button" className="cx-icon" tabIndex={-1} aria-label="More actions" title="More actions (Shift+F10)"
-                        onClick={(e) => { const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: b.left, y: b.bottom + 2, items: rowMenu(r), label: `Actions for ${address(r)}` }); }}>
-                        <Icon d={ic.dots} size={12} />
-                      </button>
+                      <span className="cx-row-acts">
+                        <button type="button" className="cx-icon" tabIndex={-1} aria-label={t("routesExt.moreActions")} title={t("routesExt.moreActionsTitle")}
+                          onClick={(e) => { const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: b.left, y: b.bottom + 2, items: rowMenu(r), label: t("routesExt.actionsFor", { name: address(r) }) }); }}>
+                          <Icon d={ic.dots} size={12} />
+                        </button>
+                      </span>
                     ),
                   }}
                 />
@@ -189,7 +198,7 @@ export function ProxiesTab({ data, proxies, activeId, onUse }: { data: Data; pro
             onImport={async (list) => {
               const saved = await data.importProxies(list);
               setSheet(false);
-              toast(`Imported ${plural(saved.length, "proxy")} — checking them now`, { tone: "ok" });
+              toast(t("routesExt.importedProxiesChecking", { count: pluralProxy(saved.length) }), { tone: "ok" });
               void data.checkMany(saved);
             }}
           />

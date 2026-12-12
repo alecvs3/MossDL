@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import {
   logsQuery,
   logsClear,
@@ -45,11 +46,11 @@ export type ProcessCategory =
   | "BROWSER_CAPTCHA"
   | "VPN_ROUTES";
 
-const PROCESS_CATEGORIES: { id: ProcessCategory; label: string; icon: string; subsystems: string[] }[] = [
-  { id: "ALL", label: "All Events", icon: "📋", subsystems: [] },
+const PROCESS_CATEGORIES = [
+  { id: "ALL", labelKey: "exploreExt.devLogCatAll", icon: "📋", subsystems: [] },
   {
     id: "DOWNLOADS_LIFECYCLE",
-    label: "Downloads & Lifecycle",
+    labelKey: "exploreExt.devLogCatDownloads",
     icon: "📥",
     subsystems: [
       "engine:download",
@@ -66,12 +67,12 @@ const PROCESS_CATEGORIES: { id: ProcessCategory; label: string; icon: string; su
       "engine:concurrency",
     ],
   },
-  { id: "TRANSFERS_STALLS", label: "Transfers & Stalls", icon: "⚡", subsystems: ["engine:transfer", "engine:download", "engine:scheduler", "engine:limits", "engine:storage", "engine:concurrency"] },
-  { id: "DOM_CRAWLER", label: "DOM & Crawler", icon: "🌐", subsystems: ["engine:crawler", "engine:dom_cleaner", "engine:matrix", "engine:grabber"] },
-  { id: "SHORTLINKS_TIMERS", label: "Shortlinks & Timers", icon: "⏳", subsystems: ["provider:shortlink", "engine:shortlink", "engine:bypass", "engine:resolver"] },
-  { id: "BROWSER_CAPTCHA", label: "Browser & Captchas", icon: "🤖", subsystems: ["engine:captcha", "engine:flaresolverr", "engine:playwright", "browser:capture", "engine:browser_solver"] },
-  { id: "VPN_ROUTES", label: "VPN & Routes", icon: "🛡️", subsystems: ["engine:routes", "engine:proxy", "engine:socks5", "engine:vpn"] },
-];
+  { id: "TRANSFERS_STALLS", labelKey: "exploreExt.devLogCatTransfers", icon: "⚡", subsystems: ["engine:transfer", "engine:download", "engine:scheduler", "engine:limits", "engine:storage", "engine:concurrency"] },
+  { id: "DOM_CRAWLER", labelKey: "exploreExt.devLogCatDomCrawler", icon: "🌐", subsystems: ["engine:crawler", "engine:dom_cleaner", "engine:matrix", "engine:grabber"] },
+  { id: "SHORTLINKS_TIMERS", labelKey: "exploreExt.devLogCatShortlinks", icon: "⏳", subsystems: ["provider:shortlink", "engine:shortlink", "engine:bypass", "engine:resolver"] },
+  { id: "BROWSER_CAPTCHA", labelKey: "exploreExt.devLogCatBrowserCaptcha", icon: "🤖", subsystems: ["engine:captcha", "engine:flaresolverr", "engine:playwright", "browser:capture", "engine:browser_solver"] },
+  { id: "VPN_ROUTES", labelKey: "exploreExt.devLogCatVpnRoutes", icon: "🛡️", subsystems: ["engine:routes", "engine:proxy", "engine:socks5", "engine:vpn"] },
+] as const satisfies readonly { id: ProcessCategory; labelKey: string; icon: string; subsystems: readonly string[] }[];
 
 export function DevLogConsole({
   standalone = false,
@@ -79,6 +80,7 @@ export function DevLogConsole({
   onClose,
   initialLevel = "ALL",
 }: DevLogConsoleProps) {
+  const { t } = useTranslation();
   const [events, setEvents] = useState<LogEvent[]>([]);
   const [selectedLevel, setSelectedLevel] = useState<string>(initialLevel);
   const [selectedProcessCategory, setSelectedProcessCategory] = useState<ProcessCategory>("ALL");
@@ -275,7 +277,7 @@ export function DevLogConsole({
       }
 
       await navigator.clipboard.writeText(lines.join("\n"));
-      setCopiedNotification("Diagnostic report copied to clipboard!");
+      setCopiedNotification(t("exploreExt.devLogReportCopied"));
       setTimeout(() => setCopiedNotification(null), 2500);
     } catch (err) {
       console.error("Could not copy report:", err);
@@ -285,7 +287,7 @@ export function DevLogConsole({
   const handleCopyFiltered = async () => {
     try {
       if (filteredEvents.length === 0) {
-        setCopiedNotification("No logs in current filter to copy");
+        setCopiedNotification(t("exploreExt.devLogNoLogsToCopy"));
         setTimeout(() => setCopiedNotification(null), 2000);
         return;
       }
@@ -297,7 +299,7 @@ export function DevLogConsole({
         return line;
       });
       await navigator.clipboard.writeText(lines.join("\n"));
-      setCopiedNotification(`Copied ${filteredEvents.length} log lines!`);
+      setCopiedNotification(t("exploreExt.devLogCopiedLines", { count: filteredEvents.length }));
       setTimeout(() => setCopiedNotification(null), 2500);
     } catch (err) {
       console.error("Could not copy filtered logs:", err);
@@ -307,7 +309,7 @@ export function DevLogConsole({
   const copyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedNotification(`${label} copied!`);
+      setCopiedNotification(t("exploreExt.devLogCopiedLabel", { label }));
       setTimeout(() => setCopiedNotification(null), 2000);
     } catch (err) {
       console.error("Could not copy text:", err);
@@ -399,7 +401,7 @@ export function DevLogConsole({
               cursor: "pointer",
             }}
           >
-            <option value="ALL">All Subsystems</option>
+            <option value="ALL">{t("exploreExt.devLogAllSubsystems")}</option>
             {availableSubsystems.map((sub) => (
               <option key={sub} value={sub}>
                 {sub}
@@ -412,7 +414,7 @@ export function DevLogConsole({
         <div style={{ flex: 1, minWidth: "160px", maxWidth: "340px", position: "relative" }}>
           <input
             type="text"
-            placeholder="Search logs (/regex/ supported)..."
+            placeholder={t("exploreExt.devLogSearchPlaceholder")}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             style={{
@@ -453,7 +455,7 @@ export function DevLogConsole({
         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
           <button
             onClick={() => setAutoScroll((v) => !v)}
-            title="Toggle sticky scroll to bottom"
+            title={t("exploreExt.devLogAutoScrollTitle")}
             style={{
               padding: "4px 8px",
               borderRadius: "4px",
@@ -464,12 +466,12 @@ export function DevLogConsole({
               cursor: "pointer",
             }}
           >
-            Auto-scroll: {autoScroll ? "ON" : "OFF"}
+            {autoScroll ? t("exploreExt.devLogAutoScrollOn") : t("exploreExt.devLogAutoScrollOff")}
           </button>
 
           <button
             onClick={handleCopyFiltered}
-            title="Copy currently filtered logs to clipboard"
+            title={t("exploreExt.devLogCopyFilteredTitle")}
             style={{
               padding: "4px 8px",
               borderRadius: "4px",
@@ -480,12 +482,12 @@ export function DevLogConsole({
               cursor: "pointer",
             }}
           >
-            📋 Copy Filtered
+            {t("exploreExt.devLogCopyFiltered")}
           </button>
 
           <button
             onClick={handleCopyReport}
-            title="Copy sanitized diagnostic error report to clipboard"
+            title={t("exploreExt.devLogCopyReportTitle")}
             style={{
               padding: "4px 8px",
               borderRadius: "4px",
@@ -496,12 +498,12 @@ export function DevLogConsole({
               cursor: "pointer",
             }}
           >
-            📋 Report
+            {t("exploreExt.devLogReport")}
           </button>
 
           <button
             onClick={handleClear}
-            title="Clear all log entries"
+            title={t("exploreExt.devLogClearTitle")}
             style={{
               padding: "4px 8px",
               borderRadius: "4px",
@@ -512,7 +514,7 @@ export function DevLogConsole({
               cursor: "pointer",
             }}
           >
-            🗑️ Clear
+            {t("exploreExt.devLogClear")}
           </button>
 
           {!standalone && (
@@ -524,7 +526,7 @@ export function DevLogConsole({
                   void openDevLogsWindow();
                 }
               }}
-              title="Pop out to separate native window"
+              title={t("exploreExt.devLogPopOutTitle")}
               style={{
                 padding: "4px 8px",
                 borderRadius: "4px",
@@ -538,14 +540,14 @@ export function DevLogConsole({
                 gap: "4px",
               }}
             >
-              <span>↗</span> Pop Out
+              <span>↗</span> {t("exploreExt.devLogPopOut")}
             </button>
           )}
 
           {onClose && (
             <button
               onClick={onClose}
-              title="Close log drawer"
+              title={t("exploreExt.devLogCloseTitle")}
               style={{
                 padding: "4px 8px",
                 borderRadius: "4px",
@@ -576,7 +578,7 @@ export function DevLogConsole({
         }}
       >
         <span style={{ fontSize: "10px", fontWeight: 700, color: "var(--ink-40)", textTransform: "uppercase", letterSpacing: "0.05em", marginRight: "4px" }}>
-          Process Diagnostics:
+          {t("exploreExt.devLogProcessDiagnostics")}
         </span>
         {PROCESS_CATEGORIES.map((cat) => {
           const isSelected = selectedProcessCategory === cat.id;
@@ -601,7 +603,7 @@ export function DevLogConsole({
               }}
             >
               <span>{cat.icon}</span>
-              <span>{cat.label}</span>
+              <span>{t(cat.labelKey)}</span>
             </button>
           );
         })}
@@ -647,7 +649,7 @@ export function DevLogConsole({
               fontStyle: "italic",
             }}
           >
-            No matching log events recorded
+            {t("exploreExt.devLogEmpty")}
           </div>
         ) : (
           filteredEvents.map((ev) => {
@@ -734,7 +736,7 @@ export function DevLogConsole({
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {ev.duration_ms}ms
+                      {t("exploreExt.devLogDurationMs", { ms: ev.duration_ms })}
                     </span>
                   )}
                 </div>
@@ -776,7 +778,7 @@ export function DevLogConsole({
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void copyText(ev.error!.traceback!, "Traceback");
+                                void copyText(ev.error!.traceback!, t("exploreExt.devLogTracebackLabel"));
                               }}
                               style={{
                                 background: "none",
@@ -788,7 +790,7 @@ export function DevLogConsole({
                                 cursor: "pointer",
                               }}
                             >
-                              Copy Traceback
+                              {t("exploreExt.devLogCopyTraceback")}
                             </button>
                           )}
                         </div>
@@ -828,12 +830,12 @@ export function DevLogConsole({
                           }}
                         >
                           <span style={{ color: "#60a5fa", fontWeight: 600, fontSize: "11px" }}>
-                            Context Metadata
+                            {t("exploreExt.devLogContextMetadata")}
                           </span>
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              void copyText(JSON.stringify(ev.context, null, 2), "Context JSON");
+                              void copyText(JSON.stringify(ev.context, null, 2), t("exploreExt.devLogContextJsonLabel"));
                             }}
                             style={{
                               background: "none",
@@ -845,7 +847,7 @@ export function DevLogConsole({
                               cursor: "pointer",
                             }}
                           >
-                            Copy JSON
+                            {t("exploreExt.devLogCopyJson")}
                           </button>
                         </div>
                         <pre
@@ -867,7 +869,7 @@ export function DevLogConsole({
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          void copyText(JSON.stringify(ev, null, 2), "Raw Event");
+                          void copyText(JSON.stringify(ev, null, 2), t("exploreExt.devLogRawEventLabel"));
                         }}
                         style={{
                           background: "none",
@@ -879,7 +881,7 @@ export function DevLogConsole({
                           cursor: "pointer",
                         }}
                       >
-                        Copy Raw Event JSON
+                        {t("exploreExt.devLogCopyRawEventJson")}
                       </button>
                     </div>
                   </div>

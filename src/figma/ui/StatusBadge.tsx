@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { stageCountdownRemaining, type DownloadStatus, type HistoryStatus } from "../types";
 import type { TaskState } from "../../api";
 import { formatDuration } from "../../lib/format";
@@ -37,6 +38,7 @@ const STAGE_STYLE: Record<string, { c: string; bg: string; dot: boolean }> = {
 };
 
 export function StatusBadge({ status, rawState, detailedStatus, stage, stageDetail, stageEnteredAt, error, pausedReason, waitUntil }: StatusBadgeProps) {
+  const { t } = useTranslation();
   // Tick once per second only while projecting an engine-timed wait.
   const [clock, setClock] = useState(() => Date.now() / 1000);
   const queuedWait = rawState === "queued" && typeof waitUntil === "number" && waitUntil > clock;
@@ -49,8 +51,16 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
 
   let c = "var(--accent-light)";
   let bg = "rgba(0,120,212,0.18)";
-  let label = "Downloading";
+  let label = t("downloads.status.downloading");
   let dot = false;
+
+  const localizedPausedReason = pausedReason
+    ? pausedReason.includes("Paused when MossDL closed")
+      ? t("downloads.status.pausedOnClose")
+      : pausedReason.includes("Partial file missing on disk")
+        ? t("downloads.status.partialMissing")
+        : pausedReason
+    : "";
 
   if (rawState) {
     // Live countdown anchored to the engine stage entry timestamp.
@@ -58,7 +68,7 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
       const remaining = stageCountdownRemaining({ stage, stageDetail, stageEnteredAt }, clock);
       c = "#fbbf24";
       bg = "rgba(251, 191, 36, 0.18)";
-      label = remaining !== null ? `Waiting timer (${remaining}s)...` : "Waiting timer...";
+      label = remaining !== null ? `${t("downloads.status.waitingTimer")} (${remaining}s)` : t("downloads.status.waitingTimer");
       dot = true;
     } else if (stage && STAGE_STYLE[stage]) {
       const style = STAGE_STYLE[stage];
@@ -71,63 +81,63 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
         case "pending_probe":
           c = "var(--ink-45)";
           bg = "var(--surface-08)";
-          label = detailedStatus || "Waiting for Part 1";
+          label = detailedStatus || t("downloads.status.waitingPart1");
           dot = false;
           break;
         case "resolving":
           c = "#38bdf8";
           bg = "rgba(56, 189, 248, 0.16)";
-          label = detailedStatus || "Getting metadata";
+          label = detailedStatus || t("downloads.status.gettingMetadata");
           dot = true;
           break;
         case "preflight":
           c = "#38bdf8";
           bg = "rgba(56, 189, 248, 0.16)";
-          label = detailedStatus || "Preparing";
+          label = detailedStatus || t("downloads.status.resolving");
           dot = true;
           break;
         case "queued":
           c = "var(--ink-45)";
           bg = "var(--surface-08)";
           label = queuedWait
-            ? `${detailedStatus || "Waiting"} (${formatDuration(waitUntil! - clock)})`
-            : detailedStatus || "Starting";
+            ? `${detailedStatus || t("downloads.status.waiting")} (${formatDuration(waitUntil! - clock)})`
+            : detailedStatus || t("downloads.status.queued");
           dot = false;
           break;
         case "downloading":
           c = "var(--accent-light)";
           bg = "rgba(0,120,212,0.18)";
-          label = detailedStatus || "Downloading";
+          label = detailedStatus || t("downloads.status.downloading");
           dot = true;
           break;
         case "verifying":
           c = "#a78bfa";
           bg = "rgba(167, 139, 250, 0.18)";
-          label = detailedStatus || "Verifying";
+          label = detailedStatus || t("downloads.status.verifying");
           dot = true;
           break;
         case "postprocessing":
           c = "#c084fc";
           bg = "rgba(192, 132, 252, 0.18)";
-          label = detailedStatus || "Extracting";
+          label = detailedStatus || t("downloads.status.extracting");
           dot = true;
           break;
         case "needs_user":
           c = "#fbbf24";
           bg = "rgba(251, 191, 36, 0.18)";
-          label = detailedStatus || "CAPTCHA";
+          label = detailedStatus || t("downloads.status.captcha");
           dot = true;
           break;
         case "retrying":
           c = "#f97316";
           bg = "rgba(249, 115, 22, 0.18)";
-          label = detailedStatus || "Retrying";
+          label = detailedStatus || t("common.retry");
           dot = true;
           break;
         case "paused":
           c = "var(--warning)";
           bg = "rgba(245,158,11,0.16)";
-          label = detailedStatus || (pausedReason ? `Paused: ${pausedReason}` : "Paused");
+          label = detailedStatus || (localizedPausedReason ? `${t("downloads.status.paused")}: ${localizedPausedReason}` : t("downloads.status.paused"));
           dot = false;
           break;
         case "completed":
@@ -181,7 +191,8 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
         color: c,
         fontSize: "9.5px",
         fontWeight: 600,
-        border: `1px solid ${c}22`,
+        fontVariantNumeric: "tabular-nums",
+        border: `1px solid color-mix(in srgb, ${c} 22%, transparent)`,
         whiteSpace: "nowrap",
         overflow: "hidden",
         textOverflow: "ellipsis",

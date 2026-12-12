@@ -1,6 +1,7 @@
 // Settings search: the box at the top of the section list, and the results that
 // replace the page while it has text. ↑/↓ move, Enter opens, Esc clears.
 import React, { useRef } from "react";
+import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../../icons";
 import { Toggle } from "../../ui/SettingsControls";
 import type { AppSettings, SettingsTab } from "../../types";
@@ -12,6 +13,7 @@ export function SettingsSearchBox({ query, onChange, onOpenFirst }: {
   onChange: (query: string) => void;
   onOpenFirst: () => void;
 }) {
+  const { t } = useTranslation();
   const ref = useRef<HTMLInputElement | null>(null);
   return (
     <label className="ss-box">
@@ -28,12 +30,12 @@ export function SettingsSearchBox({ query, onChange, onOpenFirst }: {
             if (first) { e.preventDefault(); first.focus(); }
           }
         }}
-        placeholder="Search settings"
-        aria-label="Search settings"
+        placeholder={t("settingsExt.searchSettingsPlaceholder")}
+        aria-label={t("settingsExt.searchSettingsPlaceholder")}
         spellCheck={false}
       />
       {query ? (
-        <button type="button" className="ss-clear" aria-label="Clear search" title="Clear search (Esc)"
+        <button type="button" className="ss-clear" aria-label={t("settingsExt.clearSearch")} title={t("settingsExt.clearSearchTitle")}
           onClick={() => { onChange(""); ref.current?.focus(); }}>
           <Icon d={ic.close} size={10} />
         </button>
@@ -50,6 +52,7 @@ export function SettingsResults({ query, results, tabs, settings, onOpen, onTogg
   onOpen: (entry: SettingEntry) => void;
   onToggle: (tab: SettingsTab, key: keyof AppSettings, value: boolean) => void;
 }) {
+  const { t } = useTranslation();
   const move = (e: React.KeyboardEvent) => {
     const all = [...document.querySelectorAll<HTMLElement>("[data-setting-result]")];
     const at = all.indexOf(document.activeElement as HTMLElement);
@@ -61,7 +64,7 @@ export function SettingsResults({ query, results, tabs, settings, onOpen, onTogg
     return (
       <div className="ss-empty">
         <Icon d={ic.search} size={24} />
-        <p>No setting matches “{query.trim()}”.</p>
+        <p>{t("settingsExt.searchNoMatches", { query: query.trim() })}</p>
       </div>
     );
   }
@@ -72,7 +75,11 @@ export function SettingsResults({ query, results, tabs, settings, onOpen, onTogg
     .sort((a, b) => a.first - b.first);
   return (
     <div className="ss-results" onKeyDown={move}>
-      <p className="ss-count" role="status">{results.length} {results.length === 1 ? "result" : "results"}</p>
+      <p className="ss-count" role="status">
+        {results.length === 1
+          ? t("settingsExt.searchResultOne", { count: results.length })
+          : t("settingsExt.searchResultOther", { count: results.length })}
+      </p>
       {groups.map(({ tab, items }) => (
         <section key={tab.id} aria-label={tab.label}>
           <h3><Icon d={tab.icon} size={11} /> {tab.label}</h3>

@@ -73,6 +73,7 @@ import { tasksToFigmaDownloads, tasksToFigmaHistory, resolveDestinationWithPacka
 import { useSpeedHistory } from "./hooks/useSpeedHistory";
 import { settingDefinition, validateSetting } from "./figma/settingsSchema";
 import { PythonSetupModal } from "./figma/components/PythonSetupModal";
+import { useTranslation } from "react-i18next";
 import { WelcomeWizard } from "./figma/components/WelcomeWizard";
 import { preloadCamoufoxStatus, preloadClearcoteStatus } from "./figma/ui/useClearcoteInstall";
 import { ArchiveChoicePrompt } from "./components/ArchiveChoicePrompt";
@@ -141,7 +142,9 @@ export default function App() {
   const [message, setMessage] = useState("Connecting to transfer engine…");
   const [busy, setBusy] = useState(false);
   const [pythonSetupRequired, setPythonSetupRequired] = useState(false);
+  const [replayingWizard, setReplayingWizard] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [autoStartTourId, setAutoStartTourId] = useState<string | null>(null);
   const [sandboxWizard, setSandboxWizard] = useState<{ open: boolean; dir: string | null; coldBoot: boolean }>({
     open: false,
     dir: null,
@@ -301,6 +304,11 @@ export default function App() {
             events.some((e) => HISTORY_INVALIDATING_EVENTS.has(e.event_type))
           ) {
             void refreshHistory();
+          }
+          for (const event of events) {
+            if (event.event_type === "ExploreSolverProgress") {
+              window.dispatchEvent(new CustomEvent("mossdl:explore-solver", { detail: event.payload }));
+            }
           }
           const cnlEvents = events.filter((e) => e.event_type === "CnlBatchReceived");
           if (cnlEvents.length > 0) {
@@ -482,13 +490,14 @@ export default function App() {
     };
   }, [refresh, hasActiveTransfers]);
 
-  const figmaDownloads = useMemo(() => tasksToFigmaDownloads(tasks, speedHistory), [tasks, speedHistory]);
+  const { i18n, t } = useTranslation();
+  const figmaDownloads = useMemo(() => tasksToFigmaDownloads(tasks, speedHistory), [tasks, speedHistory, i18n.language]);
   // Live finished tasks (fresh) over the recorded history (lasting), one row per download.
   const figmaHistory = useMemo(() => {
     const live = new Map(tasks.map((t) => [t.id, t]));
     const merged = [...tasks, ...historyRecords.filter((h) => !live.has(h.id))];
     return tasksToFigmaHistory(merged);
-  }, [tasks, historyRecords]);
+  }, [tasks, historyRecords, i18n.language]);
   const figmaSettings = useMemo<FigmaAppSettings>(() => ({
     autoStart: Boolean(readSetting(uiSettings, "general", "autoStart", true)),
     systemTray: Boolean(readSetting(uiSettings, "general", "systemTray", true)),
@@ -506,6 +515,7 @@ export default function App() {
     proxyAddr: String(readSetting(uiSettings, "network", "proxyAddr", "")),
     retryFailed: Boolean(readSetting(uiSettings, "general", "retryFailed", true)),
     retryCount: String(readSetting(uiSettings, "general", "retryCount", "3")),
+    autoExtractArchives: Boolean(readSetting(uiSettings, "general", "autoExtractArchives", true)),
     packageSubfolder: Boolean(readSetting(uiSettings, "general", "packageSubfolder", true)),
     deleteArchivesAfterExtract: Boolean(readSetting(uiSettings, "general", "deleteArchivesAfterExtract", true)),
     acrylic: Boolean(readSetting(uiSettings, "appearance", "acrylic", true)),
@@ -532,6 +542,7 @@ export default function App() {
     captchaAutoOpenManual: Boolean(readSetting(uiSettings, "captcha", "captchaAutoOpenManual", false)),
     captchaShowAutoBanner: Boolean(readSetting(uiSettings, "captcha", "captchaShowAutoBanner", true)),
     captchaAutoSolve: Boolean(readSetting(uiSettings, "captcha", "captchaAutoSolve", false)),
+    captchaAutoSolveExplore: Boolean(readSetting(uiSettings, "captcha", "captchaAutoSolveExplore", true)),
     captchaSound: Boolean(readSetting(uiSettings, "captcha", "captchaSound", false)),
     routeType: String(readSetting(uiSettings, "routes", "routeType", "Direct")),
     activeLocation: String(readSetting(uiSettings, "routes", "activeLocation", "auto")),
@@ -543,7 +554,7 @@ export default function App() {
     adblock: Boolean(readSetting(uiSettings, "network", "adblock", true)),
     adblockFullLists: Boolean(readSetting(uiSettings, "network", "adblockFullLists", true)),
     colorMode: String(readSetting(uiSettings, "appearance", "colorMode", "Dark")),
-    language: String(readSetting(uiSettings, "appearance", "language", "English (US)")),
+    language: String(readSetting(uiSettings, "appearance", "language", "auto")),
     soundPreset: String(readSetting(uiSettings, "notifications", "soundPreset", "Windows Notify")),
     themeName: String(readSetting(uiSettings, "appearance", "themeName", "midnight")),
     uiScale: String(readSetting(uiSettings, "appearance", "uiScale", "Auto")),
@@ -575,26 +586,42 @@ export default function App() {
       subfolderApplied?: boolean;
       captureBatchId?: string;
       mediaOptions?: import("./api").MediaOptions;
+      packageKey?: string;
+      packageName?: string;
+      packagePartNumber?: number;
+      packagePartCount?: number;
+      packageKind?: "archive" | "collection";
+      mirrorHost?: string;
     }
   ) {
     setBusy(true);
     try {
+      const useAutoExtract = autoExtract ?? (figmaSettings.autoExtractArchives ?? true);
       const useSubfolder = archiveOptions?.packageSubfolder ?? (figmaSettings.packageSubfolder ?? true);
       const deleteAfterExtract = archiveOptions?.deleteArchivesAfterExtract ?? (figmaSettings.deleteArchivesAfterExtract ?? true);
-      const effectiveDest = resolveDestinationWithPackage(overrideDestination, url, displayName, useSubfolder);
+      const effectiveDest =
+        archiveOptions?.packageKind === "collection" || archiveOptions?.packageKey
+          ? overrideDestination
+          : resolveDestinationWithPackage(overrideDestination, url, displayName, useSubfolder);
       const task = await addTask(
         url,
         effectiveDest,
         selectedItemIds,
         duplicateStrategy,
         displayName,
-        autoExtract,
+        useAutoExtract,
         {
           packageSubfolder: useSubfolder,
           deleteArchivesAfterExtract: deleteAfterExtract,
           subfolderApplied: archiveOptions?.subfolderApplied,
           captureBatchId: archiveOptions?.captureBatchId,
           mediaOptions: archiveOptions?.mediaOptions,
+          packageKey: archiveOptions?.packageKey,
+          packageName: archiveOptions?.packageName,
+          packagePartNumber: archiveOptions?.packagePartNumber,
+          packagePartCount: archiveOptions?.packagePartCount,
+          packageKind: archiveOptions?.packageKind,
+          mirrorHost: archiveOptions?.mirrorHost,
         }
       );
       await startTask(task);
@@ -877,7 +904,7 @@ export default function App() {
       onLinkRetry={retryLinks}
       onLinkEnqueue={enqueueLinks}
       onLinkClear={clearLinks}
-      onPickDirectory={pickDirectory}
+      onPickDirectory={() => pickDirectory(t("common.chooseDownloadDir"))}
       onSaveSecret={saveSecret}
       onPrioritizeTask={(id) => void prioritizeTask(id)}
       onHistoryRetry={(id) => {
@@ -888,7 +915,17 @@ export default function App() {
       }}
       onHistoryClear={() => void clearHistory().then(() => { setHistoryRecords([]); setMessage("History cleared"); },
         (error: unknown) => setMessage(error instanceof Error ? error.message : "Could not clear history"))}
-      onOpenSetupWizard={() => setOnboardingOpen(true)}
+      onOpenSetupWizard={() => { setReplayingWizard(true); setOnboardingOpen(true); }}
+      onboardingCompleted={Boolean(readSetting(uiSettings, "general", "onboardingCompleted", false)) || (() => { try { return localStorage.getItem("onboarding_dismissed") === "true"; } catch { return false; } })()}
+      tutorialCompleted={Boolean(readSetting(uiSettings, "general", "tutorialCompleted", false))}
+      lastSeenTourVersion={String(readSetting(uiSettings, "general", "lastSeenTourVersion", "") || "")}
+      autoStartTourId={autoStartTourId}
+      onAutoStartTourConsumed={() => setAutoStartTourId(null)}
+      onPersistTutorialState={(patch) => {
+        setUiSettings((prev) => ({ ...prev, general: { ...(prev.general ?? {}), ...patch } }));
+        void updateUiSettings({ general: patch });
+      }}
+      onRefreshEngine={() => void refresh()}
     />
     {pythonSetupRequired && (
       <PythonSetupModal
@@ -904,21 +941,47 @@ export default function App() {
         sandboxMode
         sandboxDir={sandboxWizard.dir}
         onDismiss={dismissFreshSandboxWizard}
+        onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
         currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
+        currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
         acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", true))}
       />
     )}
     {onboardingOpen && !sandboxWizard.open && (
       <WelcomeWizard
+        currentAdblockLists={replayingWizard ? figmaSettings.adblockFullLists : undefined}
+        currentAutoSolve={replayingWizard ? Boolean(figmaSettings.captchaMaster && figmaSettings.captchaAutoSolve) : undefined}
+        onSaveAutoSolve={async (enabled) => {
+          const saved = await updateUiSettings({
+            captcha: enabled
+              ? { captchaAcknowledged: true, captchaMaster: true, captchaAutoSolve: true }
+              : { captchaAutoSolve: false },
+          });
+          setUiSettings(saved.settings);
+        }}
         onDismiss={() => {
+          setReplayingWizard(false);
           setOnboardingOpen(false);
+          const alreadyCompletedTour =
+            Boolean(readSetting(uiSettings, "general", "tutorialCompleted", false)) ||
+            (() => {
+              try {
+                return localStorage.getItem("mossdl_tutorial_completed") === "true";
+              } catch {
+                return false;
+              }
+            })();
           try {
             localStorage.setItem("onboarding_dismissed", "true");
             void updateUiSettings({ general: { onboardingCompleted: true } });
           } catch {}
+          if (!alreadyCompletedTour) {
+            setAutoStartTourId("onboarding");
+          }
         }}
         onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
         currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
+        currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
         acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", true))}
       />
     )}

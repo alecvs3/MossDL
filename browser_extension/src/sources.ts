@@ -2,7 +2,7 @@ export const KNOWN_HOSTER_DOMAINS = new Set([
   "1drv.ms", "1fichier.com", "anontransfer.com", "archive.org", "bandcamp.com",
   "box.com", "bunkr.black", "bunkr.cr", "bunkr.is", "bunkr.media", "bunkr.ph",
   "bunkr.red", "bunkr.si", "bunkr.site", "bunkr.to", "bunkr.ws", "buzzheavier.com",
-  "catbox.moe", "cloud.mail.ru", "clyp.it", "coomer.su", "cyberdrop.me",
+  "catbox.moe", "cloud.mail.ru", "clyp.it", "cyberdrop.me",
   "cyberdrop.to", "cyberfile.me", "dailymotion.com", "datanodes.to", "disk.yandex.com",
   "disk.yandex.ru", "doodstream.com", "drive.google.com", "dropbox.com", "fileditch.com",
   "flickr.com", "fuckingfast.co", "giphy.com", "gofile.io", "gupload.to",

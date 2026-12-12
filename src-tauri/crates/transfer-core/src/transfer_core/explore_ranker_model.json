@@ -1,0 +1,2259 @@
+{
+  "version": 1,
+  "feature_names": [
+    "base_score_norm",
+    "base_score_zscore",
+    "base_score_rank_pct",
+    "base_score_gap_to_top",
+    "area_ratio_to_median",
+    "candidate_count_log",
+    "page_has_real_downloads",
+    "sibling_cluster_ratio",
+    "is_main_region",
+    "is_chrome_region",
+    "spoiler_depth_norm",
+    "is_button_tag",
+    "is_form_post",
+    "has_cta_class",
+    "above_fold",
+    "is_visible",
+    "is_disabled",
+    "title_token_overlap",
+    "filename_title_overlap",
+    "has_archive_ext",
+    "has_exec_ext",
+    "has_media_ext",
+    "has_html_landing_ext",
+    "is_known_hoster",
+    "is_shortlink",
+    "is_same_origin",
+    "has_signed_token_params",
+    "has_size_hint",
+    "has_version_hint",
+    "is_high_intent_text",
+    "is_step_word_text",
+    "is_penalty_signal",
+    "newly_appeared",
+    "became_enabled",
+    "href_mutated",
+    "hop_index_norm"
+  ],
+  "base_score": -1.147829,
+  "learning_rate": 0.22,
+  "trees": [
+    {
+      "nodes": [
+        {
+          "feature": 0,
+          "threshold": 0.725,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 8,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 3,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.320238
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 4,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.89591
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 2.700684
+        },
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 7,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": 3,
+          "threshold": 0.215,
+          "left": 8,
+          "right": 9,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 3.669576
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.822189
+        },
+        {
+          "feature": 2,
+          "threshold": 0.996835,
+          "left": 11,
+          "right": 12,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.797925
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.621162
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 3,
+          "threshold": 0.225,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.828527
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.045881
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 2.541111
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.261141
+        },
+        {
+          "feature": 1,
+          "threshold": 2.013432,
+          "left": 9,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.28251
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.159748
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 3,
+          "threshold": 0.225,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.37424
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.955048
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.881764
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.19227
+        },
+        {
+          "feature": 1,
+          "threshold": 2.013432,
+          "left": 9,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.107236
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.159309
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 3,
+          "threshold": 0.225,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.113572
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.868974
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.575792
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.140772
+        },
+        {
+          "feature": 1,
+          "threshold": 2.013432,
+          "left": 9,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.979334
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.157989
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 8,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 2,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.085129
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 0,
+          "threshold": 0.425,
+          "left": 4,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.799338
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.866137
+        },
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.39681
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.065766
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 13,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.625031
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.188208
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.27901
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.071055
+        },
+        {
+          "feature": 1,
+          "threshold": 2.013432,
+          "left": 9,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.796022
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.190977
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 8,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 2,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.032354
+        },
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 0,
+          "threshold": 0.735,
+          "left": 4,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.110928
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.000467
+        },
+        {
+          "feature": 3,
+          "threshold": 0.425,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.131007
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 2.245387
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 13,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.551138
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.956651
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.178154
+        },
+        {
+          "feature": 0,
+          "threshold": 0.725,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.032
+        },
+        {
+          "feature": 2,
+          "threshold": 0.996835,
+          "left": 9,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.407215
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.744981
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 0,
+          "threshold": 0.78,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.503122
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.019699
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.119292
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -1.006601
+        },
+        {
+          "feature": 1,
+          "threshold": 2.013432,
+          "left": 9,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.591019
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.186364
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 8,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 2,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.973156
+        },
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 24,
+          "threshold": 0.5,
+          "left": 4,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.094461
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.16171
+        },
+        {
+          "feature": 3,
+          "threshold": 0.425,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.965413
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 2.269614
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.328377
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.713196
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.069255
+        },
+        {
+          "feature": 0,
+          "threshold": 0.725,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.975338
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.30674
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 8,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 2,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.935325
+        },
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 33,
+          "threshold": 0.5,
+          "left": 4,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.04326
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.634189
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.319311
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 24,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.394982
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.109837
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.026204
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.939889
+        },
+        {
+          "feature": 1,
+          "threshold": 1.823649,
+          "left": 9,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.489351
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.072757
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": 13,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 0,
+          "threshold": 0.865,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.490483
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.930398
+        },
+        {
+          "feature": 33,
+          "threshold": 0.5,
+          "left": 6,
+          "right": 7,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.345448
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.472655
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.306913
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 8,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 2,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.877723
+        },
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 4,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.200337
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.672328
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.235867
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 0,
+          "threshold": 0.725,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 33,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.658715
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.318941
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.322658
+        },
+        {
+          "feature": 1,
+          "threshold": 3.080148,
+          "left": 7,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": 3,
+          "threshold": 0.215,
+          "left": 8,
+          "right": 9,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.925114
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.020125
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.247832
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 24,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.293298
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.989354
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.961774
+        },
+        {
+          "feature": 5,
+          "threshold": 2.138333,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.318517
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.904474
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": 13,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.582651
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.222063
+        },
+        {
+          "feature": 33,
+          "threshold": 0.5,
+          "left": 6,
+          "right": 7,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.29076
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.205502
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.251331
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 31,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 22,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.561594
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.340343
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.759695
+        },
+        {
+          "feature": 5,
+          "threshold": 2.138333,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.347464
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.874192
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 24,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 12,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.32872
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.274167
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.886981
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.102004
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 8,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 2,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.771894
+        },
+        {
+          "feature": 20,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 4,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.035181
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.008774
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.074059
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 24,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.288947
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.841451
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.910513
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.817671
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.395117
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 12,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": 0,
+          "threshold": 0.735,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.345304
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.93319
+        },
+        {
+          "feature": 1,
+          "threshold": 2.910586,
+          "left": 6,
+          "right": 7,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.723075
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.225457
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.189552
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 20,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 33,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.379037
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.387124
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.95974
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.028711
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 24,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.226871
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.795951
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.869088
+        },
+        {
+          "feature": 5,
+          "threshold": 2.138333,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.35335
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.784007
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 12,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 20,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.236857
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.991933
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 1.05339
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.917535
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 17,
+          "threshold": 0.15,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 33,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 5,
+          "threshold": 2.29756,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.917121
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.07955
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.858641
+        },
+        {
+          "feature": 5,
+          "threshold": 4.268792,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.932191
+        },
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 9,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.273146
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.364393
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 24,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.198604
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.733066
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.835648
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.741461
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.320657
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 20,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 12,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.224724
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.933486
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.927958
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.841271
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 17,
+          "threshold": 0.15,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 33,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 5,
+          "threshold": 2.29756,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.836802
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.06611
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.77777
+        },
+        {
+          "feature": 5,
+          "threshold": 4.268792,
+          "left": 7,
+          "right": 10,
+          "value": 0.0
+        },
+        {
+          "feature": 7,
+          "threshold": 0.24569,
+          "left": 8,
+          "right": 9,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.965293
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.225235
+        },
+        {
+          "feature": 0,
+          "threshold": 0.25,
+          "left": 11,
+          "right": 12,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.18548
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.23247
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 21,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 23,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 24,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.173216
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.677973
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.803319
+        },
+        {
+          "feature": 2,
+          "threshold": 0.975096,
+          "left": 7,
+          "right": 8,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.697613
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.290038
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "feature": 19,
+          "threshold": 0.5,
+          "left": 1,
+          "right": 6,
+          "value": 0.0
+        },
+        {
+          "feature": 20,
+          "threshold": 0.5,
+          "left": 2,
+          "right": 5,
+          "value": 0.0
+        },
+        {
+          "feature": 12,
+          "threshold": 0.5,
+          "left": 3,
+          "right": 4,
+          "value": 0.0
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": -0.210998
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.837685
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.853897
+        },
+        {
+          "feature": -1,
+          "threshold": 0.0,
+          "left": -1,
+          "right": -1,
+          "value": 0.775402
+        }
+      ]
+    }
+  ]
+}

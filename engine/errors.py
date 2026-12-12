@@ -69,6 +69,31 @@ class QuotaExceeded(EngineError):
         self.status_code = status_code
 
 
+def is_account_quota(error: BaseException | str) -> bool:
+    evidence = getattr(getattr(error, "transport_signal", None), "evidence", "")
+    text = f"{error} {evidence}".lower()
+    return any(marker in text for marker in ("account quota", "account limit"))
+
+
+def is_provider_quota(error: BaseException | str, status_code: int | None = None) -> bool:
+    """Separate exhausted allowances from temporary host throttling."""
+    category = str(getattr(error, "category", "")).lower().replace("-", "_")
+    if isinstance(error, QuotaExceeded) or category in {"quota", "quota_exceeded"}:
+        return True
+    status = status_code or getattr(error, "status_code", None)
+    text = str(error).lower()
+    if status == 509 or text in {"quota", "quota_exceeded"}:
+        return True
+    if status in {429, 503} or category in {"rate_limit", "rate_limited"}:
+        return False
+    return is_account_quota(error) or any(marker in text for marker in (
+        "quota exceeded", "quota reached", "quota exhausted", "quota_exceeded",
+        "traffic exhausted", "daily limit",
+        "bandwidth limit exceeded", "free limit reached for your ip", "ip limit reached",
+        "too many users have viewed or downloaded",
+    ))
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderFailurePolicy:
     """Stable engine policy for provider/account outcomes."""
@@ -91,9 +116,9 @@ def classify_provider_failure(error: BaseException | str, *, status_code: int | 
     """
     category = str(getattr(error, "category", "") or "").lower().replace("-", "_")
     text = str(error).lower()
-    if isinstance(error, QuotaExceeded) or category in {"quota", "quota_exceeded"} or \
-            status_code in {429, 509} or any(marker in text for marker in ("quota", "traffic exhausted", "bandwidth limit")):
-        return ProviderFailurePolicy("quota", retryable=True,
+    quota = is_provider_quota(error, status_code)
+    if quota or status_code == 429 or category in {"rate_limit", "rate_limited"} or text == "rate_limited":
+        return ProviderFailurePolicy("quota" if quota else "rate_limited", retryable=True,
                                     retry_after=retry_after if retry_after is not None else getattr(error, "retry_after", None))
     if category in {"captcha", "challenge"} or "captcha" in text:
         return ProviderFailurePolicy("captcha", user_action="captcha")

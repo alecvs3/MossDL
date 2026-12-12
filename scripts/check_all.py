@@ -104,6 +104,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
         timeout=30,
     )
     contract_scanner = CheckSpec("contract-scanner", [python, "scripts/contract_scanner.py"], timeout=60)
+    i18n_integrity = CheckSpec("i18n-integrity", [python, "scripts/i18n_verify.py"], timeout=30)
     duplication = CheckSpec("duplication-check", [npm, "run", "bloat:dups"], timeout=120)
     dead_py = CheckSpec(
         "dead-code-python",
@@ -176,7 +177,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
             print(f"Routing checks for {len(changed)} changed file(s)...", flush=True)
             selected: list[CheckSpec] = [root_hygiene]
             touched_py = any(p.startswith(("engine/", "tests/")) and p.endswith(".py") for p in changed)
-            touched_fe = any(p.startswith("src/") or (p.startswith("tests/") and p.endswith((".ts", ".mjs"))) for p in changed)
+            touched_fe = any(p.startswith(("src/", "i18n/")) or (p.startswith("tests/") and p.endswith((".ts", ".mjs"))) for p in changed)
             touched_rust = any(p.startswith("src-tauri/") for p in changed)
             touched_ext = any(p.startswith("browser_extension/") for p in changed)
             touched_shared = any(p in {"package.json", "tsconfig.json"} or p.startswith("scripts/") for p in changed)
@@ -201,7 +202,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
                 else:
                     selected.append(py_tests)
             if touched_fe:
-                selected.extend([fe_typecheck, fe_tests])
+                selected.extend([i18n_integrity, fe_typecheck, fe_tests])
             if touched_ext:
                 selected.append(ext_bundle_freshness)
                 if has_ext_deps:
@@ -212,13 +213,14 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
                 return selected
 
     if profile == "fast":
-        checks = [root_hygiene, contract_scanner, ext_bundle_freshness, fe_typecheck, fe_tests, py_tests, rust_check]
+        checks = [root_hygiene, i18n_integrity, contract_scanner, ext_bundle_freshness, fe_typecheck, fe_tests, py_tests, rust_check]
         if has_ext_deps:
             checks.append(ext_tests)
         return checks
 
     checks = [
         root_hygiene,
+        i18n_integrity,
         duplication,
         dead_py,
         contract_scanner,

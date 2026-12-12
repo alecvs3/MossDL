@@ -57,7 +57,7 @@ class GofileProvider:
         return "gofile.io/" in url.lower()
 
     @classmethod
-    def _content_data(cls, url: str, secrets: dict[str, str] | None = None) -> tuple[dict, dict[str, str]]:
+    def _content_data(cls, url: str, secrets: dict[str, str] | None = None) -> tuple[dict, str]:
         parsed = urllib.parse.urlsplit(url)
         parts = [part for part in parsed.path.split("/") if part]
         if not parts:
@@ -86,7 +86,7 @@ class GofileProvider:
         data = _get_json(f"https://api.gofile.io/contents/{content_id}?{urllib.parse.urlencode(query)}", headers)
         if data.get("password") and data.get("passwordStatus") != "passwordOk":
             raise NeedsUser("Gofile link requires a password", "password")
-        return data, secrets
+        return data, token
 
     @staticmethod
     def _selected_ids(value) -> set[str] | None:
@@ -101,7 +101,7 @@ class GofileProvider:
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, str] | None = None) -> list[ResolvedItem]:
         secrets = secrets or {}
-        data, _ = cls._content_data(url, secrets)
+        data, token = cls._content_data(url, secrets)
         items: list[ResolvedItem] = []
         selected = cls._selected_ids(secrets.get("selected_item_ids"))
         if selected is not None and not selected:
@@ -114,7 +114,11 @@ class GofileProvider:
                 name = node.get("name") or node.get("id") or "download"
                 if not node.get("link"):
                     raise ProviderUnavailable(f"Gofile file {node.get('id', name)} has no download link")
-                items.append(ResolvedItem(cls.id, url, name, f"{prefix}/{name}".lstrip("/"), node.get("size"), node.get("link"),
+                link = urllib.parse.urlsplit(node["link"])
+                first_party = link.scheme == "https" and (link.hostname or "").endswith(".gofile.io")
+                items.append(ResolvedItem(cls.id, url, name, f"{prefix}/{name}".lstrip("/"), node.get("size"), node["link"],
+                                          cookies={"accountToken": token} if token and first_party else {},
+                                          headers={"Referer": "https://gofile.io/", "User-Agent": "transfer-manager/0.1"} if first_party else {},
                                           metadata={"content_id": node.get("id"), "content_type": node.get("type")} ,
                                           item_id=str(node.get("id") or name), expires_at=node.get("expireTime")))
                 return

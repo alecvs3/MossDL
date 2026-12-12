@@ -1,4 +1,5 @@
 import React from "react";
+import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../icons";
 
 export function GroupHeader({
@@ -16,6 +17,7 @@ export function GroupHeader({
   collapsed: boolean;
   onToggle: () => void;
 }) {
+  const { t } = useTranslation();
   const accentColor =
     label === "Transferring"
       ? "var(--accent-light)"
@@ -41,7 +43,8 @@ export function GroupHeader({
         style={{
           fontSize: "9px",
           color: "var(--ink-25)",
-          fontFamily: "'JetBrains Mono',monospace",
+          fontFamily: "var(--font-mono)",
+          fontVariantNumeric: "tabular-nums",
         }}
       >
         {count}
@@ -51,10 +54,11 @@ export function GroupHeader({
           style={{
             fontSize: "9px",
             color: "var(--success)",
-            fontFamily: "'JetBrains Mono',monospace",
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
           }}
         >
-          ↓ {speed.toFixed(1)} MB/s
+          ↓ {speed.toFixed(1)} {t("shellExt.unitMbPerSec")}
         </span>
       )}
       <div

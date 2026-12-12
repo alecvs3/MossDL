@@ -133,6 +133,9 @@ export function FigmaRouter(props: FigmaRouterProps) {
     case "captchas":
       return (
         <CaptchasPage
+          solverProgress={new Map(downloadViews.flatMap((d) =>
+            d.detailedStatus && (d.stage === "captcha_solving" || d.user_challenge?.solver_active)
+              ? [[d.id, d.detailedStatus] as const] : []))}
           captchaPending={captchaPending as any}
           onCaptchaSolve={onCaptchaSolve as any}
           onCaptchaSkip={onCaptchaSkip as any}

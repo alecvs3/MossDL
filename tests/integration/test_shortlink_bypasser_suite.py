@@ -169,5 +169,43 @@ class ShortlinkBypasserSuiteTests(unittest.TestCase):
             service.close()
 
 
+    def test_bluemediafiles_obfuscated_token_and_lowercase_ct_resolution(self):
+        # Construct an authentic half-split stride token whose decoded output is "SECRET_OK_1234"
+        # Forward half indices (len//2 - 5 down by 2 -> 0) and second half (len//2 + 4 up by 2 -> len)
+        raw_secret = "abcdef123456"
+        chars = ["X"] * 84
+        # half = 42; range(37, -1, -2) has 19 slots, range(46, 84, 2) has 19 slots.
+        # Put raw_secret[:6] in reverse-stride slots and raw_secret[6:] in forward-stride slots.
+        token_list = ["Z"] * 84
+        half = len(token_list) // 2
+        slots = list(range(half - 5, -1, -2)) + list(range(half + 4, len(token_list), 2))
+        expected_decoded = "".join(["A"] * len(slots))
+        for idx, ch in zip(slots, expected_decoded):
+            token_list[idx] = ch
+        token = "".join(token_list)
+        bmf_html = (
+            "<html><script>"
+            f"function _0x205a(){{return ['{token}','/get-url.php?url='];}}"
+            "</script></html>"
+        )
+        expected_gate = f"https://bluemediafiles.com/get-url.php?url={expected_decoded}"
+        final_megaup = "https://megaup.net/abc123/Attack.on.Titan.3-RUNE.part1.rar"
+
+        resolver = RecursiveShortlinkResolver()
+        def mock_fetch(u):
+            if "url-generator.php" in u:
+                # Empty content-type (HTTP/2 / stripped header) must still inspect HTML
+                return (200, "", {}, bmf_html, u)
+            if u == expected_gate:
+                return (302, "text/html", {"location": final_megaup}, "", u)
+            return (404, "text/plain", {}, "", u)
+
+        resolver.http_fetcher = mock_fetch
+        start_url = "https://bluemediafiles.com/url-generator.php?url=RAW"
+        resolved_url, hops = asyncio.run(resolver.resolve_chain(start_url))
+        self.assertEqual(resolved_url, final_megaup)
+        self.assertEqual([h.strategy for h in hops], ["bluemediafiles_token_decode", "http_redirect"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { checkForUpdate, installUpdate, type UpdateCheck } from "../../api";
 
 export function UpdateBanner() {
+  const { t } = useTranslation();
   const [update, setUpdate] = useState<UpdateCheck | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,9 +24,18 @@ export function UpdateBanner() {
     catch (error) { setError(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   };
-  return <div role="status" className="relative flex items-center gap-3 px-4 py-2 text-sm border-b border-white/10 bg-emerald-950 text-white">
-    <span className="flex-1">MossDL {update.version} is available.{error && <span role="alert"> Update failed: {error}</span>}</span>
-    <button className="btn-accent rounded px-3 py-1" disabled={busy} onClick={() => void install()}>{busy ? "Installing…" : "Install update"}</button>
-    <button disabled={busy} onClick={() => setUpdate(null)} aria-label="Dismiss update notification">Later</button>
-  </div>;
+  return (
+    <div role="status" className="shell-banner ok">
+      <span className="flex-1 truncate">
+        {t("shellExt.updateAvailable", { version: update.version })}
+        {error && <span role="alert" style={{ color: "var(--danger)" }}> {t("shellExt.updateFailed", { error })}</span>}
+      </span>
+      <button type="button" className="ui-primary shrink-0" style={{ height: 24, fontSize: 11 }} disabled={busy} onClick={() => void install()}>
+        {busy ? t("shellExt.installing") : t("shellExt.installUpdate")}
+      </button>
+      <button type="button" className="ui-btn ghost sm shrink-0" disabled={busy} onClick={() => setUpdate(null)} aria-label={t("shellExt.dismissUpdateNotification")}>
+        {t("shellExt.later")}
+      </button>
+    </div>
+  );
 }

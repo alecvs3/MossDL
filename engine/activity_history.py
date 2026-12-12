@@ -27,7 +27,9 @@ _INTERNAL_DIAGNOSTIC_STAGES = {"state", "lifecycle"}
 
 _SOLVER_LABELS = {
     "clearcote": "Clearcote",
-    "automated_browser": "Clearcote",
+    "automated_browser": "Browser solver",
+    "camoufox": "Camoufox",
+    "system_chrome": "Chrome",
     "interactive_ui": "You",
     "browser_loopback": "Your browser",
     "twocaptcha": "2Captcha",
@@ -115,7 +117,7 @@ def captcha_history_entry(row: dict[str, Any], now: float | None = None) -> dict
         "status": row.get("status"),
         "outcome": captcha_outcome(row.get("status"), row.get("expires_at"), now),
         "solver_id": row.get("solver_id") or row.get("solver_used"),
-        "solver_label": solver_label(row.get("solver_id") or row.get("solver_used")),
+        "solver_label": solver_label(params.get("browser_engine") or row.get("solver_id") or row.get("solver_used")),
         "error": row.get("error"),
         "created_at": created,
         "resolved_at": resolved,

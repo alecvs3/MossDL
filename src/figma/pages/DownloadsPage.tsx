@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { stoppedExtraction, type DownloadWithHistory, type Page } from "../types";
 import {
   captchaBannerCopy,
@@ -102,6 +103,7 @@ export function DownloadsPage({
   onCaptchaAutoSolveChange?: (enabled: boolean) => void;
   onCaptchaSolve?: (id: string, solution: Record<string, unknown>, generation?: number) => Promise<void>;
 }) {
+  const { t } = useTranslation();
   const [search, setSearch] = useState("");
   const [solvingChallenged, setSolvingChallenged] = useState(false);
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
@@ -183,12 +185,13 @@ export function DownloadsPage({
   // Derive solving state from task challenge metadata (engine is source of truth)
   const solvingEngine = useMemo(() => {
     for (const task of needsUserTasks) {
+      if (task.id !== bannerChallenge?.task_id) continue;
       const challenge = (task.user_challenge || {}) as Record<string, unknown>;
       if (challenge.solver_active) return (challenge.solver_engine as string) || "Automated Solver";
       if (challenge.solution_received) return "__solved__";
     }
     return null;
-  }, [needsUserTasks]);
+  }, [needsUserTasks, bannerChallenge?.task_id]);
   // The single CAPTCHA action: the button and the auto-solve checkbox both land
   // here, routed through the shell's onCaptchaSolve so engine state stays authoritative.
   const solveBannerChallenge = () => {
@@ -459,25 +462,25 @@ export function DownloadsPage({
             <div className="flex items-center gap-2.5 min-w-0">
               <div
                 className="w-7 h-7 rounded-md flex items-center justify-center shrink-0"
-                style={{ background: "rgba(245, 158, 11, 0.2)", color: "#fbbf24" }}
+                style={{ background: "rgba(245, 158, 11, 0.2)", color: "var(--warning)" }}
               >
                 <Icon d={ic.shield} size={15} />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#fbbf24" }}>
-                    Verification Required ({verificationCount} pending)
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--warning)" }}>
+                    {t("shellExt.verificationRequiredPending", { count: verificationCount })}
                   </span>
                   <span
                     className="px-1.5 py-0.2 rounded uppercase"
                     style={{
                       fontSize: "9px",
-                      fontFamily: "monospace",
-                      background: "rgba(245, 158, 11, 0.25)",
-                      color: "#fef3c7",
+                      fontFamily: "var(--font-mono)",
+                      background: "rgba(245, 158, 11, 0.22)",
+                      color: "var(--text-primary)",
                     }}
                   >
-                    {bannerChallenge.captcha_type || "verification"}
+                    {bannerChallenge.captcha_type || t("shellExt.verificationFallbackBadge")}
                   </span>
                 </div>
                 <p
@@ -502,7 +505,7 @@ export function DownloadsPage({
                       fontWeight: 600,
                     }}
                   >
-                    ✓ Solved! Resuming download…
+                    {t("shellExt.captchaSolvedResuming")}
                   </p>
                 )}
                 {solvingEngine && solvingEngine !== "__solved__" && (
@@ -515,7 +518,7 @@ export function DownloadsPage({
                       animation: "pulse 2s ease-in-out infinite",
                     }}
                   >
-                    ⟳ Solving with {solvingEngine}…
+                    {t("shellExt.captchaSolvingWith", { engine: solvingEngine })}
                   </p>
                 )}
               </div>
@@ -532,16 +535,16 @@ export function DownloadsPage({
                   color: solvingEngine ? "rgba(255,255,255,0.45)" : "#ffffff",
                   cursor: solvingEngine || !onCaptchaSolve ? "not-allowed" : "pointer",
                 }}
-                title={solvingEngine ? "Solving in progress…" : "Trigger the engine CAPTCHA solver"}
+                title={solvingEngine ? t("shellExt.captchaSolvingInProgressTitle") : t("shellExt.captchaTriggerSolverTitle")}
               >
                 <Icon d={ic.shield} size={12} />
-                <span>{solvingEngine ? "Solving…" : "Solve CAPTCHA"}</span>
+                <span>{solvingEngine ? t("shellExt.captchaSolvingButton") : t("shellExt.captchaSolveButton")}</span>
               </button>
               {onCaptchaAutoSolveChange && (
                 <label
                   className="flex items-center gap-1.5 px-2 py-1.5 rounded text-[10.5px] font-medium cursor-pointer select-none"
-                  style={{ color: captchaAutoSolve ? "#fde68a" : "rgba(255,255,255,0.7)" }}
-                  title="Solve every future captcha automatically, without this banner"
+                  style={{ color: captchaAutoSolve ? "var(--warning)" : "var(--ink-70)" }}
+                  title={t("shellExt.captchaAutoSolveTitle")}
                 >
                   <input
                     type="checkbox"
@@ -554,7 +557,7 @@ export function DownloadsPage({
                     }}
                     style={{ accentColor: "var(--warning)", width: 12, height: 12 }}
                   />
-                  <span>Auto-solve all captchas in future</span>
+                  <span>{t("shellExt.captchaAutoSolveLabel")}</span>
                 </label>
               )}
               <button
@@ -565,7 +568,7 @@ export function DownloadsPage({
                 onMouseEnter={(e) => (e.currentTarget.style.background = "var(--surface-20)")}
                 onMouseLeave={(e) => (e.currentTarget.style.background = "var(--surface-10)")}
               >
-                <span>View Captchas ({verificationCount})</span>
+                <span>{t("shellExt.viewCaptchasCount", { count: verificationCount })}</span>
               </button>
             </div>
           </div>
@@ -579,7 +582,7 @@ export function DownloadsPage({
           className="px-3 pb-2"
           role="grid"
           tabIndex={0}
-          aria-label="Downloads"
+          aria-label={t("shellExt.downloadsAria")}
           aria-multiselectable="true"
           style={{ paddingBottom: anySelected ? "58px" : "8px" }}
           header={
@@ -679,17 +682,22 @@ export function DownloadsPage({
           {filtered.length === 0 && (
             <div
               className="flex flex-col items-center justify-center gap-3"
-              style={{ color: "var(--ink-20)", minHeight: "160px", height: "100%" }}
+              style={{ color: "var(--ink-30)", minHeight: "160px", height: "100%" }}
             >
-              <Icon d={ic.download} size={32} />
-              <p style={{ fontSize: "12px", fontWeight: 500 }}>No downloads yet</p>
-              <button
-                onClick={() => onOpenAdd?.()}
-                className="btn-accent px-4 py-1.5 rounded-md mt-1"
-                style={{ fontSize: "11px", fontWeight: 600 }}
-              >
-                Add URL
-              </button>
+              <Icon d={downloads.length > 0 ? ic.search : ic.download} size={32} />
+              <p style={{ fontSize: "12px", fontWeight: 500 }}>
+                {downloads.length > 0 ? t("shellExt.noDownloadsMatchFilter") : t("shellExt.noDownloadsYet")}
+              </p>
+              {downloads.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAdd?.()}
+                  className="btn-accent px-4 py-1.5 rounded-md mt-1"
+                  style={{ fontSize: "11px", fontWeight: 600 }}
+                >
+                  {t("shellExt.toolbarAddUrl")}
+                </button>
+              )}
             </div>
           )}
 
@@ -816,33 +824,34 @@ export function DownloadsPage({
                 fontSize: "10.5px",
                 fontWeight: 600,
                 color: "var(--ink-70)",
+                fontVariantNumeric: "tabular-nums",
                 marginRight: "2px",
               }}
             >
-              {selectedCount} selected
+              {t("shellExt.selectedCount", { count: selectedCount })}
             </span>
             <div style={{ width: "1px", height: "14px", background: "var(--surface-10)", margin: "0 4px" }} />
             {[
               {
-                label: "Pause",
+                label: t("shellExt.toolbarPause"),
                 icon: ic.pause,
                 onClick: bulkPause,
                 color: "var(--ink-60)",
-                bg: "rgba(255,255,255,0.07)",
+                bg: "var(--surface-08)",
               },
               {
-                label: "Resume",
+                label: t("shellExt.toolbarResume"),
                 icon: ic.play,
                 onClick: bulkResume,
                 color: "var(--ink-60)",
-                bg: "rgba(255,255,255,0.07)",
+                bg: "var(--surface-08)",
               },
               ...(selectedFailedCount > 0 ? [{
-                label: `Retry failed (${selectedFailedCount})`,
+                label: t("shellExt.retryFailedCount", { count: selectedFailedCount }),
                 icon: ic.refreshCw,
                 onClick: bulkRetryFailed,
                 color: "var(--ink-60)",
-                bg: "rgba(255,255,255,0.07)",
+                bg: "var(--surface-08)",
               }] : []),
             ].map((b) => (
               <button
@@ -865,7 +874,7 @@ export function DownloadsPage({
               onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(239,68,68,0.1)")}
             >
               <Icon d={ic.trash} size={10} />
-              Remove
+              {t("shellExt.remove")}
             </button>
             <button
               onClick={clearSelect}

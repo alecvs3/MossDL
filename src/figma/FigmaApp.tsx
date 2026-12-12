@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { useTranslation } from "react-i18next";
 import { ToastHost } from "./ui/Toasts";
 import { UpdateBanner } from "./ui/UpdateBanner";
 import { hostOfUrl } from "./ui/SiteIcon";
@@ -27,6 +28,9 @@ import { DeleteConfirmModal } from "./components/DeleteConfirmModal";
 import { ActionMenu, OVERLAY_ID } from "./ui/ActionMenu";
 import { useFigmaShellState } from "./hooks/useFigmaShellState";
 import { isPausablePart } from "./packageActions";
+import { useTourController } from "./tours/useTourController";
+import { TourOverlay } from "./tours/TourOverlay";
+import { WhatsNewBanner } from "./tours/WhatsNewBanner";
 import type {
   Download,
   DownloadWithHistory,
@@ -88,7 +92,15 @@ export default function FigmaApp(props: FigmaAppProps) {
     captureBatches = [],
     onDismissCaptureBatch,
     onOpenSetupWizard,
+    onboardingCompleted = false,
+    tutorialCompleted,
+    lastSeenTourVersion,
+    autoStartTourId,
+    onAutoStartTourConsumed,
+    onPersistTutorialState,
+    onRefreshEngine,
   } = props;
+  const { t } = useTranslation();
   const {
     localSettings,
     setLocalSettings,
@@ -112,6 +124,25 @@ export default function FigmaApp(props: FigmaAppProps) {
   const [exploreUrl, setExploreUrl] = useState<string | null>(null);
   const [capturedIntake, setCapturedIntake] = useState<{ url: string; batchId: string } | null>(null);
   const autoOpenedBatchesRef = useRef<Set<string>>(new Set());
+
+  const tour = useTourController({
+    downloads,
+    onboardingCompleted,
+    tutorialCompletedSetting: tutorialCompleted,
+    lastSeenTourVersionSetting: lastSeenTourVersion,
+    onPageChange,
+    onSetExploreUrl: setExploreUrl,
+    onPersistTutorialState: (patch) => onPersistTutorialState?.(patch),
+    onRefresh: onRefreshEngine,
+  });
+
+  useEffect(() => {
+    if (autoStartTourId) {
+      tour.startTour(autoStartTourId);
+      onAutoStartTourConsumed?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStartTourId]);
 
   // One right-click opens one menu. A row, header or list that opened its own has
   // already called preventDefault; only a click nothing claimed gets the page menu.
@@ -261,7 +292,7 @@ export default function FigmaApp(props: FigmaAppProps) {
     "add-from-clipboard": addFromClipboard,
     "focus-search": () => {
       const search = document.querySelector<HTMLInputElement>(
-        'input[placeholder^="Filter"], input[placeholder^="Search"]'
+        'input[data-search-input], input[placeholder^="Filter"], input[placeholder^="Search"]'
       );
       search?.focus();
       search?.select();
@@ -339,6 +370,8 @@ export default function FigmaApp(props: FigmaAppProps) {
     onZoomReset: () => setZoom(DEFAULT_ZOOM),
     onToggleDevLogs: () => handleToggleDevLogs(),
     onOpenSetupWizard: onOpenSetupWizard,
+    onStartTour: tour.startTour,
+    onStartWhatsNew: tour.startLatestReleaseTour,
     onQuit: () =>
       void windowAction("destroy").catch((error) =>
         console.error("Could not quit the application", error)
@@ -389,7 +422,12 @@ export default function FigmaApp(props: FigmaAppProps) {
           </TitleBar>
         </div>
         <UpdateBanner />
-        <div className="shell-chrome-toolbar" onContextMenu={handleSuppressContextMenu}>
+        <WhatsNewBanner
+          tour={tour.pendingReleaseTour}
+          onStartTour={() => tour.pendingReleaseTour && tour.startTour(tour.pendingReleaseTour.id)}
+          onDismiss={tour.dismissReleaseBanner}
+        />
+        <div className="shell-chrome-toolbar" data-tour="global-toolbar" onContextMenu={handleSuppressContextMenu}>
           <GlobalToolbar
             downloads={downloadViews}
             selectedIds={selectedDownloadIds}
@@ -414,33 +452,27 @@ export default function FigmaApp(props: FigmaAppProps) {
           </div>
           <main
             className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+            data-tour="downloads-main"
             onContextMenu={handleMainContextMenu}
           >
             {pendingCaptureBatch && !capturedIntake && page !== "explore" && (
-              <div
-                className="shrink-0 flex items-center justify-between px-4 py-2 text-xs font-medium"
-                style={{
-                  background: "rgba(14, 165, 233, 0.12)",
-                  borderBottom: "1px solid rgba(14, 165, 233, 0.25)",
-                  color: "#38bdf8",
-                }}
-              >
-                <div className="flex items-center gap-2 truncate">
-                  <Icon d={ic.sparkles} size={14} />
+              <div className="shell-banner">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Icon d={ic.sparkles} size={14} style={{ color: "var(--accent-light)", flexShrink: 0 }} />
                   <span className="truncate">
-                    Captured download from browser: <strong>{pendingCaptureBatch.candidates?.[0]?.filename || pendingCaptureBatch.candidates?.[0]?.url}</strong>
-                    <span style={{ opacity: 0.75 }}>
+                    {t("shellExt.capturedFromBrowser")} <strong>{pendingCaptureBatch.candidates?.[0]?.filename || pendingCaptureBatch.candidates?.[0]?.url}</strong>
+                    <span style={{ color: "var(--ink-50)" }}>
                       {pendingCaptureBatch.candidates?.[0]?.size ? ` · ${formatBytes(pendingCaptureBatch.candidates[0].size)}` : ""}
-                      {hostOfUrl(pendingCaptureBatch.page_url || pendingCaptureBatch.page_origin) ? ` · from ${hostOfUrl(pendingCaptureBatch.page_url || pendingCaptureBatch.page_origin)}` : ""}
-                      {pendingCaptureBatch.candidates.length > 1 ? ` · +${pendingCaptureBatch.candidates.length - 1} more` : ""}
+                      {hostOfUrl(pendingCaptureBatch.page_url || pendingCaptureBatch.page_origin) ? ` · ${t("shellExt.capturedFromHost", { host: hostOfUrl(pendingCaptureBatch.page_url || pendingCaptureBatch.page_origin) })}` : ""}
+                      {pendingCaptureBatch.candidates.length > 1 ? ` · ${t("shellExt.capturedMoreCount", { count: pendingCaptureBatch.candidates.length - 1 })}` : ""}
                     </span>
                   </span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    className="px-2.5 py-1 rounded text-xs font-semibold text-white shadow-sm transition-all"
-                    style={{ background: "rgba(14, 165, 233, 0.3)", border: "1px solid rgba(14, 165, 233, 0.45)" }}
+                    className="ui-primary"
+                    style={{ height: 24, fontSize: 11 }}
                     onClick={() =>
                       pendingCaptureBatch.candidates?.[0]?.url &&
                       setCapturedIntake({
@@ -449,26 +481,25 @@ export default function FigmaApp(props: FigmaAppProps) {
                       })
                     }
                   >
-                    Review &amp; Download
+                    {t("shellExt.reviewAndDownload")}
                   </button>
                   <button
                     type="button"
-                    className="px-2.5 py-1 rounded text-xs font-semibold transition-all"
-                    style={{ color: "#bae6fd", border: "1px solid rgba(14, 165, 233, 0.35)" }}
+                    className="ui-btn sm"
                     onClick={() => onPageChange("explore")}
-                    title="See everything the browser captured on this page"
+                    title={t("shellExt.openInExploreCaptureTitle")}
                   >
-                    Open in Explore
+                    {t("shellExt.openInExplore")}
                   </button>
                   <button
                     type="button"
-                    className="px-2 py-1 rounded text-xs opacity-70 hover:opacity-100 transition-opacity"
+                    className="ui-btn ghost sm"
                     onClick={() => {
                       setDismissedCaptureBatches((prev) => new Set([...prev, pendingCaptureBatch.batch_id]));
                       onDismissCaptureBatch?.(pendingCaptureBatch.batch_id);
                     }}
                   >
-                    Dismiss
+                    {t("shellExt.dismiss")}
                   </button>
                 </div>
               </div>
@@ -510,14 +541,14 @@ export default function FigmaApp(props: FigmaAppProps) {
                 onTaskAction={onTaskAction}
                 onBulkAction={onBulkAction}
                 onOpenSheet={handleOpenSheet}
-                statusText={solvingCaptcha ? "Solving captcha(s)…" : undefined}
+                statusText={solvingCaptcha ? t("shellExt.solvingCaptchas") : undefined}
               />
             )}
             {desktopCtxMenu && (
               <ActionMenu
                 x={desktopCtxMenu.x}
                 y={desktopCtxMenu.y}
-                label="Page actions"
+                label={t("shellExt.pageActions")}
                 onClose={() => setDesktopCtxMenu(null)}
                 items={desktopMenu({
                   page,
@@ -552,17 +583,15 @@ export default function FigmaApp(props: FigmaAppProps) {
       )}
       <ConfirmDialog
         open={clearPrompt}
-        title={`Clear ${finishedCount} finished download${finishedCount === 1 ? "" : "s"}?`}
+        title={finishedCount === 1 ? t("shellExt.clearFinishedTitleOne") : t("shellExt.clearFinishedTitleMany", { count: finishedCount })}
         body={
           <>
-            This removes finished downloads from the list so it stays tidy. The
-            downloaded files stay where they are on disk, and unfinished
-            downloads are not touched.
+            {t("shellExt.clearFinishedBody")}
           </>
         }
-        confirmLabel="Clear list"
+        confirmLabel={t("shellExt.clearList")}
         confirmIcon={ic.clearDone}
-        rememberLabel="Don't ask me again"
+        rememberLabel={t("shellExt.dontAskAgain")}
         onCancel={() => setClearPrompt(false)}
         onConfirm={(remember) => {
           if (remember) changeSetting("general", "confirmClear", false);
@@ -592,7 +621,7 @@ export default function FigmaApp(props: FigmaAppProps) {
         onExplore={(url) => { setExploreUrl(url); onPageChange("explore"); }}
         defaultSavePath={defaultSavePath}
         onPickDirectory={props.onPickDirectory}
-        autoExtractDefault={props.autoExtractMultipartDefault ?? true}
+        autoExtractDefault={props.settings.autoExtractArchives ?? props.autoExtractMultipartDefault ?? true}
         packageSubfolderDefault={props.settings.packageSubfolder ?? true}
         deleteArchivesAfterExtractDefault={props.settings.deleteArchivesAfterExtract ?? true}
         mediaDefaults={{
@@ -610,7 +639,9 @@ export default function FigmaApp(props: FigmaAppProps) {
         }}
         onSaveMediaDefaults={(opts) => {
           for (const [key, value] of Object.entries(opts)) {
-            if (value !== undefined) changeSetting("media", key, value);
+            if (typeof value === "string" || typeof value === "boolean") {
+              changeSetting("media", key, value);
+            }
           }
         }}
         onOpenMediaSettings={() => {
@@ -620,6 +651,19 @@ export default function FigmaApp(props: FigmaAppProps) {
         }}
       />
       <ToastHost />
+      {tour.activeTour && (
+        <TourOverlay
+          tour={tour.activeTour}
+          stepIndex={tour.stepIndex}
+          demoState={tour.demoState}
+          onNext={tour.nextStep}
+          onPrev={tour.prevStep}
+          onSkip={tour.skipTour}
+          onFinish={tour.finishTour}
+          onRunAction={(action) => void tour.runDemoAction(action)}
+          onStartSecondaryTour={tour.startSecondaryTour}
+        />
+      )}
     </ProviderPresentationContext.Provider>
   );
 }

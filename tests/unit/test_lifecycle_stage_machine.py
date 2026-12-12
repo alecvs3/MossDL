@@ -179,6 +179,18 @@ class TestSolverStageMapping(unittest.TestCase):
             self.assertEqual(task.stage_detail.get("solver_step"), step,
                              f"solver step '{step}' was not recorded in stage detail")
 
+    def test_browser_switch_updates_detail_without_changing_stage(self):
+        task = self._task()
+        task.stage = "captcha_solving"
+        for step, engine, expected in (("browser_start", "clearcote", "Clearcote"),
+                                       ("browser_fallback", "camoufox", "Camoufox"),
+                                       ("browser_check", "camoufox", "Camoufox")):
+            self.service._on_solver_stage(task.id, step, {"engine": engine})
+            self.assertEqual(task.stage, "captcha_solving")
+            self.assertEqual(task.stage_detail["solver_step"], step)
+            self.assertEqual(task.stage_detail["solver_engine"], expected)
+            self.assertEqual(task.user_challenge["solver_engine"], expected)
+
     def test_countdown_still_earns_a_real_stage(self):
         """A genuine wait remains user-visible; only micro-steps were demoted."""
         task = self._task()

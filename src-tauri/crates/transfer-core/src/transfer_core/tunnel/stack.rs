@@ -111,8 +111,8 @@ impl Stack {
             }
         }
         let mut sockets = SocketSet::new(vec![]);
-        let queries: Vec<Option<dns::DnsQuery>> = (0..16).map(|_| None).collect();
-        let dns = sockets.add(dns::Socket::new(&[resolved.dns], queries));
+        let queries: Vec<Option<dns::DnsQuery>> = (0..64).map(|_| None).collect();
+        let dns = sockets.add(dns::Socket::new(&resolved.dns, queries));
         Self {
             iface, device, sockets, dns,
             dns_cache: HashMap::new(), resolving: Vec::new(), conns: HashMap::new(),

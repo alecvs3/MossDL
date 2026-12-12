@@ -1,4 +1,5 @@
 import { Component, ErrorInfo, ReactNode } from "react";
+import i18n from "../i18n";
 import { emitLog } from "../lib/telemetry";
 
 interface Props {
@@ -69,7 +70,7 @@ export class TelemetryErrorBoundary extends Component<Props, State> {
             marginBottom: "8px",
             color: "#ef4444",
           }}>
-            Application Error Encountered
+            {i18n.t("exploreExt.errorBoundaryTitle")}
           </h1>
           <p style={{
             fontSize: "14px",
@@ -78,7 +79,7 @@ export class TelemetryErrorBoundary extends Component<Props, State> {
             marginBottom: "20px",
             lineHeight: 1.5,
           }}>
-            An unexpected error interrupted the user interface. The error and diagnostic details have been automatically recorded to the diagnostic log.
+            {i18n.t("exploreExt.errorBoundaryMessage")}
           </p>
           {this.state.error && (
             <pre style={{
@@ -110,7 +111,7 @@ export class TelemetryErrorBoundary extends Component<Props, State> {
               boxShadow: "0 2px 4px rgba(0,0,0,0.2)",
             }}
           >
-            Reload Application
+            {i18n.t("exploreExt.errorBoundaryReload")}
           </button>
         </div>
       );

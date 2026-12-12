@@ -60,6 +60,9 @@ export interface Download {
   waitUntil?: number;
   user_action?: string;
   user_challenge?: Record<string, unknown>;
+  packageKey?: string | null;
+  packagePartNumber?: number | null;
+  packagePartCount?: number | null;
 }
 
 export interface DownloadWithHistory extends Download {
@@ -120,6 +123,12 @@ export interface ArchiveDownloadOptions {
   subfolderApplied?: boolean;
   captureBatchId?: string;
   mediaOptions?: import("../api").MediaOptions;
+  packageKey?: string;
+  packageName?: string;
+  packagePartNumber?: number;
+  packagePartCount?: number;
+  packageKind?: "archive" | "collection";
+  mirrorHost?: string;
 }
 
 export interface AppSettings {
@@ -140,6 +149,7 @@ export interface AppSettings {
   proxyAddr: string;
   retryFailed: boolean;
   retryCount: string;
+  autoExtractArchives?: boolean;
   packageSubfolder?: boolean;
   deleteArchivesAfterExtract?: boolean;
   /** Which breaker decides when a host is cooling down (engine/host_control.py). */
@@ -174,6 +184,7 @@ export interface AppSettings {
   captchaAutoOpenManual?: boolean;
   captchaShowAutoBanner?: boolean;
   captchaAutoSolve?: boolean;
+  captchaAutoSolveExplore?: boolean;
   captchaAudio: boolean;
   captchaHcaptcha: boolean;
   captchaRecaptcha: boolean;
@@ -268,6 +279,13 @@ export type FigmaAppProps = {
   onCollectionCancel?: (id: string) => Promise<CollectionPlan>;
   onCollectionContinue?: (id: string) => Promise<CollectionPlan>;
   onOpenSetupWizard?: () => void;
+  onboardingCompleted?: boolean;
+  tutorialCompleted?: boolean;
+  lastSeenTourVersion?: string;
+  autoStartTourId?: string | null;
+  onAutoStartTourConsumed?: () => void;
+  onPersistTutorialState?: (patch: { tutorialCompleted?: boolean; lastSeenTourVersion?: string }) => void;
+  onRefreshEngine?: () => void;
 };
 
 export { formatBytes, formatSpeed, formatPercent, formatDuration } from "../lib/format.ts";

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { SiteIcon } from "../ui/SiteIcon";
 import { createPortal } from "react-dom";
 import type { DownloadWithHistory } from "../types";
@@ -22,9 +23,9 @@ export function NowPlayingBar({
   onOpenSheet: (id: string) => void;
   statusText?: string;
 }) {
+  const { t } = useTranslation();
   const [focusId, setFocusId] = useState<string | null>(null);
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [progressHover, setProgressHover] = useState(false);
   const [recentlyStopped, setRecentlyStopped] = useState<DownloadWithHistory | null>(null);
   const [menuPosition, setMenuPosition] = useState<{ left: number; bottom: number } | null>(null);
   const titleRef = useRef<HTMLDivElement>(null);
@@ -182,16 +183,17 @@ export function NowPlayingBar({
             <p
               className="truncate"
               style={{
-                fontSize: "10.5px",
-                fontWeight: 700,
+                fontSize: "11.5px",
+                fontWeight: 600,
                 color: "var(--ink-90)",
-                lineHeight: 1,
+                lineHeight: 1.2,
                 maxWidth: "160px",
               }}
+              title={focused.name}
             >
               {focused.name}
             </p>
-            <p style={{ fontSize: "8px", color: "var(--ink-30)", marginTop: "2px" }}>
+            <p style={{ fontSize: "10px", color: "var(--ink-45)", marginTop: "1px", lineHeight: 1.1 }}>
               {providerLabel(provider)}
             </p>
           </div>
@@ -201,7 +203,7 @@ export function NowPlayingBar({
               size={9}
               style={{
                 flexShrink: 0,
-                color: "var(--ink-40)",
+                color: "var(--ink-45)",
                 transform: dropdownOpen ? "rotate(180deg)" : "rotate(0deg)",
                 transition: "transform 0.18s",
               }}
@@ -219,25 +221,25 @@ export function NowPlayingBar({
                 position: "fixed",
                 bottom: menuPosition?.bottom ?? 60,
                 left: menuPosition?.left ?? 8,
-                background: "rgba(14,14,22,0.98)",
+                background: "var(--surface-menu)",
                 backdropFilter: "blur(24px) saturate(160%)",
-                border: "1px solid var(--line-10)",
+                border: "1px solid var(--border-strong)",
                 borderRadius: "10px",
                 padding: "5px",
                 minWidth: "300px",
                 maxWidth: "400px",
                 zIndex: 60,
-                boxShadow: "0 12px 40px rgba(0,0,0,0.7)",
+                boxShadow: "0 12px 40px rgba(0,0,0,0.45)",
               }}
               className="now-playing-dropdown"
             >
               {active.map((dl) => {
                 const dlP = pct(dl);
-                const dlProv = detectProvider(dl.url, dl.provider);
                 const isFocused = dl.id === focused.id;
                 return (
                   <button
                     key={dl.id}
+                    type="button"
                     onClick={() => {
                       setRecentlyStopped(null);
                       setFocusId(dl.id);
@@ -252,7 +254,7 @@ export function NowPlayingBar({
                       borderRadius: "6px",
                       border: "none",
                       cursor: "pointer",
-                      background: isFocused ? "rgba(0,120,212,0.18)" : "transparent",
+                      background: isFocused ? "var(--accent-soft)" : "transparent",
                       color: "var(--ink-85)",
                       textAlign: "left",
                       transition: "background 0.1s",
@@ -264,8 +266,8 @@ export function NowPlayingBar({
                       if (!isFocused) e.currentTarget.style.background = "transparent";
                     }}
                   >
-                    <span style={{ marginTop: "1px", flexShrink: 0, display: "flex" }}>
-                      <SiteIcon url={dl.url} size={11} />
+                    <span style={{ marginTop: "2px", flexShrink: 0, display: "flex" }}>
+                      <SiteIcon url={dl.url} size={12} />
                     </span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div
@@ -279,15 +281,17 @@ export function NowPlayingBar({
                       >
                         <span
                           className="truncate"
-                          style={{ fontSize: "9.5px", fontWeight: 600, color: "var(--ink-85)" }}
+                          style={{ fontSize: "11px", fontWeight: 600, color: "var(--ink-85)" }}
+                          title={dl.name}
                         >
                           {dl.name}
                         </span>
                         <span
                           style={{
-                            fontSize: "8.5px",
-                            color: "var(--ink-45)",
-                            fontFamily: "'JetBrains Mono',monospace",
+                            fontSize: "10px",
+                            color: "var(--ink-50)",
+                            fontFamily: "var(--font-mono)",
+                            fontVariantNumeric: "tabular-nums",
                             flexShrink: 0,
                           }}
                         >
@@ -307,7 +311,7 @@ export function NowPlayingBar({
                           style={{
                             height: "100%",
                             width: `${dlP}%`,
-                            background: isFocused ? "var(--accent-light)" : "rgba(77,166,245,0.6)",
+                            background: isFocused ? "var(--accent-light)" : "color-mix(in srgb, var(--accent-light) 65%, transparent)",
                             borderRadius: "1px",
                             transition: "width 0.4s linear",
                           }}
@@ -316,18 +320,20 @@ export function NowPlayingBar({
                       <div style={{ display: "flex", gap: "8px" }}>
                         <span
                           style={{
-                            fontSize: "8px",
+                            fontSize: "10px",
                             color: "var(--accent-light)",
-                            fontFamily: "'JetBrains Mono',monospace",
+                            fontFamily: "var(--font-mono)",
+                            fontVariantNumeric: "tabular-nums",
                           }}
                         >
                           {fmtBytes(dl.speed)}/s
                         </span>
                         <span
                           style={{
-                            fontSize: "8px",
-                            color: "var(--ink-30)",
-                            fontFamily: "'JetBrains Mono',monospace",
+                            fontSize: "10px",
+                            color: "var(--ink-45)",
+                            fontFamily: "var(--font-mono)",
+                            fontVariantNumeric: "tabular-nums",
                           }}
                         >
                           {dl.eta}
@@ -346,8 +352,6 @@ export function NowPlayingBar({
       <div
         className="now-playing-progress"
         style={{ display: "flex", alignItems: "center", gap: "8px", position: "relative" }}
-        onMouseEnter={() => setProgressHover(true)}
-        onMouseLeave={() => setProgressHover(false)}
       >
         <div
           style={{
@@ -370,9 +374,10 @@ export function NowPlayingBar({
         </div>
         <span
           style={{
-            fontSize: "9px",
-            color: "var(--ink-40)",
-            fontFamily: "'JetBrains Mono',monospace",
+            fontSize: "10px",
+            color: "var(--ink-50)",
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
             flexShrink: 0,
           }}
         >
@@ -380,103 +385,35 @@ export function NowPlayingBar({
         </span>
         <span
           className="now-playing-speed"
-          style={{ fontSize: "9px", color: "var(--accent-light)", fontFamily: "'JetBrains Mono',monospace", flexShrink: 0 }}
+          style={{ fontSize: "10px", color: "var(--accent-light)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}
         >
           {fmtBytes(focused.speed)}/s
         </span>
         <span
           className="now-playing-eta"
-          style={{ fontSize: "9px", color: "var(--ink-30)", fontFamily: "'JetBrains Mono',monospace", flexShrink: 0 }}
+          style={{ fontSize: "10px", color: "var(--ink-45)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}
         >
           {focused.eta}
         </span>
-        {/* hover overlay with controls */}
-        {progressHover && !showRestart && (
-          <div
-            style={{
-              position: "absolute",
-              inset: "-6px -4px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "flex-start",
-              gap: "6px",
-              background: "rgba(10,10,18,0.72)",
-              backdropFilter: "blur(10px) saturate(140%)",
-              borderRadius: "6px",
-            }}
-          >
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleFocused();
-              }}
-              className={`now-playing-hover-btn ${canResume ? "resume-control" : "pause-control"}`}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: "50%",
-                border: "none",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                transition: "background 0.12s, color 0.12s",
-              }}
-              title={canPause ? "Pause" : "Resume"}
-            >
-              <Icon d={canPause ? ic.pauseAll : ic.playAll} size={11} />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                stopFocused();
-              }}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: "50%",
-                border: "none",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                background: "rgba(220,60,60,0.12)",
-                color: "rgba(220,80,80,0.7)",
-                transition: "background 0.12s, color 0.12s",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = "rgba(220,60,60,0.28)";
-                e.currentTarget.style.color = "rgba(248,100,100,0.95)";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = "rgba(220,60,60,0.12)";
-                e.currentTarget.style.color = "rgba(220,80,80,0.7)";
-              }}
-              title="Stop"
-            >
-              <Icon d={ic.stopAll} size={11} />
-            </button>
-          </div>
-        )}
       </div>
 
       {/* controls */}
       <div className="now-playing-actions" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
         {showRestart ? (
-          <button onClick={runRestart} className="now-playing-btn restart-control" title="Restart download">
+          <button onClick={runRestart} className="now-playing-btn restart-control" title={t("shellExt.restartDownload")}>
             <Icon d={ic.refreshCw} size={11} />
-            <span>Restart</span>
+            <span>{t("shellExt.restart")}</span>
           </button>
         ) : (
           <>
             <button
               onClick={toggleFocused}
               className={`now-playing-btn ${canResume ? "resume-control" : "pause-control"}`}
-              title={canPause ? "Pause" : "Resume"}
+              title={canPause ? t("shellExt.toolbarPause") : t("shellExt.toolbarResume")}
             >
               <Icon d={canPause ? ic.pauseAll : ic.playAll} size={11} />
             </button>
-            <button onClick={stopFocused} className="now-playing-btn stop-control" title="Stop">
+            <button onClick={stopFocused} className="now-playing-btn stop-control" title={t("shellExt.toolbarStop")}>
               <Icon d={ic.stopAll} size={11} />
             </button>
           </>
@@ -484,7 +421,7 @@ export function NowPlayingBar({
         <button
           onClick={() => onOpenSheet(focused.id)}
           className="now-playing-btn"
-          title="View details"
+          title={t("shellExt.viewDetails")}
           style={{
             fontSize: "13px",
             fontWeight: 500,

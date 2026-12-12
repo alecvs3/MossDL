@@ -2,7 +2,7 @@
   "name": "transfer-manager",
   "private": true,
   "description": "All-in-one download manager for the whole download process.",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -38,8 +38,10 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.10.1",
+    "i18next": "^27.2.12",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "react-i18next": "^18.0.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",

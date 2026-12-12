@@ -3,7 +3,7 @@
     python docs/brand/render.py            # icons, stills and the demo
     python docs/brand/render.py icons      # regenerate kit/icons.js from src/figma/icons.tsx
     python docs/brand/render.py stills     # PNGs only (add names to limit: stills hero-dark)
-    python docs/brand/render.py demo       # demo.mp4, demo-light.mp4, demo(-dark|-light).gif, demo-poster.png
+    python docs/brand/render.py demo       # demo.mp4, demo-light.mp4, themed GIFs and AVIFs, demo-poster.png
     python docs/brand/render.py demo dark  # one theme only
 
 Pages are opened from disk in a headless Chromium (Clearcote when installed,
@@ -38,8 +38,8 @@ STILLS = [
     ("feature-captchas", "scenes/feature.html?f=captchas", 1200, 700),
 ]
 DEMO = {"page": "demo/demo.html?capture=1", "w": 1600, "h": 900, "scale": 1.2, "fps": 30}
-GIF = {"width": 880, "fps": 10, "start": 2.0, "colors": 128}
-POSTER_AT = 15.5
+GIF = {"width": 880, "fps": 10, "start": 1.8, "colors": 128}
+POSTER_AT = 17.5
 
 
 def gen_icons() -> None:
@@ -153,6 +153,21 @@ def ffmpeg(*args: str) -> None:
     subprocess.run([FFMPEG, "-y", "-loglevel", "error", *args], check=True)
 
 
+def encode_avif(frames: Path, avif: Path) -> None:
+    """Use the original PNGs so the background never passes through H.264."""
+    fps = DEMO["fps"]
+    first = round(GIF["start"] * fps)
+    # The window finishes fading out at 23.4s on the original timeline.
+    # Refresh the gradient and contours as soon as the end card is clear.
+    end_card = 23.4 - first / fps
+    ffmpeg("-framerate", str(fps), "-start_number", str(first), "-i", str(frames / "f%05d.png"),
+           "-vf", "scale=out_color_matrix=bt709,format=yuv420p10le",
+           "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1",
+           "-c:v", "libaom-av1", "-cpu-used", "6", "-row-mt", "1", "-threads", "6",
+           "-crf", "14", "-b:v", "0", "-g", str(6 * fps), "-force_key_frames", f"{end_card:.3f}",
+           "-loop", "0", "-an", str(avif))
+
+
 def render_demo(themes: list[str]) -> None:
     for theme in themes or ["dark", "light"]:
         frames = Path(tempfile.mkdtemp(prefix=f"mossdl-demo-{theme}-"))
@@ -162,7 +177,7 @@ def render_demo(themes: list[str]) -> None:
                "-crf", "24", "-pix_fmt", "yuv420p", "-tune", "animation", "-movflags", "+faststart", str(mp4))
         if theme == "dark":
             shutil.copy(frames / f"f{int(POSTER_AT * DEMO['fps']):05d}.png", HERE / "demo-poster.png")
-        # The GIF starts on the finished title card, so its first frame reads on its own
+        # The GIF starts on the intro card, so its first frame reads on its own
         # (GitHub shows only that frame to people who prefer reduced motion).
         gif = HERE / f"demo-{theme}.gif"
         ffmpeg("-ss", str(GIF["start"]), "-i", str(mp4), "-vf",
@@ -171,8 +186,10 @@ def render_demo(themes: list[str]) -> None:
                str(gif))
         if theme == "dark":
             shutil.copy(gif, HERE / "demo.gif")
+        avif = HERE / f"demo-{theme}.avif"
+        encode_avif(frames, avif)
         shutil.rmtree(frames, ignore_errors=True)
-        for f in (mp4, gif):
+        for f in (mp4, gif, avif):
             print(f"{f.name}: {f.stat().st_size / 1e6:.2f} MB")
 
 

@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { HostCell, ProgressCell, SizeCell, progressTone } from "../ui/DownloadCells";
 import { KindTile } from "../ui/KindTile";
 import type { DownloadWithHistory } from "../types";
@@ -73,6 +74,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
   collapsed: collapsedProp,
   onToggleCollapsed,
 }) => {
+  const { t } = useTranslation();
   // Subordinate files start fully collapsed by default per user specification.
   // Local state is only the fallback; see `collapsed` in the props docstring for
   // why the parent normally owns this.
@@ -158,31 +160,31 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
   );
   const activeIndex = activeTask ? sortedTasks.indexOf(activeTask) + 1 : 0;
   const statusDetail = anyNeedsUser
-    ? "Verification Required"
+    ? t("shellExt.pkgVerificationRequired")
     : activeTask
     ? (activeTask.detailedStatus && activeTask.detailedStatus.includes("Waiting for slot")
-        ? `Primed (${activeIndex}/${totalParts})`
-        : `Downloading (${activeIndex}/${totalParts})`)
+        ? t("shellExt.pkgPrimed", { index: activeIndex, total: totalParts })
+        : t("shellExt.pkgDownloading", { index: activeIndex, total: totalParts }))
     : resolvingTask
-    ? (resolvingTask.detailedStatus || "Pre-resolving...")
+    ? (resolvingTask.detailedStatus || t("shellExt.pkgPreResolving"))
     : archiveTask
     ? (archiveTask.detailedStatus ||
         (archiveTask.stage === "unraring_extracting"
-          ? "Extracting..."
+          ? t("shellExt.pkgExtracting")
           : archiveTask.stage === "archive_cleanup"
-          ? "Cleaning up archives"
-          : "Waiting for archive parts"))
+          ? t("shellExt.pkgCleaningUpArchives")
+          : t("shellExt.pkgWaitingForArchiveParts")))
     : stoppedTask
-    ? stoppedTask.detailedStatus || "Extraction failed"
+    ? stoppedTask.detailedStatus || t("shellExt.pkgExtractionFailed")
     : packageComplete
-    ? "All Parts Completed"
+    ? t("shellExt.pkgAllPartsCompleted")
     : anyPaused
-    ? "Paused"
+    ? t("shellExt.paused")
     : anyError
-    ? "Error in Part"
-    : waitingPart?.detailedStatus || "Queued";
+    ? t("shellExt.pkgErrorInPart")
+    : waitingPart?.detailedStatus || t("shellExt.pkgQueued");
   // A failed part stays visible on the collapsed header while its siblings run.
-  const headerDetail = failedParts.length && !anyError ? `${statusDetail} · ${failedParts.length} failed` : statusDetail;
+  const headerDetail = failedParts.length && !anyError ? t("shellExt.pkgHeaderWithFailed", { detail: statusDetail, count: failedParts.length }) : statusDetail;
   // Canonical lifecycle stage surfaced on the package header. A running hoster
   // countdown outranks an active transfer: it is transient, time-critical and
   // shown nowhere else on a collapsed package, whereas "Downloading" is already
@@ -196,7 +198,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
 
   return (
     <div className="dl-pkg">
-      {/* â”€â”€ Package Header Row â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      {/* ── Package Header Row ────────────────────────────────── */}
       <div
         className={`dl-row dl-row-pkg group${isAllSelected ? " selected" : ""}${isPartiallySelected ? " partial-selected" : ""}${isPackageFocused ? " focused" : ""}${collapsed ? "" : " open"}`}
         role="row"
@@ -231,9 +233,9 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
               <button
                 type="button"
                 className={`download-select-trigger${isAllSelected || isPartiallySelected ? " selected" : ""}`}
-                aria-label={`${isAllSelected ? "Deselect" : "Select"} ${packageName}`}
+                aria-label={isAllSelected ? t("shellExt.deselectItem", { name: packageName }) : t("shellExt.selectItem", { name: packageName })}
                 onClick={handleMasterCheckboxClick}
-                title={isAllSelected ? "Deselect all parts" : "Select all parts"}
+                title={isAllSelected ? t("shellExt.deselectAllParts") : t("shellExt.selectAllParts")}
               >
                 {isAllSelected ? (
                   <Icon d={ic.check} size={11} />
@@ -253,37 +255,37 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                     toggleCollapsed();
                   }}
                   onDoubleClick={(e) => e.stopPropagation()}
-                  className="w-4 h-4 -ml-0.5 rounded flex items-center justify-center shrink-0 transition-colors hover:bg-white/10"
+                  className="w-5 h-5 -ml-0.5 rounded flex items-center justify-center shrink-0 transition-colors hover:bg-[var(--surface-08)]"
                   style={{ color: "var(--ink-45)" }}
-                  title={collapsed ? "Expand parts" : "Collapse parts"}
-                  aria-label={collapsed ? `Expand ${packageName}` : `Collapse ${packageName}`}
+                  title={collapsed ? t("shellExt.expandParts") : t("shellExt.collapseParts")}
+                  aria-label={collapsed ? t("shellExt.expandItem", { name: packageName }) : t("shellExt.collapseItem", { name: packageName })}
                   aria-expanded={!collapsed}
                 >
                   <Icon d={collapsed ? ic.chevronRight : ic.chevronDown} size={12} />
                 </button>
-                <span style={{ color: "var(--accent-light)", display: "flex", alignItems: "center", flexShrink: 0 }}>
-                  <Icon d={ic.folder} size={14} />
-                </span>
-                <span className="truncate font-semibold" style={{ fontSize: "11px" }} title={`${packageName} (${totalParts} parts)`}>
+                <span className="truncate font-semibold" style={{ fontSize: "12px", lineHeight: 1.25 }} title={t("shellExt.packageNamePartsTitle", { name: packageName, count: totalParts })}>
                   {packageName}
                 </span>
                 <span
                   style={{
-                    fontSize: "9px",
+                    fontSize: "9.5px",
                     fontWeight: 700,
                     padding: "1px 5px",
                     borderRadius: "3px",
                     background: "rgba(96, 165, 250, 0.15)",
                     color: "var(--accent-light)",
                     fontFamily: "var(--font-mono)",
+                    fontVariantNumeric: "tabular-nums",
                     flexShrink: 0,
                   }}
                 >
-                  {totalParts} Parts
+                  {t("shellExt.partsCountBadge", { count: totalParts })}
                 </span>
-                <span style={{ fontSize: "8.5px", color: "var(--ink-35)", fontFamily: "var(--font-mono)", flexShrink: 0 }}>
-                  ({selectedInPackage.length}/{totalParts})
-                </span>
+                {selectedInPackage.length > 0 && (
+                  <span style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+                    ({selectedInPackage.length}/{totalParts})
+                  </span>
+                )}
               </div>
             ),
             status: (
@@ -331,8 +333,8 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                       type="button"
                       onClick={() => onOpenPackageFolder(sortedTasks)}
                       className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                      title="Open package folder"
-                      aria-label={`Open folder for ${packageName}`}
+                      title={t("shellExt.openPackageFolder")}
+                      aria-label={t("shellExt.openFolderForItem", { name: packageName })}
                     >
                       <Icon d={ic.folder} size={9} />
                     </button>
@@ -342,8 +344,8 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                     type="button"
                     onClick={handleTogglePackage}
                     className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                    title={canPause ? "Pause all parts" : toggleRetries ? `Retry failed parts (${failedParts.length})` : "Resume all parts"}
-                    aria-label={canPause ? `Pause ${packageName}` : toggleRetries ? `Retry failed parts of ${packageName}` : `Resume ${packageName}`}
+                    title={canPause ? t("shellExt.pauseAllParts") : toggleRetries ? t("shellExt.retryFailedParts", { count: failedParts.length }) : t("shellExt.resumeAllParts")}
+                    aria-label={canPause ? t("shellExt.pauseItem", { name: packageName }) : toggleRetries ? t("shellExt.retryFailedPartsOfItem", { name: packageName }) : t("shellExt.resumeItem", { name: packageName })}
                   >
                     <Icon d={canPause ? ic.pause : toggleRetries ? ic.refreshCw : ic.play} size={9} />
                   </button>
@@ -352,10 +354,9 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                   <button
                     type="button"
                     onClick={() => runBulk("restart", failedParts)}
-                    className="w-5 h-5 rounded flex items-center justify-center row-action-btn"
-                    style={{ color: "var(--danger)" }}
-                    title={`Retry failed parts (${failedParts.length})`}
-                    aria-label={`Retry failed parts of ${packageName}`}
+                    className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-retry"
+                    title={t("shellExt.retryFailedParts", { count: failedParts.length })}
+                    aria-label={t("shellExt.retryFailedPartsOfItem", { name: packageName })}
                   >
                     <Icon d={ic.refreshCw} size={9} />
                   </button>
@@ -364,8 +365,8 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                   type="button"
                   onClick={() => onRemovePackage(sortedTasks)}
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-danger"
-                  title="Delete package"
-                  aria-label={`Delete ${packageName}`}
+                  title={t("shellExt.deletePackage")}
+                  aria-label={t("shellExt.deleteItem", { name: packageName })}
                 >
                   <Icon d={ic.trash} size={9} />
                 </button>
@@ -375,7 +376,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
         />
       </div>
 
-      {/* â”€â”€ Subordinate Part Files (Compact Small Rows) â”€â”€â”€â”€â”€â”€â”€ */}
+      {/* ── Subordinate Part Files (Compact Small Rows) ─────── */}
       {!collapsed && (
         <div className="dl-pkg-parts">
           {sortedTasks.map((d, idx) => {
@@ -420,7 +421,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                       <button
                         type="button"
                         className={`download-select-trigger${isSelected ? " selected" : ""}`}
-                        aria-label={`${isSelected ? "Deselect" : "Select"} ${d.name}`}
+                        aria-label={isSelected ? t("shellExt.deselectItem", { name: d.name }) : t("shellExt.selectItem", { name: d.name })}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectRow(e, d.id);
@@ -429,29 +430,15 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                         {isSelected ? (
                           <Icon d={ic.check} size={9} />
                         ) : (
-                          <span style={{ fontSize: "8px", color: "var(--ink-40)" }}>{formattedPart}</span>
+                          <span style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>{formattedPart}</span>
                         )}
                       </button>
                     ),
                     name: (
                       <div className="flex items-center gap-1.5 min-w-0" style={{ paddingLeft: "14px" }}>
                         <span
-                          style={{
-                            fontSize: "8.5px",
-                            fontWeight: 700,
-                            padding: "1px 4px",
-                            borderRadius: "2px",
-                            background: "var(--surface-06)",
-                            color: "var(--ink-60)",
-                            fontFamily: "var(--font-mono)",
-                            flexShrink: 0,
-                          }}
-                        >
-                          P{formattedPart}
-                        </span>
-                        <span
                           className="truncate font-medium"
-                          style={{ fontSize: "10px", color: isSelected ? "var(--ink-90)" : "var(--ink-70)", fontFamily: "var(--font-mono)" }}
+                          style={{ fontSize: "11px", lineHeight: 1.25, color: isSelected ? "var(--ink-90)" : "var(--ink-70)", fontFamily: "var(--font-mono)" }}
                           title={d.name}
                         >
                           {d.name}
@@ -473,12 +460,12 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                     ),
                     type: <TypeChip type={d.type} />,
                     speed: showSpeeds ? (
-                      <span style={{ fontSize: "8.5px", color: isGenuinelyDownloading(d) ? "var(--success)" : "var(--ink-25)", fontFamily: "var(--font-mono)" }}>
-                        {isGenuinelyDownloading(d) ? `${fmtBytes(d.speed)}/s` : d.status === "paused" ? "Paused" : "—"}
+                      <span style={{ fontSize: "9.5px", color: isGenuinelyDownloading(d) ? "var(--success)" : "var(--ink-45)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
+                        {isGenuinelyDownloading(d) ? `${fmtBytes(d.speed)}/s` : d.status === "paused" ? t("shellExt.paused") : "—"}
                       </span>
                     ) : null,
                     eta: (
-                      <span style={{ fontSize: "8.5px", color: "var(--ink-35)", fontFamily: "var(--font-mono)" }}>
+                      <span style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
                         {isGenuinelyDownloading(d) ? d.eta : "—"}
                       </span>
                     ),
@@ -486,10 +473,10 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                     size: <SizeCell done={d.downloaded} total={d.size} showDone={d.status !== "completed" && d.downloaded > 0} />,
                     host: <HostCell url={d.url} />,
                     added: (
-                      <span className="truncate" style={{ fontSize: "9px", color: "var(--ink-35)", fontFamily: "var(--font-mono)" }}>{d.added}</span>
+                      <span className="truncate" style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)" }}>{d.added}</span>
                     ),
                     folder: (
-                      <span className="truncate" style={{ fontSize: "9px", color: "var(--ink-35)" }} title={d.destination}>
+                      <span className="truncate" style={{ fontSize: "9.5px", color: "var(--ink-45)" }} title={d.destination}>
                         {d.destination || "—"}
                       </span>
                     ),
@@ -500,38 +487,43 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
                       >
                         {d.status === "error" || d.status === "cancelled" ? (
                           <button
+                            type="button"
                             onClick={() => onTaskAction?.(d, "restart")}
-                            className="w-4 h-4 rounded flex items-center justify-center"
-                            style={{ background: "rgba(239,68,68,0.2)", color: "var(--danger)" }}
-                            title="Retry part"
+                            className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-retry"
+                            title={t("shellExt.retryPart")}
+                            aria-label={t("shellExt.retryItem", { name: d.name })}
                           >
-                            <Icon d={ic.refreshCw} size={8} />
+                            <Icon d={ic.refreshCw} size={9} />
                           </button>
                         ) : d.status === "downloading" || d.status === "paused" || d.status === "queued" ? (
                           <button
+                            type="button"
                             onClick={() => onTaskAction?.(d, isGenuinelyDownloading(d) ? "pause" : "resume")}
-                            className="w-4 h-4 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                            title={isGenuinelyDownloading(d) ? "Pause" : "Resume"}
+                            className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
+                            title={isGenuinelyDownloading(d) ? t("shellExt.toolbarPause") : t("shellExt.toolbarResume")}
+                            aria-label={isGenuinelyDownloading(d) ? t("shellExt.pauseItem", { name: d.name }) : t("shellExt.resumeItem", { name: d.name })}
                           >
-                            <Icon d={isGenuinelyDownloading(d) ? ic.pause : ic.play} size={8} />
+                            <Icon d={isGenuinelyDownloading(d) ? ic.pause : ic.play} size={9} />
                           </button>
                         ) : d.status === "completed" && onOpenFile ? (
                           <button
                             type="button"
                             onClick={() => onOpenFile(d)}
-                            className="w-4 h-4 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                            title="Open file"
-                            aria-label={`Open ${d.name}`}
+                            className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
+                            title={t("shellExt.openFile")}
+                            aria-label={t("shellExt.openItem", { name: d.name })}
                           >
-                            <Icon d={ic.externalLink} size={8} />
+                            <Icon d={ic.externalLink} size={9} />
                           </button>
                         ) : null}
                         <button
+                          type="button"
                           onClick={() => onRemoveTask(d.id)}
-                          className="w-4 h-4 rounded flex items-center justify-center row-action-btn row-action-btn-danger"
-                          title="Remove part"
+                          className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-danger"
+                          title={t("shellExt.removePart")}
+                          aria-label={t("shellExt.removeItem", { name: d.name })}
                         >
-                          <Icon d={ic.trash} size={8} />
+                          <Icon d={ic.trash} size={9} />
                         </button>
                       </div>
                     ),

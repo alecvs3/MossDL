@@ -13,6 +13,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Callable
 
+from .errors import is_account_quota, is_provider_quota
+
 
 class FailureClass(StrEnum):
     TRANSIENT_NETWORK = "transient_network"
@@ -107,7 +109,7 @@ def parse_retry_after(value: str | None) -> float | None:
 class TransportSignal:
     """One classified transport response shared by every backend.
 
-    ``category`` is one of ``throttle``, ``retryable``, ``auth`` or ``terminal``.
+    ``category`` is one of ``quota``, ``throttle``, ``retryable``, ``auth`` or ``terminal``.
     Throttle signals are retryable by contract so a 429/403 block page can never
     be mistaken for a terminal provider rejection.
     """
@@ -124,6 +126,7 @@ class TransportSignal:
     @property
     def failure_class(self) -> FailureClass:
         return {
+            "quota": FailureClass.QUOTA,
             "throttle": FailureClass.RATE_LIMITED,
             "retryable": FailureClass.TRANSIENT_NETWORK,
             "auth": FailureClass.AUTHENTICATION,
@@ -165,7 +168,10 @@ def classify_transport_signal(status: int | str | None, text: str = "",
     html_like = content_type.startswith("text/html") or lower.lstrip().startswith(
         ("<html", "<!doctype html", "<head", "<body"))
 
-    if status_int in {429, 509}:
+    if is_provider_quota(lower, status_int):
+        category = "quota"
+        reason = "account quota exceeded" if is_account_quota(lower) else "provider quota exceeded"
+    elif status_int == 429:
         category, reason = "throttle", f"HTTP {status_int} rate limited"
     elif status_int == 403 and (marker or html_like):
         category, reason = "throttle", "HTTP 403 provider block page"
@@ -214,13 +220,25 @@ def decorrelated_jitter(previous_delay: float = 0.0, *, base_seconds: float = 1.
 
 
 def classify_failure(error: BaseException | str, status_code: int | None = None) -> FailureClass:
+    status = status_code or failure_http_status(error)
+    if is_provider_quota(error, status):
+        return FailureClass.QUOTA
     signal = getattr(error, "transport_signal", None)
     if isinstance(signal, TransportSignal) and signal.category != "terminal":
         return signal.failure_class
-    failure = _classify_failure_text(error, status_code)
+    failure = _classify_failure_text(error, status)
     if isinstance(signal, TransportSignal) and failure == FailureClass.UNKNOWN:
         return signal.failure_class
     return failure
+
+
+def failure_http_status(error: BaseException | str) -> int | None:
+    """Read structured or flattened transport errors without treating OS codes as HTTP."""
+    for attr in ("status_code", "code", "status"):
+        value = str(getattr(error, attr, ""))
+        if re.fullmatch(r"[45][0-9]{2}", value):
+            return int(value)
+    return _extract_embedded_http_status(str(error))
 
 
 def _extract_embedded_http_status(text: str) -> int | None:
@@ -235,9 +253,7 @@ def _extract_embedded_http_status(text: str) -> int | None:
 
 def _classify_failure_text(error: BaseException | str, status_code: int | None = None) -> FailureClass:
     text = str(error).lower()
-    status = status_code or getattr(error, "status_code", None) or getattr(error, "code", None)
-    if status is None:
-        status = _extract_embedded_http_status(text)
+    status = status_code
     category = getattr(error, "category", None)
     if category in {"provider_rejected", "not_found"} or status == 404 or any(x in text for x in ("provider rejected", "not found", "file not found", "file was deleted", "file expired", "no such file", "removed", "dmca", "taken down")):
         return FailureClass.PROVIDER_REJECTED
@@ -245,8 +261,8 @@ def _classify_failure_text(error: BaseException | str, status_code: int | None =
         return FailureClass.TRANSIENT_NETWORK
     if category == "authentication":
         return FailureClass.AUTHENTICATION
-    if category in {"quota", "rate_limited"} or status in {429, 509} or any(x in text for x in ("quota", "bandwidth limit", "traffic exhausted", "too many users", "too many requests", "rate limit", "rate-limit")):
-        return FailureClass.QUOTA if category == "quota" or "quota" in text or "too many users" in text else FailureClass.RATE_LIMITED
+    if category in {"rate_limit", "rate_limited"} or status == 429 or any(x in text for x in ("quota", "bandwidth limit", "traffic exhausted", "too many users", "too many requests", "rate limit", "rate-limit")):
+        return FailureClass.RATE_LIMITED
     if status in {401} or any(x in text for x in ("unauthorized", "authentication", "login required", "invalid token")):
         return FailureClass.AUTHENTICATION
     if any(x in text for x in ("continuation is expired", "continuation expired", "session expired", "browser session", "cookie expired")):
@@ -288,7 +304,7 @@ def decide_retry(error: BaseException | str, attempt: int, policy: RetryPolicy |
                  FailureClass.INVALID_CONTENT}
     if failure in {FailureClass.AUTHENTICATION, FailureClass.QUOTA}:
         retryable.add(failure)
-    # Rate-limited responses (HTTP 429/509) are transient host backpressure, not
+    # Rate-limited responses (HTTP 429) are transient host backpressure, not
     # fatal file defects: allow a generous bounded retry budget instead of
     # permanently failing the task after 3-4 attempts.
     effective_max_attempts = (
@@ -334,6 +350,10 @@ class DownloadIntegrityReport:
                 "last_modified": self.last_modified, "reason": self.reason, "metadata": self.metadata}
 
 
+def has_html_prefix(prefix: bytes) -> bool:
+    return prefix.lstrip().lower().startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
+
+
 def verify_file(path: str | Path, *, expected_size: int | None = None,
                 expected_checksum: str | None = None, algorithm: str = "sha256",
                 content_type: str | None = None, etag: str | None = None,
@@ -365,8 +385,7 @@ def verify_file(path: str | Path, *, expected_size: int | None = None,
     if not html_checked and not html_target and not (content_type or "").lower().startswith("text/"):
         try:
             with target.open("rb") as source:
-                prefix = source.read(512).lstrip().lower()
-            looks_like_html = prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
+                looks_like_html = has_html_prefix(source.read(512))
         except OSError:
             looks_like_html = False
     if expected_size is not None and observed_size != int(expected_size):

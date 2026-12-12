@@ -1,4 +1,5 @@
 ﻿import React, { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { SiteIcon } from "../ui/SiteIcon";
 import type { DownloadWithHistory, Provider } from "../types";
 import { fmtBytes, pct, quotaSignal } from "../types";
@@ -23,6 +24,7 @@ export function DownloadSheet({
   onOpenFolder?: (path: string) => void;
   onNavigate?: (page: any) => void;
 }) {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [dragStartY, setDragStartY] = useState<number | null>(null);
   const [sha512State, setSha512State] = useState<
@@ -106,7 +108,7 @@ export function DownloadSheet({
           e.stopPropagation();
           onClose();
         }}
-        title="Drag down or click to close"
+        title={t("shellExt.dragDownOrClickToClose")}
       >
         <div style={{ width: 36, height: 4, borderRadius: 2, background: "var(--surface-20)" }} />
       </div>
@@ -126,51 +128,51 @@ export function DownloadSheet({
             <button
               type="button"
               onClick={() => void openDownloadedFile(d, defaultSavePath)}
-              className="flex items-center gap-1 px-2 py-1 rounded font-semibold transition-colors"
+              className="flex items-center gap-1 px-2 py-1 rounded font-semibold transition-colors cursor-pointer"
               style={{
-                fontSize: "9.5px",
+                fontSize: "10.5px",
                 background: "rgba(59,130,246,0.22)",
                 color: "var(--accent-light)",
                 border: "1px solid rgba(59,130,246,0.35)",
               }}
               onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.34)")}
               onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.22)")}
-              title="Open file with default application"
+              title={t("shellExt.openWithDefaultApp")}
             >
               <Icon d={ic.externalLink} size={10} />
-              Open
+              {t("shellExt.open")}
             </button>
             <button
               type="button"
               onClick={() => void openDownloadedFileWith(d, defaultSavePath)}
-              className="flex items-center gap-1 px-2 py-1 rounded font-medium transition-colors"
+              className="flex items-center gap-1 px-2 py-1 rounded font-medium transition-colors cursor-pointer"
               style={{
-                fontSize: "9.5px",
+                fontSize: "10.5px",
                 background: "var(--surface-08)",
                 color: "var(--ink-70)",
               }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = "var(--surface-14)")}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "var(--surface-12)")}
               onMouseLeave={(e) => (e.currentTarget.style.background = "var(--surface-08)")}
-              title="Choose application to open this file"
+              title={t("shellExt.chooseAppToOpen")}
             >
               <Icon d={ic.layers} size={10} />
-              Open with…
+              {t("shellExt.openWith")}
             </button>
             <button
               type="button"
               onClick={() => void revealDownloadedFile(d, defaultSavePath)}
-              className="w-6 h-6 flex items-center justify-center rounded transition-colors"
+              className="w-6 h-6 flex items-center justify-center rounded transition-colors cursor-pointer"
               style={{ background: "var(--surface-08)", color: "var(--ink-60)" }}
               onMouseEnter={(e) => {
-                e.currentTarget.style.background = "var(--surface-14)";
+                e.currentTarget.style.background = "var(--surface-12)";
                 e.currentTarget.style.color = "var(--ink-90)";
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.background = "var(--surface-08)";
                 e.currentTarget.style.color = "var(--ink-60)";
               }}
-              title="Show in folder"
-              aria-label="Show in folder"
+              title={t("shellExt.showInFolder")}
+              aria-label={t("shellExt.showInFolder")}
             >
               <Icon d={ic.folder} size={11} />
             </button>
@@ -206,11 +208,11 @@ export function DownloadSheet({
             <div className="flex items-start gap-2">
               <Icon d={ic.alertTriangle} size={14} style={{ color: "var(--warning)", marginTop: "1px", flexShrink: 0 }} />
               <div className="flex-1 min-w-0">
-                <div style={{ fontSize: "11px", fontWeight: 700, color: "#fbbf24" }}>
-                  Download Quota Reached
+                <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--warning)" }}>
+                  {t("shellExt.downloadQuotaReached")}
                 </div>
-                <div style={{ fontSize: "9.5px", color: "var(--ink-70)", marginTop: "2px", lineHeight: "1.4" }}>
-                  {d.error || "Hoster bandwidth limit reached. Connect an account for this provider or switch your VPN / proxy route to bypass the limit."}
+                <div style={{ fontSize: "10.5px", color: "var(--ink-70)", marginTop: "2px", lineHeight: "1.4" }}>
+                  {d.error || t("shellExt.quotaFallbackDesc")}
                 </div>
               </div>
             </div>
@@ -220,34 +222,36 @@ export function DownloadSheet({
                   onClose();
                   onNavigate?.("settings");
                 }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded text-white font-medium transition-colors"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded font-medium transition-colors cursor-pointer"
                 style={{
-                  fontSize: "9.5px",
-                  background: "rgba(245,158,11,0.25)",
-                  border: "1px solid rgba(245,158,11,0.4)",
+                  fontSize: "10.5px",
+                  color: "var(--warning)",
+                  background: "rgba(245,158,11,0.16)",
+                  border: "1px solid rgba(245,158,11,0.35)",
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(245,158,11,0.4)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(245,158,11,0.25)")}
+                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(245,158,11,0.28)")}
+                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(245,158,11,0.16)")}
               >
                 <Icon d={ic.userCheck} size={10} />
-                Connect Account
+                {t("shellExt.connectAccount")}
               </button>
               <button
                 onClick={() => {
                   onClose();
                   onNavigate?.("routes");
                 }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded text-white font-medium transition-colors"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded font-medium transition-colors cursor-pointer"
                 style={{
-                  fontSize: "9.5px",
-                  background: "rgba(59,130,246,0.2)",
+                  fontSize: "10.5px",
+                  color: "var(--accent-light)",
+                  background: "rgba(59,130,246,0.16)",
                   border: "1px solid rgba(59,130,246,0.35)",
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.35)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.2)")}
+                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.28)")}
+                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.16)")}
               >
                 <Icon d={ic.routes} size={10} />
-                Switch Route / VPN
+                {t("shellExt.switchRouteVpn")}
               </button>
             </div>
           </div>
@@ -271,8 +275,8 @@ export function DownloadSheet({
             >
               <span
                 style={{
-                  fontSize: "8.5px",
-                  color: "var(--ink-30)",
+                  fontSize: "10px",
+                  color: "var(--ink-40)",
                   fontWeight: 600,
                   whiteSpace: "nowrap",
                   letterSpacing: "0.04em",
@@ -281,23 +285,24 @@ export function DownloadSheet({
                   marginBottom: "2px",
                 }}
               >
-                Details
+                {t("shellExt.details")}
               </span>
               {[
-                { k: "Source", v: providerLabel(provider) },
-                { k: "Added", v: d.added },
-                { k: "Size", v: `${fmtBytes(d.size)}` },
-                { k: "Done", v: `${fmtBytes(displayDone)} (${p}%)` },
-                { k: "Status", v: d.status, isStatus: true },
-                { k: "ETA", v: d.status === "downloading" ? d.eta : "—" },
+                { k: t("shellExt.detailSource"), v: providerLabel(provider) },
+                { k: t("shellExt.detailAdded"), v: d.added },
+                { k: t("shellExt.detailSize"), v: `${fmtBytes(d.size)}` },
+                { k: t("shellExt.detailDone"), v: `${fmtBytes(displayDone)} (${p}%)` },
+                { k: t("shellExt.detailStatus"), v: d.status, isStatus: true },
+                { k: t("shellExt.detailEta"), v: d.status === "downloading" ? d.eta : "—" },
               ].map((row) => (
                 <React.Fragment key={row.k}>
-                  <span style={{ fontSize: "8.5px", color: "var(--ink-30)", fontWeight: 600, whiteSpace: "nowrap" }}>
+                  <span style={{ fontSize: "10px", color: "var(--ink-40)", fontWeight: 600, whiteSpace: "nowrap" }}>
                     {row.k}
                   </span>
                   <span
+                    title={!row.isStatus ? String(row.v) : undefined}
                     style={{
-                      fontSize: "9.5px",
+                      fontSize: "10.5px",
                       color: "var(--ink-70)",
                       fontFamily: "'JetBrains Mono',monospace",
                       overflow: "hidden",
@@ -322,13 +327,14 @@ export function DownloadSheet({
                 </React.Fragment>
               ))}
               {/* save-to */}
-              <span style={{ fontSize: "8.5px", color: "var(--ink-30)", fontWeight: 600, whiteSpace: "nowrap" }}>
-                Path
+              <span style={{ fontSize: "10px", color: "var(--ink-40)", fontWeight: 600, whiteSpace: "nowrap" }}>
+                {t("shellExt.detailPath")}
               </span>
               <div className="flex items-center gap-1 min-w-0">
                 <span
+                  title={d.destination || defaultSavePath}
                   style={{
-                    fontSize: "9px",
+                    fontSize: "10px",
                     color: "var(--ink-50)",
                     fontFamily: "'JetBrains Mono',monospace",
                     overflow: "hidden",
@@ -349,7 +355,7 @@ export function DownloadSheet({
                       if (folder) onOpenFolder?.(folder);
                     }
                   }}
-                  title={d.status === "completed" ? "Show in File Explorer" : "Open folder in File Explorer"}
+                  title={d.status === "completed" ? t("shellExt.showInFileExplorer") : t("shellExt.openFolderInFileExplorer")}
                   style={{ color: "var(--ink-40)", flexShrink: 0, cursor: "pointer", padding: "2px" }}
                   onMouseEnter={(e) => (e.currentTarget.style.color = "var(--accent-light)")}
                   onMouseLeave={(e) => (e.currentTarget.style.color = "var(--ink-40)")}
@@ -368,18 +374,18 @@ export function DownloadSheet({
                 <div className="flex items-center justify-between mb-1.5">
                   <span
                     style={{
-                      fontSize: "8.5px",
+                      fontSize: "10px",
                       fontWeight: 600,
-                      color: "var(--ink-30)",
+                      color: "var(--ink-40)",
                       letterSpacing: "0.07em",
                       textTransform: "uppercase",
                     }}
                   >
-                    Transfer Speed
+                    {t("shellExt.transferSpeed")}
                   </span>
-                  <span style={{ fontSize: "9px", color: "var(--accent-light)", fontFamily: "'JetBrains Mono',monospace" }}>
+                  <span style={{ fontSize: "10.5px", color: "var(--accent-light)", fontFamily: "'JetBrains Mono',monospace" }}>
                     {history[history.length - 1].toFixed(2)}{" "}
-                    <span style={{ fontSize: "7.5px", opacity: 0.6 }}>MB/s</span>
+                    <span style={{ fontSize: "10px", opacity: 0.7 }}>{t("shellExt.unitMbPerSec")}</span>
                   </span>
                 </div>
                 <svg
@@ -396,7 +402,7 @@ export function DownloadSheet({
                       y1={PAD_T + innerH * (1 - f)}
                       x2={PAD_L + innerW}
                       y2={PAD_T + innerH * (1 - f)}
-                      stroke="rgba(255,255,255,0.05)"
+                      stroke="var(--line-07)"
                       strokeWidth="0.5"
                     />
                   ))}
@@ -406,7 +412,7 @@ export function DownloadSheet({
                     y={PAD_T + innerH}
                     textAnchor="end"
                     fontSize="5"
-                    fill="rgba(255,255,255,0.22)"
+                    fill="var(--ink-40)"
                     dominantBaseline="middle"
                   >
                     0
@@ -416,7 +422,7 @@ export function DownloadSheet({
                     y={PAD_T + innerH / 2}
                     textAnchor="end"
                     fontSize="5"
-                    fill="rgba(255,255,255,0.22)"
+                    fill="var(--ink-40)"
                     dominantBaseline="middle"
                   >
                     {midVal.toFixed(1)}
@@ -426,7 +432,7 @@ export function DownloadSheet({
                     y={PAD_T + 3}
                     textAnchor="end"
                     fontSize="5"
-                    fill="rgba(255,255,255,0.22)"
+                    fill="var(--ink-40)"
                     dominantBaseline="middle"
                   >
                     {maxVal.toFixed(0)}
@@ -436,9 +442,9 @@ export function DownloadSheet({
                     y={PAD_T + innerH + 10}
                     textAnchor="end"
                     fontSize="4.5"
-                    fill="rgba(255,255,255,0.15)"
+                    fill="var(--ink-40)"
                   >
-                    MB/s
+                    {t("shellExt.unitMbPerSec")}
                   </text>
                   {/* area fill */}
                   {fillPts && <polygon points={fillPts} fill="url(#speedGrad)" opacity="0.3" />}
@@ -476,9 +482,9 @@ export function DownloadSheet({
             style={{ borderTop: "1px solid var(--line-05)" }}
           >
             <div className="flex items-center gap-2">
-              <Icon d={ic.shield} size={11} style={{ color: "var(--ink-25)", flexShrink: 0 }} />
-              <span style={{ fontSize: "8.5px", fontWeight: 600, color: "var(--ink-30)", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                File Integrity
+              <Icon d={ic.shield} size={11} style={{ color: "var(--ink-35)", flexShrink: 0 }} />
+              <span style={{ fontSize: "10px", fontWeight: 600, color: "var(--ink-40)", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                {t("shellExt.fileIntegrity")}
               </span>
               <button
                 onClick={() => {
@@ -519,37 +525,37 @@ export function DownloadSheet({
                       });
                     })
                     .catch((err: unknown) =>
-                      setSha512State({ error: typeof err === "string" ? err : "Verification failed" })
+                      setSha512State({ error: typeof err === "string" ? err : t("shellExt.verificationFailed") })
                     );
                 }}
                 className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded transition-colors"
                 style={{
-                  fontSize: "9px",
+                  fontSize: "10px",
                   fontWeight: 600,
-                  background: sha512State === "loading" ? "rgba(255,255,255,0.04)" : "rgba(255,255,255,0.07)",
-                  color: sha512State === "loading" ? "rgba(255,255,255,0.3)" : "rgba(255,255,255,0.5)",
+                  background: sha512State === "loading" ? "var(--surface-04)" : "var(--surface-08)",
+                  color: sha512State === "loading" ? "var(--ink-35)" : "var(--ink-70)",
                   cursor: sha512State === "loading" ? "wait" : "pointer",
                 }}
                 disabled={sha512State === "loading"}
-                title="Compute SHA-512 checksum of the downloaded file"
+                title={t("shellExt.computeSha512Title")}
               >
                 <Icon d={ic.check} size={9} />
-                {sha512State === "loading" ? "Computing…" : "Verify SHA-512"}
+                {sha512State === "loading" ? t("shellExt.computing") : t("shellExt.verifySha512")}
               </button>
             </div>
             {sha512State !== "idle" && sha512State !== "loading" && (
               <div
                 style={{
-                  fontSize: "8.5px",
+                  fontSize: "10px",
                   fontFamily: "'JetBrains Mono',monospace",
                   wordBreak: "break-all",
                   color: "error" in sha512State
                       ? "var(--danger)"
                       : sha512State.sizeOk === false || sha512State.state === "corrupt"
-                      ? "#fbbf24"
+                      ? "var(--warning)"
                       : sha512State.state === "verified"
                       ? "var(--success)"
-                      : "rgba(255,255,255,0.6)",
+                      : "var(--ink-60)",
                   background: "var(--surface-04)",
                   borderRadius: "4px",
                   padding: "4px 6px",
@@ -557,16 +563,16 @@ export function DownloadSheet({
                 }}
               >
                 {"error" in sha512State ? (
-                  `Error: ${sha512State.error}`
+                  t("shellExt.errorWithMessage", { error: sha512State.error })
                 ) : (
                   <>
-                    <div>{sha512State.hash || "(no checksum returned)"}</div>
+                    <div>{sha512State.hash || t("shellExt.noChecksumReturned")}</div>
                     <div style={{ marginTop: "2px", color: "var(--ink-60)" }}>
                       {sha512State.sizeOk === false
-                        ? `Size mismatch — expected ${sha512State.expectedSize ?? "?"} bytes, observed ${sha512State.observedSize ?? "?"} bytes`
+                        ? t("shellExt.sizeMismatch", { expected: sha512State.expectedSize ?? "?", observed: sha512State.observedSize ?? "?" })
                         : sha512State.sizeOk === true
-                        ? `Size OK (${sha512State.observedSize} bytes)`
-                        : "Size not checked"}
+                        ? t("shellExt.sizeOk", { observed: sha512State.observedSize })
+                        : t("shellExt.sizeNotChecked")}
                       {sha512State.reason ? ` · ${sha512State.reason}` : ""}
                     </div>
                   </>
@@ -579,11 +585,12 @@ export function DownloadSheet({
         {/* URL copy row */}
         {d && (
           <div className="flex items-center gap-2 px-4 pb-3 pt-1">
-            <Icon d={ic.link} size={11} style={{ color: "var(--ink-25)", flexShrink: 0 }} />
+            <Icon d={ic.link} size={11} style={{ color: "var(--ink-35)", flexShrink: 0 }} />
             <span
               className="flex-1 truncate"
+              title={d.url}
               style={{
-                fontSize: "9.5px",
+                fontSize: "10px",
                 color: "var(--ink-40)",
                 fontFamily: "'JetBrains Mono',monospace",
               }}
@@ -592,12 +599,12 @@ export function DownloadSheet({
             </span>
             <button
               onClick={copyUrl}
-              className="flex items-center gap-1 px-2 py-1 rounded transition-colors shrink-0"
+              className="flex items-center gap-1 px-2 py-1 rounded transition-colors shrink-0 cursor-pointer"
               style={{
-                fontSize: "9.5px",
+                fontSize: "10px",
                 fontWeight: 600,
                 background: "var(--surface-08)",
-                color: copied ? "var(--success)" : "rgba(255,255,255,0.5)",
+                color: copied ? "var(--success)" : "var(--ink-70)",
               }}
               onMouseEnter={(e) => {
                 if (!copied) e.currentTarget.style.background = "var(--surface-12)";
@@ -607,7 +614,7 @@ export function DownloadSheet({
               }}
             >
               <Icon d={copied ? ic.check : ic.clipboardList} size={10} />
-              {copied ? "Copied" : "Copy"}
+              {copied ? t("shellExt.copied") : t("shellExt.toolbarCopy")}
             </button>
           </div>
         )}

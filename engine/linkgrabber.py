@@ -18,7 +18,7 @@ _URL_RE = re.compile(r"(?i)\b(?:https?|ftp)://[^\s<>\"']+")
 # tlds.txt) and, if that TLD doubles as a common file extension, the token
 # carries a path, a port or "www.".
 _BARE_RE = re.compile(r"(?i)(?<![\w@/.:-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|xn--[a-z0-9-]+)(:\d{1,5})?([/?#][^\s<>\"']*)?")
-_EXTENSION_LIKE_TLDS = {"zip", "mov", "py", "sh", "rs", "md", "pl", "ps", "ai", "cc", "sx", "gz", "tv", "so", "bz", "js", "cs", "ts", "go", "pm", "rb", "php", "exe", "app", "dev", "cat", "bat", "cab", "mp", "ms", "gg"}
+_EXTENSION_LIKE_TLDS = {"zip", "mov", "py", "sh", "rs", "md", "pl", "ps", "ai", "cc", "sx", "gz", "tv", "so", "bz", "js", "cs", "ts", "go", "pm", "rb", "php", "exe", "app", "dev", "cat", "bat", "cab", "mp", "ms", "gg", "java", "map"}
 _TLDS: set[str] | None = None
 
 
@@ -40,7 +40,7 @@ def bare_url(token: str) -> str | None:
     tld = host.rsplit(".", 1)[-1]
     if tld not in _tlds():
         return None
-    if tld in _EXTENSION_LIKE_TLDS and not (path or port or host.startswith("www.")):
+    if tld in _EXTENSION_LIKE_TLDS and not (path.startswith("/") or port or host.startswith("www.")):
         return None
     return f"https://{host}{port}{path}"
 

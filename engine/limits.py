@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from .errors import DownloadCanceled, DownloadPaused, NeedsUser
+from .reliability import FailureClass, classify_failure
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,7 @@ class AdaptivePermit:
         """Release with the outcome `error` implies for the host."""
         if error is None:
             self.finish(True)
-        elif is_local_outcome(error):
+        elif is_local_outcome(error) or classify_failure(error) == FailureClass.QUOTA:
             self.abandon()
         else:
             self.finish(False, status_code=getattr(error, "status_code", None),
@@ -93,8 +94,7 @@ class AdaptivePermit:
         return self
 
     def __exit__(self, exc_type, _value, _traceback) -> None:
-        self.finish(exc_type is None, status_code=getattr(_value, "status_code", None),
-                    retry_after=getattr(_value, "retry_after", None))
+        self.settle(_value)
 
 
 # Quiet time after which a reduced concurrency is raised by one again.

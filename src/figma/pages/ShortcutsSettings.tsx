@@ -1,6 +1,7 @@
 // Settings → Shortcuts: see every keyboard shortcut, change any of them, and
 // find out immediately when two commands want the same keys.
 import React, { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   HOTKEY_COMMANDS,
   HOTKEY_GROUPS,
@@ -42,6 +43,7 @@ function CommandRow({
   onRecord: (id: string | null) => void;
   onChange: (next: HotkeyMap) => void;
 }) {
+  const { t } = useTranslation();
   const bindings = bindingsFor(command, map);
   const customised = Boolean(map[command.id]);
   const clash = bindings.find((binding) => conflicts[binding]);
@@ -59,7 +61,7 @@ function CommandRow({
         {clashingWith.length > 0 && (
           <p className="shortcut-warning">
             <Icon d={ic.alertTriangle} size={10} />
-            Also used by {clashingWith.join(", ")}
+            {t("settingsExt.shortcutAlsoUsedBy", { commands: clashingWith.join(", ") })}
           </p>
         )}
       </div>
@@ -84,35 +86,35 @@ function CommandRow({
               onRecord(null);
             }}
           >
-            Press keys…
+            {t("settingsExt.shortcutPressKeys")}
           </span>
         ) : bindings.length ? (
           bindings.map((binding) => (
             <BindingChip key={binding} binding={binding} conflicted={Boolean(conflicts[binding])} />
           ))
         ) : (
-          <span className="shortcut-chip empty">Not set</span>
+          <span className="shortcut-chip empty">{t("settingsExt.shortcutNotSet")}</span>
         )}
 
         {command.fixed ? (
-          <span className="shortcut-note">Fixed</span>
+          <span className="shortcut-note">{t("settingsExt.shortcutFixed")}</span>
         ) : (
           <>
             <button
               type="button"
               className="shortcut-action"
               onClick={() => onRecord(command.id)}
-              title={`Set a new shortcut for ${command.label}`}
+              title={t("settingsExt.shortcutSetTitle", { label: command.label })}
             >
-              Change
+              {t("settingsExt.shortcutChange")}
             </button>
             {bindings.length > 0 && (
               <button
                 type="button"
                 className="shortcut-action"
                 onClick={() => onChange(clearBinding(map, command.id))}
-                title="Remove this shortcut"
-                aria-label={`Remove shortcut for ${command.label}`}
+                title={t("settingsExt.shortcutRemoveTitle")}
+                aria-label={t("settingsExt.shortcutRemoveAria", { label: command.label })}
               >
                 <Icon d={ic.close} size={10} />
               </button>
@@ -122,8 +124,8 @@ function CommandRow({
                 type="button"
                 className="shortcut-action"
                 onClick={() => onChange(resetBinding(map, command.id))}
-                title="Back to the default shortcut"
-                aria-label={`Reset shortcut for ${command.label}`}
+                title={t("settingsExt.shortcutResetTitle")}
+                aria-label={t("settingsExt.shortcutResetAria", { label: command.label })}
               >
                 <Icon d={ic.refreshCw} size={10} />
               </button>
@@ -142,6 +144,7 @@ export function ShortcutsSettings({
   map: HotkeyMap;
   onChange: (next: HotkeyMap) => void;
 }) {
+  const { t } = useTranslation();
   const [recording, setRecording] = useState<string | null>(null);
   const conflicts = useMemo(() => findConflicts(map), [map]);
   const customisedCount = Object.keys(map).length;
@@ -151,15 +154,15 @@ export function ShortcutsSettings({
       <div className="shortcut-intro">
         <div className="min-w-0">
           <p style={{ fontSize: "11.5px", color: "var(--ink-70)", margin: 0 }}>
-            Click <strong style={{ color: "var(--ink-90)" }}>Change</strong> and press the keys you want. Escape cancels.
+            {t("settingsExt.shortcutIntroMain")}
           </p>
           <p style={{ fontSize: "10.5px", color: "var(--ink-40)", margin: "2px 0 0" }}>
-            Shortcuts do nothing while you are typing in a box, so they never eat your text.
+            {t("settingsExt.shortcutIntroSub")}
           </p>
         </div>
         {customisedCount > 0 && (
           <button type="button" className="shortcut-action" onClick={() => onChange({})}>
-            Reset all
+            {t("settingsExt.shortcutResetAll")}
           </button>
         )}
       </div>

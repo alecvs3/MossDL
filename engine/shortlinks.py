@@ -141,7 +141,8 @@ def _is_resource_candidate(value: str, source_url: str) -> bool:
         return True
     host = _normalize_host(parsed.hostname or "")
     if any(ad_domain in host for ad_domain in {
-        "adnxs.com", "doubleclick.net", "google-analytics.com", "googletagmanager.com",
+        "adnxs.com", "doubleclick.net", "googlesyndication.com",
+        "adtrafficquality.google", "imasdk.googleapis.com", "google-analytics.com", "googletagmanager.com",
         "prebid", "criteo.com", "rubiconproject.com", "pubmatic.com", "openx.net",
         "outbrain.com", "taboola.com", "adroll.com", "advertising.com"
     }):
@@ -174,12 +175,54 @@ def extract_static_targets(source_url: str, body: str | None = None, limit: int 
 
 
 def fetch_and_extract(source_url: str, timeout: float = 10.0, max_bytes: int = 2 * 1024 * 1024) -> list[str]:
-    request = urllib.request.Request(source_url, headers={"User-Agent": "transfer-manager-shortlink/1"})
+    from .shortlink_rules import SpecializedRuleRegistry
+    from . import http_client
+
+    rules = SpecializedRuleRegistry(request_timeout=timeout)
+    rewritten = rules.match_and_bypass(source_url)
+    if rewritten and rewritten != source_url:
+        return [rewritten]
+
+    request = urllib.request.Request(source_url, headers={"User-Agent": rules.user_agent})
     with route_http.urlopen(request, timeout=timeout) as response:
         body = response.read(max_bytes + 1)
     if len(body) > max_bytes:
         raise ValueError("shortlink response exceeds the configured size limit")
-    targets = extract_static_targets(source_url, body.decode("utf-8", errors="replace"))
+    html_text = body.decode("utf-8", errors="replace")
+    targets = extract_static_targets(source_url, html_text)
+    if not targets:
+        bmf_gate = rules.decode_bluemediafiles(html_text, source_url)
+        if bmf_gate:
+            try:
+                resp = http_client.request(
+                    "GET",
+                    bmf_gate,
+                    headers={"User-Agent": rules.user_agent, "Referer": source_url},
+                    timeout=timeout,
+                    allow_redirects=False,
+                    stream=True,
+                )
+                try:
+                    loc = resp.headers.get("location") or resp.headers.get("Location")
+                    if loc:
+                        resolved = _safe_url(urllib.parse.urljoin(bmf_gate, loc), bmf_gate)
+                        if resolved:
+                            return [resolved]
+                finally:
+                    if hasattr(resp, "close"):
+                        resp.close()
+            except Exception as exc:
+                from .telemetry import telemetry_bus
+                telemetry_bus.record(
+                    level="DEBUG",
+                    subsystem="provider:shortlink",
+                    message=f"[BMF_REDIRECT_PROBE_FAILED] {bmf_gate}: {exc}",
+                    context={"url": bmf_gate, "error": str(exc)[:200]},
+                )
+            return [bmf_gate]
+        rek = rules.parse_rekonise_campaign(html_text, source_url)
+        if rek:
+            return [rek]
     final_url = response.geturl()
     if final_url != source_url and final_url not in targets:
         targets.insert(0, final_url)

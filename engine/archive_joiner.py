@@ -117,6 +117,32 @@ class MultiPartDetector:
 
         return None
 
+    SINGLE_ARCHIVE_SUFFIXES: tuple[tuple[str, str], ...] = (
+        (".tar.gz", "tar.gz"),
+        (".tgz", "tar.gz"),
+        (".rar", "rar"),
+        (".zip", "zip"),
+        (".7z", "7z"),
+        (".tar", "tar"),
+        (".gz", "gzip"),
+    )
+
+    @classmethod
+    def detect_single_archive(cls, filename_or_path: str | Path) -> tuple[str, str] | None:
+        """Detect a standalone single-file archive supported by archive-worker.
+
+        Returns ``(base_name, archive_format)`` or ``None`` if the filename is
+        multi-part or not a supported archive format.
+        """
+        filename = Path(filename_or_path).name
+        if not filename or cls.detect(filename) is not None:
+            return None
+        lower = filename.lower()
+        for suffix, fmt in cls.SINGLE_ARCHIVE_SUFFIXES:
+            if lower.endswith(suffix) and len(filename) > len(suffix):
+                return filename[:-len(suffix)], fmt
+        return None
+
     @classmethod
     def find_package_siblings(cls, directory: str | Path, base_name: str, format_type: str) -> list[tuple[int, Path]]:
         """Scans directory and returns all parts for this base_name sorted by part number."""

@@ -16,5 +16,16 @@ for (const embedded of ["https://go.example/?url=https://t.example/f.zip", "http
 }
 assert.deepEqual(splitPastedLinks("magnet:?xt=urn:btih:abc"), ["magnet:?xt=urn:btih:abc"]);
 assert.deepEqual(splitPastedLinks("   "), []);
+assert.deepEqual(
+  splitPastedLinks("media_hydrator.py#L150-250\nservice.py#L6575-6670\nrust_backend.py#L1-120\nCompacting · 31s"),
+  [],
+  "code filenames with line fragments and UI status text are not treated as links",
+);
+assert.deepEqual(
+  splitPastedLinks("main.py movie.mp4 archive.zip v1.2.3 bob@mail.com App.tsx#L10-20"),
+  [],
+  "plain file names, versions, and emails are not treated as links",
+);
+assert.deepEqual(splitPastedLinks("www.example.sh site.zip/files"), ["www.example.sh", "site.zip/files"]);
 
 console.log("Pasted link splitting tests passed");

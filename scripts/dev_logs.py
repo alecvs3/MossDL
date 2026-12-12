@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Query and merge MossDL unified dev logs (shell.jsonl + engine.jsonl).
+
+Designed for fast, low-noise diagnostics by humans and AI agents.
+Zero external dependencies (Python stdlib only).
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+APP_IDENTIFIER = "ai.transfer.manager"
+LEVEL_WEIGHTS = {
+    "TRACE": 0,
+    "DEBUG": 1,
+    "INFO": 2,
+    "WARN": 3,
+    "WARNING": 3,
+    "ERROR": 4,
+    "FATAL": 5,
+    "CRITICAL": 5,
+}
+
+
+def resolve_logs_dir(override: str | None = None) -> Path:
+    """Resolve the active dev logs directory matching src-tauri active_data_dir()."""
+    if override:
+        p = Path(override)
+        return p if p.name == "logs" else p / "logs"
+
+    env_dev = os.environ.get("MOSSDL_DEV_DATA_DIR", "").strip()
+    if env_dev:
+        return Path(env_dev) / "logs"
+
+    use_prod = os.environ.get("MOSSDL_USE_PROD_DATA_DIR", "").strip().lower() in {"1", "true", "yes"}
+    if sys.platform == "win32":
+        base_root = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        base_root = Path.home() / "Library" / "Application Support"
+    else:
+        base_root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+
+    folder = APP_IDENTIFIER if use_prod else f"{APP_IDENTIFIER}-dev"
+    return base_root / folder / "logs"
+
+
+def parse_duration_seconds(spec: str) -> float:
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*", spec.lower())
+    if not m:
+        raise ValueError(f"invalid duration '{spec}' (expected e.g. 30s, 5m, 2h, 1d)")
+    val = float(m.group(1))
+    unit = m.group(2) or "s"
+    mult = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}[unit]
+    return val * mult
+
+
+def load_session_meta(logs_dir: Path) -> dict[str, Any] | None:
+    session_path = logs_dir / "session.json"
+    if not session_path.is_file():
+        return None
+    try:
+        return json.loads(session_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None
+
+
+def _read_jsonl(path: Path, source_rank: int) -> list[tuple[int, int, int, dict[str, Any]]]:
+    if not path.is_file():
+        return []
+    rows: list[tuple[int, int, int, dict[str, Any]]] = []
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for idx, line in enumerate(fh):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            epoch_ms = int(obj.get("epoch_ms") or 0)
+            rows.append((epoch_ms, source_rank, idx, obj))
+    return rows
+
+
+def load_merged_events(logs_dir: Path) -> list[dict[str, Any]]:
+    """Load and merge shell.jsonl and engine.jsonl ordered by epoch_ms."""
+    rows = _read_jsonl(logs_dir / "shell.jsonl", 0) + _read_jsonl(logs_dir / "engine.jsonl", 1)
+    rows.sort(key=lambda r: (r[0], r[1], r[2]))
+    return [r[3] for r in rows]
+
+
+def filter_events(
+    events: list[dict[str, Any]],
+    *,
+    session_id: str | None = None,
+    min_level: str | None = None,
+    tiers: set[str] | None = None,
+    subsystem: str | None = None,
+    task_id: str | None = None,
+    req_id: str | None = None,
+    since_epoch_ms: int | None = None,
+    grep: str | None = None,
+) -> list[dict[str, Any]]:
+    min_w = LEVEL_WEIGHTS.get((min_level or "").upper(), 0) if min_level else 0
+    grep_l = grep.lower() if grep else None
+    out: list[dict[str, Any]] = []
+    for ev in events:
+        if session_id and ev.get("session_id") != session_id:
+            continue
+        lvl = str(ev.get("level") or "INFO").upper()
+        if LEVEL_WEIGHTS.get(lvl, 2) < min_w:
+            continue
+        if tiers and str(ev.get("tier") or "").lower() not in tiers:
+            continue
+        if subsystem and not str(ev.get("subsystem") or "").startswith(subsystem):
+            continue
+        if task_id:
+            ev_tid = ev.get("task_id") or (ev.get("context") or {}).get("task_id") if isinstance(ev.get("context"), dict) else ev.get("task_id")
+            if ev_tid != task_id:
+                continue
+        if req_id and ev.get("req_id") != req_id:
+            continue
+        if since_epoch_ms is not None and int(ev.get("epoch_ms") or 0) < since_epoch_ms:
+            continue
+        if grep_l:
+            hay = f"{ev.get('message', '')} {json.dumps(ev.get('error') or '')}".lower()
+            if grep_l not in hay:
+                continue
+        out.append(ev)
+    return out
+
+
+def format_event_line(ev: dict[str, Any]) -> str:
+    ts = str(ev.get("timestamp") or "")[-9:-1] if ev.get("timestamp") else "??:??:??"
+    lvl = str(ev.get("level") or "INFO").upper()[:5].ljust(5)
+    tier = str(ev.get("tier") or "?")
+    sub = str(ev.get("subsystem") or "?")
+    msg = str(ev.get("message") or "").replace("\n", " | ")
+    tags: list[str] = []
+    if ev.get("req_id"):
+        tags.append(f"req={ev['req_id']}")
+    if ev.get("task_id"):
+        tags.append(f"task={ev['task_id']}")
+    if ev.get("duration_ms") is not None:
+        tags.append(f"{ev['duration_ms']}ms")
+    tag_str = f" ({', '.join(tags)})" if tags else ""
+    line = f"{ts} {lvl} [{tier}/{sub}]{tag_str} {msg}"
+    err = ev.get("error")
+    if isinstance(err, dict) and err.get("message"):
+        line += f" :: {err.get('type', 'Error')}: {err['message']}"
+    return line
+
+
+def render_summary(events: list[dict[str, Any]], session_meta: dict[str, Any] | None, logs_dir: Path) -> str:
+    lines: list[str] = [f"Logs Dir: {logs_dir}"]
+    if session_meta:
+        lines.append(
+            f"Session:  {session_meta.get('session_id')} "
+            f"(started={session_meta.get('started_at')}, pid={session_meta.get('pid')}, mode={session_meta.get('build_mode')})"
+        )
+    lines.append(f"Events:   {len(events)}")
+
+    by_tier = collections.Counter(str(e.get("tier") or "unknown") for e in events)
+    by_level = collections.Counter(str(e.get("level") or "INFO").upper() for e in events)
+    if by_tier:
+        lines.append("By Tier:  " + ", ".join(f"{k}={v}" for k, v in by_tier.most_common()))
+    if by_level:
+        lines.append("By Level: " + ", ".join(f"{k}={v}" for k, v in by_level.most_common()))
+
+    errs = [e for e in events if LEVEL_WEIGHTS.get(str(e.get("level") or "").upper(), 2) >= 3]
+    if errs:
+        lines.append("\nRecent WARN/ERROR/FATAL:")
+        for ev in errs[-10:]:
+            lines.append("  " + format_event_line(ev))
+
+    timed = [e for e in events if isinstance(e.get("duration_ms"), (int, float))]
+    if timed:
+        slowest = sorted(timed, key=lambda e: float(e["duration_ms"]), reverse=True)[:5]
+        lines.append("\nSlowest Operations:")
+        for ev in slowest:
+            lines.append("  " + format_event_line(ev))
+
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Query MossDL unified dev logs (shell.jsonl + engine.jsonl).")
+    parser.add_argument("--dir", help="Override data_dir or logs directory.")
+    parser.add_argument("--path", action="store_true", help="Print resolved logs directory and exit.")
+    parser.add_argument("--session", default="current", help="Session ID, 'current' (default), or 'all'.")
+    parser.add_argument("--errors", action="store_true", help="Shortcut for --min-level WARN.")
+    parser.add_argument("--min-level", help="Minimum level: TRACE, DEBUG, INFO, WARN, ERROR, FATAL.")
+    parser.add_argument("--tier", help="Comma-separated tiers (shell,control_plane,engine,ui,engine_stderr).")
+    parser.add_argument("--subsystem", help="Subsystem prefix filter (e.g. shell:ipc, engine:rpc).")
+    parser.add_argument("--task", help="Filter by task_id.")
+    parser.add_argument("--req", help="Filter by req_id (e.g. ui-12).")
+    parser.add_argument("--since", help="Only events within duration (e.g. 30s, 5m, 1h).")
+    parser.add_argument("--grep", help="Case-insensitive substring match on message/error.")
+    parser.add_argument("--last", type=int, default=50, help="Show last N matching events (0 = all).")
+    parser.add_argument("--summary", action="store_true", help="Print compact summary instead of event lines.")
+    parser.add_argument("--json", action="store_true", help="Output raw JSONL.")
+    args = parser.parse_args(argv)
+
+    logs_dir = resolve_logs_dir(args.dir)
+    if args.path:
+        print(logs_dir)
+        return 0
+
+    session_meta = load_session_meta(logs_dir)
+    events = load_merged_events(logs_dir)
+
+    session_filter: str | None = None
+    if args.session == "current" and session_meta:
+        session_filter = session_meta.get("session_id")
+    elif args.session not in ("current", "all"):
+        session_filter = args.session
+
+    min_level = "WARN" if args.errors else args.min_level
+    tiers = {t.strip().lower() for t in args.tier.split(",") if t.strip()} if args.tier else None
+    since_ms = int((time.time() - parse_duration_seconds(args.since)) * 1000) if args.since else None
+
+    filtered = filter_events(
+        events,
+        session_id=session_filter,
+        min_level=min_level,
+        tiers=tiers,
+        subsystem=args.subsystem,
+        task_id=args.task,
+        req_id=args.req,
+        since_epoch_ms=since_ms,
+        grep=args.grep,
+    )
+
+    if args.summary:
+        print(render_summary(filtered, session_meta, logs_dir))
+        return 0
+
+    if args.last > 0 and len(filtered) > args.last:
+        filtered = filtered[-args.last:]
+
+    if args.json:
+        for ev in filtered:
+            print(json.dumps(ev, separators=(",", ":")))
+    else:
+        for ev in filtered:
+            print(format_event_line(ev))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,5 +1,4 @@
-// Title cards and step captions over the demo: intro, the two interstitials
-// between beats, the outro, and the numbered captions under the window.
+// Intro, outro and numbered captions under the window.
 window.TITLES = (() => {
   const { seg, ease } = E;
   const { letters, words, block } = TX;
@@ -20,17 +19,10 @@ window.TITLES = (() => {
       + `<div class="title mid" style="top:548px;font-size:44px">${words("Point it at a page. *Get* *the* *file.*", t, { t0: 0.95, t1: T.introOut, rise: 0.5, blur: 10 })}</div>`;
   }
 
-  function interstitial(t, [a, b, one, two]) {
-    if (t < a - 0.1 || t > b + 0.3) return "";
-    const o = { t0: a + 0.12, t1: b - 0.38, per: 0.022, dur: 0.5, rise: 0.4, blur: 10 };
-    return `<div class="title mid" style="top:352px">${letters(one, t, o)}</div>
-      <div class="title mid em" style="top:432px">${letters(two, t, { ...o, t0: o.t0 + 0.22 })}</div>`;
-  }
-
   function outro(t, T) {
     const t0 = T.outro + 0.45;
     if (t < t0) return "";
-    const pills = `<div class="outro-pills" style="top:640px;${block(t, t0 + 1.2)}">${S_PILL("heart", "Free &amp; open source · GPL-3.0")}${S_PILL("windows", "Windows")}</div>`;
+    const pills = `<div class="outro-pills" style="top:640px;${block(t, t0 + 1.2)}">${S_PILL("heart", "Free &amp; open source · GPL-3.0")}${S_PILL("windows", "Windows · macOS · Linux")}</div>`;
     return lockup(t, t0, 99, 170, 120, 92)
       + `<div class="title" style="top:500px;font-size:42px">${words("Point it at a page. *Get* *the* *file.*", t, { t0: t0 + 0.7, rise: 0.5, blur: 10 })}</div>` + pills;
   }
@@ -48,7 +40,7 @@ window.TITLES = (() => {
   }
 
   return {
-    titles: (t) => intro(t, TL.T) + TL.INTERSTITIALS.map((x) => interstitial(t, x)).join("") + outro(t, TL.T),
+    titles: (t) => intro(t, TL.T) + outro(t, TL.T),
     captions: (t) => TL.CAPTIONS.map((c) => caption(t, c)).join(""),
   };
 })();

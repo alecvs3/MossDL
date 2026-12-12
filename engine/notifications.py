@@ -20,6 +20,9 @@ def deliver(sink: dict[str, Any], event: dict[str, Any], timeout: float = 10.0) 
             try:
                 import winsound
                 sounds = {
+                    "windows_notify": winsound.MB_OK,
+                    "chime": winsound.MB_ICONASTERISK,
+                    "ding": winsound.MB_ICONEXCLAMATION,
                     "Windows Notify": winsound.MB_OK,
                     "Chime": winsound.MB_ICONASTERISK,
                     "Ding": winsound.MB_ICONEXCLAMATION,

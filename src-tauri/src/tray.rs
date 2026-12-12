@@ -5,14 +5,34 @@
 //! `tray-command` event; `useTrayCommands.ts` maps them to the same handlers the
 //! keyboard shortcuts use.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use serde_json::json;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager,
+    AppHandle, Emitter, Manager, Wry,
 };
 
 use crate::{engine_request_sync, EngineState};
+
+/// Holds live references to tray menu items so the frontend can relabel them
+/// immediately whenever the user switches the display language.
+#[derive(Default)]
+pub struct TrayState(Mutex<HashMap<String, MenuItem<Wry>>>);
+
+impl TrayState {
+    pub fn set_labels(&self, labels: &HashMap<String, String>) -> Result<(), String> {
+        let items = self.0.lock().map_err(|e| format!("tray state lock poisoned: {e}"))?;
+        for (id, text) in labels {
+            if let Some(item) = items.get(id) {
+                item.set_text(text).map_err(|e| format!("failed to update tray item '{id}': {e}"))?;
+            }
+        }
+        Ok(())
+    }
+}
 
 const TRAY_EVENT: &str = "tray-command";
 
@@ -74,7 +94,7 @@ fn run_action(app: &AppHandle, id: &str) {
             // Engine calls block on its reply; never do that on the event loop.
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Err(error) = engine_request_sync(app.state::<EngineState>(), app.clone(), method.into(), json!({})) {
+                if let Err(error) = engine_request_sync(app.state::<EngineState>(), app.clone(), method.into(), json!({}), None) {
                     eprintln!("[Tray] {method} failed: {error}");
                 }
             });
@@ -101,11 +121,19 @@ fn run_action(app: &AppHandle, id: &str) {
 
 pub fn create(app: &tauri::App) -> tauri::Result<()> {
     let menu = Menu::new(app)?;
+    let mut items: HashMap<String, MenuItem<Wry>> = HashMap::new();
     for entry in ENTRIES {
         match entry {
-            Some(entry) => menu.append(&MenuItem::with_id(app, entry.id, entry.label, true, None::<&str>)?)?,
+            Some(entry) => {
+                let item = MenuItem::with_id(app, entry.id, entry.label, true, None::<&str>)?;
+                menu.append(&item)?;
+                items.insert(entry.id.to_string(), item);
+            }
             None => menu.append(&PredefinedMenuItem::separator(app)?)?,
         }
+    }
+    if let Ok(mut guard) = app.state::<TrayState>().0.lock() {
+        *guard = items;
     }
     TrayIconBuilder::with_id("main")
         // Without an explicit icon Windows reserves an empty slot in the tray.

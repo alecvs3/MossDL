@@ -1,4 +1,5 @@
 import React from "react";
+import { useTranslation } from "react-i18next";
 import type { DownloadWithHistory } from "../types";
 import { Icon, ic } from "../icons";
 import { copyText } from "../ui/copyText";
@@ -28,6 +29,7 @@ export function GlobalToolbar({
   onOpenFolder?: (path: string) => void;
   onDeduplicate?: () => void;
 }) {
+  const { t } = useTranslation();
   const { targetIds, selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget, dupCount } = React.useMemo(() => {
     const targetIds = resolveTargetIds(selectedIds, focusedId, downloads.map((d) => d.id));
     const selected = downloads.filter((d) => targetIds.includes(d.id));
@@ -67,25 +69,25 @@ export function GlobalToolbar({
   }[][] = [
     [
       {
-        label: "Resume",
+        label: t("shellExt.toolbarResume"),
         icon: ic.playAll,
-        title: targetIds.length ? "Resume Selected" : "Resume All",
+        title: targetIds.length ? t("shellExt.toolbarResumeSelected") : t("shellExt.toolbarResumeAll"),
         action: () => onBulkAction?.("resume", resumableIds),
         disabled: resumableIds.length === 0,
         variant: "resume",
       },
       {
-        label: "Pause",
+        label: t("shellExt.toolbarPause"),
         icon: ic.pauseAll,
-        title: targetIds.length ? "Pause Selected" : "Pause All",
+        title: targetIds.length ? t("shellExt.toolbarPauseSelected") : t("shellExt.toolbarPauseAll"),
         action: () => onBulkAction?.("pause", pausableIds),
         disabled: pausableIds.length === 0,
         variant: "pause",
       },
       {
-        label: "Stop",
+        label: t("shellExt.toolbarStop"),
         icon: ic.stopAll,
-        title: targetIds.length ? "Stop Selected" : "Stop All",
+        title: targetIds.length ? t("shellExt.toolbarStopSelected") : t("shellExt.toolbarStopAll"),
         action: () => onBulkAction?.("stop", activeIds),
         disabled: activeIds.length === 0,
         variant: "stop",
@@ -93,9 +95,9 @@ export function GlobalToolbar({
     ],
     [
       {
-        label: "Retry",
+        label: t("shellExt.toolbarRetry"),
         icon: ic.refreshCw,
-        title: "Retry Failed",
+        title: t("shellExt.toolbarRetryFailed"),
         action: () => {
           if (onBulkAction) onBulkAction("restart", failed.map((task) => task.id));
           else failed.forEach((task) => onTaskAction?.(task, "restart"));
@@ -104,26 +106,26 @@ export function GlobalToolbar({
         variant: "retry",
       },
       {
-        label: "Dedupe",
+        label: t("shellExt.toolbarDedupe"),
         icon: ic.dedupe,
-        title: `Remove duplicate downloads${dupCount > 0 ? ` (${dupCount} found)` : ""}`,
+        title: dupCount > 0 ? t("shellExt.toolbarDedupeTitleCount", { count: dupCount }) : t("shellExt.toolbarDedupeTitle"),
         action: () => onDeduplicate?.(),
         disabled: dupCount === 0,
         variant: "dedupe",
         badge: dupCount > 0 ? dupCount : undefined,
       },
       {
-        label: "Clear",
+        label: t("shellExt.toolbarClear"),
         icon: ic.clearDone,
-        title: "Clear Completed",
+        title: t("shellExt.toolbarClearCompleted"),
         action: () => onClearCompleted?.(),
         disabled: !downloads.some((d) => d.status === "completed"),
         variant: "clear",
       },
       {
-        label: "Folder",
+        label: t("shellExt.toolbarFolder"),
         icon: ic.folder,
-        title: "Open Folder",
+        title: t("shellExt.toolbarOpenFolder"),
         action: () => {
           if (folderTarget) onOpenFolder?.(folderTarget);
         },
@@ -133,17 +135,17 @@ export function GlobalToolbar({
     ],
     [
       {
-        label: "Delete",
+        label: t("shellExt.toolbarDelete"),
         icon: ic.trash,
-        title: "Delete Selected",
+        title: t("shellExt.toolbarDeleteSelected"),
         action: () => onRequestDelete?.(selected.map((task) => task.id)),
         disabled: !deleteState.enabled,
         variant: "delete",
       },
       {
-        label: "Copy",
+        label: t("shellExt.toolbarCopy"),
         icon: ic.clipboardList,
-        title: "Copy URL",
+        title: t("shellExt.toolbarCopyUrl"),
         action: () => {
           const urls = selected.map((d) => d.url).join("\n");
           if (urls) copyText(urls, selected.length > 1 ? "addresses" : "address");
@@ -152,9 +154,9 @@ export function GlobalToolbar({
         variant: "copy",
       },
       {
-        label: "Add URL",
+        label: t("shellExt.toolbarAddUrl"),
         icon: ic.plus,
-        title: "Add URL",
+        title: t("shellExt.toolbarAddUrl"),
         action: onAddUrl,
         variant: "add-url",
       },
@@ -162,7 +164,7 @@ export function GlobalToolbar({
   ];
 
   return (
-    <div className="dl-toolbar shrink-0" aria-label="Transfer actions">
+    <div className="dl-toolbar shrink-0" aria-label={t("shellExt.transferActions")}>
       {groups.map((grp, gi) => (
         <React.Fragment key={gi}>
           {gi > 0 && <div className="dl-toolbar-sep" />}
@@ -184,14 +186,15 @@ export function GlobalToolbar({
                       position: "absolute",
                       top: 2,
                       right: 2,
-                      background: "var(--accent, var(--accent))",
-                      color: "#fff",
+                      background: "var(--accent)",
+                      color: "var(--on-accent)",
                       borderRadius: "9px",
-                      fontSize: "9px",
-                      lineHeight: 1,
-                      padding: "1px 4px",
+                      fontSize: "10px",
+                      lineHeight: 1.1,
+                      padding: "1px 5px",
                       pointerEvents: "none",
                       fontWeight: 700,
+                      fontVariantNumeric: "tabular-nums",
                     }}
                   >
                     {b.badge}

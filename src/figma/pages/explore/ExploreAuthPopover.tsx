@@ -1,6 +1,7 @@
 // Optional, tucked-away Authentication dropdown for Explore (Username/Password + Cookies).
 // Stays closed by default so the toolbar remains uncluttered.
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { ExploreAuthPayload } from "../../../api";
 import { Icon, ic } from "../../icons";
 
@@ -11,6 +12,7 @@ export function ExploreAuthPopover({
   value: ExploreAuthPayload;
   onChange: (next: ExploreAuthPayload) => void;
 }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const active = Boolean(value.username?.trim() || value.password || value.cookies?.trim());
@@ -38,50 +40,50 @@ export function ExploreAuthPopover({
         className={`xp-auth-btn${open || active ? " on" : ""}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title="Authentication (optional username, password or cookies)"
+        title={t("exploreExt.authButtonTitle")}
         onClick={() => setOpen((v) => !v)}
       >
         <Icon d={ic.key} size={13} />
-        <span>Auth</span>
-        {active && <span className="xp-auth-dot" aria-label="Authentication active" />}
+        <span>{t("exploreExt.authButtonLabel")}</span>
+        {active && <span className="xp-auth-dot" aria-label={t("exploreExt.authActiveAria")} />}
       </button>
 
       {open && (
-        <div className="xp-auth-pop" role="dialog" aria-label="Explore authentication">
+        <div className="xp-auth-pop" role="dialog" aria-label={t("exploreExt.authDialogAria")}>
           <div className="xp-auth-head">
-            <span>Authentication</span>
-            <button type="button" className="xp-banner-close" onClick={() => setOpen(false)} aria-label="Close">
+            <span>{t("exploreExt.authHeading")}</span>
+            <button type="button" className="xp-banner-close" onClick={() => setOpen(false)} aria-label={t("exploreExt.authCloseAria")}>
               <Icon d={ic.close} size={12} />
             </button>
           </div>
           <label className="xp-auth-field">
-            <span>Username</span>
+            <span>{t("exploreExt.authUsernameLabel")}</span>
             <input
               type="text"
               value={value.username ?? ""}
               onChange={(e) => onChange({ ...value, username: e.target.value })}
-              placeholder="Optional (HTTP Basic / site login)"
+              placeholder={t("exploreExt.authUsernamePlaceholder")}
               autoComplete="off"
               spellCheck={false}
             />
           </label>
           <label className="xp-auth-field">
-            <span>Password</span>
+            <span>{t("exploreExt.authPasswordLabel")}</span>
             <input
               type="password"
               value={value.password ?? ""}
               onChange={(e) => onChange({ ...value, password: e.target.value })}
-              placeholder="Optional"
+              placeholder={t("exploreExt.authPasswordPlaceholder")}
               autoComplete="off"
             />
           </label>
           <label className="xp-auth-field">
-            <span>Cookies</span>
+            <span>{t("exploreExt.authCookiesLabel")}</span>
             <textarea
               rows={3}
               value={value.cookies ?? ""}
               onChange={(e) => onChange({ ...value, cookies: e.target.value })}
-              placeholder="name=value; ... or Netscape cookies.txt"
+              placeholder={t("exploreExt.authCookiesPlaceholder")}
               spellCheck={false}
             />
           </label>
@@ -91,7 +93,7 @@ export function ExploreAuthPopover({
               checked={Boolean(value.save_for_domain)}
               onChange={(e) => onChange({ ...value, save_for_domain: e.target.checked })}
             />
-            <span>Save for this domain (keyring)</span>
+            <span>{t("exploreExt.authSaveForDomain")}</span>
           </label>
           <div className="xp-auth-foot">
             <button
@@ -100,10 +102,10 @@ export function ExploreAuthPopover({
               disabled={!active && !value.save_for_domain}
               onClick={() => onChange({ username: "", password: "", cookies: "", save_for_domain: false, use_saved: true })}
             >
-              Clear
+              {t("exploreExt.authClear")}
             </button>
             <button type="button" className="btn-accent xp-auth-done" onClick={() => setOpen(false)}>
-              Done
+              {t("exploreExt.authDone")}
             </button>
           </div>
         </div>

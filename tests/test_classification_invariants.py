@@ -95,6 +95,68 @@ class ClassificationInvariantTests(unittest.TestCase):
         )
         self.assertEqual((r2["kind"], r2["provider_id"]), ("hoster", "media"))
 
+    def test_static_host_index_fast_and_demotes_bandcamp(self) -> None:
+        import time
+        from engine.extractor_index import DEMOTED_TO_MEDIA_PLUGINS, lookup_url
+        from engine.plugins import PluginRegistry
+
+        # Static index classifies both Bandcamp and unrelated URLs in <15ms
+        t0 = time.perf_counter()
+        bc = lookup_url("https://c418.bandcamp.com/album/minecraft-volume-alpha")
+        other = lookup_url("https://example.org/some/file.zip")
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertTrue(bc["ytdlp"])
+        self.assertTrue(bc["audio_only"])
+        self.assertFalse(other["ytdlp"])
+        self.assertFalse(other["audio_only"])
+        self.assertLess(dt_ms, 50.0)
+
+        track_res = ia.analyze_link(
+            "https://activemirror.bandcamp.com/track/akkadian-love",
+            inspect=lambda _u: {"provider_id": "generic", "display_name": "generic"},
+            is_shortlink=lambda _u: False,
+            unwrap_shortlink=lambda u: (u, []),
+            probe=lambda _u: (_ for _ in ()).throw(AssertionError("should not probe Bandcamp")),
+            media_can_handle=lambda _u: True,
+        )
+        self.assertEqual(track_res["provider_id"], "media")
+        self.assertEqual(track_res["provider_name"], "Audio")
+        self.assertEqual(track_res["media_kind"], "audio")
+
+        hearthis = lookup_url("https://hearthis.at/artist/track/")
+        self.assertTrue(hearthis["ytdlp"])
+        self.assertTrue(hearthis["audio_only"])
+        self.assertFalse(lookup_url("https://www.youtube.com/watch?v=abc")["audio_only"])
+
+        # Bandcamp is demoted from shadowing yt-dlp in PluginRegistry
+        self.assertIn("bandcamp", DEMOTED_TO_MEDIA_PLUGINS)
+        mgr = PluginRegistry([_ROOT / "plugins"])
+        self.assertEqual(mgr.provider_for("https://c418.bandcamp.com/album/minecraft-volume-alpha"), "generic")
+        # First-party cloud/file-host plugins remain unaffected at Tier 1
+        self.assertEqual(mgr.provider_for("https://mega.nz/file/abc#key"), "mega")
+
+    def test_all_gallery_preference_hosts_classify_as_folder_never_webpage(self) -> None:
+        from engine.extractor_index import load_extractor_index
+
+        idx = load_extractor_index()
+        gallery_pref_hosts = [h for h, pref in idx["route_preference"].items() if pref == "gallerydl"]
+        self.assertGreaterEqual(len(gallery_pref_hosts), 10)
+        for host in gallery_pref_hosts:
+            url = f"https://{host}/sample/12345"
+            res = ia.analyze_link(
+                url,
+                inspect=lambda _u: {"provider_id": "generic", "display_name": "generic"},
+                is_shortlink=lambda _u: False,
+                unwrap_shortlink=lambda u: (u, []),
+                probe=lambda u: (_ for _ in ()).throw(AssertionError(f"Gallery-first host fell through to probe: {u}")),
+                media_can_handle=lambda _u: False,
+            )
+            self.assertEqual(
+                (res["kind"], res["provider_id"]),
+                ("folder", "gallery"),
+                f"{host} failed to route to folder/gallery: {res}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

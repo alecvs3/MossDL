@@ -24,13 +24,13 @@ const FULL_BLEED = new Set(["ivpn", "expressvpn", "warp"]);
 export type LocationMode = "any" | "configs" | "single" | "adapter" | "exit" | "tor";
 const MODES: Record<string, LocationMode> = {
   mullvad: "any", ivpn: "any", nordvpn: "any", proton: "any", surfshark: "any", windscribe: "any", airvpn: "any", pia: "any",
-  ovpn: "configs", cyberghost: "configs", ipvanish: "configs", warp: "single", expressvpn: "adapter", tailscale: "exit", tor: "tor",
+  ovpn: "any", cyberghost: "any", ipvanish: "any", warp: "single", expressvpn: "adapter", tailscale: "exit", tor: "tor",
 };
 export const MODE_TEXT: Record<LocationMode, string> = {
   any: "One key works for every location",
   configs: "One config per location",
   single: "One nearest-edge endpoint",
-  adapter: "Uses the ExpressVPN app",
+  adapter: "Uses the provider's desktop app",
   exit: "Your Tailscale exit nodes",
   tor: "Tor SOCKS proxy",
 };
@@ -52,8 +52,9 @@ export const wireguardRouteId = (providerId: string, location: string) =>
 
 export function providerOfRoute(route: RouteProfile): string | null {
   if (route.kind === "direct") return "direct";
+  if (route.id === "tor-local" || route.id.startsWith("tor-")) return "tor";
   if (route.kind !== "wireguard" && route.kind !== "system_vpn") return null;
-  const m = /^wg-([a-z0-9]+)-/.exec(route.id);
+  const m = /^(?:wg|sys)-([a-z0-9]+)-/.exec(route.id);
   if (m && providerById(m[1])) return m[1];
   return "custom";
 }

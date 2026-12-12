@@ -35,18 +35,21 @@ _CLEAN_HTML = (
 
 
 class _FakeBinaryResponse:
-    def __init__(self, url: str, headers: dict[str, str]) -> None:
+    def __init__(self, url: str, headers: dict[str, str], payload: bytes = b"PK\x03\x04binary-zip-bytes") -> None:
         self._url = url
         self.status = 200
         self.headers = headers
+        self.payload = payload
         self.read_called = False
+        self.read_sizes: list[int] = []
 
     def geturl(self) -> str:
         return self._url
 
     def read(self, n: int = -1) -> bytes:
         self.read_called = True
-        return b"PK\x03\x04binary-zip-bytes"
+        self.read_sizes.append(n)
+        return self.payload if n < 0 else self.payload[:n]
 
     def __enter__(self):
         return self
@@ -97,7 +100,7 @@ class ExplorePhase1And2Tests(unittest.TestCase):
         with patch("engine.explore_orchestrator.route_http.urlopen", return_value=resp):
             result = orchestrate_explore("https://dl.example.org/get/123", solver_daemon=solver)
 
-        self.assertFalse(resp.read_called, "Should not download 2MB body for direct files")
+        self.assertTrue(all(0 < n <= 512 for n in resp.read_sizes), f"Should only read a bounded <=512B probe, got {resp.read_sizes}")
         self.assertEqual(solver.calls, [], "Should never launch browser for direct files")
         self.assertEqual(result["outcome"], "direct_file")
         self.assertEqual(result["tier_used"], "static_direct")

@@ -1,0 +1,113 @@
+{
+  "code": "fr",
+  "name": "Français",
+  "language": "Langue",
+  "skip": "Aller au contenu",
+  "home": "Accueil",
+  "nav": "Navigation principale",
+  "footer": "Pied de page",
+  "download": "Télécharger",
+  "website": "Site web",
+  "app": "Application",
+  "features": "Fonctions",
+  "bench": "Performances",
+  "guide": "Guide",
+  "faq": "FAQ",
+  "support": "Assistance",
+  "privacy": "Confidentialité",
+  "source": "Code source",
+  "extension": "Extension de navigateur",
+  "license": "Licence",
+  "contribute": "Contribuer",
+  "credits": "Crédits",
+  "request": "Proposer un site",
+  "install": "Installation",
+  "policy": "Signature du code",
+  "method": "Méthode",
+  "limits": "Compatibilité",
+  "project": "Le projet",
+  "contact": "Poser une question sur GitHub",
+  "free": "Libre et gratuit",
+  "title": "Un gestionnaire pour tous vos téléchargements",
+  "intro": "Repérez les fichiers d’une page, choisissez la connexion de chaque transfert et gérez votre file d’attente sous Windows, macOS et Linux.",
+  "demo": "MossDL suit un lien miroir, attend la fin du compte à rebours, affiche la progression puis le fichier dans l’historique.",
+  "cards": [
+    [
+      "Téléchargements par segments",
+      "Utilisez plusieurs connexions par fichier et reprenez les transferts interrompus. Réglez le débit maximal et le nombre de téléchargements simultanés."
+    ],
+    [
+      "Explorez une page",
+      "Collez un lien pour afficher les fichiers, les dossiers et les miroirs disponibles. Sélectionnez ce que vous souhaitez conserver."
+    ],
+    [
+      "Suivez les nouveautés",
+      "Abonnez-vous à des chaînes et à des collections pour télécharger automatiquement les nouveaux fichiers."
+    ],
+    [
+      "Choisissez la connexion",
+      "Affectez une interface réseau, un proxy HTTP ou SOCKS5 ou un tunnel WireGuard à chaque téléchargement."
+    ],
+    [
+      "Gérez les CAPTCHA",
+      "MossDL attend la fin du compte à rebours et vous prévient si le site exige votre intervention. Terminez la vérification dans le navigateur."
+    ]
+  ],
+  "extra": "Le moteur Rust utilise 8 connexions par défaut et en accepte jusqu’à 32. Il calcule le SHA-256 de chaque fichier et vérifie les sommes MD5 ou SHA-1 fournies par le serveur. Les liens directs, les dossiers dans le cloud, Click’N’Load et les flux HLS et DASH non chiffrés sont pris en charge. Le bloqueur de publicités filtre les pages explorées.",
+  "archives": "L’extraction automatique est facultative. Les archives ZIP, 7z, TAR et gzip sont d’abord extraites dans un dossier temporaire. Pour les fichiers RAR, installez 7-Zip.",
+  "desktop": "Changez la langue, le thème, la taille de l’interface et la densité des lignes dans l’application. Regroupez les fichiers en lots et retrouvez les transferts terminés dans l’historique.",
+  "benchTitle": "En tête des sept essais sans limite de débit",
+  "results": "Nous avons comparé neuf gestionnaires sous Windows 11 avec un serveur local et vérifié les fichiers par SHA-256. Consultez les résultats et les données CSV.",
+  "single": "Un fichier de 1 Gio",
+  "batch": "Lot de 100 fichiers de 10 Mio face à IDM",
+  "drops": "Coupures forcées tous les 16 Mio",
+  "browser": "MossDL Capture transmet les liens et les téléchargements de Chrome, Edge, Brave et Firefox à l’application via la messagerie locale du navigateur.",
+  "capture": "Un clic droit permet d’envoyer un lien, une sélection ou tous les liens de la page.",
+  "sync": "Si le site exige une connexion, vous pouvez partager ses cookies avec l’application.",
+  "stream": "Repérez les médias et les flux HLS ou DASH.",
+  "verify": "Les programmes d’installation ne sont pas encore signés. Téléchargez le fichier depuis la page officielle des versions et comparez son SHA-256 à la valeur indiquée dans SHA256SUMS.txt avant de l’ouvrir. Windows SmartScreen ou macOS Gatekeeper peuvent afficher un avertissement.",
+  "updates": "Recherchez les nouvelles versions dans Paramètres → Mises à jour.",
+  "start": "Premiers pas",
+  "steps": [
+    [
+      "Ajoutez un lien",
+      "Collez une URL directe ou ouvrez l’explorateur de liens pour analyser une page."
+    ],
+    [
+      "Choisissez les fichiers",
+      "Parcourez les dossiers et les miroirs, puis ajoutez votre sélection à la file d’attente."
+    ],
+    [
+      "Suivez le transfert",
+      "Consultez le débit, suspendez ou reprenez un téléchargement et retrouvez le fichier dans l’historique."
+    ]
+  ],
+  "questions": [
+    [
+      "Où télécharger MossDL ?",
+      "Choisissez le programme d’installation de votre système sur GitHub Releases, dans le dépôt officiel du projet."
+    ],
+    [
+      "Comment installer l’extension ?",
+      "Recherchez MossDL Capture dans le Chrome Web Store ou sur Firefox Add-ons. Vous pouvez aussi passer par les paramètres de l’application."
+    ],
+    [
+      "Tous les sites sont-ils compatibles ?",
+      "MossDL gère les liens directs et de nombreux hébergeurs, mais pas tous les sites. Les torrents, les liens magnet et les contenus protégés par DRM ne sont pas pris en charge."
+    ],
+    [
+      "Peut-on reprendre un téléchargement ?",
+      "Oui. La progression est enregistrée pour reprendre après une coupure ou un redémarrage si le serveur le permet."
+    ],
+    [
+      "MossDownloader, MossDL et MDL désignent-ils le même projet ?",
+      "Oui. MossDownloader est le nom complet, MossDL le nom court et MDL l’abréviation."
+    ]
+  ],
+  "data": "L’application ne nécessite aucun compte et n’envoie ni statistiques d’utilisation ni rapports de plantage. Les journaux restent sur votre appareil et les secrets sont conservés dans le trousseau du système. Les listes de filtres, les icônes, la recherche de mises à jour et les services CAPTCHA facultatifs peuvent générer des requêtes externes.",
+  "connections": "Si la connexion choisie tombe, le transfert s’arrête. En cas de quota atteint, MossDL peut toutefois passer à une autre connexion, même directe. Si vous utilisez un VPN, désactivez le retour à la connexion directe dans les paramètres de connexion.",
+  "build": "Installez Node.js 22.6 ou une version ultérieure, Rust stable, Python 3 accessible via le PATH et les prérequis de Tauri. L’interface utilise React et Tauri, le moteur de transfert Rust et les modules de sites Python.",
+  "help": "Signalez un problème ou proposez une amélioration sur GitHub. Lancez les vérifications avant de soumettre vos modifications. Signalez les failles de sécurité en privé.",
+  "requestText": "Fournissez un exemple de lien et décrivez le résultat obtenu.",
+  "featureTitle": "Gérez chaque téléchargement"
+}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../icons";
 
 interface DeleteConfirmModalProps {
@@ -14,6 +15,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const { t } = useTranslation();
   const [deleteFiles, setDeleteFiles] = useState(true);
 
   useEffect(() => {
@@ -39,42 +41,24 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
 
   const count = itemNames.length;
   const isSingle = count === 1;
-  const displayName = isSingle ? itemNames[0] : `${count} selected downloads`;
+  const displayName = isSingle ? itemNames[0] : t("shellExt.selectedDownloadsCount", { count });
 
   return (
     <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 9999,
-        background: "rgba(0, 0, 0, 0.65)",
-        backdropFilter: "blur(4px)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: "16px",
-      }}
+      className="modal-overlay"
       onClick={onCancel}
     >
       <div
+        className="modal-panel"
         role="alertdialog"
         aria-modal="true"
-        aria-label={isSingle ? "Delete download" : `Delete ${count} downloads`}
-        style={{
-          width: "100%",
-          maxWidth: "420px",
-          background: "var(--surface-strong)",
-          border: "1px solid var(--line-12)",
-          borderRadius: "8px",
-          boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.6), 0 10px 10px -5px rgba(0, 0, 0, 0.4)",
-          overflow: "hidden",
-          display: "flex",
-          flexDirection: "column",
-        }}
+        aria-label={isSingle ? t("shellExt.deleteDownloadAria") : t("shellExt.deleteDownloadsAria", { count })}
+        style={{ width: "420px" }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div
+          className="dlg-header"
           style={{
             display: "flex",
             alignItems: "center",
@@ -89,7 +73,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
               height: "32px",
               borderRadius: "6px",
               background: "rgba(239, 68, 68, 0.15)",
-              color: "#ef4444",
+              color: "var(--danger)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -111,7 +95,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                 whiteSpace: "nowrap",
               }}
             >
-              {isSingle ? "Delete Download?" : `Delete ${count} Downloads?`}
+              {isSingle ? t("shellExt.deleteDownloadTitle") : t("shellExt.deleteDownloadsTitle", { count })}
             </h2>
             <p
               style={{
@@ -120,9 +104,19 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                 color: "var(--ink-45)",
               }}
             >
-              This action will remove the transfer from your list.
+              {t("shellExt.deleteSubtitle")}
             </p>
           </div>
+
+          <button
+            type="button"
+            className="dlg-close"
+            onClick={onCancel}
+            aria-label={t("shellExt.close")}
+            title={t("shellExt.closeEsc")}
+          >
+            <Icon d={ic.close} size={13} />
+          </button>
         </div>
 
         {/* Content Body */}
@@ -137,7 +131,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                 wordBreak: "break-word",
               }}
             >
-              Are you sure you want to delete <strong style={{ color: "var(--ink-90)" }}>"{displayName}"</strong>?
+              {t("shellExt.deleteConfirmSinglePrefix")} <strong style={{ color: "var(--ink-90)" }}>"{displayName}"</strong>{t("shellExt.deleteConfirmSingleSuffix")}
             </p>
           ) : (
             <>
@@ -149,7 +143,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                   lineHeight: 1.5,
                 }}
               >
-                Are you sure you want to delete these <strong style={{ color: "var(--ink-90)" }}>{count}</strong> downloads?
+                {t("shellExt.deleteConfirmMultiPrefix")} <strong style={{ color: "var(--ink-90)" }}>{count}</strong> {t("shellExt.deleteConfirmMultiSuffix")}
               </p>
 
               <div
@@ -169,20 +163,21 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                   <span
                     key={idx}
                     style={{
-                      fontSize: "10px",
+                      fontSize: "10.5px",
                       color: "var(--ink-60)",
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",
-                      fontFamily: "'JetBrains Mono', monospace",
+                      fontFamily: "var(--font-mono)",
                     }}
+                    title={name}
                   >
                     • {name}
                   </span>
                 ))}
                 {count > 5 && (
-                  <span style={{ fontSize: "9.5px", color: "var(--ink-35)", fontStyle: "italic" }}>
-                    ...and {count - 5} more files
+                  <span style={{ fontSize: "10px", color: "var(--ink-40)", fontStyle: "italic" }}>
+                    {t("shellExt.andMoreFiles", { count: count - 5 })}
                   </span>
                 )}
               </div>
@@ -195,7 +190,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
               display: "flex",
               alignItems: "center",
               gap: "8px",
-              fontSize: "11px",
+              fontSize: "11.5px",
               color: "var(--ink-70)",
               cursor: "pointer",
               userSelect: "none",
@@ -209,22 +204,18 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
               style={{
                 width: "14px",
                 height: "14px",
-                accentColor: "#ef4444",
+                accentColor: "var(--danger)",
                 cursor: "pointer",
               }}
             />
-            Also delete downloaded files from disk
+            {t("shellExt.alsoDeleteFromDisk")}
           </label>
         </div>
 
         {/* Footer Actions */}
         <div
+          className="dlg-footer flex items-center justify-end gap-2.5"
           style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            gap: "8px",
-            padding: "12px 20px",
             background: "var(--surface-02)",
             borderTop: "1px solid var(--line-06)",
           }}
@@ -232,43 +223,18 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            style={{
-              padding: "6px 14px",
-              fontSize: "11px",
-              fontWeight: 600,
-              color: "var(--ink-80)",
-              background: "var(--surface-08)",
-              border: "none",
-              borderRadius: "4px",
-              cursor: "pointer",
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = "var(--surface-12)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = "var(--surface-08)"; }}
+            className="dlg-button"
           >
-            Cancel
+            {t("shellExt.cancel")}
           </button>
 
           <button
             type="button"
             onClick={() => onConfirm(deleteFiles)}
-            style={{
-              padding: "6px 16px",
-              fontSize: "11px",
-              fontWeight: 700,
-              color: "#fff",
-              background: "#ef4444",
-              border: "none",
-              borderRadius: "4px",
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = "#dc2626"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = "#ef4444"; }}
+            className="dlg-button danger"
           >
             <Icon d={ic.trash} size={12} />
-            Delete
+            {t("shellExt.delete")}
           </button>
         </div>
       </div>

@@ -46,7 +46,7 @@ impl PayloadRole {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExploreElementInput {
     pub id: String,
     pub url: String,
@@ -74,6 +74,16 @@ pub struct ExploreElementInput {
     pub size_bytes: Option<u64>,
     #[serde(default)]
     pub base_score: f64,
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub is_shortlink: bool,
+    #[serde(default)]
+    pub size_hint: String,
+    #[serde(default)]
+    pub element_classes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +131,10 @@ pub struct ElementAnnotation {
     pub mirror_host: Option<String>,
     pub part_number: Option<u32>,
     pub is_best: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gbdt_score: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gbdt_top_features: Vec<(String, f64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,14 +156,26 @@ pub fn handle_request(params: &Value) -> Result<Value, String> {
 pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
     let title_tokens = tokenize(&req.page_title);
 
-    // Pre-pass: detect whether the page contains real archive/binary/hoster downloads.
+    // Pre-pass: detect whether the page contains real archive/binary/hoster downloads
+    // or high-intent download buttons/shortlinks/POST forms.
     let page_has_real_downloads = req.elements.iter().any(|el| {
+        let lower_text = el.text.to_ascii_lowercase();
+        let is_dl_button = el.tag.eq_ignore_ascii_case("button")
+            && (lower_text.contains("download")
+                || lower_text.contains("get file")
+                || lower_text.contains("generate link")
+                || lower_text.contains("create link"));
         !is_chrome_region(&el.dom_region)
             && !el.is_image
+            && el.file_kind != "pictures"
             && (el.file_kind == "archives"
                 || el.file_kind == "applications"
                 || el.file_kind == "disk_images"
                 || el.is_known_hoster
+                || el.is_shortlink
+                || is_dl_button
+                || el.method.eq_ignore_ascii_case("POST")
+                || el.base_score >= 65.0
                 || has_download_extension(&effective_filename(el)))
     });
 
@@ -168,10 +194,28 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
     let mut host_clusters: BTreeMap<(String, String, String), Vec<usize>> = BTreeMap::new();
 
     for el in &req.elements {
-        let is_chrome = is_chrome_region(&el.dom_region);
+        let lower_url = el.url.to_ascii_lowercase();
+        let is_theme_icon = (el.is_image || el.file_kind == "pictures")
+            && (lower_url.contains("/wp-content/themes/")
+                || lower_url.contains("safari-pinned-tab")
+                || lower_url.contains("/favicon")
+                || lower_url.ends_with(".svg")
+                || lower_url.ends_with(".ico")
+                || lower_url.contains("/img/view.")
+                || lower_url.contains("/img/comments.")
+                || lower_url.contains("/img/time.")
+                || lower_url.contains("thumbnail"));
+        let is_hls_preview = lower_url.ends_with(".m3u8")
+            || lower_url.ends_with(".ts")
+            || (lower_url.contains(".b-cdn.net/") && (lower_url.contains("playlist") || lower_url.contains("video")));
+        let is_chrome = is_chrome_region(&el.dom_region) || is_theme_icon;
         let filename = effective_filename(el);
         let (raw_stem, part_num) = split_multipart_filename(&filename);
-        let role = classify_role(el, &filename, is_chrome);
+        let role = if is_hls_preview {
+            PayloadRole::PageMedia
+        } else {
+            classify_role(el, &filename, is_chrome)
+        };
         let canon_stem = canonicalize_stem(&raw_stem);
         let display_name = humanize_stem(&raw_stem, &canon_stem);
         let is_downloadable = !is_chrome
@@ -332,9 +376,46 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
         }
     }
 
+    // Evaluate page-relative 36-feature GBDT ranker for every element.
+    let feat_cands: Vec<crate::explore_features::ExploreFeatureCandidate> = parsed
+        .iter()
+        .map(|p| crate::explore_features::ExploreFeatureCandidate {
+            id: p.el.id.clone(),
+            url: p.el.url.clone(),
+            text: p.el.text.clone(),
+            host: p.el.host.clone(),
+            filename_hint: p.el.filename_hint.clone(),
+            file_kind: p.el.file_kind.clone(),
+            tag: if p.el.tag.is_empty() { "a".to_string() } else { p.el.tag.clone() },
+            method: if p.el.method.is_empty() { "GET".to_string() } else { p.el.method.clone() },
+            dom_region: p.el.dom_region.clone(),
+            element_classes: p.el.element_classes.clone(),
+            spoiler_depth: p.el.spoiler_depth,
+            base_score: p.el.base_score,
+            is_image: p.el.is_image,
+            is_known_hoster: p.el.is_known_hoster,
+            is_shortlink: p.el.is_shortlink,
+            size_hint: p.el.size_hint.clone(),
+            size_bytes: p.el.size_bytes,
+            ..Default::default()
+        })
+        .collect();
+    let feat_ctx = crate::explore_features::ExploreFeaturePageContext {
+        page_title: req.page_title.clone(),
+        source_url: req.source_url.clone(),
+        viewport_height: 900.0,
+        page_has_real_downloads: Some(page_has_real_downloads),
+    };
+    let feat_vecs = crate::explore_features::extract_page_features(&feat_cands, &feat_ctx);
+    let gbdt_model = crate::explore_gbdt::default_model();
+
     let element_annotations: Vec<ElementAnnotation> = parsed
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(idx, p)| {
+            let fvec = &feat_vecs[idx];
+            let g_score = gbdt_model.predict_score_0_100(fvec);
+            let g_top = gbdt_model.explain_top_features(fvec, 3);
             if let Some((gid, pkg_name, mhost, mscore, is_best)) = elem_to_group.get(&p.el.id) {
                 ElementAnnotation {
                     id: p.el.id.clone(),
@@ -346,12 +427,27 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
                     mirror_host: Some(mhost.clone()),
                     part_number: p.part_num,
                     is_best: *is_best,
+                    gbdt_score: Some(g_score),
+                    gbdt_top_features: g_top,
                 }
             } else {
+                let cap = p.role.score_cap(page_has_real_downloads);
                 let score = if p.is_chrome {
                     (p.el.base_score as u32).min(15)
+                } else if matches!(p.role, PayloadRole::Other)
+                    && p.el.base_score >= 25.0
+                    && g_score >= 75
+                    && (p.el.tag.eq_ignore_ascii_case("button")
+                        || p.el.method.eq_ignore_ascii_case("POST")
+                        || p.el.is_shortlink
+                        || p.el.is_known_hoster)
+                {
+                    // Only break close races between plausible controls. A rank score
+                    // isn't a calibrated probability of a successful download.
+                    let base = p.el.base_score as u32;
+                    (base + (g_score.saturating_sub(base) / 4).min(10)).min(cap)
                 } else {
-                    (p.el.base_score as u32).min(p.role.score_cap(page_has_real_downloads))
+                    (p.el.base_score as u32).min(cap)
                 };
                 ElementAnnotation {
                     id: p.el.id.clone(),
@@ -363,6 +459,8 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
                     mirror_host: None,
                     part_number: p.part_num,
                     is_best: false,
+                    gbdt_score: Some(g_score),
+                    gbdt_top_features: g_top,
                 }
             }
         })
@@ -510,6 +608,13 @@ fn classify_role(el: &ExploreElementInput, filename: &str, is_chrome: bool) -> P
     }
     if contains_any(&combined, &["hotfix", "crackfix", "update-only", "patch-only", "_hotfix", "update_v", "v2.5_hotfix"]) {
         return PayloadRole::UpdatePatch;
+    }
+    if el.file_kind == "checksums"
+        || [".sig", ".asc", ".gpg", ".minisig", ".sha256", ".sha512", ".sha1", ".md5", ".sfv"]
+            .iter()
+            .any(|ext| lower_fn.ends_with(ext))
+    {
+        return PayloadRole::Other;
     }
     if el.file_kind == "archives"
         || el.file_kind == "applications"
@@ -664,6 +769,7 @@ mod tests {
             is_known_hoster: !is_img,
             size_bytes: None,
             base_score: 95.0,
+            ..Default::default()
         }
     }
 

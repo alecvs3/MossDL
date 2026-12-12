@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { ArchiveChoice } from "../lib/engineEvents";
 
 export function ArchiveChoicePrompt({
@@ -10,9 +11,21 @@ export function ArchiveChoicePrompt({
   onExtract: () => Promise<void>;
   onKeep: () => void;
 }) {
+  const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const name = choice.inputPath.split(/[/\\]/).pop() || choice.inputPath;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        onKeep();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onKeep]);
 
   const handleExtract = async () => {
     setBusy(true);
@@ -28,77 +41,52 @@ export function ArchiveChoicePrompt({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Archive extraction choice"
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 1000,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "rgba(0,0,0,0.55)",
+      className="modal-overlay"
+      onMouseDown={(e) => {
+        if (!busy && e.target === e.currentTarget) onKeep();
       }}
     >
       <div
-        className="flex flex-col gap-3 p-4 rounded-lg"
-        style={{
-          width: "min(420px, calc(100vw - 32px))",
-          background: "#1b1f27",
-          border: "1px solid var(--line-10)",
-          boxShadow: "0 12px 40px rgba(0,0,0,0.5)",
-        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("exploreExt.archiveChoiceAriaLabel")}
+        className="modal-panel flex flex-col gap-3 p-4"
+        style={{ width: "min(420px, calc(100vw - 32px))" }}
       >
         <div>
-          <h2 style={{ fontSize: "12.5px", fontWeight: 700, color: "var(--ink-90)", margin: 0 }}>
-            Archive package ready
+          <h2 style={{ fontSize: "13px", fontWeight: 700, color: "var(--ink-90)", margin: 0 }}>
+            {t("exploreExt.archivePackageReady")}
           </h2>
-          <p style={{ fontSize: "10.5px", color: "var(--ink-60)", margin: "4px 0 0", lineHeight: 1.5 }}>
-            The engine finished downloading <strong style={{ color: "var(--ink-80)" }}>{name}</strong> but
-            automatic extraction was disabled for this download. Extract it now?
+          <p style={{ fontSize: "11px", color: "var(--ink-60)", margin: "4px 0 0", lineHeight: 1.5 }}>
+            {t("exploreExt.archiveFinishedPrefix")}{" "}
+            <strong style={{ color: "var(--ink-80)" }}>{name}</strong>{" "}
+            {t("exploreExt.archiveFinishedSuffix")}
           </p>
-          <p style={{ fontSize: "9.5px", color: "var(--ink-35)", margin: "6px 0 0", wordBreak: "break-all" }}>
+          <p style={{ fontSize: "10px", color: "var(--ink-40)", margin: "6px 0 0", wordBreak: "break-all" }}>
             {choice.inputPath}
           </p>
         </div>
         {error && (
-          <p role="alert" style={{ fontSize: "10px", color: "var(--danger)", margin: 0 }}>
+          <p role="alert" style={{ fontSize: "10.5px", color: "var(--danger)", margin: 0 }}>
             {error}
           </p>
         )}
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onKeep}
             disabled={busy}
-            style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              padding: "5px 12px",
-              borderRadius: "5px",
-              background: "var(--surface-08)",
-              color: "var(--ink-70)",
-              cursor: busy ? "not-allowed" : "pointer",
-            }}
+            className="dlg-button"
           >
-            Keep archive
+            {t("exploreExt.archiveKeep")}
           </button>
           <button
             type="button"
             onClick={() => void handleExtract()}
             disabled={busy}
-            style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              padding: "5px 12px",
-              borderRadius: "5px",
-              background: busy ? "rgba(37,99,235,0.4)" : "#2563eb",
-              color: "#fff",
-              cursor: busy ? "wait" : "pointer",
-            }}
+            className="dlg-button primary"
           >
-            {busy ? "Extracting…" : "Extract now"}
+            {busy ? t("exploreExt.archiveExtracting") : t("exploreExt.archiveExtractNow")}
           </button>
         </div>
       </div>

@@ -3,9 +3,11 @@
 // "focus-search" hotkey, which finds inputs by their "Filter" placeholder)
 // grows it to a third of the table. It stays open while a filter is applied.
 import React, { useRef } from "react";
+import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../icons";
 
 export function DownloadsFind({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+  const { t } = useTranslation();
   const inputRef = useRef<HTMLInputElement | null>(null);
   return (
     <div className="dl-find" data-active={value ? true : undefined} role="search">
@@ -13,14 +15,15 @@ export function DownloadsFind({ value, onChange }: { value: string; onChange: (n
         type="button"
         className="dl-find-icon"
         tabIndex={-1}
-        aria-label="Filter downloads"
-        title="Filter downloads (Ctrl+F)"
+        aria-label={t("shellExt.filterDownloads")}
+        title={t("shellExt.filterDownloadsShortcut")}
         onClick={() => inputRef.current?.focus()}
       >
         <Icon d={ic.search} size={12} />
       </button>
       <input
         ref={inputRef}
+        data-search-input="true"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
@@ -30,16 +33,16 @@ export function DownloadsFind({ value, onChange }: { value: string; onChange: (n
           onChange("");
           e.currentTarget.blur();
         }}
-        placeholder="Filter downloads"
-        aria-label="Filter downloads"
+        placeholder={t("shellExt.filterDownloads")}
+        aria-label={t("shellExt.filterDownloads")}
         spellCheck={false}
       />
       {value && (
         <button
           type="button"
           className="dl-find-clear"
-          aria-label="Clear filter"
-          title="Clear filter"
+          aria-label={t("shellExt.clearFilter")}
+          title={t("shellExt.clearFilter")}
           onClick={() => {
             onChange("");
             inputRef.current?.focus();

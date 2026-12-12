@@ -28,6 +28,8 @@ export type MediaOptions = {
   mediaPlaylist?: MediaPlaylistMode;
   mediaFfmpegPath?: string;
   mediaCookiesBrowser?: string;
+  /** Optional album/track metadata forwarded from tree selection for Spotify/Apple Music tagging. */
+  trackMetadata?: Record<string, unknown>;
 };
 
 export type MediaCapabilities = {
@@ -56,6 +58,14 @@ export type MediaPlaylistEntry = {
   title: string;
   url: string;
   duration?: number | null;
+  track_number?: number | null;
+  artist?: string | null;
+  album?: string | null;
+  album_artist?: string | null;
+  release_year?: number | string | null;
+  genre?: string | null;
+  thumbnail?: string | null;
+  drm_protected?: boolean;
 };
 
 export type MediaInspection = {
@@ -66,8 +76,10 @@ export type MediaInspection = {
   thumbnail: string | null;
   extractor: string | null;
   is_playlist: boolean;
+  is_audio_collection?: boolean;
   playlist_count: number;
   entries?: MediaPlaylistEntry[];
+  tree_items?: ProviderTreeItem[];
   available_heights: number[];
   has_subtitles: boolean;
   format_count: number;
@@ -482,10 +494,11 @@ export function getEngineFailureLog(): readonly EngineFailureRecord[] {
 
 export async function engine<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const reqId = ++reqCounter;
+  const corrReqId = `ui-${reqId}`;
   const start = performance.now();
   console.log(`%c[Engine Request #${reqId}] ${method}`, "color: #4da6f5; font-weight: bold;", params);
   try {
-    const result = await invoke<T>("engine_request", { method, params });
+    const result = await invoke<T>("engine_request", { method, params, reqId: corrReqId });
     const elapsed = (performance.now() - start).toFixed(1);
     console.log(`%c✓ [Engine #${reqId}] ${method} (${elapsed}ms)`, "color: #34d399;", result);
     return result;
@@ -540,7 +553,12 @@ export async function engine<T>(method: string, params: Record<string, unknown> 
       console.warn("  Recent failure log:", recentSame);
     }
 
+    const taskId = typeof params.task_id === "string"
+      ? params.task_id
+      : (typeof params.id === "string" ? params.id : undefined);
     void devLog("ERROR", `Engine::${method}`, errorStr, {
+      req_id: corrReqId,
+      ...(taskId ? { task_id: taskId } : {}),
       method,
       params,
       elapsed_ms: Number(elapsed),
@@ -689,6 +707,12 @@ export async function addTask(
     subfolderApplied?: boolean;
     captureBatchId?: string;
     mediaOptions?: MediaOptions;
+    packageKey?: string;
+    packageName?: string;
+    packagePartNumber?: number;
+    packagePartCount?: number;
+    packageKind?: "archive" | "collection";
+    mirrorHost?: string;
   }
 ): Promise<Task> {
   return engine<Task>("add_task", {
@@ -705,6 +729,12 @@ export async function addTask(
     ...(archiveOptions?.subfolderApplied !== undefined ? { subfolder_applied: archiveOptions.subfolderApplied } : {}),
     ...(archiveOptions?.captureBatchId ? { capture_batch_id: archiveOptions.captureBatchId } : {}),
     ...(archiveOptions?.mediaOptions ? { media_options: archiveOptions.mediaOptions } : {}),
+    ...(archiveOptions?.packageKey ? { package_key: archiveOptions.packageKey } : {}),
+    ...(archiveOptions?.packageName ? { package_name: archiveOptions.packageName } : {}),
+    ...(archiveOptions?.packagePartNumber !== undefined ? { package_part_number: archiveOptions.packagePartNumber } : {}),
+    ...(archiveOptions?.packagePartCount !== undefined ? { package_part_count: archiveOptions.packagePartCount } : {}),
+    ...(archiveOptions?.packageKind ? { package_kind: archiveOptions.packageKind } : {}),
+    ...(archiveOptions?.mirrorHost ? { mirror_host: archiveOptions.mirrorHost } : {}),
   });
 }
 
@@ -788,8 +818,17 @@ export async function retryFailedTasks(): Promise<Task[]> {
   return engine<Task[]>("retry_failed");
 }
 
-export async function pickDirectory(): Promise<string | null> {
-  return invoke<string | null>("pick_directory");
+export async function pickDirectory(title?: string): Promise<string | null> {
+  return invoke<string | null>("pick_directory", title ? { title } : {});
+}
+
+export async function setTrayLabels(labels: Record<string, string>): Promise<void> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  try {
+    await invoke("tray_set_labels", { labels });
+  } catch (error) {
+    console.warn("[Tray] Failed to update tray labels", error);
+  }
 }
 
 export async function getDownloadDirectory(): Promise<string | null> {
@@ -1062,6 +1101,7 @@ export async function configureFlareSolverr(endpoint: string): Promise<{ configu
 }
 
 export type ClearcoteStatus = {
+  verification?: "discovered" | "verified" | "failed";
   installed: boolean;
   executable?: string | null;
   version?: string | null;
@@ -1246,6 +1286,7 @@ export type IntakeAnalysis = {
   kind: IntakeKind;
   provider_id?: string | null;
   provider_name?: string | null;
+  media_kind?: "audio" | "video";
   message?: string;
   redirected_from?: string;
   via_shortlink?: { url: string; hops: number };
@@ -1330,13 +1371,17 @@ export async function resolveShortlinkChain(
   url: string,
   taskId?: string,
   method?: "GET" | "POST",
-  formData?: Record<string, string> | null
-): Promise<{ final_url: string; hops: ShortlinkHop[] }> {
-  return engine<{ final_url: string; hops: ShortlinkHop[] }>("shortlink_resolve", {
+  formData?: Record<string, string> | null,
+  explore = false,
+  exploreProgressId?: string,
+): Promise<ShortlinkResolutionResult> {
+  return engine<ShortlinkResolutionResult>("shortlink_resolve", {
     url,
+    ...(exploreProgressId ? { explore_progress_id: exploreProgressId } : {}),
     task_id: taskId,
     method: method || "GET",
     form_data: formData || null,
+    ...(explore ? { explore } : {}),
   });
 }
 
@@ -1357,9 +1402,23 @@ export async function saveWireguardRoute(id: string, confText: string, region: s
   return engine<RouteProfile>("route_save_wireguard", { id, conf_text: confText, region });
 }
 
-/** Account-number sign-in (Mullvad): the engine registers a key and adds one location per city. */
-export async function providerAccountSignIn(provider: string, accountNumber: string): Promise<{ locations: number; device_name?: string | null }> {
-  return engine("provider_account_login", { provider, account_number: accountNumber });
+export interface ProviderSignInPayload {
+  account_number?: string;
+  account_id?: string;
+  totp?: string;
+  access_token?: string;
+  username?: string;
+  password?: string;
+  conf_text?: string;
+}
+
+/** Native VPN provider sign-in (Mullvad, WARP, IVPN, NordVPN, PIA). */
+export async function providerAccountSignIn(
+  provider: string,
+  payload: string | ProviderSignInPayload = {},
+): Promise<{ locations: number; device_name?: string | null }> {
+  const body = typeof payload === "string" ? { account_number: payload } : payload;
+  return engine("provider_account_login", { provider, ...body });
 }
 
 export async function providerAccountRefresh(provider: string): Promise<{ locations: number }> {
@@ -1369,6 +1428,109 @@ export async function providerAccountRefresh(provider: string): Promise<{ locati
 /** Removes the account's locations and frees its device slot. */
 export async function providerAccountSignOut(provider: string): Promise<{ removed: number }> {
   return engine("provider_account_logout", { provider });
+}
+
+export interface TailscaleExitNode {
+  id: string;
+  name: string;
+  dns_name: string;
+  ip: string;
+  online: boolean;
+  active: boolean;
+  country: string;
+  city: string;
+  is_mullvad: boolean;
+}
+
+export interface TailscaleStatus {
+  installed: boolean;
+  running: boolean;
+  backend_state?: string;
+  error?: string;
+  active_exit_node?: { id: string | null; online: boolean; ips: string[] } | null;
+  exit_nodes: TailscaleExitNode[];
+}
+
+export async function getTailscaleStatus(): Promise<TailscaleStatus> {
+  return engine<TailscaleStatus>("tailscale_status", {});
+}
+
+export async function setTailscaleExitNode(node: string | null, allowLan: boolean = true): Promise<TailscaleStatus> {
+  return engine<TailscaleStatus>("tailscale_set_exit_node", { node: node ?? "", allow_lan: allowLan });
+}
+
+export interface TorInstance {
+  port: number;
+  label: string;
+  endpoint: string;
+  running: boolean;
+}
+
+export async function detectTorInstances(): Promise<{ instances: TorInstance[] }> {
+  return engine<{ instances: TorInstance[] }>("tor_detect", {});
+}
+
+export async function rotateTorCircuit(profileId: string): Promise<{
+  rotated: boolean;
+  profile_id: string;
+  health: { profile_id: string; healthy: boolean; checked_at: number; public_ip?: string | null; error?: string | null };
+}> {
+  return engine("tor_rotate_circuit", { profile_id: profileId });
+}
+
+export interface ExpressVpnStatus {
+  installed: boolean;
+  service_running?: boolean;
+  cli_path?: string;
+  logged_in: boolean;
+  connected: boolean;
+  region?: string;
+  protocol?: string;
+  network_lock?: string;
+  split_tunnel?: string;
+  smart_location?: string;
+  vpn_ip?: string;
+  pub_ip?: string;
+  regions: string[];
+  regions_loading?: boolean;
+  can_auto_install?: boolean;
+  install_method?: string | null;
+  install_label?: string | null;
+  install_url: string;
+  setup_url: string;
+  error?: string;
+}
+
+export async function getExpressVpnStatus(): Promise<ExpressVpnStatus> {
+  return engine<ExpressVpnStatus>("expressvpn_status", {});
+}
+
+export async function expressVpnLogin(activationCode: string): Promise<ExpressVpnStatus> {
+  return engine<ExpressVpnStatus>("expressvpn_login", { activation_code: activationCode });
+}
+
+export async function expressVpnLogout(): Promise<ExpressVpnStatus> {
+  return engine<ExpressVpnStatus>("expressvpn_logout", {});
+}
+
+export async function expressVpnInstall(): Promise<{ started: boolean; method: string }> {
+  return engine<{ started: boolean; method: string }>("expressvpn_install", {});
+}
+
+export async function expressVpnConnect(region?: string): Promise<ExpressVpnStatus> {
+  return engine<ExpressVpnStatus>("expressvpn_connect", region ? { region } : {});
+}
+
+export async function expressVpnDisconnect(): Promise<ExpressVpnStatus> {
+  return engine<ExpressVpnStatus>("expressvpn_disconnect", {});
+}
+
+export async function getDefaultVpn(): Promise<{ default_route_id: string }> {
+  return engine<{ default_route_id: string }>("vpn_get_default", {});
+}
+
+export async function setDefaultVpn(profileId: string): Promise<{ default_route_id: string }> {
+  return engine<{ default_route_id: string }>("vpn_set_default", { profile_id: profileId });
 }
 
 export interface AdblockStatus {
@@ -1391,6 +1553,29 @@ export interface TunnelStatus { socks: string; endpoint: string; handshake_age: 
 /** Tunnels running in the core, by route id. */
 export async function getTunnelStatus(): Promise<Record<string, TunnelStatus>> {
   return engine<Record<string, TunnelStatus>>("tunnel_status", {});
+}
+
+export interface VpnConnectResult {
+  active_route_id: string;
+  connected: boolean;
+  health: { profile_id: string; healthy: boolean; checked_at: number; public_ip?: string | null; error?: string | null };
+  tunnel?: TunnelStatus | null;
+}
+
+export async function vpnConnect(profileId: string): Promise<VpnConnectResult> {
+  return engine<VpnConnectResult>("vpn_connect", { profile_id: profileId });
+}
+
+export async function vpnDisconnect(): Promise<{ active_route_id: string; connected: boolean; previous_route_id: string }> {
+  return engine("vpn_disconnect", {});
+}
+
+export async function vpnStatus(): Promise<{
+  active_route_id: string;
+  route_state: { profile_id: string; proxy: boolean; error?: string | null };
+  tunnels: Record<string, TunnelStatus>;
+}> {
+  return engine("vpn_status", {});
 }
 
 export async function listRouteProfiles(): Promise<RouteProfile[]> {
@@ -1419,9 +1604,18 @@ export async function getFavicons(hosts: string[]): Promise<Record<string, strin
   return (await engine<{ icons: Record<string, string | null> }>("favicons_get", { hosts })).icons;
 }
 
-/** The engine's pick for the next healthy route (same rules as quota switching). */
-export async function nextHealthyRoute(current?: string | null): Promise<{ route: RouteProfile | null }> {
-  return engine<{ route: RouteProfile | null }>("route_next_healthy", current ? { current } : {});
+export interface RotateRouteResult {
+  route: RouteProfile | null;
+  previous_ip?: string | null;
+  new_ip?: string | null;
+  ip_changed?: boolean;
+  strategy?: string;
+  health?: { profile_id: string; healthy: boolean; checked_at: number; public_ip?: string | null; error?: string | null };
+}
+
+/** Definitive IP-verified rotation to a different server/exit IP. */
+export async function nextHealthyRoute(current?: string | null): Promise<RotateRouteResult> {
+  return engine<RotateRouteResult>("route_next_healthy", current ? { current } : {});
 }
 
 export async function deleteRouteProfile(profileId: string): Promise<{ deleted: string }> {
@@ -1660,6 +1854,18 @@ export type MatrixElement = {
   format_id?: string | null;
   /** Optional media extractor identifier (e.g., "youtube", "Reddit"). */
   media_extractor?: string | null;
+  /** Canonical source URL (preferred over expiring CDN URLs when queuing). */
+  source_url?: string | null;
+  /** Nested folder path segments for structured collections (albums, galleries, S3, feeds). */
+  group_path?: string[];
+  /** Optional duration in seconds for media items. */
+  duration?: number | null;
+  /** Optional 1-based track/episode index preserving album order. */
+  track_number?: number | null;
+  /** Optional short badge pill (e.g., "FLAC", "1080p"). */
+  quality_badge?: string | null;
+  /** Optional media options / track metadata forwarded to add_task. */
+  media_options?: MediaOptions | null;
 };
 
 export type ExploreAuthPayload = {
@@ -1695,10 +1901,14 @@ export async function crawlPageMatrix(
   url: string,
   forceHeadless: boolean = false,
   auth?: ExploreAuthPayload,
+  sourceUrl?: string,
+  exploreProgressId?: string,
 ): Promise<CrawlPageMatrixResponse> {
   return engine<CrawlPageMatrixResponse>("crawl_page_matrix", {
     url,
+    ...(exploreProgressId ? { explore_progress_id: exploreProgressId } : {}),
     force_headless: forceHeadless,
+    ...(sourceUrl ? { source_url: sourceUrl } : {}),
     ...(auth ? { auth } : {}),
   });
 }
@@ -1715,6 +1925,8 @@ export type ShortlinkResolutionResult = {
 };
 
 export type FollowButtonHint = {
+  link_key?: string;
+  href?: string;
   text?: string;
   element_id?: string;
   tag?: string;
@@ -1726,9 +1938,11 @@ export async function followDownload(
   url: string,
   auth?: ExploreAuthPayload,
   buttonHint?: FollowButtonHint,
+  exploreProgressId?: string,
 ): Promise<ShortlinkResolutionResult> {
   return engine<ShortlinkResolutionResult>("follow_download", {
     url,
+    ...(exploreProgressId ? { explore_progress_id: exploreProgressId } : {}),
     ...(auth ? { auth } : {}),
     ...(buttonHint ? { button_hint: buttonHint } : {}),
   });
@@ -1829,4 +2043,28 @@ export async function listBrowserSessions(): Promise<BrowserSessionRecord[]> {
 
 export async function clearBrowserSession(domain: string): Promise<{ cleared: boolean; domain: string }> {
   return engine<{ cleared: boolean; domain: string }>("browser_session_clear", { domain });
+}
+
+export type TutorialDemoSession = {
+  running: boolean;
+  port?: number;
+  base_url?: string;
+  demo_dir?: string;
+  explore_url?: string;
+  video_url?: string;
+  multipart_urls?: string[];
+  cleaned?: boolean;
+  purged_records?: number;
+};
+
+export async function tutorialDemoStart(): Promise<TutorialDemoSession> {
+  return engine<TutorialDemoSession>("tutorial_demo_start", {});
+}
+
+export async function tutorialDemoStatus(): Promise<TutorialDemoSession> {
+  return engine<TutorialDemoSession>("tutorial_demo_status", {});
+}
+
+export async function tutorialDemoStop(): Promise<TutorialDemoSession> {
+  return engine<TutorialDemoSession>("tutorial_demo_stop", {});
 }

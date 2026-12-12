@@ -183,12 +183,13 @@ export function useStealthBrowsersInstall(
       syncCaches(next);
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
+      const failed = targets?.find((key) => key !== "node") ?? "clearcote";
       setBatch((prev) => ({
         ...prev,
         running: false,
         items: {
           ...prev.items,
-          clearcote: { ...prev.items.clearcote, error: errMsg },
+          [failed]: { ...prev.items[failed], error: errMsg },
         },
       }));
     }

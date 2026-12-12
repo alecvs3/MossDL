@@ -22,6 +22,10 @@ mod checksum;
 mod dns;
 #[path = "transfer_core/dom_tools.rs"]
 mod dom_tools;
+#[path = "transfer_core/explore_features.rs"]
+mod explore_features;
+#[path = "transfer_core/explore_gbdt.rs"]
+mod explore_gbdt;
 #[path = "transfer_core/explore_ranker.rs"]
 mod explore_ranker;
 #[path = "transfer_core/telemetry_sink.rs"]
@@ -2082,6 +2086,13 @@ async fn async_main() {
                 session::emit(&match result {
                     Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
                     Err(message) => error_response(request.id, "EXPLORE_RANK_FAILED", &message),
+                });
+            }
+            "explore_gbdt_score" => {
+                let result = explore_gbdt::handle_request(&request.params);
+                session::emit(&match result {
+                    Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
+                    Err(message) => error_response(request.id, "EXPLORE_GBDT_FAILED", &message),
                 });
             }
             "dom_clean" => {

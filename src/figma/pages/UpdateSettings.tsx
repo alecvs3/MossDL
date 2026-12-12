@@ -1,12 +1,14 @@
 // "Updates" in Settings > General: check the release feed and install, with
 // every outcome stated (including builds that were not released with updates).
 import React, { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { checkForUpdate, installUpdate, type UpdateCheck } from "../../api";
 import { SectionLabel, SettingRow } from "../ui/SettingsControls";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function UpdateSettings() {
+  const { t } = useTranslation();
   const [result, setResult] = useState<UpdateCheck | null>(null);
   const [busy, setBusy] = useState<"check" | "install" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -23,22 +25,23 @@ export function UpdateSettings() {
     finally { setBusy(null); }
   };
 
-  const status = error ? `Couldn't ${lastAction === "install" ? "install" : "check"}: ${error}`
-    : !result ? "Not checked yet"
-    : !result.configured ? "This build was not released with updates; download new versions yourself"
-    : result.available ? `Version ${result.version} is available (you have ${result.current})`
-    : "You have the latest version";
+  const status = error
+    ? t(lastAction === "install" ? "settingsExt.updateInstallError" : "settingsExt.updateCheckError", { error })
+    : !result ? t("settingsExt.updateNotChecked")
+    : !result.configured ? t("settingsExt.updateNotConfigured")
+    : result.available ? t("settingsExt.updateAvailable", { version: result.version, current: result.current })
+    : t("settingsExt.updateLatest");
   return (
     <>
-      <SectionLabel title="Updates" />
-      <SettingRow label="App updates" sub={status}>
+      <SectionLabel title={t("settings.tabs.updates")} />
+      <SettingRow settingId="App updates" label={t("settingsExt.appUpdates")} sub={status}>
         {result?.available ? (
           <button type="button" className="btn-accent px-3 py-1 rounded text-xs font-medium" disabled={busy !== null} onClick={() => void run("install")}>
-            {busy === "install" ? "Installing…" : "Install and restart"}
+            {busy === "install" ? t("settingsExt.updateInstalling") : t("settingsExt.updateInstallRestart")}
           </button>
         ) : (
           <button type="button" className="btn-accent px-3 py-1 rounded text-xs font-medium" disabled={busy !== null} onClick={() => void run("check")}>
-            {busy === "check" ? "Checking…" : "Check now"}
+            {busy === "check" ? t("common.checking") : t("settingsExt.updateCheckNow")}
           </button>
         )}
       </SettingRow>

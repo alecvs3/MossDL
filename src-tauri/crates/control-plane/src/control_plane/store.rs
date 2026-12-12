@@ -627,6 +627,44 @@ impl RustTaskStore {
         }
         Ok(report)
     }
+
+    /// Remove any leftover tutorial demo rows from `tasks`, `download_history`,
+    /// and `linkgrabber_entries` so the interactive tutorial always leaves a spotless DB.
+    pub fn purge_tutorial_demo_records(&self) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let p_multi = format!("%{}%", super::tutorial_demo::DEMO_URL_MARKER_MULTIPART);
+        let p_video = format!("%{}%", super::tutorial_demo::DEMO_URL_MARKER_VIDEO);
+        let p_explore = format!("http://127.0.0.1:%{}", super::tutorial_demo::DEMO_EXPLORE_PATH);
+
+        let mut removed = 0usize;
+        removed += tx
+            .execute(
+                "DELETE FROM tasks WHERE source_url LIKE ?1 OR source_url LIKE ?2",
+                rusqlite::params![&p_multi, &p_video],
+            )
+            .unwrap_or(0);
+        removed += tx
+            .execute(
+                "DELETE FROM download_history WHERE record_json LIKE ?1 OR record_json LIKE ?2",
+                rusqlite::params![&p_multi, &p_video],
+            )
+            .unwrap_or(0);
+        let _ = tx.execute(
+            "DELETE FROM linkgrabber_entries WHERE url LIKE ?1 OR url LIKE ?2 OR url LIKE ?3",
+            rusqlite::params![&p_multi, &p_video, &p_explore],
+        );
+        let _ = tx.execute(
+            "DELETE FROM resolution_cache WHERE source_url LIKE ?1 OR source_url LIKE ?2",
+            rusqlite::params![&p_multi, &p_video],
+        );
+        tx.commit().map_err(|e| e.to_string())?;
+        if removed > 0 {
+            self.tasks_rev.fetch_add(1, Ordering::Relaxed);
+            self.links_rev.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(removed)
+    }
 }
 
 fn ensure_idle_state(task_id: &str, state: &str) -> Result<(), String> {
@@ -781,7 +819,8 @@ pub fn ui_setting_defaults() -> Value {
             "clearOnExit": false, "clearOnStartup": false, "confirmClear": true, "hotkeys": "", "savePath": "",
             "maxConcurrent": 6, "clipboardWatcher": false, "clickNLoad": false,
             "retryFailed": true, "retryCount": 3, "onboardingCompleted": false,
-            "packageSubfolder": true, "deleteArchivesAfterExtract": true,
+            "tutorialCompleted": false, "lastSeenTourVersion": "",
+            "autoExtractArchives": true, "packageSubfolder": true, "deleteArchivesAfterExtract": true,
             "hostControl": "shadow"
         },
         "network": {
@@ -806,7 +845,7 @@ pub fn ui_setting_defaults() -> Value {
             "captcha2captcha": false, "captchaFlare": false,
             "captchaFlareEndpoint": "http://127.0.0.1:8191",
             "captchaAutoOpenManual": false, "captchaShowAutoBanner": true,
-            "captchaAutoSolve": false
+            "captchaAutoSolve": false, "captchaAutoSolveExplore": true
         },
         "routes": {
             "routeType": "Direct", "activeLocation": "auto",

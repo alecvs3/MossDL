@@ -164,10 +164,15 @@ fn path_matches(pattern: &str, path: &str) -> bool {
         "" | ".*" => true,
         "^/.+" => path.starts_with('/') && path.len() > 1,
         "^/(file|folder)/" => path.starts_with("/file/") || path.starts_with("/folder/"),
-        "^/(?:d/|t/|[^/]+)" => {
-            path.starts_with("/d/")
-                || path.starts_with("/t/")
-                || (path.starts_with('/') && path.len() > 1 && !path[1..].starts_with('/'))
+        "^/(?:d/|t/|[^/]+)" => path.starts_with("/d/") || path.starts_with("/t/") || (path.starts_with('/') && path.len() > 1 && !path[1..].starts_with('/')),
+        "^/(mod|plugin|datapack|shader|resourcepack|modpack|project)/[^/]+" => {
+            ["/mod/", "/plugin/", "/datapack/", "/shader/", "/resourcepack/", "/modpack/", "/project/"]
+                .iter().any(|p| path.strip_prefix(p).is_some_and(|r| !r.is_empty() && !r.starts_with('/')))
+        }
+        "^/(?:projects/[^/]+/files/.+/download/?|project/[^/]+/.+)$" => {
+            path.strip_prefix("/projects/").and_then(|r| r.split_once("/files/"))
+                .is_some_and(|(p, rest)| !p.is_empty() && (rest.ends_with("/download") || rest.ends_with("/download/")))
+                || path.strip_prefix("/project/").and_then(|r| r.split_once('/')).is_some_and(|(p, rest)| !p.is_empty() && !rest.is_empty())
         }
         p if p.starts_with('^') && !p[1..].contains(['(', ')', '[', ']', '*', '+', '?', '|', '\\']) => {
             path.starts_with(&p[1..])
@@ -182,12 +187,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn repo_index_path() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("plugins")
-            .join("plugins_index.json")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/plugins_index.json")
     }
 
     #[test]

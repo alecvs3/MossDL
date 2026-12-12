@@ -148,8 +148,11 @@ class BrowserSolverDaemon:
         self._active_engine: Optional[str] = None
         self._camoufox_pw: Any = None
         self._camoufox_browser: Any = None
+        self._camoufox_fallback = False
         self._last_used: float = 0.0
         self._last_tab_launch: float = 0.0
+        self._primary_launch = asyncio.Lock()
+        self._camoufox_launch = asyncio.Lock()
         self._stagger_lock: Optional[asyncio.Lock] = None
         self._lane_semaphore: Optional[asyncio.Semaphore] = None
         self._active_solves = 0
@@ -164,10 +167,13 @@ class BrowserSolverDaemon:
 
     def _notify_stage(self, task_id: Optional[str], stage: str, data: dict[str, Any]) -> None:
         """Notify registered listener of solver stage transitions."""
-        if not task_id or not self._stage_callback:
-            return
         try:
-            self._stage_callback(task_id, stage, data)
+            if not task_id:
+                from .explore_captcha import progress_sink
+                if sink := progress_sink.get():
+                    sink(stage, data)
+            elif self._stage_callback:
+                self._stage_callback(task_id, stage, data)
         except Exception as err:
             logger.warning("solver stage callback failed for %s stage %s: %s", task_id, stage, err)
 
@@ -185,6 +191,8 @@ class BrowserSolverDaemon:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._loop = loop
+        self._primary_launch = asyncio.Lock()
+        self._camoufox_launch = asyncio.Lock()
         self._stagger_lock = asyncio.Lock()
         self._lane_semaphore = asyncio.Semaphore(self.max_lanes)
         self._stop_event = asyncio.Event()
@@ -208,20 +216,21 @@ class BrowserSolverDaemon:
                 break
             except asyncio.TimeoutError:
                 pass
-            if self._active_solves == 0 and (self._browser or self._camoufox_browser):
+            if self._active_solves == 0 and (self._browser or self._camoufox_browser or self._pw or self._camoufox_pw):
                 if (time.time() - self._last_used) >= IDLE_REAP_SECONDS:
                     await self._async_reap_browser()
 
     async def _async_reap_browser(self) -> None:
-        if not self._browser and not self._camoufox_browser:
+        if not (self._browser or self._camoufox_browser or self._pw or self._camoufox_pw):
             return
         reaped: list[str] = []
-        if self._browser:
+        if self._browser or self._pw:
             reaped.append(self._active_engine or "browser")
             try:
                 # Per-solve contexts close with their solve; closing the browser
                 # disposes of any that outlived an error path.
-                await self._browser.close()
+                if self._browser:
+                    await self._browser.close()
             except Exception:
                 pass
             if self._pw:
@@ -245,6 +254,7 @@ class BrowserSolverDaemon:
                 except Exception:
                     pass
             self._camoufox_browser = None
+            self._camoufox_fallback = False
             self._camoufox_pw = None
         telemetry_bus.record(
             level="INFO",
@@ -269,7 +279,22 @@ class BrowserSolverDaemon:
                 await asyncio.sleep(delay)
             self._last_tab_launch = time.monotonic()
 
-    async def _ensure_browser(self) -> tuple[Any, str]:
+    async def _ensure_chromium_driver(self) -> None:
+        if self._pw:
+            return
+        from .node_driver_manager import ensure_env_node_path
+        if not ensure_env_node_path():
+            raise RuntimeError("Install the browser Node driver in Setup or Captchas → Solvers")
+        from patchright.async_api import async_playwright
+        self._pw = await async_playwright().start()
+
+    async def _ensure_browser(self, task_id: str | None = None) -> tuple[Any, str]:
+        if self._primary_launch.locked():
+            self._notify_stage(task_id, "browser_wait", {})
+        async with self._primary_launch:
+            return await self._select_browser(task_id)
+
+    async def _select_browser(self, task_id: str | None) -> tuple[Any, str]:
         """Return the shared browser; each solve opens its own context.
 
         Contexts are deliberately NOT shared. Hosters like DataNodes register a
@@ -282,24 +307,26 @@ class BrowserSolverDaemon:
         """
         self._last_used = time.time()
         if self._browser:
-            return self._browser, self._active_engine or "unknown"
+            if self._browser.is_connected():
+                engine = self._active_engine or "unknown"
+                self._notify_stage(task_id, "browser_reuse", {"engine": engine})
+                return self._browser, engine
+            logger.info("Discarding disconnected %s browser", self._active_engine)
+            self._browser = self._active_engine = None
 
-        from .node_driver_manager import ensure_env_node_path
-        if not ensure_env_node_path():
-            raise RuntimeError(
-                "Stealth browser Node driver is not installed — click 'Install stealth browsers for captchas' in Setup or Captchas → Solvers"
-            )
-
-        from patchright.async_api import async_playwright
-
-        if not self._pw:
-            self._pw = await async_playwright().start()
+        # After a failed primary launch, reuse the working fallback for the
+        # lifetime of this warm browser. A direct Explore render doesn't pin it.
+        if self._camoufox_fallback and self._camoufox_browser and self._camoufox_browser.is_connected():
+            return await self._ensure_camoufox_browser(task_id)
+        self._camoufox_fallback = False
 
         # 1. Try Clearcote (Primary)
         clearcote_exe = get_clearcote_executable()
         if clearcote_exe and clearcote_exe.exists():
             try:
                 t0 = time.perf_counter()
+                self._notify_stage(task_id, "browser_start", {"engine": "clearcote"})
+                await self._ensure_chromium_driver()
                 browser = await self._pw.chromium.launch(
                     executable_path=str(clearcote_exe),
                     headless=True,
@@ -328,9 +355,17 @@ class BrowserSolverDaemon:
                     tier="engine",
                 )
 
+        else:
+            telemetry_bus.record(level="INFO", subsystem="engine:captcha", tier="engine",
+                                 message="[SOLVER_FALLBACK] Clearcote is not installed",
+                                 context={"engine": "clearcote", "reason": "missing"})
+
         # 2. Try Camoufox (Secondary Gecko Fallback)
+        self._notify_stage(task_id, "browser_fallback", {"engine": "camoufox"})
         try:
-            return await self._ensure_camoufox_browser()
+            fallback = await self._ensure_camoufox_browser(task_id)
+            self._camoufox_fallback = True
+            return fallback
         except Exception as exc_camou:
             telemetry_bus.record(
                 level="INFO",
@@ -348,6 +383,8 @@ class BrowserSolverDaemon:
             if os.path.exists(chrome_path):
                 try:
                     t0 = time.perf_counter()
+                    self._notify_stage(task_id, "browser_fallback", {"engine": "system_chrome"})
+                    await self._ensure_chromium_driver()
                     browser = await self._pw.chromium.launch(executable_path=chrome_path, headless=True)
                     self._browser = browser
                     self._active_engine = "system_chrome"
@@ -377,7 +414,8 @@ class BrowserSolverDaemon:
         completion_mode: str = "direct_or_token_wait",
     ) -> dict[str, Any]:
         """Navigate to URL, bypass Turnstile/Cloudflare, extract clearance cookies and direct links."""
-        browser, engine_name = await self._ensure_browser()
+        browser, engine_name = await self._ensure_browser(task_id)
+        self._notify_stage(task_id, "browser_context", {"engine": engine_name})
         t0 = time.perf_counter()
         pfx = f"[{task_id[:8]}] " if task_id else ""
         t_ctx = {"task_id": task_id} if task_id else {}
@@ -461,7 +499,7 @@ class BrowserSolverDaemon:
                 context={**t_ctx, "url": url, "engine": engine_name},
                 tier="engine",
             )
-            self._notify_stage(task_id, "navigating", {"url": url})
+            self._notify_stage(task_id, "navigating", {"engine": engine_name})
 
             captured_direct_url: Optional[str] = None
 
@@ -539,6 +577,7 @@ class BrowserSolverDaemon:
                     host=target_host,
                 ):
                     await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000))
+                    self._notify_stage(task_id, "browser_check", {"engine": engine_name})
                 if blocker is not None:
                     await hide_ads(page, blocker)
             except Exception as exc:
@@ -1105,6 +1144,7 @@ class BrowserSolverDaemon:
                 package_id = trace_identity.package_id or ""
                 if package_id:
                     self._package_solve_demand[package_id] = self._package_solve_demand.get(package_id, 0) + 1
+                self._notify_stage(task_id, "solver_queued", {})
                 queued_at_ns = time.perf_counter_ns()
                 async with self._lane_semaphore:
                     queue_wait_seconds = (time.perf_counter_ns() - queued_at_ns) / 1_000_000_000
@@ -1250,6 +1290,17 @@ class BrowserSolverDaemon:
         http_credentials: dict[str, str] | None = None,
         button_hint: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        self._active_solves += 1
+        try:
+            return await self._follow_in_browser(url, route_proxy, initial_cookies, http_credentials, button_hint)
+        finally:
+            self._active_solves -= 1
+            self._last_used = time.time()
+
+    async def _follow_in_browser(
+        self, url: str, route_proxy: str | None, initial_cookies: list[dict[str, Any]] | None,
+        http_credentials: dict[str, str] | None, button_hint: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         from .button_follower import follow
         from .host_capability import host_capability_cache
         route_http.bind_task_route(route_proxy)
@@ -1283,22 +1334,36 @@ class BrowserSolverDaemon:
                     pass
             page = await ctx.new_page()
             blocker = _ad_blocker()
-            # Pop-ups on file hosts are ads; the real next step opens in place.
-            ctx.on("page", lambda popup: asyncio.ensure_future(popup.close()) if popup != page else None)
-            return (await follow(page, url, blocker, button_hint=button_hint)).to_dict()
+            try:
+                from .plugins import PluginRegistry
+                _plugins = PluginRegistry()
+            except Exception:
+                _plugins = None
+            return (await follow(page, url, blocker, button_hint=button_hint, plugins=_plugins)).to_dict()
         finally:
             await ctx.close()
 
-    async def _ensure_camoufox_browser(self) -> tuple[Any, str]:
+    async def _ensure_camoufox_browser(self, task_id: str | None = None) -> tuple[Any, str]:
+        if self._camoufox_launch.locked():
+            self._notify_stage(task_id, "browser_wait", {"engine": "camoufox"})
+        async with self._camoufox_launch:
+            return await self._get_camoufox(task_id)
+
+    async def _get_camoufox(self, task_id: str | None) -> tuple[Any, str]:
         """Launch or reuse the slim Camoufox Gecko browser via Playwright Firefox."""
         self._last_used = time.time()
         if self._camoufox_browser:
-            return self._camoufox_browser, "camoufox"
+            if self._camoufox_browser.is_connected():
+                self._notify_stage(task_id, "browser_reuse", {"engine": "camoufox"})
+                return self._camoufox_browser, "camoufox"
+            logger.info("Discarding disconnected Camoufox browser")
+            self._camoufox_browser = None
 
         camoufox_exe = get_camoufox_executable()
         if not camoufox_exe or not camoufox_exe.is_file():
             raise RuntimeError("Camoufox executable is not installed")
 
+        self._notify_stage(task_id, "browser_start", {"engine": "camoufox"})
         ensure_playwright_node_path()
         from playwright.async_api import async_playwright as pw_async_playwright
 

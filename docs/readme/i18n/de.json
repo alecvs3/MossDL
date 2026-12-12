@@ -1,0 +1,113 @@
+{
+  "code": "de",
+  "name": "Deutsch",
+  "language": "Sprache",
+  "skip": "Zum Inhalt",
+  "home": "Startseite",
+  "nav": "Hauptnavigation",
+  "footer": "Fußzeile",
+  "download": "Download",
+  "website": "Website",
+  "app": "App",
+  "features": "Funktionen",
+  "bench": "Leistung",
+  "guide": "Anleitung",
+  "faq": "FAQ",
+  "support": "Hilfe",
+  "privacy": "Datenschutz",
+  "source": "Quellcode",
+  "extension": "Browser-Erweiterung",
+  "license": "Lizenz",
+  "contribute": "Mitmachen",
+  "credits": "Danksagung",
+  "request": "Website vorschlagen",
+  "install": "Installation",
+  "policy": "Codesignatur",
+  "method": "Testverfahren",
+  "limits": "Kompatibilität",
+  "project": "Das Projekt",
+  "contact": "Auf GitHub fragen",
+  "free": "Kostenlos und quelloffen",
+  "title": "Ein Manager für alle Downloads",
+  "intro": "Finde Dateien auf einer Seite, wähle die Verbindung für jeden Download und verwalte die Warteschlange unter Windows, macOS und Linux.",
+  "demo": "MossDL folgt einem Downloadlink, wartet den Countdown ab und zeigt erst den Fortschritt und dann die Datei im Verlauf.",
+  "cards": [
+    [
+      "Dateien in Teilen laden",
+      "Nutze mehrere Verbindungen pro Datei und setze unterbrochene Downloads fort. Begrenze die Geschwindigkeit und die Anzahl gleichzeitiger Downloads."
+    ],
+    [
+      "Seiten durchsuchen",
+      "Füge einen Link ein, um Dateien, Ordner und alternative Downloadquellen zu sehen. Wähle nur die gewünschten Dateien aus."
+    ],
+    [
+      "Neuerscheinungen verfolgen",
+      "Abonniere Kanäle und Sammlungen, um neue Dateien automatisch herunterzuladen."
+    ],
+    [
+      "Verbindung wählen",
+      "Weise jedem Download eine Netzwerkschnittstelle, einen HTTP- oder SOCKS5-Proxy oder einen WireGuard-Tunnel zu."
+    ],
+    [
+      "CAPTCHAs bearbeiten",
+      "MossDL wartet den Countdown ab und meldet sich, wenn eine Website deine Eingabe braucht. Schließe die Prüfung im Browser ab."
+    ]
+  ],
+  "extra": "Der Rust-Kern verwendet standardmäßig 8 und höchstens 32 Verbindungen. Er berechnet für jede Datei den SHA-256-Wert und prüft verfügbare MD5- oder SHA-1-Prüfsummen. Neben direkten Links werden Cloud-Ordner, Click’N’Load sowie unverschlüsselte HLS- und DASH-Streams unterstützt. Der Werbeblocker filtert die untersuchten Seiten.",
+  "archives": "Die automatische Entpackfunktion ist optional. ZIP-, 7z-, TAR- und gzip-Archive werden zunächst in einem temporären Ordner entpackt. Für RAR benötigst du 7-Zip.",
+  "desktop": "Ändere Sprache, Design, Skalierung und Zeilenabstand direkt in der App. Fasse Dateien zu Paketen zusammen und finde fertige Downloads im Verlauf.",
+  "benchTitle": "Platz eins in allen sieben Tests ohne Drosselung",
+  "results": "Wir haben neun Downloadmanager unter Windows 11 mit einem lokalen Server verglichen und alle Dateien per SHA-256 geprüft. Ergebnisse und CSV-Daten stehen zum Abruf bereit.",
+  "single": "Eine Datei mit 1 GiB",
+  "batch": "100 Dateien mit je 10 MiB im Vergleich zu IDM",
+  "drops": "Erzwungene Abbrüche alle 16 MiB",
+  "browser": "MossDL Capture übergibt Links und Downloads aus Chrome, Edge, Brave und Firefox über die lokale Nachrichtenschnittstelle des Browsers an die App.",
+  "capture": "Sende per Rechtsklick einen Link, eine Auswahl oder alle Links einer Seite.",
+  "sync": "Bei geschützten Seiten kannst du die Cookies dieser Website an die App übertragen.",
+  "stream": "Erkenne Medien sowie HLS- und DASH-Streams.",
+  "verify": "Die Installationsdateien sind noch nicht signiert. Lade sie von der offiziellen Release-Seite herunter und vergleiche vor dem Öffnen den SHA-256-Wert mit SHA256SUMS.txt. Windows SmartScreen oder macOS Gatekeeper können eine Warnung anzeigen.",
+  "updates": "Unter Einstellungen → Updates kannst du nach neuen Versionen suchen.",
+  "start": "Erste Schritte",
+  "steps": [
+    [
+      "Link hinzufügen",
+      "Füge eine direkte URL ein oder untersuche eine Seite mit der Linksuche."
+    ],
+    [
+      "Dateien auswählen",
+      "Prüfe Ordner und Downloadquellen und füge die Auswahl der Warteschlange hinzu."
+    ],
+    [
+      "Fortschritt verfolgen",
+      "Prüfe die Geschwindigkeit, pausiere Downloads oder setze sie fort. Fertige Dateien findest du im Verlauf."
+    ]
+  ],
+  "questions": [
+    [
+      "Wo kann ich MossDL herunterladen?",
+      "Wähle unter GitHub Releases im offiziellen Projektarchiv das Installationspaket für dein Betriebssystem."
+    ],
+    [
+      "Wie installiere ich die Erweiterung?",
+      "Suche im Chrome Web Store oder bei Firefox Add-ons nach MossDL Capture. Alternativ findest du die Erweiterung in den Einstellungen der App."
+    ],
+    [
+      "Funktionieren alle Websites?",
+      "MossDL unterstützt direkte Links und viele Filehoster, aber nicht jede Website. Torrents, Magnet-Links und DRM-geschützte Inhalte werden nicht unterstützt."
+    ],
+    [
+      "Kann ich einen Download fortsetzen?",
+      "Ja. MossDL speichert den Fortschritt und kann nach einem Netzwerkausfall oder Neustart fortfahren, sofern der Server dies unterstützt."
+    ],
+    [
+      "Sind MossDownloader, MossDL und MDL dasselbe Projekt?",
+      "Ja. MossDownloader ist der vollständige Name, MossDL die Kurzform und MDL die Abkürzung."
+    ]
+  ],
+  "data": "Die App erfordert kein Konto und sendet weder Nutzungsstatistiken noch Absturzberichte. Protokolle bleiben lokal, Zugangsdaten liegen im Anmeldespeicher des Betriebssystems. Filterlisten, Website-Symbole, Updateprüfungen und optionale CAPTCHA-Dienste können externe Anfragen auslösen.",
+  "connections": "Fällt die gewählte Verbindung aus, stoppt der Transfer. Bei erschöpftem Downloadkontingent kann MossDL jedoch auf eine andere Verbindung wechseln, auch auf die direkte. Wenn du auf ein VPN angewiesen bist, deaktiviere diesen Rückgriff in den Verbindungseinstellungen.",
+  "build": "Installiere Node.js ab 22.6, Rust Stable, Python 3 im PATH und die Voraussetzungen für Tauri. Die Oberfläche verwendet React und Tauri, der Transferkern Rust und die Website-Plugins Python.",
+  "help": "Melde Fehler und Verbesserungsvorschläge auf GitHub. Führe vor einem Pull Request die Prüfungen aus. Melde Sicherheitsprobleme vertraulich.",
+  "requestText": "Füge einen Beispiellink hinzu und beschreibe, was beim Download passiert.",
+  "featureTitle": "Downloads im Griff"
+}

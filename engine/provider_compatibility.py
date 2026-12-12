@@ -101,7 +101,11 @@ def _synthetic_url(manifest: dict[str, Any]) -> str:
         host = f"fixture.{host}.invalid"
     scheme = str((manifest.get("match", {}).get("schemes") or ["https"])[0])
     pattern = str(manifest.get("match", {}).get("path_regex") or ".*")
-    if pattern.startswith("^/("):
+    if "(mod|" in pattern or "/mod/" in pattern:
+        path = "/mod/fixture"
+    elif "projects/" in pattern and "/download" in pattern:
+        path = "/projects/fixture/files/fixture.zip/download"
+    elif pattern.startswith("^/("):
         path = "/file/fixture"
     else:
         match = re.match(r"\^(/[^\\[(|+*?{}]+)", pattern)

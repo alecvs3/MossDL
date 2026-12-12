@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { CaptureCandidate, MediaPlan } from "../api";
 
 export type MediaCaptureOverlayProps = {
@@ -22,6 +23,7 @@ export function isEligibleMediaCandidate(candidate: CaptureCandidate | null): bo
 }
 
 export default function MediaCaptureOverlay({ candidate, open, onClose, onPlan, onImport }: MediaCaptureOverlayProps) {
+  const { t } = useTranslation();
   const [plan, setPlan] = useState<MediaPlan | null>(null);
   const [selectedUrl, setSelectedUrl] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
@@ -36,27 +38,39 @@ export default function MediaCaptureOverlay({ candidate, open, onClose, onPlan, 
       setPlan(next);
       setSelectedUrl(variantUrl(next.selected_variant) ?? candidate.url);
     }).catch((reason: unknown) => {
-      if (!cancelled) setError(reason instanceof Error ? reason.message : "The media manifest could not be inspected");
+      if (!cancelled) setError(reason instanceof Error ? reason.message : t("exploreExt.mediaManifestInspectError"));
     }).finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
-  }, [candidate, onPlan, open]);
+  }, [candidate, onPlan, open, t]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   const variants = useMemo(() => plan?.variants ?? [], [plan]);
   if (!open || !candidate) return null;
   const unsupported = Boolean(plan?.encrypted) || Boolean(error && /drm|encrypt|unsupported/i.test(error));
 
-  return <div className="fixed inset-0 z-30 flex items-start justify-end p-5 bg-black/20" role="presentation" onClick={onClose}>
-    <aside className="w-[min(440px,calc(100vw-40px))] max-h-[calc(100vh-40px)] overflow-auto rounded-lg border border-[var(--border-strong)] bg-[var(--surface-strong)] shadow-2xl p-4" role="dialog" aria-modal="true" aria-label="Media capture options" onClick={(event) => event.stopPropagation()}>
-      <div className="flex items-start justify-between gap-3"><div><p className="eyebrow">MEDIA CAPTURE</p><h3 className="font-semibold">Choose a media variant</h3><p className="text-xs text-[var(--text-muted)] truncate max-w-[340px]">{candidate.filename || candidate.url}</p></div><button className="text-[var(--text-muted)]" onClick={onClose} aria-label="Close media options">×</button></div>
-      {busy && <p className="text-xs text-[var(--text-muted)] mt-4">Inspecting media capabilities…</p>}
-      {unsupported && <div className="mt-4 rounded-md border border-[var(--warning)] px-3 py-2 text-xs text-[var(--warning)]">Encrypted/DRM playback is unsupported or requires user action. No bypass will be attempted.</div>}
+  return <div className="fixed inset-0 z-[110] flex items-start justify-end p-5 bg-black/20" role="presentation" onClick={onClose}>
+    <aside className="w-[min(440px,calc(100vw-40px))] max-h-[calc(100vh-40px)] overflow-auto rounded-lg border border-[var(--border-strong)] bg-[var(--surface-strong)] shadow-2xl p-4" role="dialog" aria-modal="true" aria-label={t("exploreExt.mediaCaptureOptionsAria")} onClick={(event) => event.stopPropagation()}>
+      <div className="flex items-start justify-between gap-3"><div className="min-w-0 flex-1"><p className="eyebrow">{t("exploreExt.mediaCaptureEyebrow")}</p><h3 className="font-semibold">{t("exploreExt.mediaChooseVariant")}</h3><p className="text-xs text-[var(--text-muted)] truncate max-w-[340px]" title={candidate.filename || candidate.url}>{candidate.filename || candidate.url}</p></div><button type="button" className="dlg-close shrink-0" onClick={onClose} aria-label={t("exploreExt.mediaCloseOptionsAria")} title={t("exploreExt.mediaCloseTitle")}>×</button></div>
+      {busy && <p className="text-xs text-[var(--text-muted)] mt-4">{t("exploreExt.mediaInspecting")}</p>}
+      {unsupported && <div className="mt-4 rounded-md border border-[var(--warning)] px-3 py-2 text-xs text-[var(--warning)]">{t("exploreExt.mediaDrmUnsupported")}</div>}
       {error && !unsupported && <div className="mt-4 rounded-md border border-[var(--danger)] px-3 py-2 text-xs text-[var(--danger)]">{error}</div>}
       {!busy && !unsupported && <div className="mt-4 space-y-2">
-        <p className="text-xs text-[var(--text-muted)]">Recommended</p>
-        <label className="flex items-center gap-2 rounded-md border border-[var(--accent-line)] bg-[var(--accent-soft)] px-3 py-2 text-sm"><input type="radio" name="media-variant" checked={selectedUrl === candidate.url || selectedUrl === variantUrl(plan?.selected_variant)} onChange={() => setSelectedUrl(variantUrl(plan?.selected_variant) ?? candidate.url)} />{candidate.filename || "Source media"}<span className="ml-auto text-xs text-[var(--text-muted)]">recommended</span></label>
-        {variants.filter((variant) => variantUrl(variant) && variantUrl(variant) !== selectedUrl).map((variant, index) => { const url = variantUrl(variant)!; return <label key={`${url}-${index}`} className="flex items-center gap-2 rounded-md border border-[var(--border)] px-3 py-2 text-sm"><input type="radio" name="media-variant" checked={selectedUrl === url} onChange={() => setSelectedUrl(url)} />{String(variant.RESOLUTION ?? variant.resolution ?? variant.height ? `${variant.RESOLUTION ?? variant.resolution ?? `${variant.height}p`}` : `Alternative ${index + 1}`)}<span className="ml-auto text-xs text-[var(--text-muted)]">{String(variant.BANDWIDTH ?? variant.bandwidth ?? "")}</span></label>; })}
-        <button className="btn-accent w-full rounded-md px-3 py-2 text-xs mt-3" disabled={!selectedUrl || busy} onClick={() => { setBusy(true); void onImport(candidate, selectedUrl).finally(() => setBusy(false)); }}>Add selected media to Downloads</button>
-        <p className="text-[11px] text-[var(--text-subtle)]">The selected variant is handed to the engine as a normal durable task; the engine owns media assembly and progress.</p>
+        <p className="text-xs text-[var(--text-muted)]">{t("exploreExt.mediaRecommended")}</p>
+        <label className="flex items-center gap-2 rounded-md border border-[var(--accent-line)] bg-[var(--accent-soft)] px-3 py-2 text-sm cursor-pointer transition-colors hover:bg-[var(--surface-06)]"><input type="radio" name="media-variant" className="shrink-0" checked={selectedUrl === candidate.url || selectedUrl === variantUrl(plan?.selected_variant)} onChange={() => setSelectedUrl(variantUrl(plan?.selected_variant) ?? candidate.url)} /><span className="min-w-0 truncate" title={candidate.filename || t("exploreExt.mediaSourceFallback")}>{candidate.filename || t("exploreExt.mediaSourceFallback")}</span><span className="ml-auto shrink-0 text-xs text-[var(--text-muted)]">{t("exploreExt.mediaRecommendedLower")}</span></label>
+        {variants.filter((variant) => variantUrl(variant) && variantUrl(variant) !== selectedUrl).map((variant, index) => { const url = variantUrl(variant)!; const labelText = String(variant.RESOLUTION ?? variant.resolution ?? variant.height ? `${variant.RESOLUTION ?? variant.resolution ?? `${variant.height}p`}` : t("exploreExt.mediaAlternative", { index: index + 1 })); return <label key={`${url}-${index}`} className="flex items-center gap-2 rounded-md border border-[var(--border)] px-3 py-2 text-sm cursor-pointer transition-colors hover:bg-[var(--surface-05)]"><input type="radio" name="media-variant" className="shrink-0" checked={selectedUrl === url} onChange={() => setSelectedUrl(url)} /><span className="min-w-0 truncate" title={labelText}>{labelText}</span><span className="ml-auto shrink-0 text-xs text-[var(--text-muted)]">{String(variant.BANDWIDTH ?? variant.bandwidth ?? "")}</span></label>; })}
+        <button type="button" className="btn-accent w-full rounded-md px-3 py-2 text-xs mt-3" disabled={!selectedUrl || busy} onClick={() => { setBusy(true); void onImport(candidate, selectedUrl).finally(() => setBusy(false)); }}>{t("exploreExt.mediaAddSelected")}</button>
+        <p className="text-[11px] text-[var(--text-subtle)]">{t("exploreExt.mediaEngineOwnershipNote")}</p>
       </div>}
     </aside>
   </div>;

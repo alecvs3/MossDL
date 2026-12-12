@@ -29,6 +29,19 @@ class BareUrlTests(unittest.TestCase):
         self.assertEqual(bare_url("site.zip/files"), "https://site.zip/files")
         self.assertEqual(bare_url("www.example.sh"), "https://www.example.sh")
 
+    def test_code_file_line_fragments_are_not_links(self) -> None:
+        pasted = (
+            "media_hydrator.py#L150-250\n"
+            "service.py#L6575-6670\n"
+            "rust_backend.py#L1-120\n"
+            "Compacting · 31s\n"
+            "README.md#installation\n"
+            "Main.java#L42\n"
+        )
+        self.assertEqual(extract_urls(pasted), [])
+        self.assertIsNone(bare_url("service.py#L6575-6670"))
+        self.assertIsNone(bare_url("readme.md#section"))
+
 
 if __name__ == "__main__":
     unittest.main()

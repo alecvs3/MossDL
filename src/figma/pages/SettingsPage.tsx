@@ -1,5 +1,7 @@
 import React, { useState, useCallback, useContext, useEffect, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import type { AppSettings, Page, SettingsTab } from "../types";
+import { LanguagePicker } from "../components/LanguagePicker";
 import type { RouteProfile, CaptchaChallenge, ProviderAccount, CnlStatus, BrowserBridgeStatus, BrowserSessionRecord } from "../../api";
 import {
   listAccounts,
@@ -54,6 +56,7 @@ export function SettingsPage({
   onCaptchaSkip?: (id: string, generation?: number) => Promise<void>;
   onNavigate?: (page: Page) => void;
 }) {
+  const { t } = useTranslation();
   // "plugins" is a view, not a settings section: nothing in it is a setting.
   const [tab, setTab] = useState<SettingsView>("general");
   const [query, setQuery] = useState("");
@@ -125,7 +128,7 @@ export function SettingsPage({
     void refreshBridgeStatus();
   }, [tab, settings.clickNLoad, refreshCnlStatus, refreshBridgeStatus]);
 
-  const openLink = (url: string) => void openPath(url).catch((error: unknown) => toast(`Couldn't open: ${String(error)}`, { tone: "danger" }));
+  const openLink = (url: string) => void openPath(url).catch((error: unknown) => toast(t("settingsExt.openLinkError", { error: String(error) }), { tone: "danger" }));
 
   const refreshAccounts = useCallback(async () => {
     setLoadingAccounts(true);
@@ -133,11 +136,11 @@ export function SettingsPage({
       const data = await listAccounts();
       setAccountsList(data);
     } catch (error) {
-      setAccountError(`Couldn't load accounts: ${error instanceof Error ? error.message : String(error)}`);
+      setAccountError(t("settingsExt.accountsLoadError", { error: error instanceof Error ? error.message : String(error) }));
     } finally {
       setLoadingAccounts(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (tab === "accounts") {
@@ -158,13 +161,13 @@ export function SettingsPage({
         account_type: newAccType,
         secret_value: newAccSecret.trim(),
       });
-      setAccountSuccess(`Account '${newAccLabel}' saved successfully!`);
+      setAccountSuccess(t("settingsExt.accountSaved", { label: newAccLabel }));
       setNewAccLabel("");
       setNewAccSecret("");
       setShowAddAccount(false);
       void refreshAccounts();
     } catch (err) {
-      setAccountError(err instanceof Error ? err.message : "Failed to save account");
+      setAccountError(err instanceof Error ? err.message : t("settingsExt.accountSaveError"));
     }
   };
 
@@ -173,7 +176,7 @@ export function SettingsPage({
       await deleteAccount(accountId);
       void refreshAccounts();
     } catch (err) {
-      setAccountError(err instanceof Error ? err.message : "Failed to delete account");
+      setAccountError(err instanceof Error ? err.message : t("settingsExt.accountDeleteError"));
     }
   };
 
@@ -185,7 +188,7 @@ export function SettingsPage({
     try {
       await onCaptchaSolve(id, solution);
     } catch (error) {
-      setCaptchaError(error instanceof Error ? error.message : "Could not solve CAPTCHA");
+      setCaptchaError(error instanceof Error ? error.message : t("settingsExt.captchaSolveError"));
     } finally {
       setCaptchaBusy(null);
     }
@@ -197,7 +200,7 @@ export function SettingsPage({
     try {
       await onCaptchaSkip(id);
     } catch (error) {
-      setCaptchaError(error instanceof Error ? error.message : "Could not skip CAPTCHA");
+      setCaptchaError(error instanceof Error ? error.message : t("settingsExt.captchaSkipError"));
     } finally {
       setCaptchaBusy(null);
     }
@@ -213,16 +216,16 @@ export function SettingsPage({
   );
 
   const tabs: { id: SettingsView; icon: string; label: string }[] = [
-    { id: "general", icon: ic.settings, label: "General" },
-    { id: "media", icon: ic.play, label: "Media & Video" },
-    { id: "network", icon: ic.network, label: "Network" },
-    { id: "appearance", icon: ic.eye, label: "Appearance" },
-    { id: "notifications", icon: ic.bell, label: "Alerts" },
-    { id: "captcha", icon: ic.shield, label: "CAPTCHA" },
-    { id: "shortcuts", icon: ic.terminal, label: "Shortcuts" },
-    { id: "routes", icon: ic.wifi, label: "Connections" },
-    { id: "accounts", icon: ic.userCheck, label: "Accounts" },
-    { id: "plugins", icon: ic.layers, label: "Plugins" },
+    { id: "general", icon: ic.settings, label: t("settings.tabs.general") },
+    { id: "media", icon: ic.play, label: t("settings.tabs.media") },
+    { id: "network", icon: ic.network, label: t("settings.tabs.network") },
+    { id: "appearance", icon: ic.eye, label: t("settings.tabs.appearance") },
+    { id: "notifications", icon: ic.bell, label: t("settings.tabs.notifications") },
+    { id: "captcha", icon: ic.shield, label: t("settings.tabs.captcha") },
+    { id: "shortcuts", icon: ic.terminal, label: t("settings.tabs.shortcuts") },
+    { id: "routes", icon: ic.wifi, label: t("routes.title") },
+    { id: "accounts", icon: ic.userCheck, label: t("settings.tabs.accounts") },
+    { id: "plugins", icon: ic.layers, label: t("settings.tabs.plugins") },
   ];
 
   const results = searchSettings(entries, query, (id) => tabs.find((t) => t.id === id)?.label ?? id);
@@ -273,7 +276,7 @@ export function SettingsPage({
       {/* subnav */}
       <div
         className="w-44 shrink-0 overflow-y-auto pt-1 px-2 space-y-0.5"
-        style={{ borderRight: "1px solid var(--line-06)" }}
+        style={{ borderInlineEnd: "1px solid var(--line-06)" }}
       >
         <p
           style={{
@@ -283,36 +286,36 @@ export function SettingsPage({
             padding: "10px 6px 8px",
           }}
         >
-          Settings
+          {t("settings.title")}
         </p>
         <SettingsSearchBox query={query} onChange={setQuery} onOpenFirst={() => { if (results[0]) openResult(results[0]); }} />
-        {tabs.map((t) => (
+        {tabs.map((item) => (
           <button
-            key={t.id}
-            onClick={() => showTab(t.id)}
-            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md transition-all text-left"
+            key={item.id}
+            onClick={() => showTab(item.id)}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md transition-all text-start cursor-pointer"
             style={{
-              background: tab === t.id ? "var(--accent-soft)" : "transparent",
-              color: tab === t.id ? "var(--accent-light)" : "var(--ink-60)",
+              background: tab === item.id ? "var(--accent-soft)" : "transparent",
+              color: tab === item.id ? "var(--accent-light)" : "var(--ink-60)",
               fontSize: "11px",
               fontWeight: 500,
-              border: tab === t.id ? "1px solid var(--accent-line)" : "1px solid transparent",
+              border: tab === item.id ? "1px solid var(--accent-line)" : "1px solid transparent",
             }}
             onMouseEnter={(e) => {
-              if (tab !== t.id) e.currentTarget.style.background = "var(--surface-05)";
+              if (tab !== item.id) e.currentTarget.style.background = "var(--surface-05)";
             }}
             onMouseLeave={(e) => {
-              if (tab !== t.id) e.currentTarget.style.background = "transparent";
+              if (tab !== item.id) e.currentTarget.style.background = "transparent";
             }}
           >
-            <Icon d={t.icon} size={12} />
-            {t.label}
+            <Icon d={item.icon} size={12} />
+            {item.label}
           </button>
         ))}
       </div>
 
       {/* content */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-6">
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6">
         {query.trim() && (
           <SettingsResults
             query={query}
@@ -331,27 +334,39 @@ export function SettingsPage({
         {/* ── GENERAL ─────────────────────────────────────────── */}
         {tab === "general" && (
           <>
-            <SectionLabel title="Startup" />
-            <SettingRow label="Launch on startup" sub="Start MossDL when Windows boots">
+            <SectionLabel title={t("settings.sections.language")} />
+            <SettingRow
+              settingId="Display language"
+              label={t("settings.rows.displayLanguage")}
+              sub={t("settings.rows.displayLanguageSub")}
+            >
+              <LanguagePicker
+                value={settings.language}
+                onChange={(code) => onSettingChange?.("appearance", "language", code)}
+              />
+            </SettingRow>
+            <SectionLabel title={t("settingsExt.sectionStartup")} />
+            <SettingRow settingId="Launch on startup" label={t("settingsExt.launchOnStartup")} sub={t("settingsExt.launchOnStartupSub")}>
               <Toggle on={settings.startWithWindows} onToggle={() => tog("startWithWindows")} />
             </SettingRow>
-            <SettingRow label="Minimize to tray" sub="Keep running in tray when closed">
+            <SettingRow settingId="Minimize to tray" label={t("settingsExt.minimizeToTray")} sub={t("settingsExt.minimizeToTraySub")}>
               <Toggle on={settings.systemTray} onToggle={() => tog("systemTray")} />
             </SettingRow>
-            <SettingRow label="Resume on launch" sub="Auto-resume unfinished downloads">
+            <SettingRow settingId="Resume on launch" label={t("settingsExt.resumeOnLaunch")} sub={t("settingsExt.resumeOnLaunchSub")}>
               <Toggle on={settings.autoStart} onToggle={() => tog("autoStart")} />
             </SettingRow>
-            <SettingRow label="Clipboard watcher" sub="Capture copied links into LinkGrabber">
+            <SettingRow settingId="Clipboard watcher" label={t("settingsExt.clipboardWatcher")} sub={t("settingsExt.clipboardWatcherSub")}>
               <Toggle on={settings.clipboardWatcher} onToggle={() => tog("clipboardWatcher")} />
             </SettingRow>
             <SettingRow
-              label="Click'N'Load (CNL2)"
+              settingId="Click'N'Load (CNL2)"
+              label={t("settingsExt.clickNLoad")}
               sub={
                 cnlStatus?.state === "port_in_use"
-                  ? "Port 9666 is already in use (another downloader may be listening)"
+                  ? t("settingsExt.cnlPortInUseSub")
                   : cnlStatus?.state === "error" && cnlStatus.error
-                    ? `Listener error: ${cnlStatus.error}`
-                    : "Listen on 127.0.0.1:9666 for browser Click'N'Load links into LinkGrabber"
+                    ? t("settingsExt.cnlListenerError", { error: cnlStatus.error })
+                    : t("settingsExt.cnlSub")
               }
             >
               <div className="flex items-center gap-2">
@@ -359,38 +374,38 @@ export function SettingsPage({
                   <span
                     className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
                       cnlStatus.state === "listening"
-                        ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/25"
+                        ? "text-[var(--success)] bg-emerald-500/10 border-emerald-500/25"
                         : cnlStatus.state === "port_in_use" || cnlStatus.state === "error"
-                          ? "text-amber-300 bg-amber-500/10 border-amber-500/25"
+                          ? "text-[var(--warning)] bg-amber-500/10 border-amber-500/25"
                           : "text-[var(--ink-60)] bg-[var(--surface-06)] border-[var(--line-09)]"
                     }`}
                   >
                     {cnlStatus.state === "listening"
-                      ? `Listening :${cnlStatus.port}`
+                      ? t("settingsExt.cnlListening", { port: cnlStatus.port })
                       : cnlStatus.state === "port_in_use"
-                        ? "Port 9666 in use"
+                        ? t("settingsExt.cnlPortInUseBadge")
                         : cnlStatus.state === "error"
-                          ? "Bind error"
-                          : "Stopped"}
+                          ? t("settingsExt.cnlBindErrorBadge")
+                          : t("settingsExt.cnlStoppedBadge")}
                   </span>
                 )}
                 {Boolean(settings.clickNLoad) && (cnlStatus?.state === "port_in_use" || cnlStatus?.state === "error") && (
                   <button
                     type="button"
                     disabled={cnlBusy}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors disabled:opacity-50"
+                    className="px-2 py-0.5 rounded text-[11px] font-medium text-[var(--ink-85)] bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors disabled:opacity-50 cursor-pointer"
                     onClick={async () => {
                       setCnlBusy(true);
                       try {
                         setCnlStatus(await retryCnlBind());
                       } catch (error) {
-                        toast(`Retry failed: ${String(error)}`, { tone: "danger" });
+                        toast(t("settingsExt.cnlRetryFailed", { error: String(error) }), { tone: "danger" });
                       } finally {
                         setCnlBusy(false);
                       }
                     }}
                   >
-                    Retry
+                    {t("common.retry")}
                   </button>
                 )}
                 <Toggle
@@ -403,11 +418,11 @@ export function SettingsPage({
                 />
               </div>
             </SettingRow>
-            <SettingRow label="Setup Wizard" sub="Launch the initial configuration wizard">
+            <SettingRow settingId="Setup Wizard" label={t("wizard.title")} sub={t("settingsExt.setupWizardSub")}>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  className="px-2.5 py-1 rounded text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors"
+                  className="px-2.5 py-1 rounded text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors cursor-pointer"
                   onClick={() => {
                     try {
                       localStorage.removeItem("onboarding_dismissed");
@@ -415,30 +430,33 @@ export function SettingsPage({
                     onSettingChange?.("general", "onboardingCompleted", false);
                   }}
                 >
-                  Launch Wizard
+                  {t("settingsExt.launchWizard")}
                 </button>
                 {import.meta.env.DEV && (
                   <button
                     type="button"
-                    title="Dev-only: test the onboarding wizard pretending zero prerequisites are installed. Downloads go to a temp folder and delete immediately after verification."
-                    className="px-2.5 py-1 rounded text-xs font-medium text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 transition-colors"
+                    title={t("settingsExt.testFreshSandboxTitle")}
+                    className="px-2.5 py-1 rounded text-xs font-medium text-[var(--warning)] bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 transition-colors cursor-pointer"
                     onClick={() => {
                       window.dispatchEvent(new CustomEvent("mossdl:open-fresh-sandbox-wizard"));
                     }}
                   >
-                    Test Fresh Sandbox
+                    {t("settingsExt.testFreshSandbox")}
                   </button>
                 )}
               </div>
             </SettingRow>
             <SettingRow
-              label="Browser Extension"
+              settingId="Browser Extension"
+              label={t("wizard.steps.extension.label")}
               sub={
                 bridgeStatus?.issues?.length
-                  ? `Bridge needs repair: ${bridgeStatus.issues[0]}`
+                  ? t("settingsExt.bridgeNeedsRepairSub", { issue: bridgeStatus.issues[0] })
                   : bridgeStatus?.installed
-                    ? `MossDL Capture connected for ${Object.entries(bridgeStatus.browsers || {}).filter(([, ok]) => ok).map(([name]) => name).join(", ")}`
-                    : "MossDL Capture for Chrome, Edge, Brave, and Firefox"
+                    ? t("settingsExt.bridgeConnectedSub", {
+                        browsers: Object.entries(bridgeStatus.browsers || {}).filter(([, ok]) => ok).map(([name]) => name).join(", "),
+                      })
+                    : t("settingsExt.bridgeDefaultSub")
               }
             >
               <div className="flex flex-wrap items-center justify-end gap-2">
@@ -446,67 +464,68 @@ export function SettingsPage({
                   <span
                     className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
                       bridgeStatus.installed && bridgeStatus.host_exists !== false
-                        ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/25"
-                        : "text-amber-300 bg-amber-500/10 border-amber-500/25"
+                        ? "text-[var(--success)] bg-emerald-500/10 border-emerald-500/25"
+                        : "text-[var(--warning)] bg-amber-500/10 border-amber-500/25"
                     }`}
                     title={
                       bridgeStatus.issues?.length
                         ? bridgeStatus.issues.join("\n")
                         : Object.entries(bridgeStatus.browsers || {})
-                            .map(([b, ok]) => `${b}: ${ok ? "ready" : "missing"}`)
+                            .map(([b, ok]) => `${b}: ${ok ? t("settingsExt.mediaFfmpegReadyWord") : t("settingsExt.bridgeMissingWord")}`)
                             .join(", ")
                     }
                   >
                     {bridgeStatus.installed && bridgeStatus.host_exists !== false
-                      ? (bridgeStatus.bridge_active ? "Connected" : "Registered")
-                      : "Needs repair"}
+                      ? (bridgeStatus.bridge_active ? t("settingsExt.statusConnected") : t("settingsExt.statusRegistered"))
+                      : t("settingsExt.statusNeedsRepair")}
                   </span>
                 )}
                 {bridgeStatus && (
                   <button
                     type="button"
                     disabled={bridgeBusy}
-                    className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors disabled:opacity-50"
+                    className="px-2.5 py-1 rounded text-xs font-medium text-[var(--ink-85)] bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors disabled:opacity-50 cursor-pointer"
                     onClick={async () => {
                       setBridgeBusy(true);
                       try {
                         const updated = await repairBrowserBridge();
                         if (updated) setBridgeStatus(updated);
                         if (updated?.installed) {
-                          toast("Browser extension bridge repaired", { tone: "ok" });
+                          toast(t("settingsExt.bridgeRepairedToast"), { tone: "ok" });
                         } else {
-                          toast(`Repair incomplete: ${updated?.issues?.[0] || "check registration"}`, { tone: "danger" });
+                          toast(t("settingsExt.bridgeRepairIncompleteToast", { issue: updated?.issues?.[0] || t("settingsExt.bridgeCheckRegistration") }), { tone: "danger" });
                         }
                       } catch (error) {
-                        toast(`Repair failed: ${String(error)}`, { tone: "danger" });
+                        toast(t("settingsExt.bridgeRepairFailedToast", { error: String(error) }), { tone: "danger" });
                       } finally {
                         setBridgeBusy(false);
                       }
                     }}
                   >
-                    {bridgeBusy ? "Repairing…" : "Repair browser connection"}
+                    {bridgeBusy ? t("settingsExt.bridgeRepairing") : t("settingsExt.bridgeRepairBtn")}
                   </button>
                 )}
                 <button
                   type="button"
-                  className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5"
+                  className="px-2.5 py-1 rounded text-xs font-medium text-[var(--ink-85)] bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5 cursor-pointer"
                   onClick={() => openLink(EXTENSION_STORES.chrome.url)}
                 >
-                  Chrome Store <Icon d={ic.externalLink} size={11} />
+                  {t("settingsExt.chromeStore")} <Icon d={ic.externalLink} size={11} />
                 </button>
                 <button
                   type="button"
-                  className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5"
+                  className="px-2.5 py-1 rounded text-xs font-medium text-[var(--ink-85)] bg-[var(--surface-08)] hover:bg-[var(--surface-12)] border border-[var(--line-09)] transition-colors flex items-center gap-1.5 cursor-pointer"
                   onClick={() => openLink(EXTENSION_STORES.firefox.url)}
                 >
-                  Firefox AMO <Icon d={ic.externalLink} size={11} />
+                  {t("settingsExt.firefoxAmo")} <Icon d={ic.externalLink} size={11} />
                 </button>
               </div>
             </SettingRow>
             {sharedSessions.length > 0 && (
               <SettingRow
-                label="Shared site logins"
-                sub="Browser cookies shared with MossDL (stored in OS keyring)"
+                settingId="Shared site logins"
+                label={t("settingsExt.sharedLogins")}
+                sub={t("settingsExt.sharedLoginsSub")}
               >
                 <div className="flex flex-wrap items-center justify-end gap-1.5">
                   {sharedSessions.map((session) => (
@@ -517,15 +536,15 @@ export function SettingsPage({
                       <span>{session.domain} · {session.cookie_count}</span>
                       <button
                         type="button"
-                        className="text-[var(--ink-60)] hover:text-white transition-colors"
-                        title={`Clear shared login for ${session.domain}`}
+                        className="text-[var(--ink-60)] hover:text-[var(--ink-90)] transition-colors cursor-pointer"
+                        title={t("settingsExt.clearSharedLoginTitle", { domain: session.domain })}
                         onClick={async () => {
                           try {
                             await clearBrowserSession(session.domain);
                             setSharedSessions((prev) => prev.filter((item) => item.domain !== session.domain));
-                            toast(`Cleared shared login for ${session.domain}`, { tone: "ok" });
+                            toast(t("settingsExt.clearedSharedLoginToast", { domain: session.domain }), { tone: "ok" });
                           } catch (error) {
-                            toast(`Could not clear session: ${String(error)}`, { tone: "danger" });
+                            toast(t("settingsExt.clearSessionError", { error: String(error) }), { tone: "danger" });
                           }
                         }}
                       >
@@ -536,19 +555,21 @@ export function SettingsPage({
                 </div>
               </SettingRow>
             )}
-            <SectionLabel title="Storage" />
-            <SettingRow label="Default save location" sub="Where files are saved by default">
+            <SectionLabel title={t("settings.sections.storage")} />
+            <SettingRow settingId="Default save location" label={t("settingsExt.defaultSaveLocation")} sub={t("settingsExt.defaultSaveLocationSub")}>
               <div className="flex items-center gap-1.5">
                 <input
                   type="text"
                   className="win-input"
                   value={settings.savePath}
                   onChange={(e) => set("savePath", e.target.value)}
-                  style={{ width: "140px" }}
+                  style={{ width: "220px" }}
                 />
                 <button
                   type="button"
-                  className="w-7 h-7 rounded-md flex items-center justify-center"
+                  title={t("settingsExt.chooseDefaultSaveFolder")}
+                  aria-label={t("settingsExt.chooseDefaultSaveFolder")}
+                  className="w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--surface-12)] hover:text-[var(--ink-90)]"
                   onClick={() => {
                     const pick = onPickDirectory?.();
                     if (pick)
@@ -566,18 +587,18 @@ export function SettingsPage({
                 </button>
               </div>
             </SettingRow>
-            <SettingRow label="Clear history on exit" sub="Remove completed items on close">
+            <SettingRow settingId="Clear history on exit" label={t("settingsExt.clearHistoryOnExit")} sub={t("settingsExt.clearHistoryOnExitSub")}>
               <Toggle on={settings.clearOnExit} onToggle={() => tog("clearOnExit")} />
             </SettingRow>
-            <SettingRow label="Clear downloads on startup" sub="Start with an empty download list and remove incomplete .part files on launch">
+            <SettingRow settingId="Clear downloads on startup" label={t("settingsExt.clearDownloadsOnStartup")} sub={t("settingsExt.clearDownloadsOnStartupSub")}>
               <Toggle on={settings.clearOnStartup ?? false} onToggle={() => set("clearOnStartup", !(settings.clearOnStartup ?? false))} />
             </SettingRow>
-            <SettingRow label="Confirm before clearing" sub="Ask before removing finished downloads from the list">
+            <SettingRow settingId="Confirm before clearing" label={t("settingsExt.confirmBeforeClearing")} sub={t("settingsExt.confirmBeforeClearingSub")}>
               <Toggle on={settings.confirmClear ?? true} onToggle={() => set("confirmClear", !(settings.confirmClear ?? true))} />
             </SettingRow>
             <UpdateSettings />
-            <SectionLabel title="Downloads" />
-            <SettingRow label="Max concurrent downloads" sub="Downloads running simultaneously">
+            <SectionLabel title={t("settings.tabs.downloads")} />
+            <SettingRow settingId="Max concurrent downloads" label={t("settingsExt.maxConcurrent")} sub={t("settingsExt.maxConcurrentSub")}>
               <select
                 className="win-select"
                 value={settings.maxConcurrent}
@@ -588,11 +609,11 @@ export function SettingsPage({
                 ))}
               </select>
             </SettingRow>
-            <SettingRow label="Retry failed downloads" sub="Auto-retry on connection error">
+            <SettingRow settingId="Retry failed downloads" label={t("settingsExt.retryFailed")} sub={t("settingsExt.retryFailedSub")}>
               <Toggle on={settings.retryFailed} onToggle={() => tog("retryFailed")} />
             </SettingRow>
             {settings.retryFailed && (
-              <SettingRow label="Retry attempts" sub="Attempts before giving up" indent>
+              <SettingRow settingId="Retry attempts" label={t("settingsExt.retryAttempts")} sub={t("settingsExt.retryAttemptsSub")} indent>
                 <select
                   className="win-select"
                   value={settings.retryCount}
@@ -605,8 +626,19 @@ export function SettingsPage({
               </SettingRow>
             )}
             <SettingRow
-              label="Keep multi-part archives in their own folder"
-              sub="Save, extract, and group multi-part archive files inside a single package folder"
+              settingId="Auto-extract downloaded archives"
+              label={t("settingsExt.autoExtractArchives", "Auto-extract downloaded archives")}
+              sub={t("settingsExt.autoExtractArchivesSub", "Automatically extract .rar, .zip, .7z, .tar, and multi-part archives when downloads finish")}
+            >
+              <Toggle
+                on={settings.autoExtractArchives ?? true}
+                onToggle={() => set("autoExtractArchives", !(settings.autoExtractArchives ?? true))}
+              />
+            </SettingRow>
+            <SettingRow
+              settingId="Keep multi-part archives in their own folder"
+              label={t("settingsExt.packageSubfolder")}
+              sub={t("settingsExt.packageSubfolderSub")}
             >
               <Toggle
                 on={settings.packageSubfolder ?? true}
@@ -614,8 +646,9 @@ export function SettingsPage({
               />
             </SettingRow>
             <SettingRow
-              label="Delete archive parts after extraction"
-              sub="Remove .rar and split archive part files once extraction succeeds"
+              settingId="Delete archive parts after extraction"
+              label={t("settingsExt.deleteArchivesAfterExtract")}
+              sub={t("settingsExt.deleteArchivesAfterExtractSub")}
             >
               <Toggle
                 on={settings.deleteArchivesAfterExtract ?? true}
@@ -623,8 +656,9 @@ export function SettingsPage({
               />
             </SettingRow>
             <SettingRow
-              label="Host cooldown decisions"
-              sub="Which engine decides when a busy site needs a break. Compare runs both and logs where they differ."
+              settingId="Host cooldown decisions"
+              label={t("settingsExt.hostCooldownDecisions")}
+              sub={t("settingsExt.hostCooldownDecisionsSub")}
             >
               <select
                 className="win-select"
@@ -632,7 +666,7 @@ export function SettingsPage({
                 onChange={(e) => set("hostControl", e.target.value)}
               >
                 <option value="python">Python</option>
-                <option value="shadow">Python, compared with Rust</option>
+                <option value="shadow">{t("settingsExt.hostControlShadow")}</option>
                 <option value="rust">Rust</option>
               </select>
             </SettingRow>
@@ -642,12 +676,12 @@ export function SettingsPage({
         {/* ── NETWORK ─────────────────────────────────────────── */}
         {tab === "network" && (
           <>
-            <SectionLabel title="Speed" />
-            <SettingRow label="Limit download speed" sub="Cap bandwidth used by MossDL">
+            <SectionLabel title={t("downloads.columns.speed")} />
+            <SettingRow settingId="Limit download speed" label={t("settingsExt.limitDownloadSpeed")} sub={t("settingsExt.limitDownloadSpeedSub")}>
               <Toggle on={settings.speedLimit} onToggle={() => tog("speedLimit")} />
             </SettingRow>
             {settings.speedLimit && (
-              <SettingRow label="Speed cap" sub="Maximum download speed" indent>
+              <SettingRow settingId="Speed cap" label={t("settingsExt.speedCap")} sub={t("settingsExt.speedCapSub")} indent>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
@@ -660,12 +694,12 @@ export function SettingsPage({
                 </div>
               </SettingRow>
             )}
-            <SectionLabel title="Proxy" />
-            <SettingRow label="Use proxy server" sub="Route downloads through a proxy">
+            <SectionLabel title={t("settingsExt.sectionProxy")} />
+            <SettingRow settingId="Use proxy server" label={t("settingsExt.useProxyServer")} sub={t("settingsExt.useProxyServerSub")}>
               <Toggle on={settings.proxy} onToggle={() => tog("proxy")} />
             </SettingRow>
             {settings.proxy && (
-              <SettingRow label="Proxy address" sub="Format: host:port" indent>
+              <SettingRow settingId="Proxy address" label={t("settingsExt.proxyAddress")} sub={t("settingsExt.proxyAddressSub")} indent>
                 <input
                   type="text"
                   className="win-input"
@@ -676,8 +710,8 @@ export function SettingsPage({
                 />
               </SettingRow>
             )}
-            <SectionLabel title="Connections" />
-            <SettingRow label="Connections per file" sub="Parallel segments per download">
+            <SectionLabel title={t("routes.title")} />
+            <SettingRow settingId="Connections per file" label={t("settingsExt.connectionsPerFile")} sub={t("settingsExt.connectionsPerFileSub")}>
               <select
                 className="win-select"
                 value={settings.connectionsPerFile}
@@ -688,7 +722,7 @@ export function SettingsPage({
                 ))}
               </select>
             </SettingRow>
-            <SettingRow label="Timeout" sub="Seconds before stalled connection drops">
+            <SettingRow settingId="Timeout" label={t("settingsExt.timeout")} sub={t("settingsExt.timeoutSub")}>
               <select
                 className="win-select"
                 value={settings.timeoutSeconds}
@@ -717,10 +751,12 @@ export function SettingsPage({
         {/* ── APPEARANCE ──────────────────────────────────────── */}
         {tab === "appearance" && (
           <>
-            <SectionLabel title="Theme" />
+            <SectionLabel title={t("settings.sections.theme")} />
             <div className="theme-gallery">
               {THEMES.map((theme) => {
                 const active = (settings.themeName || "midnight") === theme.id;
+                const themeName = t(`themes.${theme.id}.name`, { defaultValue: theme.name });
+                const themeDesc = t(`themes.${theme.id}.description`, { defaultValue: theme.description });
                 return (
                   <button
                     key={theme.id}
@@ -732,7 +768,7 @@ export function SettingsPage({
                     }}
                     className={`theme-card${active ? " active" : ""}`}
                     aria-pressed={active}
-                    title={theme.description}
+                    title={themeDesc}
                   >
                     <span className="theme-swatch" style={{ background: theme.preview.base }}>
                       <span style={{ background: theme.preview.surface }} />
@@ -740,41 +776,39 @@ export function SettingsPage({
                       <span style={{ background: theme.preview.success }} />
                       <span style={{ background: theme.preview.warning }} />
                     </span>
-                    <span className="theme-name">{theme.name}</span>
-                    <span className="theme-sub">{theme.description}</span>
+                    <span className="theme-name">{themeName}</span>
+                    <span className="theme-sub">{themeDesc}</span>
                   </button>
                 );
               })}
             </div>
 
-            <SectionLabel title="Window" />
-            <SettingRow label="Frosted glass window" sub="On: stronger Acrylic blur. Off: subtler Mica tint. Windows draws both.">
+            <SectionLabel title={t("settingsExt.sectionWindow")} />
+            <SettingRow settingId="Frosted glass window" label={t("settingsExt.frostedGlassWindow")} sub={t("settingsExt.frostedGlassWindowSub")}>
               <Toggle on={settings.acrylic} onToggle={() => tog("acrylic")} />
             </SettingRow>
-            <SettingRow label="Row size" sub="Density of the download list">
+            <SettingRow settingId="Row size" label={t("settingsExt.rowSize")} sub={t("settingsExt.rowSizeSub")}>
               <div className="segmented">
                 {(["small", "medium", "large"] as const).map((s) => (
                   <button
                     key={s}
+                    type="button"
                     className={`segmented-btn${settings.rowSize === s ? " active" : ""}`}
                     onClick={() => set("rowSize", s)}
-                    style={{
-                      color: settings.rowSize === s ? "rgba(255,255,255,0.9)" : undefined,
-                      background: settings.rowSize === s ? "rgba(0,120,212,0.35)" : undefined,
-                    }}
                   >
-                    {s.charAt(0).toUpperCase() + s.slice(1)}
+                    {t(`settingsExt.rowSize_${s}`)}
                   </button>
                 ))}
               </div>
             </SettingRow>
-            <SettingRow label="Show speed indicators" sub="Live speed next to active downloads">
+            <SettingRow settingId="Show speed indicators" label={t("settingsExt.showSpeedIndicators")} sub={t("settingsExt.showSpeedIndicatorsSub")}>
               <Toggle on={settings.showSpeeds} onToggle={() => tog("showSpeeds")} />
             </SettingRow>
-            <SectionLabel title="Display & Accessibility Scaling" />
+            <SectionLabel title={t("settingsExt.sectionDisplayScaling")} />
             <SettingRow
-              label="Interface scale"
-              sub="Scales entire UI (menus, toolbars, fonts, dialogs) for optimal legibility"
+              settingId="Interface scale"
+              label={t("settings.sections.layout")}
+              sub={t("settingsExt.interfaceScaleSub")}
             >
               <div className="segmented">
                 {(["100%", "110%", "125%", "150%", "Auto"] as const).map((sc) => {
@@ -782,81 +816,85 @@ export function SettingsPage({
                   return (
                     <button
                       key={sc}
+                      type="button"
                       className={`segmented-btn${active ? " active" : ""}`}
                       onClick={() => set("uiScale", sc)}
-                      style={{
-                        color: active ? "rgba(255,255,255,0.9)" : undefined,
-                        background: active ? "rgba(0,120,212,0.35)" : undefined,
-                      }}
                     >
-                      {sc}
+                      {sc === "Auto" ? t("common.auto") : sc}
                     </button>
                   );
                 })}
               </div>
             </SettingRow>
             <SettingRow
-              label="Auto-enlarge on Fullscreen / Ultrawide"
-              sub="Dynamically enlarges interface elements and typography on wide monitors and maximized windows"
+              settingId="Auto-enlarge on Fullscreen / Ultrawide"
+              label={t("settingsExt.autoEnlargeFullscreen")}
+              sub={t("settingsExt.autoEnlargeFullscreenSub")}
             >
               <Toggle
                 on={settings.autoFullscreenScale ?? true}
                 onToggle={() => tog("autoFullscreenScale")}
               />
             </SettingRow>
-            <SectionLabel title="Color" />
-            <SettingRow label="Color mode">
+            <SectionLabel title={t("settings.sections.color")} />
+            <SettingRow settingId="Color mode" label={t("settings.rows.colorMode")}>
               <select
                 className="win-select"
-                value={settings.colorMode}
+                value={String(settings.colorMode || "dark").toLowerCase()}
                 onChange={(e) => set("colorMode", e.target.value)}
               >
-                <option>Dark</option>
-                <option>Light</option>
-                <option>System</option>
+                <option value="dark">{t("settings.colorModes.dark")}</option>
+                <option value="light">{t("settings.colorModes.light")}</option>
+                <option value="system">{t("settings.colorModes.system")}</option>
               </select>
             </SettingRow>
-            <SettingRow label="Accent color" sub="Matches your Windows accent">
+            <SettingRow settingId="Accent color" label={t("settings.rows.accentColor")} sub={t("settings.rows.accentColorSub")}>
               <div className="flex items-center gap-1.5">
-                {["var(--accent)", "#107C10", "#E81123", "#9333ea", "#ea580c"].map((c) => (
+                {([
+                  ["var(--accent)", t("settingsExt.accentDefault")],
+                  ["#107C10", t("settingsExt.accentGreen")],
+                  ["#E81123", t("settingsExt.accentRed")],
+                  ["#9333ea", t("settingsExt.accentPurple")],
+                  ["#ea580c", t("settingsExt.accentOrange")],
+                ] as const).map(([c, label]) => (
                   <button
                     key={c}
+                    type="button"
+                    aria-label={label}
+                    title={label}
                     onClick={() => set("colorAccent", c)}
-                    className="w-5 h-5 rounded-full transition-all"
+                    className="w-5 h-5 rounded-full transition-all cursor-pointer"
                     style={{
                       background: c,
-                      boxShadow: settings.colorAccent === c ? `0 0 0 2px #fff, 0 0 0 4px ${c}` : "none",
+                      boxShadow: settings.colorAccent === c ? `0 0 0 2px var(--text-primary), 0 0 0 4px ${c}` : "none",
                     }}
                   />
                 ))}
               </div>
             </SettingRow>
-            <SectionLabel title="Language" />
-            <SettingRow label="Display language">
-              <select
-                className="win-select"
+            <SectionLabel title={t("settings.sections.language")} />
+            <SettingRow
+              settingId="Display language"
+              label={t("settings.rows.displayLanguage")}
+              sub={t("settings.rows.displayLanguageSub")}
+            >
+              <LanguagePicker
                 value={settings.language}
-                onChange={(e) => set("language", e.target.value)}
-              >
-                <option>English (US)</option>
-                <option>Deutsch</option>
-                <option>Español</option>
-                <option>Français</option>
-                <option>日本語</option>
-              </select>
+                onChange={(code) => set("language", code)}
+              />
             </SettingRow>
-            <SectionLabel title="Typography" />
-            <SettingRow label="Interface font" sub="Choose the typeface used throughout the application">
+            <SectionLabel title={t("settings.sections.typography")} />
+            <SettingRow settingId="Interface font" label={t("settings.rows.interfaceFont")} sub={t("settings.rows.interfaceFontSub")}>
               <select
                 className="win-select"
                 value={settings.fontFamily || "Inter"}
                 onChange={(e) => set("fontFamily", e.target.value)}
               >
-                <option value="Inter">Inter (Default)</option>
-                <option value="Segoe UI">Segoe UI (System)</option>
+                <option value="Inter">{t("settingsExt.fontInterDefault")}</option>
+                <option value="Segoe UI">{t("settingsExt.fontSegoeSystem")}</option>
                 <option value="Roboto">Roboto</option>
-                <option value="JetBrains Mono">JetBrains Mono (Monospace)</option>
-                <option value="system-ui">System Default</option>
+                <option value="JetBrains Mono">{t("settingsExt.fontJetBrainsMono")}</option>
+                <option value="system-ui">{t("settingsExt.fontSystemDefault")}</option>
               </select>
             </SettingRow>
           </>
@@ -865,31 +903,41 @@ export function SettingsPage({
         {/* ── NOTIFICATIONS ───────────────────────────────────── */}
         {tab === "notifications" && (
           <>
-            <SectionLabel title="Alerts" />
-            <SettingRow label="Download complete" sub="Notify when a file finishes">
+            <SectionLabel title={t("settings.sections.alerts")} />
+            <SettingRow settingId="Download complete" label={t("settings.rows.notifComplete")} sub={t("settings.rows.notifCompleteSub")}>
               <Toggle on={settings.notifComplete} onToggle={() => tog("notifComplete")} />
             </SettingRow>
-            <SettingRow label="Download failed" sub="Notify on error">
+            <SettingRow settingId="Download failed" label={t("settings.rows.notifFailed")} sub={t("settings.rows.notifFailedSub")}>
               <Toggle on={settings.notifFailed} onToggle={() => tog("notifFailed")} />
             </SettingRow>
-            <SettingRow label="Download paused" sub="Notify on automatic pause">
+            <SettingRow settingId="Download paused" label={t("settings.rows.notifPause")} sub={t("settings.rows.notifPauseSub")}>
               <Toggle on={settings.notifPause} onToggle={() => tog("notifPause")} />
             </SettingRow>
-            <SectionLabel title="Sound" />
-            <SettingRow label="Play sound on complete" sub="Audio cue when a download finishes">
+            <SectionLabel title={t("settings.sections.sound")} />
+            <SettingRow settingId="Play sound on complete" label={t("settings.rows.notifSound")} sub={t("settings.rows.notifSoundSub")}>
               <Toggle on={settings.notifSound} onToggle={() => tog("notifSound")} />
             </SettingRow>
             {settings.notifSound && (
-              <SettingRow label="Sound preset" indent>
+              <SettingRow settingId="Sound preset" label={t("settings.rows.soundPreset")} indent>
                 <select
                   className="win-select"
-                  value={settings.soundPreset}
+                  value={
+                    settings.soundPreset === "Windows Notify"
+                      ? "windows_notify"
+                      : settings.soundPreset === "Chime"
+                        ? "chime"
+                        : settings.soundPreset === "Ding"
+                          ? "ding"
+                          : settings.soundPreset === "Custom…"
+                            ? "custom"
+                            : settings.soundPreset
+                  }
                   onChange={(e) => set("soundPreset", e.target.value)}
                 >
-                  <option>Windows Notify</option>
-                  <option>Chime</option>
-                  <option>Ding</option>
-                  <option>Custom…</option>
+                  <option value="windows_notify">{t("settings.soundPresets.windows_notify")}</option>
+                  <option value="chime">{t("settings.soundPresets.chime")}</option>
+                  <option value="ding">{t("settings.soundPresets.ding")}</option>
+                  <option value="custom">{t("settings.soundPresets.custom")}</option>
                 </select>
               </SettingRow>
             )}
@@ -916,12 +964,10 @@ export function SettingsPage({
                       marginBottom: "4px",
                     }}
                   >
-                    Third-party solver services may violate provider ToS
+                    {t("settingsExt.captchaTosTitle")}
                   </p>
                   <p style={{ fontSize: "10.5px", color: "var(--ink-50)", lineHeight: 1.6 }}>
-                    Automated CAPTCHA solving, especially via paid services, may breach terms of service for
-                    some providers. Local solvers (audio, FlareSolverr) carry lower risk. Only enable what you
-                    understand and accept.
+                    {t("settingsExt.captchaTosBody")}
                   </p>
                 </div>
               </div>
@@ -930,7 +976,7 @@ export function SettingsPage({
                 style={{ borderTop: "1px solid rgba(245,158,11,0.2)" }}
               >
                 <span style={{ fontSize: "10.5px", color: "var(--ink-60)" }}>
-                  I understand and accept the risks
+                  {t("settingsExt.captchaAcknowledge")}
                 </span>
                 <Toggle
                   on={settings.captchaAcknowledged}
@@ -943,10 +989,11 @@ export function SettingsPage({
             </div>
 
             {/* master toggle + inline confirm */}
-            <SectionLabel title="Solver Engine" />
+            <SectionLabel title={t("settingsExt.sectionSolverEngine")} />
             <SettingRow
-              label="Enable automated CAPTCHA solving"
-              sub="Master switch for all solver backends"
+              settingId="Enable automated CAPTCHA solving"
+              label={t("settingsExt.captchaMaster")}
+              sub={t("settingsExt.captchaMasterSub")}
             >
               <Toggle
                 on={settings.captchaMaster}
@@ -964,23 +1011,22 @@ export function SettingsPage({
                 <div className="flex items-start gap-3">
                   <Icon d={ic.shield} size={16} style={{ color: "var(--danger)", flexShrink: 0 }} />
                   <div className="flex-1">
-                    <p style={{ fontSize: "11px", fontWeight: 600, color: "#fca5a5", marginBottom: "3px" }}>
-                      Enable automated CAPTCHA solving?
+                    <p style={{ fontSize: "11px", fontWeight: 600, color: "var(--danger)", marginBottom: "3px" }}>
+                      {t("settingsExt.captchaConfirmTitle")}
                     </p>
                     <p style={{ fontSize: "10px", color: "var(--ink-45)", lineHeight: 1.5 }}>
-                      This will allow MossDL to automatically solve CAPTCHA challenges encountered during
-                      downloads. Built-in solvers run locally. Third-party API solvers transmit challenge data
-                      to external services.
+                      {t("settingsExt.captchaConfirmBody")}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 mt-3">
                   <button
+                    type="button"
                     onClick={() => {
                       set("captchaMaster", true);
                       setCaptchaConfirm(false);
                     }}
-                    className="px-3 py-1.5 rounded-md text-white transition-colors"
+                    className="px-3 py-1.5 rounded-md text-white transition-colors cursor-pointer"
                     style={{
                       fontSize: "11px",
                       fontWeight: 600,
@@ -990,13 +1036,14 @@ export function SettingsPage({
                     onMouseEnter={(e) => (e.currentTarget.style.background = "#ef4444")}
                     onMouseLeave={(e) => (e.currentTarget.style.background = "#dc2626")}
                   >
-                    I understand — enable solvers
+                    {t("settingsExt.captchaConfirmBtn")}
                   </button>
                   <button
+                    type="button"
+                    className="ui-btn ghost"
                     onClick={() => setCaptchaConfirm(false)}
-                    style={{ fontSize: "11px", color: "var(--ink-45)", padding: "6px 10px" }}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </button>
                 </div>
               </div>
@@ -1010,23 +1057,24 @@ export function SettingsPage({
                 transition: "opacity 0.2s",
               }}
             >
-              <SectionLabel title="Built-in Solvers" />
+              <SectionLabel title={t("settingsExt.sectionBuiltInSolvers")} />
               <SettingRow
-                label="Audio solver / speech-to-text"
-                sub="Solves audio CAPTCHA challenges locally"
+                settingId="Audio solver / speech-to-text"
+                label={t("settingsExt.captchaAudio")}
+                sub={t("settingsExt.captchaAudioSub")}
               >
                 <Toggle on={settings.captchaAudio} onToggle={() => tog("captchaAudio")} />
               </SettingRow>
-              <SettingRow label="hCaptcha support" sub="Handle hCaptcha challenges">
+              <SettingRow settingId="hCaptcha support" label={t("settingsExt.captchaHcaptcha")} sub={t("settingsExt.captchaHcaptchaSub")}>
                 <Toggle on={settings.captchaHcaptcha} onToggle={() => tog("captchaHcaptcha")} />
               </SettingRow>
-              <SettingRow label="reCAPTCHA v2 / v3" sub="Handle Google reCAPTCHA challenges">
+              <SettingRow settingId="reCAPTCHA v2 / v3" label={t("settingsExt.captchaRecaptcha")} sub={t("settingsExt.captchaRecaptchaSub")}>
                 <Toggle on={settings.captchaRecaptcha} onToggle={() => tog("captchaRecaptcha")} />
               </SettingRow>
-              <SettingRow label="Image / positional click" sub="Off by default — experimental">
+              <SettingRow settingId="Image / positional click" label={t("settingsExt.captchaPositional")} sub={t("settingsExt.captchaPositionalSub")}>
                 <Toggle on={settings.captchaPositional} onToggle={() => tog("captchaPositional")} />
               </SettingRow>
-              <SettingRow label="Auto-skip after timeout" sub="Skip unsolvable challenges after delay">
+              <SettingRow settingId="Auto-skip after timeout" label={t("settingsExt.captchaAutoSkip")} sub={t("settingsExt.captchaAutoSkipSub")}>
                 <div className="flex items-center gap-2">
                   <Toggle on={settings.captchaAutoSkip} onToggle={() => tog("captchaAutoSkip")} />
                   {settings.captchaAutoSkip && (
@@ -1043,24 +1091,24 @@ export function SettingsPage({
                   )}
                 </div>
               </SettingRow>
-              <SettingRow label="CAPTCHA sound alert" sub="Play a sound when a challenge appears">
+              <SettingRow settingId="CAPTCHA sound alert" label={t("settingsExt.captchaSound")} sub={t("settingsExt.captchaSoundSub")}>
                 <Toggle on={settings.captchaSound} onToggle={() => tog("captchaSound")} />
               </SettingRow>
 
-              <SectionLabel title="External API Solvers" />
+              <SectionLabel title={t("settingsExt.sectionExternalSolvers")} />
               <div className="captcha-warning mb-2" style={{ padding: "8px 12px" }}>
                 <div className="flex items-center gap-2">
                   <Icon d={ic.alertTriangle} size={12} style={{ color: "var(--warning)" }} />
                   <span style={{ fontSize: "10px", color: "var(--warning)" }}>
-                    External solvers transmit challenge data to third-party servers
+                    {t("settingsExt.externalSolversWarning")}
                   </span>
                 </div>
               </div>
-              <SettingRow label="2captcha / Anti-Captcha" sub="Paid API service — off by default">
+              <SettingRow settingId="2captcha / Anti-Captcha" label={t("settingsExt.captcha2captcha")} sub={t("settingsExt.captcha2captchaSub")}>
                 <Toggle on={settings.captcha2captcha} onToggle={() => tog("captcha2captcha")} />
               </SettingRow>
               {settings.captcha2captcha && (
-                <SettingRow label="API key" sub="Stored securely in system keychain" indent>
+                <SettingRow settingId="API key" label={t("settingsExt.captchaApiKey")} sub={t("settingsExt.captchaApiKeySub")} indent>
                   <div className="flex items-center gap-1.5">
                     <Icon d={ic.key} size={12} style={{ color: "var(--ink-30)" }} />
                     <input
@@ -1080,11 +1128,11 @@ export function SettingsPage({
                   </div>
                 </SettingRow>
               )}
-              <SettingRow label="FlareSolverr" sub="Local Cloudflare bypass service — off by default">
+              <SettingRow settingId="FlareSolverr" label="FlareSolverr" sub={t("settingsExt.captchaFlareSub")}>
                 <Toggle on={settings.captchaFlare} onToggle={() => tog("captchaFlare")} />
               </SettingRow>
               {settings.captchaFlare && (
-                <SettingRow label="FlareSolverr endpoint" indent>
+                <SettingRow settingId="FlareSolverr endpoint" label={t("settingsExt.captchaFlareEndpoint")} indent>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
@@ -1104,17 +1152,33 @@ export function SettingsPage({
                 </SettingRow>
               )}
               <SettingRow
-                label="Auto-solve every CAPTCHA"
-                sub="Send new challenges straight to the solver instead of waiting for a click on the banner"
+                settingId="Auto-solve every CAPTCHA"
+                label={t("settingsExt.captchaAutoSolve")}
+                sub={t("settingsExt.captchaAutoSolveSub")}
               >
                 <Toggle
                   on={settings.captchaAutoSolve ?? false}
                   onToggle={() => set("captchaAutoSolve", !(settings.captchaAutoSolve ?? false))}
                 />
               </SettingRow>
+              <div style={{ paddingLeft: 24, opacity: settings.captchaAutoSolve ? 1 : 0.5 }}>
+                <SettingRow
+                  settingId="Auto-solve CAPTCHAs in Explore"
+                  label={t("exploreCaptcha.label")}
+                  sub={t("exploreCaptcha.description")}
+                >
+                  <Toggle
+                    label={t("exploreCaptcha.label")}
+                    disabled={!settings.captchaMaster || !settings.captchaAutoSolve}
+                    on={Boolean(settings.captchaMaster && settings.captchaAutoSolve && (settings.captchaAutoSolveExplore ?? true))}
+                    onToggle={() => set("captchaAutoSolveExplore", !(settings.captchaAutoSolveExplore ?? true))}
+                  />
+                </SettingRow>
+              </div>
               <SettingRow
-                label="Auto-open Cloudflare Turnstile in browser"
-                sub="Automatically launch helper in default browser when Cloudflare challenge is encountered"
+                settingId="Auto-open Cloudflare Turnstile in browser"
+                label={t("settingsExt.captchaAutoOpenTurnstile")}
+                sub={t("settingsExt.captchaAutoOpenTurnstileSub")}
               >
                 <Toggle
                   on={settings.captchaAutoOpenManual ?? true}
@@ -1122,8 +1186,9 @@ export function SettingsPage({
                 />
               </SettingRow>
               <SettingRow
-                label="Show automatic CAPTCHA banner"
-                sub="Keep the banner visible while Clearcote is solving automatically"
+                settingId="Show automatic CAPTCHA banner"
+                label={t("settingsExt.captchaShowAutoBanner")}
+                sub={t("settingsExt.captchaShowAutoBannerSub")}
               >
                 <Toggle
                   on={settings.captchaShowAutoBanner ?? true}
@@ -1133,7 +1198,9 @@ export function SettingsPage({
             </div>
 
             {/* pending queue */}
-            <SectionLabel title="Pending Challenges" />
+            <div data-setting="Pending Challenges">
+              <SectionLabel title={t("settingsExt.sectionPendingChallenges")} />
+            </div>
             {captchaError && (
               <p role="alert" style={{ fontSize: "10px", color: "var(--danger)", marginBottom: "8px" }}>
                 {captchaError}
@@ -1141,7 +1208,7 @@ export function SettingsPage({
             )}
             {captchaPending.length === 0 && (
               <p className="figma-empty-state" style={{ fontSize: "10px", padding: "12px 0" }}>
-                No pending CAPTCHA challenges.
+                {t("settingsExt.noPendingChallenges")}
               </p>
             )}
             {captchaPending.map((ch) => {
@@ -1159,7 +1226,7 @@ export function SettingsPage({
                       {ch.provider_id}
                     </p>
                     <p style={{ fontSize: "9.5px", color: "var(--ink-35)" }}>
-                      {ch.captcha_type} · {ch.task_id || "transfer"}
+                      {ch.captcha_type} · {ch.task_id || t("settingsExt.captchaTransferFallback")}
                     </p>
                   </div>
                   <span
@@ -1175,32 +1242,36 @@ export function SettingsPage({
                     className="win-input"
                     value={solution}
                     disabled={busy}
-                    placeholder={ch.captcha_type === "image_text" ? "Text" : "Token"}
-                    aria-label={`Solution for ${ch.provider_id}`}
+                    placeholder={ch.captcha_type === "image_text" ? t("settingsExt.captchaPlaceholderText") : t("settingsExt.captchaPlaceholderToken")}
+                    aria-label={t("settingsExt.captchaSolutionAria", { provider: ch.provider_id })}
                     style={{ width: "110px" }}
                     onChange={(e) =>
                       setCaptchaSolutions((current) => ({ ...current, [ch.id]: e.target.value }))
                     }
                   />
                   <button
+                    type="button"
                     disabled={!solution.trim() || busy || !onCaptchaSolve}
                     onClick={() => void solvePendingCaptcha(ch.id, solution, ch.captcha_type)}
-                    className="px-2 py-1 rounded text-white transition-colors"
+                    className="px-2 py-1 rounded transition-colors cursor-pointer disabled:opacity-50"
                     style={{
                       fontSize: "10px",
                       fontWeight: 600,
-                      background: "rgba(0,120,212,0.3)",
-                      border: "1px solid rgba(77,166,245,0.3)",
+                      color: "var(--accent-light)",
+                      background: "var(--accent-soft)",
+                      border: "1px solid var(--accent-line)",
                     }}
                   >
-                    {busy ? "…" : "Solve"}
+                    {busy ? "…" : t("captchas.solve")}
                   </button>
                   <button
+                    type="button"
+                    className="ui-btn ghost"
                     disabled={busy || !onCaptchaSkip}
                     onClick={() => void skipPendingCaptcha(ch.id)}
-                    style={{ fontSize: "10px", color: "var(--ink-30)" }}
+                    style={{ fontSize: "10px", padding: "3px 8px" }}
                   >
-                    Skip
+                    {t("captchas.skip")}
                   </button>
                 </div>
               );
@@ -1227,7 +1298,7 @@ export function SettingsPage({
                     />
                   )}
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--ink-85)" }}>
-                    {connectingTo ? "Connecting…" : activeLoc.name}
+                    {connectingTo ? t("settingsExt.routeConnecting") : activeLoc.id === "direct" ? t("routes.routeTypes.direct") : activeLoc.name}
                   </span>
                 </div>
                 <span
@@ -1245,13 +1316,13 @@ export function SettingsPage({
                 <div>
                   <p
                     style={{
-                      fontSize: "8.5px",
-                      color: "var(--ink-30)",
+                      fontSize: "10px",
+                      color: "var(--ink-40)",
                       letterSpacing: "0.08em",
                       textTransform: "uppercase",
                     }}
                   >
-                    Latency
+                    {t("routes.columns.latency")}
                   </p>
                   <p
                     style={{
@@ -1269,28 +1340,28 @@ export function SettingsPage({
                 <div>
                   <p
                     style={{
-                      fontSize: "8.5px",
-                      color: "var(--ink-30)",
+                      fontSize: "10px",
+                      color: "var(--ink-40)",
                       letterSpacing: "0.08em",
                       textTransform: "uppercase",
                     }}
                   >
-                    Route type
+                    {t("settingsExt.routeTypeLabel")}
                   </p>
                   <p style={{ fontSize: "11px", fontWeight: 500, color: "var(--ink-70)" }}>
-                    {settings.routeType}
+                    {t(`routes.routeTypes.${routeKinds[settings.routeType] ?? "direct"}`, { defaultValue: settings.routeType })}
                   </p>
                 </div>
                 <div>
                   <p
                     style={{
-                      fontSize: "8.5px",
-                      color: "var(--ink-30)",
+                      fontSize: "10px",
+                      color: "var(--ink-40)",
                       letterSpacing: "0.08em",
                       textTransform: "uppercase",
                     }}
                   >
-                    Status
+                    {t("routes.columns.status")}
                   </p>
                   <p
                     style={{
@@ -1299,7 +1370,7 @@ export function SettingsPage({
                       color: connectingTo ? "var(--warning)" : "var(--success)",
                     }}
                   >
-                    {connectingTo ? "Switching" : "Connected"}
+                    {connectingTo ? t("settingsExt.routeSwitching") : t("settingsExt.statusConnected")}
                   </p>
                 </div>
               </div>
@@ -1316,13 +1387,14 @@ export function SettingsPage({
                 style={{ color: "var(--warning)", flexShrink: 0, marginTop: "1px" }}
               />
               <p style={{ fontSize: "10px", color: "var(--ink-45)", lineHeight: 1.6 }}>
-                Rotating routes does not bypass authentication, quota, or provider-policy failures. Route
-                switching applies to new connections only.
+                {t("settingsExt.routeRotationWarning")}
               </p>
             </div>
 
             {/* route type selector */}
-            <SectionLabel title="Route Type" />
+            <div data-setting="Route Type">
+              <SectionLabel title={t("settingsExt.sectionRouteType")} />
+            </div>
             <div className="segmented mb-4">
               {["Direct", "SOCKS5", "HTTP Proxy", "System VPN", "WireGuard"].map((r) => {
                 const available =
@@ -1334,9 +1406,9 @@ export function SettingsPage({
                     disabled={!available}
                     onClick={() => set("routeType", r)}
                     className={`segmented-btn ${settings.routeType === r ? "active" : ""}`}
-                    title={available ? undefined : "Configure a matching route profile first"}
+                    title={available ? undefined : t("settingsExt.routeConfigureFirst")}
                   >
-                    {r}
+                    {t(`routes.routeTypes.${routeKinds[r]}`, { defaultValue: r })}
                   </button>
                 );
               })}
@@ -1345,7 +1417,7 @@ export function SettingsPage({
             {/* locations */}
             {settings.routeType !== "Direct" && (
               <>
-                <SectionLabel title="Server Location" />
+                <SectionLabel title={t("settingsExt.sectionServerLocation")} />
                 <div className="space-y-0.5 mb-4">
                   {routeLocations.map((loc) => {
                     const isActive = settings.activeLocation === loc.id;
@@ -1356,7 +1428,7 @@ export function SettingsPage({
                         : loc.health === "ok"
                           ? "var(--warning)"
                           : loc.health === "unknown"
-                            ? "rgba(255,255,255,0.25)"
+                            ? "var(--ink-35)"
                             : "var(--danger)";
                     return (
                       <div
@@ -1371,14 +1443,14 @@ export function SettingsPage({
                             flex: 1,
                             fontSize: "11.5px",
                             fontWeight: isActive ? 600 : 400,
-                            color: isActive ? "var(--accent-light)" : "rgba(255,255,255,0.78)",
+                            color: isActive ? "var(--accent-light)" : "var(--ink-80)",
                           }}
                         >
                           {loc.name}
                         </span>
                         {loc.servers > 0 && (
                           <span style={{ fontSize: "9px", color: "var(--ink-30)" }}>
-                            {loc.servers} servers
+                            {t("settingsExt.routeServersCount", { count: loc.servers })}
                           </span>
                         )}
                         {isConnecting ? (
@@ -1407,7 +1479,7 @@ export function SettingsPage({
             )}
 
             {/* route history */}
-            <SectionLabel title="Recent Route History" />
+            <SectionLabel title={t("settingsExt.sectionRecentRouteHistory")} />
             <div className="space-y-1">
               {([] as Array<{ time: string; route: string; result: string }>).map((r, i) => {
                 const rc = r.result === "success" ? "var(--success)" : r.result === "rotated" ? "var(--warning)" : "var(--danger)";
@@ -1452,10 +1524,10 @@ export function SettingsPage({
             <div className="flex items-center justify-between">
               <div>
                 <p data-setting="Provider & Hoster Accounts" style={{ fontSize: "12px", fontWeight: 700, color: "var(--ink-90)" }}>
-                  Provider & Hoster Accounts
+                  {t("settingsExt.accountsHeading")}
                 </p>
                 <p style={{ fontSize: "10px", color: "var(--ink-40)", marginTop: "2px" }}>
-                  Add accounts for Google Drive, Real-Debrid, Mega, and hosters to bypass anonymous bandwidth caps and quota limits.
+                  {t("settingsExt.accountsSub")}
                 </p>
               </div>
 
@@ -1464,18 +1536,18 @@ export function SettingsPage({
                 className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-xs font-medium text-white transition-colors flex items-center gap-1.5"
               >
                 <Icon d={ic.plus} size={12} />
-                <span>{showAddAccount ? "Cancel" : "Add Account"}</span>
+                <span>{showAddAccount ? t("common.cancel") : t("settingsExt.addAccountBtn")}</span>
               </button>
             </div>
 
             {accountSuccess && (
-              <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs rounded">
+              <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/20 text-[var(--success)] text-xs rounded">
                 {accountSuccess}
               </div>
             )}
 
             {accountError && (
-              <div className="p-2.5 bg-red-500/10 border border-red-500/20 text-red-400 text-xs rounded">
+              <div className="p-2.5 bg-red-500/10 border border-red-500/20 text-[var(--danger)] text-xs rounded">
                 {accountError}
               </div>
             )}
@@ -1484,38 +1556,38 @@ export function SettingsPage({
             {showAddAccount && (
               <form
                 onSubmit={handleCreateAccount}
-                className="p-4 rounded-xl bg-white/[0.03] border border-[var(--line-10)] space-y-3.5"
+                className="p-4 rounded-xl bg-[var(--surface-03)] border border-[var(--line-09)] space-y-3.5"
               >
                 <p style={{ fontSize: "11px", fontWeight: 600, color: "var(--ink-85)" }}>
-                  Configure New Hoster Account
+                  {t("settingsExt.configureNewAccount")}
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[10px] text-[var(--ink-50)] block mb-1">Provider / Service</label>
+                    <label className="text-[10px] text-[var(--ink-50)] block mb-1">{t("settingsExt.providerServiceLabel")}</label>
                     <select
                       value={newAccProvider}
                       onChange={(e) => setNewAccProvider(e.target.value)}
-                      className="w-full bg-black/40 border border-[var(--line-10)] rounded px-2.5 py-1.5 text-xs text-white"
+                      className="win-select w-full text-xs"
                     >
-                      <option value="google-drive">Google Drive (OAuth & Cookies)</option>
+                      <option value="google-drive">{t("settingsExt.providerGoogleDrive")}</option>
                       <option value="mega">Mega</option>
                       <option value="real-debrid">Real-Debrid</option>
                       <option value="1fichier">1Fichier</option>
                       <option value="rapidgator">Rapidgator</option>
                       <option value="mediafire">MediaFire</option>
-                      <option value="generic">Generic Hoster</option>
+                      <option value="generic">{t("settingsExt.providerGeneric")}</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="text-[10px] text-[var(--ink-50)] block mb-1">Account Label / Name</label>
+                    <label className="text-[10px] text-[var(--ink-50)] block mb-1">{t("settingsExt.accountLabelField")}</label>
                     <input
                       type="text"
                       value={newAccLabel}
                       onChange={(e) => setNewAccLabel(e.target.value)}
-                      placeholder="e.g. My Google Account"
-                      className="w-full bg-black/40 border border-[var(--line-10)] rounded px-2.5 py-1.5 text-xs text-white placeholder:text-[var(--ink-30)]"
+                      placeholder={t("settingsExt.accountLabelPlaceholder")}
+                      className="win-input w-full text-xs"
                       required
                     />
                   </div>
@@ -1524,29 +1596,29 @@ export function SettingsPage({
                 {newAccProvider === "google-drive" && (
                   <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-blue-300">
-                        Google Drive Authorization
+                      <span className="text-[11px] font-semibold text-[var(--accent-light)]">
+                        {t("settingsExt.googleDriveAuthTitle")}
                       </span>
                       {googleAuthUrl && (
                         <button
                           type="button"
                           onClick={() => openLink(googleAuthUrl)}
-                          className="text-[10px] text-blue-400 hover:underline flex items-center gap-1"
+                          className="text-[10px] text-[var(--accent-light)] hover:underline flex items-center gap-1 cursor-pointer"
                         >
                           <Icon d={ic.externalLink} size={11} />
-                          <span>Authorize with Google in Browser</span>
+                          <span>{t("settingsExt.googleDriveAuthBtn")}</span>
                         </button>
                       )}
                     </div>
                     <p className="text-[10px] text-[var(--ink-50)]">
-                      Paste an OAuth access token, Google authorization code, or browser session cookie (<code>SID=...</code>).
+                      {t("settingsExt.googleDriveAuthHelp")} (<code>SID=...</code>).
                     </p>
                   </div>
                 )}
 
                 <div>
                   <label className="text-[10px] text-[var(--ink-50)] block mb-1">
-                    {newAccProvider === "google-drive" ? "OAuth Token or Session Cookie" : "API Key or Credentials"}
+                    {newAccProvider === "google-drive" ? t("settingsExt.secretLabelGoogle") : t("settingsExt.secretLabelGeneric")}
                   </label>
                   <textarea
                     value={newAccSecret}
@@ -1554,10 +1626,10 @@ export function SettingsPage({
                     rows={3}
                     placeholder={
                       newAccProvider === "google-drive"
-                        ? "Paste ya29.oauth_token... or Cookie: SID=... HSID=..."
-                        : "Enter API key or password..."
+                        ? t("settingsExt.secretPlaceholderGoogle")
+                        : t("settingsExt.secretPlaceholderGeneric")
                     }
-                    className="w-full bg-black/40 border border-[var(--line-10)] rounded p-2.5 text-xs font-mono text-white placeholder:text-[var(--ink-30)]"
+                    className="win-input w-full p-2.5 text-xs font-mono"
                     required
                   />
                 </div>
@@ -1566,15 +1638,15 @@ export function SettingsPage({
                   <button
                     type="button"
                     onClick={() => setShowAddAccount(false)}
-                    className="px-3 py-1.5 text-xs text-[var(--ink-50)] hover:text-white"
+                    className="ui-btn ghost"
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded text-xs font-medium"
+                    className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded text-xs font-medium cursor-pointer"
                   >
-                    Save Account
+                    {t("settingsExt.saveAccountBtn")}
                   </button>
                 </div>
               </form>
@@ -1582,37 +1654,38 @@ export function SettingsPage({
 
             {/* List of Configured Accounts */}
             <div className="space-y-2">
-              <SectionLabel title={`Configured Accounts (${accountsList.length})`} />
+              <SectionLabel title={t("settingsExt.configuredAccountsTitle", { count: accountsList.length })} />
 
               {accountsList.length === 0 ? (
-                <div className="p-8 rounded-xl bg-white/[0.015] border border-[var(--line-05)] text-center text-[11.5px] text-[var(--ink-40)]">
-                  No accounts configured yet. Add a Google account to bypass Google Drive quota limits.
+                <div className="p-8 rounded-xl bg-[var(--surface-02)] border border-[var(--line-05)] text-center text-[11.5px] text-[var(--ink-40)]">
+                  {t("settingsExt.noAccountsConfigured")}
                 </div>
               ) : (
                 <div className="space-y-2">
                   {accountsList.map((acc) => (
                     <div
                       key={acc.id}
-                      className="p-3.5 rounded-lg bg-white/[0.02] border border-[var(--line-05)] flex items-center justify-between"
+                      className="p-3.5 rounded-lg bg-[var(--surface-03)] border border-[var(--line-05)] flex items-center justify-between"
                     >
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-white">{acc.label}</span>
-                          <span className="px-1.5 py-0.2 rounded bg-[var(--surface-10)] text-[9.5px] text-[var(--ink-60)] uppercase font-mono">
+                          <span className="text-xs font-semibold text-[var(--text-primary)]">{acc.label}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--surface-10)] text-[9.5px] text-[var(--ink-60)] uppercase font-mono">
                             {acc.provider_id}
                           </span>
                         </div>
                         <span className="text-[10px] text-[var(--ink-40)] font-mono">
-                          ID: {acc.id.slice(0, 8)}... • State: {acc.state || "healthy"}
+                          {t("settingsExt.accountIdState", { id: acc.id.slice(0, 8), state: acc.state || t("settingsExt.accountStateHealthy") })}
                         </span>
                       </div>
 
                       <div className="flex items-center gap-3">
                         <button
+                          type="button"
                           onClick={() => handleDeleteAccount(acc.id)}
-                          className="text-[11px] text-red-400/70 hover:text-red-400 hover:underline"
+                          className="text-[11px] text-[var(--danger)] opacity-80 hover:opacity-100 hover:underline cursor-pointer"
                         >
-                          Remove
+                          {t("common.remove")}
                         </button>
                       </div>
                     </div>

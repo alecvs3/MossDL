@@ -1,0 +1,21 @@
+{
+  "category": "file-host",
+  "schema_version": 2,
+  "roles": ["resolver"],
+  "id": "sourceforge",
+  "version": "1.0.0",
+  "display_name": "SourceForge",
+  "implementation": "python",
+  "hosts": ["sourceforge.net", "www.sourceforge.net", "downloads.sourceforge.net"],
+  "match": {
+    "schemes": ["https", "http"],
+    "path_regex": "^/(?:projects/[^/]+/files/.+/download/?|project/[^/]+/.+)$"
+  },
+  "capabilities": { "folders": false, "http": true, "refresh": true, "ranges": true },
+  "limits": { "max_concurrent_items": 4, "requests_per_second": 4 },
+  "permissions": {
+    "hosts": ["sourceforge.net", "www.sourceforge.net", "downloads.sourceforge.net", "*.dl.sourceforge.net"],
+    "secrets": []
+  },
+  "hooks": { "resolve": "resolve", "refresh": "refresh" }
+}

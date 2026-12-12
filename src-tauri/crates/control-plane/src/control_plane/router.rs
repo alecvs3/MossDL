@@ -1,10 +1,12 @@
 //! Native Rust Control Plane front-door RPC router & lazy Python escalation.
 
 use crate::cnl::server::{CnlBatch, CnlServer, DEFAULT_CNL_HOST, DEFAULT_CNL_PORT};
+use crate::control_plane::dev_log::DevLogSink;
 use crate::control_plane::events::{ControlPlaneEventHub, EventEmitter};
 use crate::control_plane::lock::EngineInstanceLock;
 use crate::control_plane::snapshot;
 use crate::control_plane::store::{RustTaskStore, SchemaStatus};
+use crate::control_plane::tutorial_demo::{self, TutorialDemoServer};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,7 +22,9 @@ pub struct RustControlPlane {
     _instance_lock: Option<EngineInstanceLock>,
     store: Option<RustTaskStore>,
     cnl: CnlServer,
+    tutorial_demo: TutorialDemoServer,
     events: Arc<ControlPlaneEventHub>,
+    dev_log: Arc<DevLogSink>,
 }
 
 impl RustControlPlane {
@@ -31,6 +35,7 @@ impl RustControlPlane {
     pub fn new_with_cnl_port(
         data_dir: PathBuf, cnl_port: u16, emitter: EventEmitter, on_cnl_batch: Arc<dyn Fn(CnlBatch) + Send + Sync>,
     ) -> Self {
+        let dev_log = Arc::new(DevLogSink::new(&data_dir));
         let db_path = data_dir.join("downloads.sqlite3");
         let (instance_lock, store) = match RustTaskStore::check_schema_status(&db_path) {
             Ok(SchemaStatus::Ready { version }) => match EngineInstanceLock::acquire_in_dir(&data_dir) {
@@ -39,43 +44,89 @@ impl RustControlPlane {
                         match st.recover_on_startup() {
                             Ok(rep) => {
                                 if rep.any_db_mutations() || rep.removed_partial_files > 0 || rep.cleaned_stray_temps > 0 {
-                                    eprintln!(
-                                        "[ControlPlane] Startup recovery: cleared={}, paused={}, reset_missing={}, leases={}, removed_parts={}, stray_temps={}",
+                                    let msg = format!(
+                                        "Startup recovery: cleared={}, paused={}, reset_missing={}, leases={}, removed_parts={}, stray_temps={}",
                                         rep.cleared_tasks, rep.paused_interrupted, rep.reset_missing_partials,
                                         rep.released_leases, rep.removed_partial_files, rep.cleaned_stray_temps
                                     );
+                                    eprintln!("[ControlPlane] {msg}");
+                                    dev_log.record("INFO", "control_plane", "cp:recovery", &msg, None, None, None, Some(json!({
+                                        "cleared_tasks": rep.cleared_tasks,
+                                        "paused_interrupted": rep.paused_interrupted,
+                                        "reset_missing_partials": rep.reset_missing_partials,
+                                        "released_leases": rep.released_leases,
+                                        "removed_partial_files": rep.removed_partial_files,
+                                        "cleaned_stray_temps": rep.cleaned_stray_temps,
+                                    })), None);
                                 }
                             }
-                            Err(err) => eprintln!("[ControlPlane] Startup recovery warning: {err}"),
+                            Err(err) => {
+                                eprintln!("[ControlPlane] Startup recovery warning: {err}");
+                                dev_log.record("WARN", "control_plane", "cp:recovery", &format!("Startup recovery warning: {err}"), None, None, None, None, None);
+                            }
                         }
-                        eprintln!("[ControlPlane] Ready (schema v{version}, db={})", db_path.display());
+                        let ready_msg = format!("Ready (schema v{version}, db={})", db_path.display());
+                        eprintln!("[ControlPlane] {ready_msg}");
+                        dev_log.record("INFO", "control_plane", "cp:startup", &ready_msg, None, None, None, Some(json!({ "schema_version": version })), None);
                         (Some(lock), Some(st))
                     }
-                    Err(err) => { eprintln!("[ControlPlane] SQLite open failed: {err}"); (None, None) }
+                    Err(err) => {
+                        eprintln!("[ControlPlane] SQLite open failed: {err}");
+                        dev_log.record("ERROR", "control_plane", "cp:startup", &format!("SQLite open failed: {err}"), None, None, None, None, None);
+                        (None, None)
+                    }
                 },
-                Err(err) => { eprintln!("[ControlPlane] Instance lock unavailable: {err}"); (None, None) }
+                Err(err) => {
+                    eprintln!("[ControlPlane] Instance lock unavailable: {err}");
+                    dev_log.record("WARN", "control_plane", "cp:startup", &format!("Instance lock unavailable: {err}"), None, None, None, None, None);
+                    (None, None)
+                }
             },
-            Ok(SchemaStatus::Missing) => { eprintln!("[ControlPlane] DB missing — deferring bootstrap to Python"); (None, None) }
-            Ok(SchemaStatus::NeedsMigration { version }) => { eprintln!("[ControlPlane] Schema v{version} needs migration — deferring to Python"); (None, None) }
-            Err(err) => { eprintln!("[ControlPlane] Schema probe failed: {err} — deferring to Python"); (None, None) }
+            Ok(SchemaStatus::Missing) => {
+                eprintln!("[ControlPlane] DB missing — deferring bootstrap to Python");
+                dev_log.record("INFO", "control_plane", "cp:startup", "DB missing — deferring bootstrap to Python", None, None, None, None, None);
+                (None, None)
+            }
+            Ok(SchemaStatus::NeedsMigration { version }) => {
+                let msg = format!("Schema v{version} needs migration — deferring to Python");
+                eprintln!("[ControlPlane] {msg}");
+                dev_log.record("INFO", "control_plane", "cp:startup", &msg, None, None, None, Some(json!({ "schema_version": version })), None);
+                (None, None)
+            }
+            Err(err) => {
+                eprintln!("[ControlPlane] Schema probe failed: {err} — deferring to Python");
+                dev_log.record("WARN", "control_plane", "cp:startup", &format!("Schema probe failed: {err} — deferring to Python"), None, None, None, None, None);
+                (None, None)
+            }
         };
 
         let cnl = CnlServer::new(DEFAULT_CNL_HOST, cnl_port, on_cnl_batch);
-        if store.as_ref().is_some_and(cnl_enabled_in_store) {
-            eprintln!("[ControlPlane] Auto-started native CNL listener: {}", cnl.start());
+        let tutorial_demo = TutorialDemoServer::new(data_dir.clone());
+        let _ = tutorial_demo::cleanup_demo_dir(&data_dir);
+        if let Some(st) = store.as_ref() {
+            let _ = st.purge_tutorial_demo_records();
         }
-        Self { data_dir, _instance_lock: instance_lock, store, cnl, events: Arc::new(ControlPlaneEventHub::new(emitter)) }
+        if store.as_ref().is_some_and(cnl_enabled_in_store) {
+            let status = cnl.start();
+            eprintln!("[ControlPlane] Auto-started native CNL listener: {status}");
+            dev_log.record("INFO", "control_plane", "cp:cnl", "Auto-started native CNL listener", None, None, None, Some(status), None);
+        }
+        Self { data_dir, _instance_lock: instance_lock, store, cnl, tutorial_demo, events: Arc::new(ControlPlaneEventHub::new(emitter)), dev_log }
     }
 
     pub fn data_dir(&self) -> &Path { &self.data_dir }
     pub fn store(&self) -> Option<&RustTaskStore> { self.store.as_ref() }
     pub fn cnl(&self) -> &CnlServer { &self.cnl }
     pub fn events(&self) -> Arc<ControlPlaneEventHub> { Arc::clone(&self.events) }
+    pub fn dev_log(&self) -> Arc<DevLogSink> { Arc::clone(&self.dev_log) }
     pub fn is_store_ready(&self) -> bool { self.store.is_some() }
     pub fn owns_instance_lock(&self) -> bool { self._instance_lock.is_some() }
     pub fn needs_eager_python(&self) -> bool { self.store.is_none() }
 
     pub fn try_handle_native(&self, method: &str, params: &Value, python_running: bool) -> Result<RouteDecision, String> {
+        if let Some(demo_res) = self.try_handle_tutorial_demo(method)? {
+            return Ok(RouteDecision::Handled(demo_res));
+        }
         if let Some(cnl_res) = self.try_handle_cnl(method, params, python_running) {
             return Ok(RouteDecision::Handled(cnl_res));
         }
@@ -85,8 +136,16 @@ impl RustControlPlane {
             }
             return Ok(RouteDecision::ForwardToPython { reason: "python_running" });
         }
+        if let Some(log_res) = self.try_handle_logs(method, params) {
+            return Ok(RouteDecision::Handled(log_res));
+        }
         let Some(store) = self.store.as_ref() else {
             eprintln!("[ControlPlane] method='{method}' -> ForwardToPython (reason=store_not_ready)");
+            self.dev_log.record(
+                "INFO", "control_plane", "cp:route",
+                &format!("method='{method}' -> ForwardToPython (reason=store_not_ready)"),
+                None, None, None, Some(json!({ "method": method, "reason": "store_not_ready" })), None,
+            );
             return Ok(RouteDecision::ForwardToPython { reason: "store_not_ready" });
         };
 
@@ -143,8 +202,68 @@ impl RustControlPlane {
             }
             _ => {
                 eprintln!("[ControlPlane] method='{method}' -> ForwardToPython (reason=requires_python_engine)");
+                self.dev_log.record(
+                    "INFO", "control_plane", "cp:route",
+                    &format!("method='{method}' -> ForwardToPython (reason=requires_python_engine)"),
+                    None, None, None, Some(json!({ "method": method, "reason": "requires_python_engine" })), None,
+                );
                 Ok(RouteDecision::ForwardToPython { reason: "requires_python_engine" })
             }
+        }
+    }
+
+    fn try_handle_tutorial_demo(&self, method: &str) -> Result<Option<Value>, String> {
+        match method {
+            "tutorial_demo_start" => {
+                let info = self.tutorial_demo.start()?;
+                self.dev_log.record("INFO", "control_plane", "cp:tutorial", "Started tutorial demo server", None, None, None, Some(info.clone()), None);
+                Ok(Some(info))
+            }
+            "tutorial_demo_status" => Ok(Some(self.tutorial_demo.status())),
+            "tutorial_demo_stop" => {
+                let mut res = self.tutorial_demo.stop();
+                let purged = self.store.as_ref().and_then(|st| st.purge_tutorial_demo_records().ok()).unwrap_or(0);
+                if let Some(obj) = res.as_object_mut() {
+                    obj.insert("purged_records".to_string(), json!(purged));
+                }
+                self.dev_log.record("INFO", "control_plane", "cp:tutorial", "Stopped tutorial demo server", None, None, None, Some(res.clone()), None);
+                Ok(Some(res))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn try_handle_logs(&self, method: &str, params: &Value) -> Option<Value> {
+        match method {
+            "log_event" => {
+                let level = params.get("level").and_then(Value::as_str).unwrap_or("INFO");
+                let tier = params.get("tier").and_then(Value::as_str).unwrap_or("ui");
+                let subsystem = params.get("subsystem").and_then(Value::as_str).unwrap_or("ui:general");
+                let message = params.get("message").and_then(Value::as_str).unwrap_or("");
+                let req_id = params.get("req_id").and_then(Value::as_str).map(String::from);
+                let task_id = params.get("task_id").and_then(Value::as_str).map(String::from);
+                let duration_ms = params.get("duration_ms").and_then(Value::as_f64);
+                let context = params.get("context").filter(|v| !v.is_null()).cloned();
+                let error = params.get("error").filter(|v| !v.is_null()).cloned();
+                #[cfg(debug_assertions)]
+                eprintln!("[{level}] [{subsystem}] {message}");
+                let seq_id = self.dev_log.record(level, tier, subsystem, message, req_id, task_id, duration_ms, context, error);
+                Some(json!({ "recorded": true, "seq_id": seq_id }))
+            }
+            "logs_query" => {
+                let since_id = params.get("since_id").and_then(Value::as_u64);
+                let min_level = params.get("min_level").and_then(Value::as_str);
+                let subsystem = params.get("subsystem").and_then(Value::as_str);
+                let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+                let events = self.dev_log.query(since_id, min_level, subsystem, limit);
+                let count = events.len();
+                Some(json!({ "events": events, "count": count }))
+            }
+            "logs_clear" => {
+                self.dev_log.clear();
+                Some(json!({ "cleared": true }))
+            }
+            _ => None,
         }
     }
 

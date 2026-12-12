@@ -16,12 +16,14 @@ import io
 import os
 import re
 import stat
-import time
-import urllib.error
+import threading
 import urllib.request
 import zipfile
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from . import route_http
 
@@ -31,6 +33,11 @@ _COALESCE_GAP_BYTES = 128 * 1024
 _MAX_SPAN_BYTES = 8 * 1024 * 1024
 _READ_CHUNK_BYTES = 256 * 1024
 _LOCAL_HEADER_PAD = 4096
+_RANGE_WORKERS = 3
+_RANGE_BYTES = 24 * 1024 * 1024
+
+
+_Span = tuple[int, int, list[zipfile.ZipInfo]]
 
 
 class RangeNotSupportedError(RuntimeError):
@@ -74,13 +81,19 @@ class _RemoteRangeFile(io.RawIOBase):
         return self._pos
 
     def prefetch(self, start: int, end: int, on_chunk: Optional[Callable[[int], None]] = None) -> None:
-        """Fetch inclusive byte range [start, end] in bounded chunks with cooperative yields."""
+        """Fetch inclusive byte range [start, end] in bounded chunks."""
         start = max(0, start)
         end = min(self._size - 1, end)
         if start > end:
             return
         if self._win_start <= start and (self._win_start + len(self._win_data) - 1) >= end:
             return
+        self._win_data = self._fetch(start, end, on_chunk)
+        self._win_start = start
+        self.bytes_fetched += len(self._win_data)
+        self.request_count += 1
+
+    def _fetch(self, start: int, end: int, on_chunk: Optional[Callable[[int], None]]) -> bytes:
         req = urllib.request.Request(
             self._url,
             headers={
@@ -89,27 +102,70 @@ class _RemoteRangeFile(io.RawIOBase):
                 "Connection": "keep-alive",
             },
         )
-        chunks: list[bytes] = []
-        total_read = 0
+        data = io.BytesIO()
         with route_http.urlopen(req, timeout=self._timeout) as resp:
             status = getattr(resp, "status", 200)
             if status != 206:
                 raise RangeNotSupportedError(f"Expected HTTP 206 for Range request, got {status}")
-            while True:
-                part = resp.read(_READ_CHUNK_BYTES)
+            match = _CONTENT_RANGE_RE.fullmatch(resp.headers.get("Content-Range", "").strip())
+            if not match or tuple(map(int, match.groups())) != (start, end, self._size):
+                raise OSError(f"Unexpected ZIP range response for bytes {start}-{end}")
+            remaining = end - start + 1
+            while remaining:
+                part = resp.read(min(remaining, _READ_CHUNK_BYTES))
                 if not part:
-                    break
-                chunks.append(part)
-                n = len(part)
-                total_read += n
+                    raise OSError(f"Truncated ZIP range {start}-{end}: missing {remaining} bytes")
+                data.write(part)
+                remaining -= len(part)
                 if on_chunk:
-                    on_chunk(n)
-                # Cooperative yield keeps foreground UI & sibling downloads responsive.
-                time.sleep(0)
-        self._win_start = start
-        self._win_data = b"".join(chunks)
-        self.bytes_fetched += total_read
-        self.request_count += 1
+                    on_chunk(len(part))
+        return data.getvalue()
+
+    def load_spans(self, spans: list[_Span], on_chunk: Callable[[int], None]) -> Iterator[list[zipfile.ZipInfo]]:
+        """Overlap routed reads, retaining only one member group plus bounded lookahead."""
+        tail_start, tail = self._win_start, self._win_data
+
+        def fetch(start: int, end: int) -> tuple[bytes, bool]:
+            if tail_start <= start and end < tail_start + len(tail):
+                on_chunk(end - start + 1)
+                return tail[start - tail_start:end - tail_start + 1], False
+            return self._fetch(start, end, on_chunk), True
+
+        pieces = (
+            (pos, min(end, pos + _RANGE_BYTES - 1))
+            for start, end, _ in spans
+            for pos in range(start, end + 1, _RANGE_BYTES)
+        )
+        with ThreadPoolExecutor(max_workers=_RANGE_WORKERS, thread_name_prefix="zip-range") as pool:
+            pending = deque()
+
+            def fill() -> None:
+                while len(pending) < _RANGE_WORKERS:
+                    piece = next(pieces, None)
+                    if piece is None:
+                        break
+                    pending.append(pool.submit(copy_context().run, fetch, *piece))
+
+            fill()
+            for start, end, group in spans:
+                self._win_data = b""
+                window = io.BytesIO() if end - start + 1 > _RANGE_BYTES else None
+                for _ in range(start, end + 1, _RANGE_BYTES):
+                    data, downloaded = pending.popleft().result()
+                    fill()
+                    if downloaded:
+                        self.bytes_fetched += len(data)
+                        self.request_count += 1
+                    if window is None:
+                        self._win_data = data
+                    else:
+                        window.write(data)
+                    del data
+                self._win_start = start
+                if window is not None:
+                    self._win_data = window.getvalue()
+                    window.close()
+                yield group
 
     def read(self, size: int = -1) -> bytes:
         if self._pos >= self._size:
@@ -218,7 +274,7 @@ def extract_remote_zip_filtered(
         for idx, off in enumerate(all_offsets):
             offset_next[off] = all_offsets[idx + 1] if idx + 1 < len(all_offsets) else total_size
 
-        spans: list[tuple[int, int, list[zipfile.ZipInfo]]] = []
+        spans: list[_Span] = []
         for info in kept:
             start = info.header_offset
             exact_next = offset_next.get(start, total_size)
@@ -237,20 +293,22 @@ def extract_remote_zip_filtered(
         fetched_live_bytes = 0
         last_report_bytes = 0
 
+        progress_lock = threading.Lock()
+
         def _on_chunk(delta: int) -> None:
             nonlocal fetched_live_bytes, last_report_bytes
-            fetched_live_bytes += delta
-            if progress_callback and (fetched_live_bytes - last_report_bytes) >= 512 * 1024:
-                last_report_bytes = fetched_live_bytes
-                pct = min(92, 15 + int((fetched_live_bytes / planned_bytes) * 75))
-                progress_callback(
-                    pct,
-                    f"Downloading slim files: {fetched_live_bytes / (1024 * 1024):.1f} / {planned_bytes / (1024 * 1024):.1f} MB "
-                    f"({extracted} kept, {skipped} skipped)",
-                )
+            with progress_lock:
+                fetched_live_bytes += delta
+                if progress_callback and (delta == 0 or fetched_live_bytes - last_report_bytes >= 1024 * 1024):
+                    last_report_bytes = fetched_live_bytes
+                    pct = 15 + int((fetched_live_bytes / planned_bytes) * 75)
+                    progress_callback(
+                        pct,
+                        f"Downloading slim files: {fetched_live_bytes / (1024 * 1024):.1f} / {planned_bytes / (1024 * 1024):.1f} MB "
+                        f"({extracted} kept, {skipped} skipped)",
+                    )
 
-        for start, end, group in spans:
-            remote.prefetch(start, end, on_chunk=_on_chunk)
+        for group in remote.load_spans(spans, _on_chunk):
             for info in group:
                 rel_name = rename_member(info.filename) if rename_member else info.filename
                 dest = _safe_extract_path(target_dir, rel_name)
@@ -258,13 +316,8 @@ def extract_remote_zip_filtered(
                 payload = zf.read(info)
                 write_zip_member(dest, info, payload)
                 extracted += 1
-            if progress_callback:
-                pct = min(92, 15 + int((fetched_live_bytes / planned_bytes) * 75))
-                progress_callback(
-                    pct,
-                    f"Downloading slim files: {fetched_live_bytes / (1024 * 1024):.1f} / {planned_bytes / (1024 * 1024):.1f} MB "
-                    f"({extracted} kept, {skipped} skipped)",
-                )
+                del payload
+            _on_chunk(0)
 
     return {
         "extracted": extracted,

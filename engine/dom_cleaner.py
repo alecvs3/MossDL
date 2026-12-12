@@ -27,6 +27,11 @@ EASYLIST_AD_DOMAINS = {
     "leadbolt.com", "airpush.com", "tapjoy.com", "fyber.com",
     # Hoster interstitial / popunder networks observed on datanodes.to
     "dlhaven.com", "dlhaven.net", "linkpoi.me", "doubleverify.com", "adsrvr.org",
+    # Ad SDK & consent-banner script hosts that masquerade as media/download URLs
+    "imasdk.googleapis.com", "fundingchoicesmessages.google.com",
+    "privacymanager.io", "cookielaw.org", "onetrust.com", "consentmanager.net", "quantcast.com",
+    "googletagservices.com", "googletagmanager.com", "google-analytics.com",
+    "trafficbass.com", "amazon-adsystem.com", "2mdn.net", "scorecardresearch.com",
 }
 
 # Not ads: real media hosts whose embeds a solver browser should not load on a
@@ -49,6 +54,14 @@ _UI_IMG_NOISE_RE = re.compile(
 )
 _CONTENT_IMG_EXT_RE = re.compile(r"\.(?:jpe?g|png|webp|gif|avif)(?:$|[?#])", re.I)
 _CONTENT_MEDIA_HOSTS = ("i.redd.it", "preview.redd.it", "i.imgur.com", "pbs.twimg.com", "media.giphy.com", "v.redd.it")
+
+
+_EMBEDDED_HTTP_URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+", re.I)
+
+
+def _extract_embedded_http_url(raw: str) -> str:
+    m = _EMBEDDED_HTTP_URL_RE.search(raw or "")
+    return m.group(0).rstrip(".,;:") if m else ""
 
 
 def _parse_int_attr(val: str | None) -> int | None:
@@ -119,10 +132,13 @@ def is_ad_domain(url: str) -> bool:
 
 
 def is_cosmetic_ad_attribute(val: str | None) -> bool:
-    """Check whether a class or id attribute matches cosmetic ad patterns."""
+    """Check whether a class or id attribute matches cosmetic ad patterns (excluding layout modifiers)."""
     if not val:
         return False
     for token in str(val).split():
+        tl = token.lower()
+        if any(mod in tl for mod in ("--ads", "--ad", "has-ads", "with-ads", "no-ads", "layout__main", "main-content")):
+            continue
         if _COSMETIC_AD_RE.search(token):
             return True
     return False
@@ -261,6 +277,7 @@ class DomCleaner(HTMLParser):
         self.base_url = base_url
         self._use_rust = use_rust
         self._used_rust = False
+        self.mirror_rows: list[dict] | None = None
         self._html_chunks: list[str] = []
         self.page_title = ""
         self.favicon_url = ""
@@ -295,6 +312,7 @@ class DomCleaner(HTMLParser):
             res = rust_dom_clean("".join(self._html_chunks), base_url=self.base_url)
             if res is not None:
                 self._used_rust = True
+                self.mirror_rows = res.get("mirror_rows")
                 self.page_title = str(res.get("page_title") or "")
                 self.favicon_url = str(res.get("favicon_url") or "")
                 self.elements = [
@@ -353,10 +371,26 @@ class DomCleaner(HTMLParser):
         region_tag = ""
         if tag_lower in ("aside", "nav", "header", "footer", "main", "article"):
             region_tag = tag_lower
-        elif any(tok in cls_joined or tok in id_lower for tok in ("sidebar", "widget-area", "site-footer", "site-header", "related-posts", "comments-area")):
-            region_tag = "aside"
-        elif any(tok in cls_joined or tok in id_lower for tok in ("entry-content", "post-content", "article-content")):
-            region_tag = "article"
+        elif tag_lower not in ("body", "html"):
+            cls_tokens = [c.lower() for c in classes]
+            has_chrome_class = any(
+                c in ("sidebar", "left-sidebar", "right-sidebar", "widget-area", "site-footer", "site-header", "related-posts", "comments-area", "comment-list")
+                or (
+                    "sidebar" in c
+                    and not any(neg in c for neg in ("no-sidebar", "has-sidebar", "with-sidebar", "without-sidebar", "sidebar-open", "sidebar-collapsed", "layout-"))
+                )
+                for c in cls_tokens
+            )
+            has_chrome_id = any(
+                tok in id_lower for tok in ("widget-area", "site-footer", "site-header", "related-posts", "comments-area")
+            ) or (
+                "sidebar" in id_lower
+                and not any(neg in id_lower for neg in ("no-sidebar", "has-sidebar", "with-sidebar", "without-sidebar"))
+            )
+            if has_chrome_class or has_chrome_id:
+                region_tag = "aside"
+            elif any(tok in cls_joined or tok in id_lower for tok in ("entry-content", "post-content", "article-content")):
+                region_tag = "article"
         if region_tag:
             self._region_stack.append(region_tag)
 
@@ -390,9 +424,21 @@ class DomCleaner(HTMLParser):
                         self.countdown_source = f"attribute:{attr_name}"
                         break
 
+        if tag_lower == "svg":
+            self._svg_depth = getattr(self, "_svg_depth", 0) + 1
+            return
+
         if tag_lower == "title":
-            self._in_title = True
-            self._title_chunks = []
+            if getattr(self, "_svg_depth", 0) == 0 and not self.page_title:
+                self._in_title = True
+                self._title_chunks = []
+            return
+
+        if tag_lower == "base":
+            href = attrs.get("href", "").strip()
+            if href and not getattr(self, "_base_href_applied", False):
+                self.base_url = urllib.parse.urljoin(self.base_url, href) if self.base_url else href
+                self._base_href_applied = True
             return
 
         if tag_lower == "link":
@@ -440,6 +486,12 @@ class DomCleaner(HTMLParser):
                     val = attrs.get(candidate_attr, "").strip()
                     if val and not val.lower().startswith(("javascript:", "#")):
                         raw_href = val
+                        break
+            if not raw_href or raw_href.lower().startswith(("javascript:", "data:", "vbscript:", "#", "void(0)")):
+                for fallback_attr in ("title", "onclick"):
+                    extracted = _extract_embedded_http_url(attrs.get(fallback_attr, ""))
+                    if extracted:
+                        raw_href = extracted
                         break
             target_url = urllib.parse.urljoin(self.base_url, raw_href) if self.base_url and raw_href else raw_href
             self._current_anchor = {
@@ -600,18 +652,21 @@ class DomCleaner(HTMLParser):
             self._current_form["text_chunks"].append(text)
 
     def _effective_region(self) -> str:
-        """Return the most specific semantic DOM region (chrome wins if nested inside chrome)."""
-        for reg in reversed(self._region_stack):
-            if reg in ("aside", "nav", "header", "footer"):
-                return reg
+        """Return the innermost semantic DOM region (inner main/article overrides outer layout wrappers)."""
         return self._region_stack[-1] if self._region_stack else ""
 
     def handle_endtag(self, tag: str) -> None:
         tag_lower = tag.lower()
 
+        if tag_lower == "svg":
+            self._svg_depth = max(0, getattr(self, "_svg_depth", 0) - 1)
+            return
+
         if tag_lower == "title":
-            self._in_title = False
-            self.page_title = " ".join(self._title_chunks).strip()
+            if self._in_title:
+                self._in_title = False
+                if not self.page_title:
+                    self.page_title = " ".join(self._title_chunks).strip()
             return
 
         # Pop from tag stack and adjust ad depth
@@ -640,6 +695,8 @@ class DomCleaner(HTMLParser):
             self._current_anchor = None
 
             full_text = " ".join(data["text_chunks"]).strip()
+            if not full_text:
+                full_text = (data["attrs"].get("aria-label") or data["attrs"].get("title") or "").strip()
             target_url = data["href"]
             raw_href = data["raw_href"]
 
@@ -680,6 +737,8 @@ class DomCleaner(HTMLParser):
             self._current_button = None
 
             full_text = " ".join(data["text_chunks"]).strip()
+            if not full_text:
+                full_text = (data["attrs"].get("aria-label") or data["attrs"].get("title") or "").strip()
             target_url = data["target_url"]
 
             is_ad = data["is_ad"] or is_ad_domain(target_url)
@@ -723,6 +782,8 @@ class DomCleaner(HTMLParser):
             self._current_form = None
 
             full_text = " ".join(data["text_chunks"]).strip()
+            if not full_text:
+                full_text = (data["attrs"].get("aria-label") or data["attrs"].get("title") or "").strip()
             target_url = data["action"]
 
             is_ad = data["is_ad"] or is_ad_domain(target_url)

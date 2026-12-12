@@ -7,6 +7,7 @@
 // painted through `layout.preview` (a CSS variable write, no React render) and
 // committed to state once, on release.
 import React, { useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   canHide,
   canReorder,
@@ -78,6 +79,9 @@ export function ColumnHeader({
   /** Content for a locked leading column's header cell, e.g. a select-all checkbox. */
   leading?: Partial<Record<string, React.ReactNode>>;
 }) {
+  const { t } = useTranslation();
+  const colTitle = (def: ColumnDef) =>
+    def.titleKey ? t(def.titleKey as never, { defaultValue: def.title }) : def.title;
   const { defs, state, renderedState, columns, setState, preview, reset, fitColumn, fitAll } = layout;
   const [menu, setMenu] = useState<{ x: number; y: number; colId?: string } | null>(null);
   const [resizingId, setResizingId] = useState<string | null>(null);
@@ -308,13 +312,13 @@ export function ColumnHeader({
   const reorderableIds = columns.filter((def) => canReorder(def)).map((def) => def.id);
   const menuCol = menu?.colId ? defs.find((def) => def.id === menu.colId && canResize(def) && def.title) : undefined;
   const menuItems: MenuEntry[] = [
-    ...(menuCol ? [{ label: `Size "${menuCol.title}" to fit`, onSelect: () => fitColumn(menuCol.id) }] : []),
-    { label: "Size all columns to fit", onSelect: fitAll },
-    { label: "Reset columns", onSelect: reset, disabled: layout.isDefault },
+    ...(menuCol ? [{ label: t("shellExt.sizeColumnToFit", { column: colTitle(menuCol) }), onSelect: () => fitColumn(menuCol.id) }] : []),
+    { label: t("shellExt.sizeAllColumnsToFit"), onSelect: fitAll },
+    { label: t("shellExt.resetColumns"), onSelect: reset, disabled: layout.isDefault },
     "-",
-    { heading: "Columns" },
+    { heading: t("shellExt.columns") },
     ...defs.filter((def) => canHide(def) && def.title).map((def) => ({
-      label: def.title,
+      label: colTitle(def),
       checked: !state.hidden.includes(def.id),
       keepOpen: true,
       onSelect: () => setState((current) => toggleColumn(defs, current, def.id)),
@@ -363,15 +367,16 @@ export function ColumnHeader({
             <div
               key={def.id}
               data-header-cell={def.id}
+              data-align={def.align}
               data-pin-end={def.pinEnd || undefined}
               data-interactive={(!def.locked && (sortable || resizable || reorderable)) || undefined}
               data-sorted={active || undefined}
               className={`dl-col-head${isDragged ? " dragging" : ""}${reorderDrag ? " reordering" : ""}${resizingId === def.id ? " resizing" : ""}`}
               style={reorderDrag && reorderable && !isDragged ? { transform: `translate3d(${shiftX}px, 0, 0)` } : undefined}
               onPointerDown={(event) => startReorder(event, def)}
-              title={def.description || def.title || undefined}
+              title={def.description || colTitle(def) || undefined}
               role="columnheader"
-              aria-label={def.title || def.description}
+              aria-label={colTitle(def) || def.description}
               aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : sortable ? "none" : undefined}
             >
               {active && <SortChevron dir={sortDir === "asc" ? "asc" : "desc"} />}
@@ -383,13 +388,13 @@ export function ColumnHeader({
                     if (suppressClickRef.current) return;
                     onSort?.(def.sortKey!);
                   }}
-                  title={`Sort by ${def.title}`}
+                  title={colTitle(def)}
                 >
-                  <span className="dl-col-head-text">{def.title}</span>
+                  <span className="dl-col-head-text">{colTitle(def)}</span>
                 </button>
               ) : (
                 <span className="dl-col-head-label">
-                  <span className="dl-col-head-text">{def.title}</span>
+                  <span className="dl-col-head-text">{colTitle(def)}</span>
                 </span>
               ))}
               {resizable && (
@@ -403,10 +408,10 @@ export function ColumnHeader({
                     fitColumn(def.id);
                   }}
                   onKeyDown={(event) => resizeByKey(event, def)}
-                  title={`Drag to resize ${def.title} · Double-click to fit`}
+                  title={t("shellExt.dragToResizeColumn", { column: colTitle(def) })}
                   role="separator"
                   aria-orientation="vertical"
-                  aria-label={`Resize ${def.title}`}
+                  aria-label={t("shellExt.resizeColumn", { column: colTitle(def) })}
                   aria-valuenow={size}
                   aria-valuemin={def.minSize ?? DEFAULT_MIN_SIZE}
                   aria-valuemax={def.maxSize ?? DEFAULT_MAX_SIZE}
@@ -430,7 +435,7 @@ export function ColumnHeader({
         <ActionMenu
           x={menu.x}
           y={menu.y}
-          label="Columns"
+          label={t("shellExt.columns")}
           className="column-menu"
           onClose={() => setMenu(null)}
           items={menuItems}

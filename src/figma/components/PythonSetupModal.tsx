@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../icons";
 import { installPythonWinget, checkPythonEnvironment, openPath } from "../../api";
 
@@ -9,19 +10,32 @@ export function PythonSetupModal({
   onDismiss?: () => void;
   onSuccess?: () => void;
 }) {
+  const { t } = useTranslation();
   const [installing, setInstalling] = useState(false);
   const [checking, setChecking] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [installedVersion, setInstalledVersion] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!onDismiss) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onDismiss();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onDismiss]);
+
   const handleInstallWinget = async () => {
     setInstalling(true);
     setErrorMessage(null);
-    setStatusMessage("Launching Windows Package Manager (winget)... Please approve the administrator prompt if it appears.");
+    setStatusMessage(t("shellExt.pythonLaunchingWinget"));
     try {
       await installPythonWinget();
-      setStatusMessage("Installation command launched in background. Waiting for installation to complete...");
+      setStatusMessage(t("shellExt.pythonInstallLaunched"));
       let attempts = 0;
       const interval = window.setInterval(async () => {
         attempts++;
@@ -31,7 +45,7 @@ export function PythonSetupModal({
             window.clearInterval(interval);
             setInstalling(false);
             setInstalledVersion(res.version);
-            setStatusMessage(`Python ${res.version || "3"} detected successfully!`);
+            setStatusMessage(t("shellExt.pythonDetectedSuccess", { version: res.version || "3" }));
             setTimeout(() => {
               onSuccess?.();
             }, 1500);
@@ -42,7 +56,7 @@ export function PythonSetupModal({
         if (attempts > 30) {
           window.clearInterval(interval);
           setInstalling(false);
-          setStatusMessage("Installer has been dispatched. Click 'Check Again' once the installer finishes.");
+          setStatusMessage(t("shellExt.pythonInstallerDispatched"));
         }
       }, 3000);
     } catch (err) {
@@ -58,12 +72,12 @@ export function PythonSetupModal({
       const res = await checkPythonEnvironment();
       if (res.installed || res.can_run) {
         setInstalledVersion(res.version);
-        setStatusMessage(`Python ${res.version || "3"} is ready! Launching engine...`);
+        setStatusMessage(t("shellExt.pythonReadyLaunching", { version: res.version || "3" }));
         setTimeout(() => {
           onSuccess?.();
         }, 1000);
       } else {
-        setErrorMessage("Python was not detected yet. Make sure installation finished and Python is added to your PATH.");
+        setErrorMessage(t("shellExt.pythonNotDetectedYet"));
       }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -73,7 +87,13 @@ export function PythonSetupModal({
   };
 
   return (
-    <div className="modal-overlay" style={{ zIndex: 9999, background: "rgba(10, 10, 16, 0.88)", backdropFilter: "blur(12px)" }}>
+    <div
+      className="modal-overlay"
+      style={{ zIndex: 9999 }}
+      onMouseDown={(e) => {
+        if (onDismiss && e.target === e.currentTarget) onDismiss();
+      }}
+    >
       <div className="modal-panel" style={{ maxWidth: 520, border: "1px solid var(--line-12)", boxShadow: "0 24px 60px rgba(0,0,0,0.6)" }}>
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-5 shrink-0" style={{ borderBottom: "1px solid var(--line-07)" }}>
@@ -82,23 +102,26 @@ export function PythonSetupModal({
               className="w-8 h-8 rounded-lg flex items-center justify-center"
               style={{ background: "linear-gradient(135deg, #3b82f6, var(--accent))", boxShadow: "0 2px 10px rgba(0,120,212,0.4)" }}
             >
-              <Icon d={ic.cpu} size={18} style={{ color: "#ffffff" }} />
+              <Icon d={ic.cpu} size={18} style={{ color: "var(--on-accent)" }} />
             </div>
             <div>
               <h3 style={{ fontSize: "14px", fontWeight: 700, color: "var(--text-primary)" }}>
-                Python 3 Engine Setup Required
+                {t("shellExt.pythonSetupTitle")}
               </h3>
               <p style={{ fontSize: "10.5px", color: "var(--text-muted)", marginTop: "2px" }}>
-                MossDL high-performance multi-threaded download engine
+                {t("shellExt.pythonSetupSubtitle")}
               </p>
             </div>
           </div>
           {onDismiss && (
             <button
+              type="button"
               onClick={onDismiss}
-              className="p-1 rounded text-[var(--ink-40)] hover:text-[var(--ink-90)] hover:bg-[var(--surface-10)] transition-colors"
+              aria-label={t("shellExt.close")}
+              title={t("shellExt.closeEsc")}
+              className="dlg-close"
             >
-              <Icon d={ic.close} size={16} />
+              <Icon d={ic.close} size={15} />
             </button>
           )}
         </div>
@@ -106,12 +129,12 @@ export function PythonSetupModal({
         {/* Content */}
         <div className="px-6 py-5 space-y-4">
           <p style={{ fontSize: "12px", color: "var(--ink-85)", lineHeight: 1.6 }}>
-            MossDL requires <strong>Python 3.10+</strong> on your system to power its acceleration engine, captcha solving cascade, shortlink decoders, and multi-threaded connection manager.
+            {t("shellExt.pythonRequiresPrefix")} <strong>{t("shellExt.pythonVersionReq")}</strong> {t("shellExt.pythonRequiresSuffix")}
           </p>
 
           {statusMessage && (
             <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-2.5">
-              <Icon d={ic.check} size={14} className="text-emerald-400 shrink-0 mt-0.5" />
+              <Icon d={ic.check} size={14} className="text-[var(--success)] shrink-0 mt-0.5" />
               <p style={{ fontSize: "11px", color: "var(--success)", lineHeight: 1.5 }}>
                 {statusMessage}
               </p>
@@ -120,54 +143,50 @@ export function PythonSetupModal({
 
           {errorMessage && (
             <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/25 flex items-start gap-2.5">
-              <Icon d={ic.alertTriangle} size={14} className="text-rose-400 shrink-0 mt-0.5" />
+              <Icon d={ic.alertTriangle} size={14} className="text-[var(--danger)] shrink-0 mt-0.5" />
               <p style={{ fontSize: "11px", color: "var(--danger)", lineHeight: 1.5 }}>
                 {errorMessage}
               </p>
             </div>
           )}
 
-          <div className="p-4 rounded-xl bg-white/[0.03] border border-[var(--line-10)] space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="p-4 rounded-xl bg-[var(--surface-03)] border border-[var(--line-09)] space-y-3">
+            <div className="flex items-center justify-between gap-3">
               <div>
-                <p style={{ fontSize: "12px", fontWeight: 600, color: "#ffffff" }}>
-                  Recommended: 1-Click Windows Install
+                <p style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>
+                  {t("shellExt.pythonRecommendedWinget")}
                 </p>
                 <p style={{ fontSize: "10px", color: "var(--ink-40)", marginTop: "2px" }}>
-                  Uses official Microsoft winget to install standard Python 3.12 cleanly.
+                  {t("shellExt.pythonRecommendedWingetDesc")}
                 </p>
               </div>
               <button
+                type="button"
                 disabled={installing || Boolean(installedVersion)}
                 onClick={handleInstallWinget}
-                className="px-4 py-2 rounded-lg font-semibold text-xs text-white transition-all flex items-center gap-2"
-                style={{
-                  background: "linear-gradient(135deg, var(--accent), #005a9e)",
-                  boxShadow: "0 2px 8px rgba(0,120,212,0.35)",
-                  opacity: installing || Boolean(installedVersion) ? 0.6 : 1,
-                }}
+                className="btn-accent px-4 py-2 rounded-lg font-semibold text-xs transition-all flex items-center gap-2 shrink-0"
               >
                 {installing ? (
                   <>
                     <Icon d={ic.refreshCw} size={12} className="spin" />
-                    <span>Installing…</span>
+                    <span>{t("shellExt.installing")}</span>
                   </>
                 ) : (
                   <>
                     <Icon d={ic.zap} size={13} />
-                    <span>Install Python 3</span>
+                    <span>{t("shellExt.installPython3")}</span>
                   </>
                 )}
               </button>
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-white/[0.02] border border-[var(--line-05)] space-y-2">
+          <div className="p-4 rounded-xl bg-[var(--surface-02)] border border-[var(--line-05)] space-y-2">
             <p style={{ fontSize: "11px", fontWeight: 600, color: "var(--ink-70)" }}>
-              Alternative: Manual Install
+              {t("shellExt.pythonManualInstall")}
             </p>
             <p style={{ fontSize: "10px", color: "var(--ink-40)", lineHeight: 1.5 }}>
-              You can also download official Python from python.org or Microsoft Store. Please ensure <strong>"Add python.exe to PATH"</strong> is checked during setup.
+              {t("shellExt.pythonManualInstallPrefix")} <strong>{t("shellExt.pythonAddToPathOption")}</strong> {t("shellExt.pythonManualInstallSuffix")}
             </p>
             <div className="flex items-center gap-3 pt-1">
               <button
@@ -175,10 +194,10 @@ export function PythonSetupModal({
                 onClick={() => {
                   void openPath("https://www.python.org/downloads/windows/").catch(() => {});
                 }}
-                className="text-xs text-blue-400 hover:text-blue-300 hover:underline flex items-center gap-1"
+                className="text-xs text-[var(--accent-light)] hover:underline flex items-center gap-1 cursor-pointer"
               >
                 <Icon d={ic.externalLink} size={11} />
-                <span>Open Python.org Download Page</span>
+                <span>{t("shellExt.openPythonOrgPage")}</span>
               </button>
             </div>
           </div>
@@ -186,20 +205,21 @@ export function PythonSetupModal({
 
         {/* Footer */}
         <div
-          className="flex items-center justify-between px-6 py-4 shrink-0 bg-white/[0.015]"
+          className="flex items-center justify-between px-6 py-4 shrink-0 bg-[var(--surface-02)]"
           style={{ borderTop: "1px solid var(--line-07)" }}
         >
           <span style={{ fontSize: "10.5px", color: "var(--ink-40)" }}>
-            Need help? Check Dev Console (F12)
+            {t("shellExt.pythonNeedHelp")}
           </span>
           <div className="flex items-center gap-3">
             <button
+              type="button"
               disabled={checking}
               onClick={handleCheckAgain}
-              className="px-4 py-2 rounded-lg font-medium text-xs text-white bg-[var(--surface-10)] hover:bg-[var(--surface-20)] transition-colors flex items-center gap-2"
+              className="ui-btn"
             >
               <Icon d={ic.refreshCw} size={12} className={checking ? "spin" : ""} />
-              <span>Check Again & Launch</span>
+              <span>{t("shellExt.checkAgainAndLaunch")}</span>
             </button>
           </div>
         </div>

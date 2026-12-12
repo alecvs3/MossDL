@@ -2,6 +2,7 @@
 // set for each: on/off, API keys (saved to the engine, shown masked) and
 // balances; plus the Clearcote browser and a FlareSolverr endpoint.
 import React, { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   checkCaptchaBalance, checkFlareSolverrHealth, configureFlareSolverr, getCaptchaConfig,
   saveCaptchaConfig, uninstallCamoufox, uninstallClearcote,
@@ -26,40 +27,41 @@ const KEYED = new Set(["twocaptcha", "anticaptcha", "capmonster", "audio_speech"
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function SolverRow({ solver, rank, onChanged }: { solver: CaptchaSolverConfig; rank: number; onChanged: () => void }) {
+  const { t } = useTranslation();
   const [key, setKey] = useState("");
   const [balance, setBalance] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const save = async (patch: Partial<CaptchaSolverConfig>, done: string) => {
     setBusy(true);
     try { await saveCaptchaConfig({ solvers: [{ id: solver.id, ...patch }] }); toast(done, { tone: "ok" }); setKey(""); onChanged(); }
-    catch (e) { toast(`Couldn't save ${solver.name}: ${message(e)}`, { tone: "danger" }); }
+    catch (e) { toast(t("routesExt.couldNotSaveSolver", { name: solver.name, error: message(e) }), { tone: "danger" }); }
     finally { setBusy(false); }
   };
   const checkBalance = async () => {
-    setBalance("Checking…");
+    setBalance(t("routesExt.checking"));
     try { setBalance(`$${(await checkCaptchaBalance(solver.id)).balance.toFixed(2)}`); }
-    catch (e) { setBalance(`Couldn't check: ${message(e)}`); }
+    catch (e) { setBalance(t("routesExt.couldNotCheck", { error: message(e) })); }
   };
   return (
     <div className="cp-solver">
-      <span className="cp-rank" title="Tried in this order">{rank}</span>
+      <span className="cp-rank" title={t("routesExt.triedInThisOrder")}>{rank}</span>
       <div style={{ minWidth: 0 }}>
         <div className="n">{solver.name}</div>
         {KEYED.has(solver.id) && (
           <>
-            <div className="d">{solver.has_key ? `Key saved (${solver.masked_key})` : "No key saved"}{balance ? ` · balance ${balance}` : ""}</div>
+            <div className="d">{solver.has_key ? t("routesExt.keySavedMasked", { key: solver.masked_key }) : t("routesExt.noKeySaved")}{balance ? t("routesExt.balanceSuffix", { balance }) : ""}</div>
             <div className="ui-inline">
               <input className="ui-input mono" type="password" value={key} onChange={(e) => setKey(e.target.value)}
-                placeholder={solver.has_key ? "Replace the key" : "API key"} aria-label={`${solver.name} API key`} autoComplete="off" />
-              <button type="button" className="ui-btn" disabled={!key.trim() || busy} onClick={() => void save({ api_key: key.trim() }, "Key saved")}>Save key</button>
-              {solver.has_key && solver.id !== "audio_speech" && <button type="button" className="ui-btn ghost" onClick={() => void checkBalance()}>Balance</button>}
+                placeholder={solver.has_key ? t("routesExt.replaceKeyPlaceholder") : t("routesExt.apiKeyPlaceholder")} aria-label={t("routesExt.solverApiKeyAria", { name: solver.name })} autoComplete="off" />
+              <button type="button" className="ui-btn" disabled={!key.trim() || busy} onClick={() => void save({ api_key: key.trim() }, t("routesExt.keySaved"))}>{t("routesExt.saveKey")}</button>
+              {solver.has_key && solver.id !== "audio_speech" && <button type="button" className="ui-btn ghost" onClick={() => void checkBalance()}>{t("routesExt.balance")}</button>}
             </div>
           </>
         )}
       </div>
-      <button type="button" role="switch" aria-checked={solver.enabled} aria-label={`Use ${solver.name}`} disabled={busy}
+      <button type="button" role="switch" aria-checked={solver.enabled} aria-label={t("routesExt.useItem", { name: solver.name })} disabled={busy}
         className={`mini-switch${solver.enabled ? " on" : ""}`}
-        onClick={() => void save({ enabled: !solver.enabled }, `${solver.name} ${solver.enabled ? "off" : "on"}`)} />
+        onClick={() => void save({ enabled: !solver.enabled }, solver.enabled ? t("routesExt.solverTurnedOff", { name: solver.name }) : t("routesExt.solverTurnedOn", { name: solver.name }))} />
     </div>
   );
 }
@@ -81,6 +83,7 @@ function BrowserSolverCard({
   onInstall: () => void;
   onUninstall: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="cp-card">
       <div className="cp-card-head">
@@ -89,23 +92,26 @@ function BrowserSolverCard({
           <div className="cp-item-title">{title}</div>
           <div className="cp-item-sub">
             {install.running ? `${install.percent}% · ${install.message}`
-              : install.error ? `Install failed: ${install.error}`
-              : status === null ? "Checking…" : status.installed ? `Installed · version ${status.version ?? "?"} · ${status.size_mb} MB`
+              : install.error ? t("routesExt.installFailed", { error: install.error })
+              : status === null ? t("routesExt.checking") : status.installed ? t("routesExt.installedVersionSize", { version: status.version ?? "?", sizeMb: status.size_mb })
               : emptyHint}
           </div>
           {install.running && (
-            <progress value={install.percent} max={100} style={{ width: "100%", marginTop: 6 }} aria-label={`${title} install progress`} />
+            <div className="dl-progress-bar active" style={{ marginTop: 6 }} role="progressbar" aria-valuenow={install.percent} aria-valuemin={0} aria-valuemax={100} aria-label={t("routesExt.installProgressAria", { title })}>
+              <span style={{ width: `${install.percent}%` }} />
+            </div>
           )}
         </div>
         {status && (status.installed
-          ? <button type="button" className="ui-btn ghost" disabled={busy} onClick={onUninstall}>Uninstall</button>
-          : <button type="button" className="btn-accent ui-primary" disabled={install.running} onClick={onInstall}>{install.running ? "Installing…" : "Install"}</button>)}
+          ? <button type="button" className="ui-btn ghost" disabled={busy} onClick={onUninstall}>{t("routesExt.uninstall")}</button>
+          : <button type="button" className="btn-accent ui-primary" disabled={install.running} onClick={onInstall}>{install.running ? t("routesExt.installing") : t("routesExt.install")}</button>)}
       </div>
     </div>
   );
 }
 
 export function SolversTab() {
+  const { t } = useTranslation();
   const [solvers, setSolvers] = useState<CaptchaSolverConfig[] | null>(null);
   const [clearcote, setClearcote] = useState<ClearcoteStatus | null>(() => getCachedClearcoteStatus());
   const [camoufox, setCamoufox] = useState<CamoufoxStatus | null>(() => getCachedCamoufoxStatus());
@@ -117,8 +123,8 @@ export function SolversTab() {
 
   const load = useCallback(async () => {
     try { setSolvers([...(await getCaptchaConfig()).solvers].sort((a, b) => a.priority - b.priority)); }
-    catch (e) { setError(`Couldn't read the solver settings: ${message(e)}`); }
-  }, []);
+    catch (e) { setError(t("routesExt.couldNotReadSolverSettings", { error: message(e) })); }
+  }, [t]);
   useEffect(() => {
     void load();
     preloadClearcoteStatus({ force: true }).then(setClearcote, (e: unknown) => void emitLog("WARNING", "ui:captchas", "Clearcote status failed", {}, e));
@@ -179,8 +185,8 @@ export function SolversTab() {
   return (
     <div className="cp-body">
       <section className="cp-section">
-        <h3>Solvers</h3>
-        <p className="cp-sub">Tried top to bottom until one answers; the last ones ask you.</p>
+        <h3>{t("routesExt.solvers")}</h3>
+        <p className="cp-sub">{t("routesExt.solversSubtitle")}</p>
         {error && <div role="alert" className="cp-error">{error}</div>}
         {solvers && (
           <div className="cp-solvers">
@@ -191,16 +197,16 @@ export function SolversTab() {
 
       <section className="cp-section">
         <div className="cp-card-head" style={{ marginBottom: 8 }}>
-          <h3 className="grow" style={{ margin: 0 }}>Stealth browser solvers</h3>
+          <h3 className="grow" style={{ margin: 0 }}>{t("routesExt.stealthBrowserSolvers")}</h3>
           {canInstallBoth && (
             <button type="button" className="btn-accent ui-primary" disabled={anyInstalling} onClick={installBoth}>
-              {anyInstalling ? "Installing…" : "Install stealth browsers for captchas"}
+              {anyInstalling ? t("routesExt.installing") : t("routesExt.installStealthBrowsers")}
             </button>
           )}
         </div>
         <BrowserSolverCard
-          title="Clearcote (Chromium)"
-          emptyHint="Primary anti-bot Chromium runtime (~210 MB slim download; skips unused locales)."
+          title={t("routesExt.clearcoteTitle")}
+          emptyHint={t("routesExt.clearcoteHint")}
           status={clearcote}
           install={effectiveClearcoteInstall}
           busy={uninstallingClearcote}
@@ -208,8 +214,8 @@ export function SolversTab() {
           onUninstall={() => void handleUninstallClearcote()}
         />
         <BrowserSolverCard
-          title="Camoufox (Slim Gecko)"
-          emptyHint="Secondary anti-bot Firefox/Gecko fallback when Chromium checks stay gated (~170 MB slim download)."
+          title={t("routesExt.camoufoxTitle")}
+          emptyHint={t("routesExt.camoufoxHint")}
           status={camoufox}
           install={effectiveCamoufoxInstall}
           busy={uninstallingCamoufox}
@@ -220,13 +226,13 @@ export function SolversTab() {
           <div className="cp-card-head">
             <span className={`ui-dot ${flare === null ? "busy" : flare.available ? "ok" : ""}`} aria-hidden="true" />
             <div className="grow">
-              <div className="cp-item-title">FlareSolverr</div>
-              <div className="cp-item-sub">{flare === null ? "Checking…" : flare.available ? "Reachable" : "Not running at this address"}</div>
+              <div className="cp-item-title">{"FlareSolverr"}</div>
+              <div className="cp-item-sub">{flare === null ? t("routesExt.checking") : flare.available ? t("routesExt.reachable") : t("routesExt.notRunningAtAddress")}</div>
             </div>
           </div>
           <div className="ui-inline">
-            <input className="ui-input mono" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="http://127.0.0.1:8191" aria-label="FlareSolverr address" />
-            <button type="button" className="ui-btn" disabled={!endpoint.trim()} onClick={() => void saveEndpoint()}><Icon d={ic.refreshCw} size={11} /> Save &amp; test</button>
+            <input className="ui-input mono" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="http://127.0.0.1:8191" aria-label={t("routesExt.flareSolverrAddress")} />
+            <button type="button" className="ui-btn" disabled={!endpoint.trim()} onClick={() => void saveEndpoint()}><Icon d={ic.refreshCw} size={11} /> {t("routesExt.saveAndTest")}</button>
           </div>
         </div>
       </section>

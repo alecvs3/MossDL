@@ -3,7 +3,8 @@ import type { DownloadStatus, DownloadWithHistory } from "./FigmaApp";
 import { getMultiPartFolder } from "../lib/multipart.ts";
 import { stageProgressBytes } from "./types.ts";
 import { bestTitle, extractUrlCandidates } from "../lib/titleScorer.ts";
-import { formatBytes } from "../lib/format.ts";
+import { formatBytes, formatDuration, formatShortTime } from "../lib/format.ts";
+import { tr } from "../lib/i18nBridge.ts";
 
 const mb = (bytes?: number | null) => (bytes && bytes > 0 ? bytes / (1024 * 1024) : 0);
 
@@ -15,32 +16,38 @@ function extension(task: Task): string {
 
 function displayTime(timestamp?: number | null): string {
   if (!timestamp) return "—";
-  return new Date(timestamp * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatShortTime(timestamp * 1000) || "—";
 }
 
 function etaLabel(seconds?: number | null): string {
   if (seconds === undefined || seconds === null || !Number.isFinite(seconds)) return "—";
-  const total = Math.max(0, Math.round(seconds));
-  return total < 60 ? `${total}s` : `${Math.floor(total / 60)}m ${total % 60}s`;
+  if (seconds <= 0) return formatDuration(0) === "--" ? "0s" : formatDuration(0);
+  const formatted = formatDuration(seconds);
+  return formatted === "--" ? "—" : formatted;
 }
 
-const STAGE_LABELS: Record<string, string> = {
-  resolving_metadata: "Getting metadata",
-  hoster_wait_timer: "Waiting timer",
-  captcha_challenge_detected: "CAPTCHA detected",
-  captcha_solving: "Solving CAPTCHA",
-  captcha_verifying: "Verifying CAPTCHA",
-  direct_link_acquired: "Direct link ready",
-  downloading: "Downloading",
-  verifying_integrity: "Verifying",
-  unraring_pending: "Waiting for archive parts",
-  unraring_extracting: "Extracting",
-  archive_cleanup: "Cleaning up archives",
-  archive_failed: "Extraction failed",
-  archive_needs_user: "Extraction needs input",
-  completed: "Completed",
-  failed: "Failed",
+const STAGE_LABEL_KEYS: Record<string, [string, string]> = {
+  resolving_metadata: ["downloads.status.gettingMetadata", "Getting metadata"],
+  hoster_wait_timer: ["downloads.status.waitingTimer", "Waiting timer"],
+  captcha_challenge_detected: ["downloads.status.captcha", "CAPTCHA detected"],
+  captcha_solving: ["downloads.status.captcha", "Solving CAPTCHA"],
+  captcha_verifying: ["downloads.status.verifying", "Verifying CAPTCHA"],
+  direct_link_acquired: ["downloads.status.resolving", "Direct link ready"],
+  downloading: ["downloads.status.downloading", "Downloading"],
+  verifying_integrity: ["downloads.status.verifying", "Verifying"],
+  unraring_pending: ["downloads.status.waiting", "Waiting for archive parts"],
+  unraring_extracting: ["downloads.status.extracting", "Extracting"],
+  archive_cleanup: ["downloads.status.extracting", "Cleaning up archives"],
+  archive_failed: ["downloads.status.failed", "Extraction failed"],
+  archive_needs_user: ["downloads.status.waiting", "Extraction needs input"],
+  completed: ["downloads.status.completed", "Completed"],
+  failed: ["downloads.status.failed", "Failed"],
 };
+
+function stageLabel(stage: string): string | undefined {
+  const entry = STAGE_LABEL_KEYS[stage];
+  return entry ? tr(entry[0], entry[1]) : undefined;
+}
 
 function progressSuffix(stage: string | null | undefined, detail: Record<string, unknown> | undefined): string {
   if (!stage) return "";
@@ -51,12 +58,25 @@ function progressSuffix(stage: string | null | undefined, detail: Record<string,
 
 /** Solver micro-steps, surfaced as detail on a stable `captcha_solving` stage. */
 const SOLVER_STEP_LABELS: Record<string, string> = {
+  solver_retry: "retrying with verified session",
+  solver_queued: "waiting for a solver",
+  browser_wait: "waiting for browser startup",
+  browser_start: "starting browser",
+  browser_reuse: "reusing browser",
+  browser_fallback: "switching browsers",
+  browser_context: "opening private session",
+  browser_check: "checking page",
   navigating: "opening page",
   step_advance: "advancing to download",
   step2_clicked: "advancing to download",
   turnstile_detected: "widget found",
   turnstile_solved: "verifying token",
 };
+
+export function solverProgress(step: unknown, engine: unknown): string | undefined {
+  const label = typeof step === "string" ? SOLVER_STEP_LABELS[step] : undefined;
+  if (label) return `${typeof engine === "string" && engine ? engine : "Solving CAPTCHA"} — ${label}`;
+}
 
 function stageDetailLabel(stage: string, detail: Record<string, unknown> | undefined): string | undefined {
   if (stage === "hoster_wait_timer") {
@@ -68,25 +88,31 @@ function stageDetailLabel(stage: string, detail: Record<string, unknown> | undef
     // The solver's internal step refines the label WITHOUT the stage changing.
     // These used to each rewrite the task's top-level stage, so one CAPTCHA
     // read as solving -> getting metadata -> solving -> waiting timer.
-    const step = typeof detail?.solver_step === "string" ? detail.solver_step : undefined;
-    const stepLabel = step ? SOLVER_STEP_LABELS[step] : undefined;
-    if (stepLabel) return `Solving CAPTCHA — ${stepLabel}`;
+    const progress = solverProgress(detail?.solver_step, detail?.solver_engine);
+    if (progress) return progress;
     return solver ? `Solving CAPTCHA (${solver})` : "Solving CAPTCHA";
   }
   if (stage === "captcha_challenge_detected" && detail?.manual_required) {
     return "CAPTCHA — action needed";
   }
-  if (stage === "verifying_integrity") return `Verifying${progressSuffix(stage, detail)}`;
+  if (stage === "verifying_integrity") return `${tr("downloads.status.verifying", "Verifying")}${progressSuffix(stage, detail)}`;
+  if (stage === "unraring_pending") {
+    return detail?.parts === 1 ? tr("downloads.status.queued", "Queued for extraction") : tr("downloads.status.waiting", "Waiting for archive parts");
+  }
   if (stage === "unraring_extracting") {
     // An extraction reports bytes written so far, not a ratio (see stageProgressBytes).
     const written = detail?.operation === "extract" && typeof detail.progress_bytes === "number" ? detail.progress_bytes : 0;
-    return written > 0 ? `Extracting (${formatBytes(written)} so far)` : `Extracting${progressSuffix(stage, detail)}`;
+    const extracting = tr("downloads.status.extracting", "Extracting");
+    return written > 0
+      ? tr("downloads.status.extractingSoFar", "Extracting ({{bytes}} so far)", { bytes: formatBytes(written) })
+      : `${extracting}${progressSuffix(stage, detail)}`;
   }
   if (stage === "archive_failed" || stage === "archive_needs_user") {
     const reason = typeof detail?.error === "string" ? detail.error : "";
-    return reason ? `${STAGE_LABELS[stage]}: ${reason}` : STAGE_LABELS[stage];
+    const base = stageLabel(stage) ?? stage;
+    return reason ? `${base}: ${reason}` : base;
   }
-  if (stage === "archive_cleanup") return "Cleaning up archives";
+  if (stage === "archive_cleanup") return tr("downloads.status.extracting", "Cleaning up archives");
   return undefined;
 }
 
@@ -96,11 +122,11 @@ function stageDetailedStatus(task: Task, state: TaskState): string | undefined {
   if (stage) {
     const specific = stageDetailLabel(stage, detail);
     if (specific) return specific;
-    const label = STAGE_LABELS[stage];
+    const label = stageLabel(stage);
     if (label) return label;
   }
   // Legacy fallback for engines predating the canonical stage machine.
-  if (state === "pending_probe") return "Waiting for Part 1";
+  if (state === "pending_probe") return tr("downloads.status.waitingPart1", "Waiting for Part 1");
   if (state === "resolving") {
     const solverStage = task.user_challenge?.solver_stage as string | undefined;
     const countdownSec = typeof task.user_challenge?.countdown_seconds === "number" ? task.user_challenge.countdown_seconds as number : undefined;
@@ -141,25 +167,29 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
   const state = task.state;
   const status = STATE_STATUS[state] ?? "queued";
 
-  const stageDerived = stageDetailedStatus(task, state);
+  const activeSolver = task.user_challenge?.solver_active && task.stage !== "hoster_wait_timer" && task.stage !== "direct_link_acquired"
+    ? solverProgress(task.user_challenge.solver_stage, task.user_challenge.solver_engine) : undefined;
+  const stageDerived = activeSolver || stageDetailedStatus(task, state);
   let detailedStatus: string | undefined;
   if (stageDerived) detailedStatus = stageDerived;
   else if (state === "queued") {
-    detailedStatus = task.user_challenge?.primed ? "Primed (Ready)" : task.queue_wait?.label || "Starting";
+    const waitCode = task.queue_wait?.code;
+    const localizedWait = waitCode ? tr(`errors.queueWait.${waitCode}`, task.queue_wait?.label || "") : task.queue_wait?.label;
+    detailedStatus = task.user_challenge?.primed ? tr("downloads.status.queued", "Primed (Ready)") : localizedWait || tr("downloads.status.queued", "Starting");
   }
-  else if (state === "downloading") detailedStatus = task.user_challenge?.waiting_storage_slot ? "Primed (Waiting for slot)" : "Downloading";
-  else if (state === "preflight") detailedStatus = "Preparing";
-  else if (state === "verifying") detailedStatus = "Verifying";
-  else if (state === "postprocessing") detailedStatus = "Extracting";
+  else if (state === "downloading") detailedStatus = task.user_challenge?.waiting_storage_slot ? tr("downloads.status.waiting", "Primed (Waiting for slot)") : tr("downloads.status.downloading", "Downloading");
+  else if (state === "preflight") detailedStatus = tr("downloads.status.resolving", "Preparing");
+  else if (state === "verifying") detailedStatus = tr("downloads.status.verifying", "Verifying");
+  else if (state === "postprocessing") detailedStatus = tr("downloads.status.extracting", "Extracting");
   else if (state === "needs_user") {
     detailedStatus = task.user_challenge?.solver_error
-      ? "CAPTCHA Solver Failed"
-      : (task.user_action === "captcha" || task.user_action === "turnstile" || task.user_challenge) ? "CAPTCHA" : "Needs User";
-  } else if (state === "retrying") detailedStatus = "Retrying";
-  else if (state === "paused") detailedStatus = "Paused";
-  else if (state === "completed") detailedStatus = "Completed";
-  else if (state === "failed") detailedStatus = "Failed";
-  else if (state === "canceled") detailedStatus = "Cancelled";
+      ? tr("downloads.status.failed", "CAPTCHA Solver Failed")
+      : (task.user_action === "captcha" || task.user_action === "turnstile" || task.user_challenge) ? tr("downloads.status.captcha", "CAPTCHA") : tr("downloads.status.waiting", "Needs User");
+  } else if (state === "retrying") detailedStatus = tr("common.retry", "Retrying");
+  else if (state === "paused") detailedStatus = tr("downloads.status.paused", "Paused");
+  else if (state === "completed") detailedStatus = tr("downloads.status.completed", "Completed");
+  else if (state === "failed") detailedStatus = tr("downloads.status.failed", "Failed");
+  else if (state === "canceled") detailedStatus = tr("downloads.status.cancelled", "Cancelled");
 
   return {
     id: task.id,
@@ -196,6 +226,9 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
     waitUntil: state === "queued" ? task.queue_wait?.until : undefined,
     user_action: task.user_action,
     user_challenge: task.user_challenge,
+    packageKey: task.package_key ?? null,
+    packagePartNumber: task.package_part_number ?? null,
+    packagePartCount: task.package_part_count ?? null,
   };
 }
 

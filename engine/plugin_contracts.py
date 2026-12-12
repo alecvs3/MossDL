@@ -40,6 +40,10 @@ def _test_urls(manifest: dict[str, Any]) -> tuple[str, str]:
         path = "/t/fixture"
     elif "file|folder" in path_regex:
         path = "/file/fixture"
+    elif "(mod|" in path_regex or "/mod/" in path_regex:
+        path = "/mod/fixture"
+    elif "projects/" in path_regex and "/download" in path_regex:
+        path = "/projects/fixture/files/fixture.zip/download"
     positive = f"{scheme}://{host}{path}"
     # A syntactically invalid URL is guaranteed to be outside every manifest
     # matcher, including the intentionally catch-all generic provider.

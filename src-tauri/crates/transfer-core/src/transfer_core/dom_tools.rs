@@ -60,6 +60,7 @@ pub struct CleanedElementDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomCleanResponse {
+    pub mirror_rows: Vec<MirrorRow>,
     pub page_title: String,
     pub favicon_url: String,
     pub elements: Vec<CleanedElementDto>,
@@ -68,6 +69,13 @@ pub struct DomCleanResponse {
     pub countdown_seconds: Option<u64>,
     pub countdown_source: String,
     pub countdown_parse_miss: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MirrorRow {
+    pub section: String,
+    pub text: String,
+    pub links: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -177,6 +185,10 @@ const EASYLIST_AD_DOMAINS: &[&str] = &[
     "unityads.unity3d.com", "startapp.com", "vungle.com", "chartboost.com",
     "leadbolt.com", "airpush.com", "tapjoy.com", "fyber.com",
     "dlhaven.com", "dlhaven.net", "linkpoi.me", "doubleverify.com", "adsrvr.org",
+    "imasdk.googleapis.com", "fundingchoicesmessages.google.com",
+    "privacymanager.io", "cookielaw.org", "onetrust.com", "consentmanager.net", "quantcast.com",
+    "googletagservices.com", "googletagmanager.com", "google-analytics.com",
+    "trafficbass.com", "amazon-adsystem.com", "2mdn.net", "scorecardresearch.com",
 ];
 
 const COSMETIC_AD_PATTERNS: &[&str] = &[
@@ -221,19 +233,73 @@ const KNOWN_STORAGE_HOSTS: &[&str] = &[
     "wetransfer.com", "we.tl", "cloud.mail.ru", "disk.yandex.com", "disk.yandex.ru", "disk.yandex.com.tr", "yadi.sk",
     "rootz.so", "gupload.xyz", "gupload.to", "archive.org", "nova.storage", "flickr.com", "vsco.co",
     "odysee.com", "rumble.com", "dailymotion.com", "dai.ly",
+    "sharemods.com", "modsbase.com", "modsfire.com", "modsfile.com", "mods.to", "modscloud.net",
+    "uploadhaven.com", "megaup.net", "send.cm",
+    "bowfile.com", "qiwi.gg", "simfileshare.net", "simfil.es", "modrinth.com",
+    "docs.google.com", "uploadfiles.eu", "workupload.com", "filebin.net", "sendgb.com",
+    "ddownload.com", "katfile.com", "turbobit.net", "nitroflare.com", "hexupload.net",
+    "userscloud.com", "uploadrar.com", "drop.download", "dailyuploads.net", "up-4ever.net",
+    "file-upload.org", "file-upload.net", "smods.ru", "1cloudfile.com", "pixeldrain.net",
 ];
 
 const KNOWN_SHORTLINK_DOMAINS: &[&str] = &[
     "ouo.io", "ouo.press", "shrink-service.it", "adshnk.com", "ashnk.com", "linkvertise.com",
-    "bit.ly", "tinyurl.com", "t.co", "goo.gl", "adf.ly", "bc.vc", "sh.st",
-    "shortener.com", "cuty.io", "shrinkme.io", "shrinkearn.com", "exe.io",
-    "gplinks.co", "droplink.co",
+    "linkvertise.net", "link-hub.net", "link-target.net", "link-center.net", "direct-link.net",
+    "lootlabs.gg", "lootlinks.co", "loot-link.com", "loot-links.com", "lootdest.org", "lootdest.com",
+    "lootdest.info", "bstlar.com", "boostellar.com", "boostylink.com", "adfoc.us", "work.ink", "rekonise.com",
+    "sub2unlock.com", "sub2unlock.net", "sub4unlock.com", "mboost.me",
+    "bit.ly", "tinyurl.com", "t.co", "goo.gl", "adf.ly", "bc.vc", "sh.st", "shorte.st",
+    "festyy.com", "gestyy.com", "destyy.com", "v.gd", "is.gd", "rb.gy", "cutt.ly", "shorturl.at", "t.ly",
+    "shortener.com", "cuty.io", "cutyion.com", "shrinkme.io", "shrinkme.site", "shrinkearn.com",
+    "exe.io", "exey.io", "gplinks.co", "gplinks.in", "droplink.co", "shrtfly.com", "clicksfly.com",
+    "fc.lc", "clk.sh", "za.gl",
 ];
 
 const DIRECT_FILE_EXTENSIONS: &[&str] = &[
-    ".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2", ".iso", ".bin", ".exe", ".dmg",
-    ".mp4", ".mkv", ".mp3", ".flac", ".apk", ".msi", ".001", ".002", ".003", ".004", ".005",
-    ".r00", ".r01", ".z01", ".z02",
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".iso", ".bin", ".exe", ".dmg",
+    ".mp4", ".mkv", ".mp3", ".flac", ".apk", ".msi", ".deb", ".rpm", ".appimage", ".flatpak", ".pkg",
+    ".001", ".002", ".003", ".004", ".005", ".r00", ".r01", ".z01", ".z02",
+    ".mcpack", ".mcaddon", ".mcworld", ".mctemplate", ".scs", ".package", ".ts4script", ".jar",
+    ".csv", ".tsv", ".xlsx", ".xls", ".pdb", ".pbf", ".h5", ".hdf5", ".shp", ".parquet",
+    ".torrent", ".wad", ".pk3", ".pk4", ".vpk", ".bsa", ".ba2", ".omod", ".fomod", ".unitypackage",
+    ".chd", ".cso", ".nsp", ".xci",
+];
+
+const HTML_PAGE_EXTS: &[&str] = &[".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".shtml", ".xhtml"];
+const GIT_NON_DOWNLOAD_SEGMENTS: &[&str] = &[
+    "/issues", "/pull", "/pulls", "/commits", "/commit/", "/wiki", "/discussions",
+    "/actions", "/security", "/graphs", "/network", "/stargazers", "/watchers",
+    "/forks", "/blob/", "/tree/", "/compare/", "/projects", "/pulse",
+];
+const GIT_DOWNLOAD_SEGMENTS: &[&str] = &["/releases", "/archive/", "/raw/", "/download/", "/packages/"];
+const REPO_DOC_STEMS: &[&str] = &[
+    "readme", "changelog", "license", "copying", "notice", "code_of_conduct", "contributing", "security",
+];
+const LOCALE_PATH_PREFIXES: &[&str] = &[
+    "fr", "de", "es", "it", "pt", "ru", "ja", "jp", "ko", "zh", "nl", "pl", "tr",
+    "vi", "id", "th", "ar", "sv", "cs", "ro", "hu", "el", "uk", "da", "fi", "no", "he",
+];
+
+fn extract_locale_prefix(path_lower: &str) -> Option<&str> {
+    let seg = path_lower.trim_start_matches('/').split('/').next()?;
+    if LOCALE_PATH_PREFIXES.contains(&seg) {
+        Some(seg)
+    } else {
+        None
+    }
+}
+
+const PREMIUM_UPSELL_PHRASES: &[&str] = &[
+    "upgrade to premium", "buy premium", "get premium", "go premium", "go pro",
+    "premium download", "premium account", "premium access", "premium membership",
+    "high-speed premium", "high speed premium", "unlock fast download",
+];
+const NON_DOWNLOAD_FORM_PATH_TOKENS: &[&str] = &[
+    "/reactions", "/subscribe", "/newsletter", "/contact", "/report",
+    "/comment", "/search", "/login", "/register", "/checkout",
+];
+const NON_DOWNLOAD_FORM_TEXT_PHRASES: &[&str] = &[
+    "search form", "submit message", "add comment", "post comment", "all reactions",
 ];
 
 const HIGH_INTENT_KEYWORDS: &[&str] = &[
@@ -253,13 +319,11 @@ const FILE_SERVER_LABELS: &[&str] = &[
 
 const STORAGE_BRAND_DOMAINS: &[(&str, &str)] = &[
     ("mediafire", "mediafire.com"),
-    ("mega", "mega.nz"),
     ("meganz", "mega.nz"),
     ("mega.nz", "mega.nz"),
     ("datanodes", "datanodes.to"),
     ("terabox", "terabox.com"),
     ("pixeldrain", "pixeldrain.com"),
-    ("pixel", "pixeldrain.com"),
     ("viking", "vikingfile.com"),
     ("vikingfile", "vikingfile.com"),
     ("1fichier", "1fichier.com"),
@@ -647,8 +711,25 @@ struct ActiveForm {
     spoiler_depth: u32,
 }
 
-struct DomCleanerState<'a> {
-    base_url: &'a str,
+fn extract_embedded_http_url(raw: &str) -> Option<String> {
+    let lower = raw.to_lowercase();
+    let start = lower.find("https://").or_else(|| lower.find("http://"))?;
+    let slice = &raw[start..];
+    let end = slice
+        .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | ')' | ']'))
+        .unwrap_or(slice.len());
+    let candidate = slice[..end].trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'));
+    if candidate.len() > 10 {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
+struct DomCleanerState {
+    base_url: String,
+    base_href_applied: bool,
+    mirror_rows: Vec<MirrorRow>,
     page_title: String,
     favicon_url: String,
     elements: Vec<CleanedElementDto>,
@@ -674,10 +755,12 @@ struct DomCleanerState<'a> {
     current_form: Option<ActiveForm>,
 }
 
-impl<'a> DomCleanerState<'a> {
-    fn new(base_url: &'a str) -> Self {
+impl DomCleanerState {
+    fn new(base_url: &str) -> Self {
         Self {
-            base_url,
+            base_url: base_url.to_string(),
+            base_href_applied: false,
+            mirror_rows: Vec::new(),
             page_title: String::new(),
             favicon_url: String::new(),
             elements: Vec::new(),
@@ -703,19 +786,14 @@ impl<'a> DomCleanerState<'a> {
     }
 
     fn effective_region(&self) -> String {
-        for &reg in self.region_stack.iter().rev() {
-            if matches!(reg, "aside" | "nav" | "header" | "footer") {
-                return reg.to_string();
-            }
-        }
         self.region_stack.last().copied().unwrap_or("").to_string()
     }
 
     fn walk_element(&mut self, el_ref: scraper::ElementRef<'_>) {
         let el = el_ref.value();
         let tag_lower = el.name().to_lowercase();
-        // Skip non-rendered script/style/template content entirely.
-        if matches!(tag_lower.as_str(), "script" | "style" | "noscript" | "template") {
+        // Skip non-rendered script/style/template/svg content entirely (prevents <svg><title> from overwriting page_title).
+        if matches!(tag_lower.as_str(), "script" | "style" | "noscript" | "template" | "svg") {
             return;
         }
 
@@ -729,18 +807,41 @@ impl<'a> DomCleanerState<'a> {
         let element_id = attrs.get("id").cloned().unwrap_or_default();
         let style = attrs.get("style").map(String::as_str).unwrap_or("");
 
+        let is_landmark = matches!(tag_lower.as_str(), "html" | "body" | "main" | "article")
+            || attrs.get("role").map(|r| r.eq_ignore_ascii_case("main")).unwrap_or(false)
+            || element_id.eq_ignore_ascii_case("main-content");
+        let has_layout_ad_mod = classes.iter().any(|c| {
+            let cl = c.to_lowercase();
+            cl.contains("--ads") || cl.contains("--ad") || cl.contains("has-ads") || cl.contains("with-ads") || cl.contains("layout__main")
+        });
+
         let mut is_ad_element = false;
         let mut reason = String::new();
-        if is_cosmetic_ad_attribute(class_attr) || is_cosmetic_ad_attribute(&element_id) {
+        if !is_landmark && !has_layout_ad_mod && (is_cosmetic_ad_attribute(class_attr) || is_cosmetic_ad_attribute(&element_id)) {
             is_ad_element = true;
             reason = "cosmetic_selector_match".to_string();
-        } else if is_clickjacking_overlay(style) {
+        } else if !is_landmark && is_clickjacking_overlay(style) {
             is_ad_element = true;
             reason = "clickjacking_overlay".to_string();
         }
 
         if is_ad_element {
             self.ad_depth += 1;
+        }
+
+        if self.ad_depth == 0 && matches!(tag_lower.as_str(), "p" | "li" | "tr") {
+            let mut text = el_ref.text().flat_map(str::split_whitespace);
+            let first = text.next().unwrap_or_default();
+            if ["link", "host", "mirror"].iter().any(|word| first.eq_ignore_ascii_case(word)) {
+                let label = std::iter::once(first).chain(text).take(512).collect::<Vec<_>>().join(" ");
+                if label.contains(':') {
+                    let links = el_ref.descendants().filter_map(scraper::ElementRef::wrap)
+                        .filter(|node| node.value().name() == "a")
+                        .filter_map(|node| node.value().attr("href"))
+                        .map(|href| resolve_url(&self.base_url, href)).collect();
+                    self.mirror_rows.push(MirrorRow { section: self.current_heading.clone(), text: label, links });
+                }
+            }
         }
 
         let cls_joined = classes.join(" ").to_lowercase();
@@ -758,14 +859,27 @@ impl<'a> DomCleanerState<'a> {
             "footer" => Some("footer"),
             "main" => Some("main"),
             "article" => Some("article"),
-            _ => {
-                if [
-                    "sidebar", "widget-area", "site-footer", "site-header",
-                    "related-posts", "comments-area",
-                ]
-                .iter()
-                .any(|tok| cls_joined.contains(tok) || id_lower.contains(tok))
-                {
+            _ if !matches!(tag_lower.as_str(), "body" | "html") => {
+                let has_chrome_class = classes.iter().any(|raw_c| {
+                    let c = raw_c.to_lowercase();
+                    matches!(
+                        c.as_str(),
+                        "sidebar" | "left-sidebar" | "right-sidebar" | "widget-area"
+                            | "site-footer" | "site-header" | "related-posts" | "comments-area"
+                            | "comment-list"
+                    ) || (c.contains("sidebar")
+                        && !["no-sidebar", "has-sidebar", "with-sidebar", "without-sidebar", "sidebar-open", "sidebar-collapsed", "layout-"]
+                            .iter()
+                            .any(|neg| c.contains(neg)))
+                });
+                let has_chrome_id = ["widget-area", "site-footer", "site-header", "related-posts", "comments-area"]
+                    .iter()
+                    .any(|tok| id_lower.contains(tok))
+                    || (id_lower.contains("sidebar")
+                        && !["no-sidebar", "has-sidebar", "with-sidebar", "without-sidebar"]
+                            .iter()
+                            .any(|neg| id_lower.contains(neg)));
+                if has_chrome_class || has_chrome_id {
                     Some("aside")
                 } else if ["entry-content", "post-content", "article-content"]
                     .iter()
@@ -776,6 +890,7 @@ impl<'a> DomCleanerState<'a> {
                     None
                 }
             }
+            _ => None,
         };
         if let Some(rt) = region_tag {
             self.region_stack.push(rt);
@@ -823,22 +938,33 @@ impl<'a> DomCleanerState<'a> {
 
         match tag_lower.as_str() {
             "title" => {
-                self.in_title = true;
-                self.title_chunks.clear();
-                started_title = true;
+                if self.page_title.is_empty() {
+                    self.in_title = true;
+                    self.title_chunks.clear();
+                    started_title = true;
+                }
+            }
+            "base" => {
+                if !self.base_href_applied {
+                    let href = attrs.get("href").map(|s| s.trim()).unwrap_or("");
+                    if !href.is_empty() {
+                        self.base_url = resolve_url(&self.base_url, href);
+                        self.base_href_applied = true;
+                    }
+                }
             }
             "link" => {
                 let rel = attrs.get("rel").map(|s| s.to_lowercase()).unwrap_or_default();
                 if rel.contains("icon") {
                     let href = attrs.get("href").map(|s| s.trim()).unwrap_or("");
                     if !href.is_empty() {
-                        self.favicon_url = resolve_url(self.base_url, href);
+                        self.favicon_url = resolve_url(&self.base_url, href);
                     }
                 }
             }
             "form" => {
                 let raw_action = attrs.get("action").map(String::as_str).unwrap_or("");
-                let action_url = resolve_url(self.base_url, raw_action);
+                let action_url = resolve_url(&self.base_url, raw_action);
                 let method = attrs
                     .get("method")
                     .map(|s| s.to_uppercase())
@@ -891,8 +1017,18 @@ impl<'a> DomCleanerState<'a> {
                         }
                     }
                 }
+                if is_void_href(&raw_href) {
+                    for fallback_attr in ["title", "onclick"] {
+                        if let Some(val) = attrs.get(fallback_attr) {
+                            if let Some(extracted) = extract_embedded_http_url(val) {
+                                raw_href = extracted;
+                                break;
+                            }
+                        }
+                    }
+                }
                 let target_url = if !self.base_url.is_empty() && !raw_href.is_empty() {
-                    resolve_url(self.base_url, &raw_href)
+                    resolve_url(&self.base_url, &raw_href)
                 } else {
                     raw_href.clone()
                 };
@@ -933,14 +1069,14 @@ impl<'a> DomCleanerState<'a> {
                 let mut target_url = String::new();
 
                 if !data_link_key.is_empty() && !data_post_id.is_empty() {
-                    target_url = resolve_url(self.base_url, "/processing/");
+                    target_url = resolve_url(&self.base_url, "/processing/");
                     method = "POST".to_string();
                     form_inputs.insert("ryuu_sl_action".into(), "process".into());
                     form_inputs.insert("post_id".into(), data_post_id.into());
                     form_inputs.insert("shortcode_id".into(), data_shortcode_id.into());
                     form_inputs.insert("link_key".into(), data_link_key.into());
                 } else if !formaction.is_empty() {
-                    target_url = resolve_url(self.base_url, formaction);
+                    target_url = resolve_url(&self.base_url, formaction);
                 } else if let Some(ref form) = self.current_form {
                     target_url = form.action.clone();
                     method = form.method.clone();
@@ -950,7 +1086,7 @@ impl<'a> DomCleanerState<'a> {
                             let v = val.trim();
                             let vl = v.to_lowercase();
                             if !v.is_empty() && !vl.starts_with("javascript:") && !vl.starts_with('#') {
-                                target_url = resolve_url(self.base_url, v);
+                                target_url = resolve_url(&self.base_url, v);
                                 break;
                             }
                         }
@@ -1007,7 +1143,7 @@ impl<'a> DomCleanerState<'a> {
                         .map(|s| s.trim())
                         .unwrap_or("");
                     let resolved_src = if !self.base_url.is_empty() && !raw_src.is_empty() {
-                        resolve_url(self.base_url, raw_src)
+                        resolve_url(&self.base_url, raw_src)
                     } else {
                         raw_src.to_string()
                     };
@@ -1053,7 +1189,7 @@ impl<'a> DomCleanerState<'a> {
                         .map(|s| s.trim())
                         .unwrap_or("");
                     let resolved_src = if !self.base_url.is_empty() && !raw_src.is_empty() {
-                        resolve_url(self.base_url, raw_src)
+                        resolve_url(&self.base_url, raw_src)
                     } else {
                         raw_src.to_string()
                     };
@@ -1152,7 +1288,15 @@ impl<'a> DomCleanerState<'a> {
 
         if started_anchor {
             if let Some(data) = self.current_anchor.take() {
-                let full_text = data.text_chunks.join(" ").trim().to_string();
+                let mut full_text = data.text_chunks.join(" ").trim().to_string();
+                if full_text.is_empty() {
+                    full_text = data
+                        .attrs
+                        .get("aria-label")
+                        .or_else(|| data.attrs.get("title"))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                }
                 let is_void = is_void_href(&data.raw_href);
                 let ad_dom = is_ad_domain(&data.href);
                 let is_ad = data.is_ad || ad_dom;
@@ -1190,7 +1334,15 @@ impl<'a> DomCleanerState<'a> {
 
         if started_button {
             if let Some(data) = self.current_button.take() {
-                let full_text = data.text_chunks.join(" ").trim().to_string();
+                let mut full_text = data.text_chunks.join(" ").trim().to_string();
+                if full_text.is_empty() {
+                    full_text = data
+                        .attrs
+                        .get("aria-label")
+                        .or_else(|| data.attrs.get("title"))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                }
                 let mut target_url = data.target_url;
                 let mut form_inputs = data.form_inputs;
                 let mut method = data.method;
@@ -1239,7 +1391,15 @@ impl<'a> DomCleanerState<'a> {
 
         if started_form {
             if let Some(data) = self.current_form.take() {
-                let full_text = data.text_chunks.join(" ").trim().to_string();
+                let mut full_text = data.text_chunks.join(" ").trim().to_string();
+                if full_text.is_empty() {
+                    full_text = data
+                        .attrs
+                        .get("aria-label")
+                        .or_else(|| data.attrs.get("title"))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                }
                 let target_url = data.action;
                 let ad_dom = is_ad_domain(&target_url);
                 let is_ad = data.is_ad || ad_dom;
@@ -1334,6 +1494,7 @@ pub fn clean_dom(html: &str, base_url: &str) -> DomCleanResponse {
         state.countdown_parse_miss = true;
     }
     DomCleanResponse {
+        mirror_rows: state.mirror_rows,
         page_title: state.page_title,
         favicon_url: state.favicon_url,
         elements: state.elements,
@@ -1556,7 +1717,7 @@ fn find_filename_hint(text: &str) -> Option<String> {
             for ext in EXTS {
                 if let Some(pos) = lower.find(ext) {
                     let end_pos = pos + ext.len();
-                    if pos > 0 && (end_pos == lower.len() || !lower.as_bytes()[end_pos].is_ascii_alphanumeric()) {
+                    if pos > 0 && end_pos == lower.len() {
                         return Some(cand[..end_pos].to_string());
                     }
                 }
@@ -1661,7 +1822,8 @@ fn extension_to_category(ext: &str) -> Option<&'static str> {
         "ttf" | "otf" | "woff" | "woff2" | "eot" => "fonts",
         "obj" | "fbx" | "glb" | "gltf" | "stl" | "blend" | "3mf" | "dae" | "usdz" | "ply" => "models_3d",
         "torrent" => "torrents",
-        "sfv" | "md5" | "sha1" | "sha256" | "nfo" | "par2" => "checksums",
+        "sfv" | "md5" | "sha1" | "sha256" | "sha512" | "sha256sum" | "sha512sum"
+        | "sig" | "asc" | "gpg" | "minisig" | "sum" | "sums" | "nfo" | "par2" => "checksums",
         _ => return None,
     })
 }
@@ -1886,12 +2048,17 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
         .trim()
         .to_string();
 
-    let detected_brand_domain = detect_brand_domain(&text_lower);
+    let source_host = if !source_url.is_empty() { extract_host(source_url) } else { String::new() };
+    let is_same_host_get = !source_host.is_empty() && host == source_host && !elem.method.eq_ignore_ascii_case("POST");
+    let detected_brand_domain = if elem.method.eq_ignore_ascii_case("POST") && text_lower.trim() == "mega" {
+        Some("mega.nz")
+    } else if !elem.is_image && !is_same_host_get {
+        detect_brand_domain(&text_lower)
+    } else {
+        None
+    };
     if let Some(brand_domain) = detected_brand_domain {
-        if host.is_empty()
-            || elem.method == "POST"
-            || (!source_url.is_empty() && host == extract_host(source_url))
-        {
+        if host.is_empty() || elem.method.eq_ignore_ascii_case("POST") {
             host = brand_domain.to_string();
         }
     }
@@ -1924,27 +2091,105 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
         }
     }
 
-    let is_storage = is_storage_host(&host) || detected_brand_domain.is_some();
     let path_lower = target_path.to_lowercase();
     let frag_lower = target_fragment.to_lowercase();
-    let is_direct_file = DIRECT_FILE_EXTENSIONS
-        .iter()
-        .any(|ext| path_lower.ends_with(ext) || frag_lower.ends_with(ext));
+    let query_lower = parsed_target
+        .as_ref()
+        .and_then(|u| u.query())
+        .map(|q| q.to_lowercase())
+        .unwrap_or_default();
+    let query_has_direct_ext = DIRECT_FILE_EXTENSIONS.iter().any(|ext| query_lower.contains(ext));
+    let is_html_page_url = HTML_PAGE_EXTS.iter().any(|ext| path_lower.ends_with(ext)) && !query_has_direct_ext;
+    let is_git_repo_host = matches!(host.as_str(), "github.com" | "gitlab.com");
+    let path_segments = path_lower.split('/').filter(|s| !s.is_empty()).count();
+    let is_git_non_download = is_git_repo_host
+        && (elem.method.eq_ignore_ascii_case("POST")
+            || GIT_NON_DOWNLOAD_SEGMENTS.iter().any(|seg| path_lower.contains(seg))
+            || (!GIT_DOWNLOAD_SEGMENTS.iter().any(|seg| path_lower.contains(seg)) && path_segments <= 2));
+    let is_google_form = host == "docs.google.com" && path_lower.contains("/forms/");
+    let is_direct_api_download = (path_lower.contains("/api/v1/mods/") && path_lower.ends_with("/download"))
+        || (path_lower.contains("/files/") && path_lower.ends_with("/download"));
+    let is_non_download_form = (elem.method.eq_ignore_ascii_case("POST") || elem.tag == "form")
+        && (NON_DOWNLOAD_FORM_PATH_TOKENS.iter().any(|tok| path_lower.contains(tok))
+            || NON_DOWNLOAD_FORM_TEXT_PHRASES.iter().any(|p| text_lower.contains(p))
+            || elem.form_inputs.keys().any(|k| k.eq_ignore_ascii_case("search_block_form"))
+            || elem.form_inputs.get("form_id").map(|v| v.to_lowercase().contains("search")).unwrap_or(false));
+    let form_echoes_source = elem.tag == "form"
+        && !source_url.is_empty()
+        && urldefrag(source_url) == urldefrag(&elem.target_url)
+        && is_non_download_form;
+    let is_blob_viewer = path_lower.contains("/blob/");
+    let is_resolve_download = path_lower.contains("/resolve/")
+        || query_lower.contains("download=true")
+        || elem.attributes.contains_key("download");
+    let raw_text_trimmed = elem.text.trim().to_lowercase();
+    let raw_text_stem = raw_text_trimmed.rsplit_once('.').map(|(s, _)| s).unwrap_or(&raw_text_trimmed);
+    let is_repo_doc = REPO_DOC_STEMS.contains(&raw_text_stem);
+    let source_path_lower = url::Url::parse(source_url)
+        .map(|u| u.path().to_lowercase())
+        .unwrap_or_default();
+    let src_locale = extract_locale_prefix(&source_path_lower);
+    let tgt_locale = extract_locale_prefix(&path_lower);
+    let is_cross_locale_same_host = is_same_host_get
+        && tgt_locale.is_some()
+        && tgt_locale != src_locale;
+    let is_locale_switcher = elem.attributes.contains_key("hreflang") || is_cross_locale_same_host;
+    let is_premium_upsell = PREMIUM_UPSELL_PHRASES.iter().any(|p| text_lower.contains(p));
 
-    let file_kind = classify_file_kind(
-        mime_hint,
-        if filename_hint.is_empty() { None } else { Some(&filename_hint) },
-        if elem.target_url.is_empty() { None } else { Some(&elem.target_url) },
-    );
+    let is_storage = (is_storage_host(&host)
+        && !is_git_non_download
+        && !is_google_form
+        && !is_blob_viewer
+        && !is_non_download_form)
+        || detected_brand_domain.is_some()
+        || is_direct_api_download;
+    let is_direct_file = !is_html_page_url
+        && !form_echoes_source
+        && (DIRECT_FILE_EXTENSIONS
+            .iter()
+            .any(|ext| path_lower.ends_with(ext) || frag_lower.ends_with(ext))
+            || query_has_direct_ext);
+
+    let file_kind = if is_html_page_url || form_echoes_source {
+        "other"
+    } else {
+        classify_file_kind(
+            mime_hint,
+            if filename_hint.is_empty() { None } else { Some(&filename_hint) },
+            if elem.target_url.is_empty() { None } else { Some(&elem.target_url) },
+        )
+    };
+    let is_checksum_sidecar = file_kind == "checksums";
+    let is_direct_file = is_direct_file && !is_checksum_sidecar;
     let is_extracted_media = matches!(data_source, "live_dom" | "network_sniff" | "structured_meta")
         && file_kind != "other";
 
-    if is_storage || is_direct_file {
+    if (is_storage || is_direct_file) && !is_checksum_sidecar {
         score += 40;
+    }
+    if is_resolve_download && !is_blob_viewer && !is_non_download_form {
+        score += 20;
+    }
+    if is_git_non_download || is_blob_viewer || is_repo_doc {
+        score -= 35;
+    }
+    if is_checksum_sidecar {
+        score -= 45;
+    }
+    if is_locale_switcher {
+        score -= 45;
+    }
+    if is_premium_upsell {
+        score -= 60;
+    }
+    if is_non_download_form {
+        score -= 50;
     }
     if is_extracted_media {
         score += 80;
-    } else if file_kind != "other" && !elem.target_url.is_empty() {
+    } else if file_kind == "documents" && !elem.target_url.is_empty() {
+        score += 30;
+    } else if file_kind != "other" && file_kind != "checksums" && !elem.target_url.is_empty() {
         score += if is_direct_file { 35 } else { 70 };
     }
 
@@ -2002,11 +2247,12 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
         score -= 45;
     }
 
-    // 2. Button / Keyword Anchor
-    let high_intent = HIGH_INTENT_KEYWORDS.iter().any(|kw| text_lower.contains(kw));
+    // 2. Button / Keyword Anchor (never grant download keyword boosts to page_media images)
+    let is_img_elem = elem.is_image || file_kind == "pictures";
+    let high_intent = !is_img_elem && HIGH_INTENT_KEYWORDS.iter().any(|kw| text_lower.contains(kw));
     if detected_brand_domain.is_some() || high_intent {
         score += 25;
-    } else if SECONDARY_KEYWORDS.iter().any(|kw| text_lower.contains(kw)) {
+    } else if !is_img_elem && SECONDARY_KEYWORDS.iter().any(|kw| text_lower.contains(kw)) {
         score += 10;
     }
 
@@ -2090,9 +2336,18 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
         }
     }
 
-    // 5. Form POST bonus
-    if elem.method == "POST" && !elem.form_inputs.is_empty() {
+    // 5. Form POST bonus (+15 base, +25 extra for XFileSharing/download forms)
+    if elem.method == "POST" && !elem.form_inputs.is_empty() && !is_non_download_form {
         score += 15;
+        let form_op = elem.form_inputs.get("op").map(|s| s.to_lowercase()).unwrap_or_default();
+        let has_dl_input = matches!(form_op.as_str(), "download1" | "download2" | "download")
+            || elem.form_inputs.keys().any(|k| {
+                let kl = k.to_lowercase();
+                kl == "method_free" || kl == "dl_token"
+            });
+        if has_dl_input {
+            score += 25;
+        }
     }
 
     score = score.clamp(0, 100);
@@ -2109,11 +2364,15 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
     let seed = format!("{}:{}:{}:{}", elem.tag, elem.method, elem.target_url, elem.text);
     let elem_id = sha256_prefix16(&seed);
 
-    let final_file_kind = classify_file_kind(
-        mime_hint,
-        if filename_hint.is_empty() { None } else { Some(&filename_hint) },
-        if elem.target_url.is_empty() { None } else { Some(&elem.target_url) },
-    );
+    let final_file_kind = if is_html_page_url {
+        "other"
+    } else {
+        classify_file_kind(
+            mime_hint,
+            if filename_hint.is_empty() { None } else { Some(&filename_hint) },
+            if elem.target_url.is_empty() { None } else { Some(&elem.target_url) },
+        )
+    };
     let (followable, unfollowable_reason) = if matches!(final_file_kind, "pictures" | "video" | "audio" | "music")
         && !elem.target_url.is_empty()
     {
@@ -2200,12 +2459,13 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
 
     // 1. Deduplicate exact duplicate elements (target_url, method, text)
     let mut unique_elements: Vec<&CleanedElementDto> = Vec::with_capacity(req.elements.len());
-    let mut seen_exact: HashSet<(String, String, String)> = HashSet::new();
+    let mut seen_exact = HashSet::new();
     for el in &req.elements {
         let key = (
             el.target_url.trim().to_string(),
             el.method.to_uppercase(),
             el.text.trim().to_string(),
+            &el.form_inputs,
         );
         if seen_exact.insert(key) {
             unique_elements.push(el);
@@ -2304,6 +2564,11 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
                     is_known_hoster: is_storage_host(&item.host),
                     size_bytes: None,
                     base_score: item.score as f64,
+                    tag: item.tag.clone(),
+                    method: item.method.clone(),
+                    is_shortlink: item.is_shortlink,
+                    size_hint: item.size_hint.clone(),
+                    element_classes: raw.element_classes.clone(),
                 }
             })
             .collect();
@@ -2324,7 +2589,11 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
 
         for item in &mut results {
             if let Some(ann) = annotations.get(&item.id) {
-                item.score = item.score.min(ann.score as i32);
+                item.score = if ann.logical_group_id.is_some() {
+                    item.score.min(ann.score as i32)
+                } else {
+                    ann.score as i32
+                };
                 item.payload_role = role_to_str(ann.role).to_string();
                 item.is_chrome = ann.is_chrome;
                 item.is_best = ann.is_best;
@@ -2343,7 +2612,14 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
                         item.mirror_host = mh.clone();
                     }
                 }
+                let target_is_html = url::Url::parse(&item.target_url)
+                    .map(|u| {
+                        let pl = u.path().to_lowercase();
+                        HTML_PAGE_EXTS.iter().any(|ext| pl.ends_with(ext))
+                    })
+                    .unwrap_or(false);
                 if item.file_kind == "other"
+                    && !target_is_html
                     && matches!(
                         item.payload_role.as_str(),
                         "core_payload" | "selective_language" | "optional_bonus" | "update_patch"

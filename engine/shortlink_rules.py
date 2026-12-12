@@ -216,3 +216,39 @@ class SpecializedRuleRegistry:
                 pass
 
         return None
+
+    def decode_bluemediafiles(self, html_text: str, page_url: str) -> str | None:
+        """
+        Extracts the get-url.php redirect URL from BlueMediaFiles interstitial JS.
+        Handles both legacy Goroi_n_Create_Button("TOKEN") and obfuscated _0x...
+        generateDownloadUrl() scripts using the verified half-split stride transform.
+        """
+        if not html_text:
+            return None
+        parsed_host = (urllib.parse.urlsplit(page_url).hostname or "").lower()
+        is_bmf = "bluemediafile" in parsed_host or "get-url.php" in html_text or "Goroi_n_Create_Button" in html_text
+        if not is_bmf:
+            return None
+
+        tokens: list[str] = []
+        m_goroi = re.search(r'Goroi_n_Create_Button\(["\']([A-Za-z0-9+/=_-]{40,})["\']\)', html_text)
+        if m_goroi:
+            tokens.append(m_goroi.group(1))
+        for m in re.finditer(r"['\"]([A-Za-z0-9+/=_-]{80,})['\"]", html_text):
+            tok = m.group(1)
+            if tok not in tokens:
+                tokens.append(tok)
+
+        for tok in tokens:
+            half = len(tok) // 2
+            if half < 5:
+                continue
+            out = "".join(tok[i] for i in range(half - 5, -1, -2)) + "".join(
+                tok[i] for i in range(half + 4, len(tok), 2)
+            )
+            if not out:
+                continue
+            target = urllib.parse.urljoin(page_url, f"/get-url.php?url={out}")
+            if _safe_url(target, page_url):
+                return target
+        return None

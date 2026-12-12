@@ -1,4 +1,5 @@
 import { useContext, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { openPath, setPluginEnabled } from "../../../api";
 import { Icon, ic, ProviderIcon, ProviderPresentationContext } from "../../icons";
 import { Toggle } from "../../ui/SettingsControls";
@@ -8,40 +9,43 @@ import "./plugins.css";
 export const PLUGIN_REQUEST_URL = "https://github.com/alecvs3/MossDL/issues/new?template=plugin_request.yml";
 
 const CATEGORIES = [
-  { id: "all", label: "All" },
-  { id: "cloud", label: "Cloud storage" },
-  { id: "file-host", label: "File hosts" },
-  { id: "video", label: "Video" },
-  { id: "images", label: "Images" },
-  { id: "audio", label: "Audio" },
-  { id: "social", label: "Social & forums" },
-  { id: "any-site", label: "Any website" },
+  { id: "all", labelKey: "common.all" },
+  { id: "cloud", labelKey: "settingsExt.pluginCatCloud" },
+  { id: "file-host", labelKey: "settingsExt.pluginCatFileHost" },
+  { id: "video", labelKey: "settingsExt.pluginCatVideo" },
+  { id: "images", labelKey: "settingsExt.pluginCatImages" },
+  { id: "audio", labelKey: "settingsExt.pluginCatAudio" },
+  { id: "social", labelKey: "settingsExt.pluginCatSocial" },
+  { id: "any-site", labelKey: "settingsExt.pluginCatAnySite" },
 ] as const;
 
 // Manifest capabilities worth telling a user about, in plain words.
-const FEATURES: Record<string, string> = {
-  folders: "Folders",
-  ranges: "Multi-connection",
-  accounts: "Accounts",
-  encrypted: "Encrypted",
-  passwords: "Passwords",
-  browser: "Browser",
+const FEATURE_KEYS: Record<string, string> = {
+  folders: "settingsExt.pluginFeatFolders",
+  ranges: "settingsExt.pluginFeatRanges",
+  accounts: "settingsExt.pluginFeatAccounts",
+  encrypted: "settingsExt.pluginFeatEncrypted",
+  passwords: "settingsExt.pluginFeatPasswords",
+  browser: "settingsExt.pluginFeatBrowser",
 };
 
-/** "mega.nz", "bunkr.cr +7", or "Any site" for pattern-only plugins like the direct-link resolver. */
-function hostSummary(hosts: string[]): string {
-  const named = hosts.filter((h) => !h.includes("*"));
-  if (named.length === 0) return hosts.some((h) => h !== "*") ? "Sites running this software" : "Any site";
-  return named.length > 1 ? `${named[0]} +${named.length - 1}` : named[0];
-}
-
 export function PluginsTab({ initialQuery = "" }: { initialQuery?: string }) {
+  const { t } = useTranslation();
   const providers = useContext(ProviderPresentationContext);
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]["id"]>("all");
   // The engine's answer to a toggle, shown until the next snapshot carries it.
   const [answered, setAnswered] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
+
+  /** "mega.nz", "bunkr.cr +7", or "Any site" for pattern-only plugins like the direct-link resolver. */
+  const hostSummary = (hosts: string[]): string => {
+    const named = hosts.filter((h) => !h.includes("*"));
+    if (named.length === 0) {
+      return hosts.some((h) => h !== "*") ? t("settingsExt.pluginHostsSoftware") : t("settingsExt.pluginHostsAny");
+    }
+    return named.length > 1 ? `${named[0]} +${named.length - 1}` : named[0];
+  };
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -57,7 +61,7 @@ export function PluginsTab({ initialQuery = "" }: { initialQuery?: string }) {
       const result = await setPluginEnabled(id, enabled);
       setAnswered((prev) => ({ ...prev, [id]: result.enabled ?? enabled }));
     } catch (err) {
-      setError(`Couldn't change ${id}: ${err instanceof Error ? err.message : String(err)}`);
+      setError(t("settingsExt.pluginToggleError", { id, error: err instanceof Error ? err.message : String(err) }));
     }
   };
 
@@ -65,20 +69,20 @@ export function PluginsTab({ initialQuery = "" }: { initialQuery?: string }) {
     <div className="pl-page">
       <header className="pl-head">
         <div>
-          <h2>Plugins</h2>
-          <p>{providers.length} sites MossDL knows how to download from. Turn one off to treat its links as plain web pages.</p>
+          <h2>{t("settings.tabs.plugins")}</h2>
+          <p>{t("settingsExt.pluginsDescription", { count: providers.length })}</p>
         </div>
         <label className="pl-search">
           <Icon d={ic.search} size={12} />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search sites" aria-label="Search plugins" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("settingsExt.pluginsSearchPlaceholder")} aria-label={t("settingsExt.pluginsSearchAria")} />
         </label>
       </header>
 
-      <div className="pl-cats" role="tablist" aria-label="Plugin category">
+      <div className="pl-cats" role="tablist" aria-label={t("settingsExt.pluginsCategoryAria")}>
         {CATEGORIES.map((c) => (
           <button key={c.id} type="button" role="tab" aria-selected={category === c.id}
             className={`pl-cat ${category === c.id ? "on" : ""}`} onClick={() => setCategory(c.id)}>
-            {c.label}
+            {t(c.labelKey)}
           </button>
         ))}
       </div>
@@ -88,7 +92,7 @@ export function PluginsTab({ initialQuery = "" }: { initialQuery?: string }) {
       <div className="pl-grid">
         {visible.map((p) => {
           const enabled = answered[p.id] ?? p.enabled;
-          const features = (p.capabilities ?? []).filter((c) => FEATURES[c]);
+          const features = (p.capabilities ?? []).filter((c) => FEATURE_KEYS[c]);
           return (
             <article key={p.id} className={`pl-card ${enabled ? "" : "off"}`}>
               <div className="pl-tile"><ProviderIcon provider={p.id} size={24} /></div>
@@ -96,7 +100,7 @@ export function PluginsTab({ initialQuery = "" }: { initialQuery?: string }) {
                 <div className="pl-name">{p.display_name}</div>
                 <div className="pl-hosts" title={p.hosts.join(", ")}>{hostSummary(p.hosts)}</div>
                 {features.length > 0 && (
-                  <div className="pl-chips">{features.map((c) => <span key={c}>{FEATURES[c]}</span>)}</div>
+                  <div className="pl-chips">{features.map((c) => <span key={c}>{t(FEATURE_KEYS[c] as never)}</span>)}</div>
                 )}
               </div>
               <Toggle on={enabled} onToggle={() => void toggle(p.id, !enabled)} />
@@ -104,16 +108,16 @@ export function PluginsTab({ initialQuery = "" }: { initialQuery?: string }) {
           );
         })}
         <button type="button" className="pl-card pl-request" onClick={() => void openPath(PLUGIN_REQUEST_URL)
-          .catch((err: unknown) => setError(`Couldn't open GitHub: ${String(err)}`))}>
+          .catch((err: unknown) => setError(t("settingsExt.pluginOpenGithubError", { error: String(err) })))}>
           <div className="pl-tile"><Icon d={ic.plus} size={18} /></div>
           <div className="pl-body">
-            <div className="pl-name">Request a plugin</div>
-            <div className="pl-hosts">Missing a site? Ask for it on GitHub</div>
+            <div className="pl-name">{t("settingsExt.pluginRequestTitle")}</div>
+            <div className="pl-hosts">{t("settingsExt.pluginRequestSub")}</div>
           </div>
           <Icon d={ic.externalLink} size={12} />
         </button>
       </div>
-      {visible.length === 0 && query.trim() && <p className="pl-empty">No plugin matches “{query}”.</p>}
+      {visible.length === 0 && query.trim() && <p className="pl-empty">{t("settingsExt.pluginsNoMatches", { query })}</p>}
     </div>
   );
 }

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .errors import DownloadCanceled, DownloadPaused
+from .reliability import FailureClass, classify_failure as classify_download_failure
 
 # Categories the transport layer classifies for itself. ``throttle`` and
 # ``auth`` describe the *server's* answer, not a defect in the client, so a
@@ -56,6 +57,8 @@ def classify_failure(error: BaseException) -> FallbackDecision:
     if any(marker in text for marker in ("canceled before", "cancelled before", "transfer canceled", "transfer cancelled")):
         return FallbackDecision(False, "transfer was canceled before transport started")
 
+    if classify_download_failure(error) == FailureClass.QUOTA:
+        return FallbackDecision(False, "quota exhausted on this route")
     category = str(getattr(error, "category", "") or "").lower()
     if category in _PROVIDER_OWNED_CATEGORIES:
         return FallbackDecision(False, f"{category} is the server's answer, not a transport defect")

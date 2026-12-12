@@ -60,19 +60,31 @@ def register(account_number: str) -> dict[str, Any]:
     device = _call("POST", "/accounts/v1/devices", {"pubkey": public_key, "hijack_dns": False},
                    token=_token(account_number))
     return {
+        "provider": PROVIDER_ID,
         "account_number": "".join(ch for ch in account_number if ch.isdigit()),
         "device_id": device["id"],
         "device_name": device.get("name"),
         "private_key": private_key,
         "addresses": [a for a in (device.get("ipv4_address"), device.get("ipv6_address")) if a],
-        # Mullvad's resolver inside the tunnel.
+        # Mullvad's resolver inside the tunnel + Mullvad's recommended MTU.
         "dns": ["10.64.0.1"],
+        "mtu": 1380,
     }
 
 
+def list_devices(account_number: str) -> list[dict[str, Any]]:
+    """List registered WireGuard devices on the Mullvad account (max 5)."""
+    return list(_call("GET", "/accounts/v1/devices", token=_token(account_number)) or [])
+
+
 def unregister(device: dict[str, Any]) -> None:
-    """Free the device slot on the account."""
-    _call("DELETE", f"/accounts/v1/devices/{device['device_id']}", token=_token(device["account_number"]))
+    """Free the device slot on the account (treats 404 as already removed)."""
+    try:
+        _call("DELETE", f"/accounts/v1/devices/{device['device_id']}", token=_token(device["account_number"]))
+    except RuntimeError as exc:
+        if "HTTP 404" in str(exc):
+            return
+        raise
 
 
 def city_routes(relays: dict[str, Any], credential_ref: str) -> list[dict[str, Any]]:
