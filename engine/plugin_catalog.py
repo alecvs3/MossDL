@@ -245,7 +245,8 @@ def load_plugin_index(
                         max_manifest_mtime = mstat.st_mtime
         except OSError as exc:
             return None, f"scan_error:{exc}"
-        if max_manifest_mtime > index_mtime:
+        # Allow a small checkout/unpack skew (files written alphabetically in the same git checkout).
+        if max_manifest_mtime > index_mtime + 2.0:
             return (
                 None,
                 f"index_stale_mtime(newest_manifest={max_manifest_mtime:.3f},index={index_mtime:.3f})",

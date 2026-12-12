@@ -6,5 +6,6 @@ yt-dlp>=2024.12.0  # Universal media extraction (YouTube, Reddit, 1800+ sites)
 gallery-dl>=1.27.0  # Image gallery & album extraction (Pixiv, ArtStation, Imgur, etc.)
 feedparser>=6.0.11  # RSS/Atom/Podcast feed extraction
 mutagen>=1.47.0  # Audio metadata tagging
+Pillow>=10.0  # Cover art image conversion for media tagging
 patchright  # Chromium browser transport used by the desktop Explore renderer (Clearcote)
 playwright  # Firefox/Juggler transport used by the secondary slim Camoufox renderer
