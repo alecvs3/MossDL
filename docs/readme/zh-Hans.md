@@ -22,6 +22,7 @@
   <a href="../../LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="Platforms: Windows, macOS, and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational">
   <a href="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alecvs3/MossDL/ci.yml?label=CI"></a>
+  <a href="https://discord.gg/EfgvaACc6m"><img alt="Join MossDL on Discord" src="https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&amp;logoColor=white"></a>
   <a href="https://github.com/alecvs3/MossDL/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alecvs3/MossDL?style=flat&amp;label=stars&amp;color=e3b341"></a>
   <a href="https://github.com/alecvs3/MossDL/releases"><img alt="GitHub release asset downloads" src="https://img.shields.io/github/downloads/alecvs3/MossDL/total?label=release%20downloads&amp;color=2ea44f"></a>
 </p>
