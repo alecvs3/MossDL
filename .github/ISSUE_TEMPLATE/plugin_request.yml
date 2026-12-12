@@ -47,7 +47,14 @@ body:
     id: now
     attributes:
       label: What happens in MossDL today?
-      description: E.g. it saves the web page instead of the file, or Explore finds nothing. Logs (the Logs button, top right) help.
+      description: E.g. it saves the web page instead of the file, or Explore finds nothing.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: |
+        After trying the site, open **View → Dev Logs Console**, search for the domain and click **Copy Filtered**.
+        **Issues are public.** Remove passwords, tokens, cookies, private links and personal details before pasting or linking the relevant lines.
   - type: textarea
     id: notes
     attributes:

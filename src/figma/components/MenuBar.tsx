@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import type { Page, MenuId } from "../types";
 import { Icon, ic } from "../icons";
-import { devLog } from "../../api";
+import { openPath } from "../../api";
 import { APP_VERSION } from "../tours/registry";
 
 export interface MenuBarProps {
@@ -278,7 +278,11 @@ export function MenuBar({
                     <Item
                       icon={ic.alertTriangle}
                       label={t("shellExt.reportBug")}
-                      onClick={() => setModalDialog("about")}
+                      onClick={() => void openPath(
+                        `https://github.com/alecvs3/MossDL/issues/new?template=bug_report.yml&version=${encodeURIComponent(APP_VERSION)}`,
+                      ).catch((error: unknown) => window.alert(
+                        t("settingsExt.pluginOpenGithubError", { error: String(error) }),
+                      ))}
                     />
                     <Sep />
                     <Item

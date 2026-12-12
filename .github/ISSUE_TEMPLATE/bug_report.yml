@@ -1,0 +1,60 @@
+name: Bug report
+description: Report a crash, failed download, broken site, or other unexpected behavior.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Give the issue a short title, like **Download stops at 99% after resuming**.
+        For a site MossDL doesn't support yet, use the [plugin request form](https://github.com/alecvs3/MossDL/issues/new?template=plugin_request.yml).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What went wrong?
+      description: Describe what you expected and what happened. Include the exact error message if you saw one.
+      placeholder: I expected the download to resume, but it restarted from zero.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: List the steps and say how often it happens. For a site issue, include the domain or a safe public test link.
+      placeholder: |
+        1. Start a download from example.com.
+        2. Pause it halfway through.
+        3. Restart MossDL and click Resume.
+        This happens every time.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MossDL version
+      description: See Help → About MossDL. Enter "unknown" if the app won't open.
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: |
+        1. Reproduce the problem if safe, then open **View → Dev Logs Console**.
+        2. Click **Report** to copy recent errors. If the error is missing, search for the site or error text and click **Copy Filtered**.
+        3. Review the text in a text editor. **Issues are public.** Remove passwords, tokens, cookies, private links and personal details.
+        4. Paste just the relevant lines here, attach a cleaned .txt file, or link to a redacted excerpt.
+
+        If MossDL won't open or you can't find logs, skip this field.
