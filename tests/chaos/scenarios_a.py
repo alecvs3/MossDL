@@ -125,6 +125,8 @@ def run_impermanence_holdover_resume(test: unittest.TestCase) -> None:
         hoster.set_route(v2_path, ChaosRouteSpec(body=payload, etag='W/"signed-v2"', accept_ranges=True))
 
         with chaos_engine_env("mossdl_chaos_s2_") as (_wd, dest_dir, service, _cap):
+            # This scenario configures the attempt before starting it explicitly.
+            service.dispatch("ui_settings_update", {"settings": {"general": {"autoStart": False}}})
             service.resources.policy.max_retries = 0
             service.rust_backend.max_retries = 0
             service.rust_backend.min_segment_size = 2 * 1024 * 1024
@@ -147,6 +149,9 @@ def run_impermanence_holdover_resume(test: unittest.TestCase) -> None:
             journal_path, part_path = dest_dir / "payload.bin.part.ranges.json", dest_dir / "payload.bin.part"
 
             def _journal_ready():
+                current = service.store.get(tid)
+                if current and current.state in {"completed", "failed"}:
+                    test.fail(f"Transfer became {current.state} before holdover checkpoint: {current.error}")
                 if not journal_path.is_file():
                     return None
                 try:
@@ -156,7 +161,7 @@ def run_impermanence_holdover_resume(test: unittest.TestCase) -> None:
                 done = sum(b - a for a, b in data.get("ranges", []))
                 return data if done >= int(total_size * 0.35) else None
 
-            journal_before = wait_until(_journal_ready, timeout=12.0, msg=".part.ranges.json never flushed >= 35%")
+            journal_before = wait_until(_journal_ready, timeout=30.0, msg=".part.ranges.json never flushed >= 35%")
             journaled_ranges = [tuple(r) for r in journal_before["ranges"]]
             journaled_bytes = sum(b - a for a, b in journaled_ranges)
             test.assertGreater(journaled_bytes, 0)

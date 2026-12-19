@@ -53,6 +53,22 @@ class ServiceAndSchedulerAdversarialProbes(unittest.TestCase):
     def service(self, svc: EngineService | None) -> None:
         self._service = svc
 
+    def _run_one_pump_tick(self, capture_dispatch) -> None:
+        service = self.service
+
+        async def _tick() -> None:
+            service._pump_task.cancel()
+            await asyncio.gather(service._pump_task, return_exceptions=True)
+            service._engine_paused = False
+            with (
+                patch.object(service, "dispatch", side_effect=capture_dispatch),
+                patch.object(service._pump_event, "wait", side_effect=asyncio.CancelledError),
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await service._pump()
+
+        asyncio.run_coroutine_threadsafe(_tick(), service._loop).result(timeout=5)
+
     # ------------------------------------------------------------------
     # 9. Multi-Host Isolation Breach — Global reset_circuits()
     # ------------------------------------------------------------------
@@ -183,16 +199,7 @@ class ServiceAndSchedulerAdversarialProbes(unittest.TestCase):
                 return {"ok": True}
             return {}
 
-        async def _run_one_pump_tick() -> None:
-            self.service._engine_paused = False
-            with (
-                patch.object(self.service, "dispatch", side_effect=capture_dispatch),
-                patch("engine.service.asyncio.sleep", side_effect=asyncio.CancelledError),
-            ):
-                with self.assertRaises(asyncio.CancelledError):
-                    await self.service._pump()
-
-        asyncio.run(_run_one_pump_tick())
+        self._run_one_pump_tick(capture_dispatch)
         self.assertLessEqual(
             len(dispatched), 3,
             f"Thundering herd! _pump fired {len(dispatched)}/25 tasks in a single tick on cooldown release",
@@ -221,16 +228,7 @@ class ServiceAndSchedulerAdversarialProbes(unittest.TestCase):
                 dispatched.append(params["id"])
             return {}
 
-        async def _tick() -> None:
-            self.service._engine_paused = False
-            with (
-                patch.object(self.service, "dispatch", side_effect=capture_dispatch),
-                patch("engine.service.asyncio.sleep", side_effect=asyncio.CancelledError),
-            ):
-                with self.assertRaises(asyncio.CancelledError):
-                    await self.service._pump()
-
-        asyncio.run(_tick())
+        self._run_one_pump_tick(capture_dispatch)
         self.assertIn(
             "t-ready", dispatched,
             "Pre-resolved task with valid direct_url was head-of-line blocked by unrelated needs_user task",
