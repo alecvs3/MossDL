@@ -63,12 +63,66 @@ fn command(tool: &Path) -> Command {
     let mut cmd = Command::new(tool);
     // Never prompt (for a password or an overwrite): no stdin, -y, -p- style answers.
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    sanitize_host_env(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     cmd
+}
+
+#[cfg(unix)]
+fn sanitize_host_env(cmd: &mut Command) {
+    // Host 7-Zip binaries crash if they inherit PyInstaller's _MEIPASS or
+    // AppImage's $APPDIR/usr/lib via LD_LIBRARY_PATH.
+    let appdir = std::env::var("APPDIR").ok().filter(|v| !v.trim().is_empty());
+    let in_appimage = appdir.is_some()
+        || std::env::var("APPIMAGE")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+
+    let filter_ld = |raw: &str| -> Option<String> {
+        let kept: Vec<&str> = raw
+            .split(':')
+            .map(str::trim)
+            .filter(|entry| {
+                if entry.is_empty() || entry.starts_with("/tmp/.mount_") {
+                    return false;
+                }
+                if let Some(ref dir) = appdir {
+                    let p = dir.trim_end_matches('/');
+                    let e = entry.trim_end_matches('/');
+                    if e == p || e.strip_prefix(p).map(|r| r.starts_with('/')).unwrap_or(false) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+        if kept.is_empty() { None } else { Some(kept.join(":")) }
+    };
+
+    if let Ok(orig) = std::env::var("LD_LIBRARY_PATH_ORIG") {
+        cmd.env_remove("LD_LIBRARY_PATH_ORIG");
+        match filter_ld(&orig) {
+            Some(cleaned) => { cmd.env("LD_LIBRARY_PATH", cleaned); }
+            None => { cmd.env_remove("LD_LIBRARY_PATH"); }
+        }
+    } else if in_appimage {
+        if let Ok(cur) = std::env::var("LD_LIBRARY_PATH") {
+            match filter_ld(&cur) {
+                Some(cleaned) => { cmd.env("LD_LIBRARY_PATH", cleaned); }
+                None => { cmd.env_remove("LD_LIBRARY_PATH"); }
+            }
+        }
+    }
+    if in_appimage {
+        for var in ["LD_PRELOAD", "APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
+            cmd.env_remove(var);
+        }
+    }
 }
 
 pub struct Entry {

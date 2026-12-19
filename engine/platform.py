@@ -5,14 +5,150 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
+import sys
+import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 from uuid import uuid4
 
 
 API_VERSION = "v1"
+
+_APPIMAGE_STRIP_VARS = (
+    "GIO_EXTRA_MODULES",
+    "GIO_MODULE_DIR",
+    "GDK_PIXBUF_MODULE_FILE",
+    "GDK_PIXBUF_MODULEDIR",
+    "GTK_PATH",
+    "GTK_IM_MODULE_FILE",
+    "GTK_EXE_PREFIX",
+    "GTK_DATA_PREFIX",
+    "GSETTINGS_SCHEMA_DIR",
+    "QT_PLUGIN_PATH",
+    "QML2_IMPORT_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "GST_PLUGIN_PATH",
+    "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SCANNER",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PERLLIB",
+    "PERL5LIB",
+    "APPIMAGE",
+    "APPDIR",
+    "ARGV0",
+    "OWD",
+)
+
+_APPIMAGE_FILTER_LIST_VARS = (
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PATH",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
+)
+
+
+def _path_within_prefix(entry: str, prefix: str) -> bool:
+    e = entry.strip().rstrip("/")
+    p = prefix.strip().rstrip("/")
+    if not e or not p:
+        return False
+    return e == p or e.startswith(p + "/")
+
+
+def _filter_colon_paths(raw: str, prefixes: tuple[str, ...]) -> str:
+    kept: list[str] = []
+    for part in raw.split(":"):
+        entry = part.strip()
+        if not entry or entry.startswith("/tmp/.mount_"):
+            continue
+        if any(_path_within_prefix(entry, prefix) for prefix in prefixes):
+            continue
+        kept.append(entry)
+    return ":".join(kept)
+
+
+def host_subprocess_env(
+    base_env: Mapping[str, str] | None = None,
+    *,
+    platform_name: str | None = None,
+    meipass: str | None = None,
+) -> dict[str, str]:
+    """Return an environment dict safe for spawning external host binaries.
+
+    Inside a Linux AppImage or PyInstaller bundle, `LD_LIBRARY_PATH` and GTK/GLib
+    module variables point at older bundled libraries that break host tools
+    (`xdg-open`, `gio`, `nemo`, `tailscale`, `expressvpnctl`, `7z`, `node`, etc.).
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    plat = sys.platform if platform_name is None else platform_name
+    if plat == "win32":
+        return env
+
+    appdir = (env.get("APPDIR") or "").strip()
+    in_appimage = bool(appdir or (env.get("APPIMAGE") or "").strip())
+    frozen_root = (
+        meipass
+        if meipass is not None
+        else (str(getattr(sys, "_MEIPASS", "")) if getattr(sys, "frozen", False) else "")
+    ).strip()
+    strip_prefixes = tuple(p for p in (appdir, frozen_root) if p)
+
+    # PyInstaller saves the pre-bundle LD_LIBRARY_PATH in LD_LIBRARY_PATH_ORIG.
+    if "LD_LIBRARY_PATH_ORIG" in env:
+        orig = env.pop("LD_LIBRARY_PATH_ORIG")
+        cleaned = _filter_colon_paths(orig, strip_prefixes)
+        if cleaned:
+            env["LD_LIBRARY_PATH"] = cleaned
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    elif strip_prefixes and "LD_LIBRARY_PATH" in env:
+        cleaned = _filter_colon_paths(env["LD_LIBRARY_PATH"], strip_prefixes)
+        if cleaned:
+            env["LD_LIBRARY_PATH"] = cleaned
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+
+    if in_appimage:
+        for var in _APPIMAGE_FILTER_LIST_VARS:
+            if var == "LD_LIBRARY_PATH" or var not in env:
+                continue
+            cleaned = _filter_colon_paths(env[var], strip_prefixes)
+            if cleaned:
+                env[var] = cleaned
+            else:
+                env.pop(var, None)
+        for var in _APPIMAGE_STRIP_VARS:
+            env.pop(var, None)
+
+    return env
+
+
+def spawn_and_reap(cmd: list[str], **kwargs: Any) -> subprocess.Popen[Any]:
+    """Spawn a fire-and-forget host command and reap it on a daemon thread."""
+    kwargs.setdefault("stdin", subprocess.DEVNULL)
+    kwargs.setdefault("stdout", subprocess.DEVNULL)
+    kwargs.setdefault("stderr", subprocess.DEVNULL)
+    kwargs.setdefault("creationflags", subprocess_creationflags())
+    kwargs.setdefault("env", host_subprocess_env())
+    proc = subprocess.Popen(cmd, **kwargs)
+    threading.Thread(target=proc.wait, name="subprocess-reaper", daemon=True).start()
+    return proc
+
+
+def open_external_url(url: str) -> bool:
+    """Open an http(s) URL in the user's default browser with a sanitized host env."""
+    if sys.platform.startswith("linux"):
+        xdg = shutil.which("xdg-open", path=host_subprocess_env().get("PATH"))
+        if xdg:
+            spawn_and_reap([xdg, url])
+            return True
+    import webbrowser
+    return bool(webbrowser.open(url))
 
 
 def subprocess_creationflags(extra: int = 0) -> int:
@@ -22,10 +158,12 @@ def subprocess_creationflags(extra: int = 0) -> int:
     return extra | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def run_subprocess(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+def run_subprocess(cmd: list[str], *, host_env: bool = False, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
     """Run a child command safely detached from Python's JSON-RPC stdin pipe."""
     kwargs.setdefault("stdin", subprocess.DEVNULL)
     kwargs.setdefault("creationflags", subprocess_creationflags())
+    if host_env:
+        kwargs.setdefault("env", host_subprocess_env())
     return subprocess.run(cmd, **kwargs)
 
 

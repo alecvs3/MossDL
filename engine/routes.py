@@ -412,9 +412,11 @@ def _check_tailscale_exit_node_error() -> str | None:
     if not exe:
         return None
     try:
+        from .platform import host_subprocess_env
         proc = subprocess.run(
             [exe, "status", "--json"],
             capture_output=True, text=True, timeout=4.0,
+            env=host_subprocess_env(),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode != 0:
@@ -436,7 +438,8 @@ def _detect_macos_adapters() -> list[dict[str, Any]]:
     import subprocess
     adapters: list[dict[str, Any]] = []
     try:
-        proc = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=3.0)
+        from .platform import host_subprocess_env
+        proc = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=3.0, env=host_subprocess_env())
         if proc.returncode != 0:
             return []
         current: str | None = None

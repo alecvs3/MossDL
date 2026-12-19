@@ -12,6 +12,7 @@ use std::time::SystemTime;
 use tauri::{path::BaseDirectory, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
+mod shell_open;
 mod tray;
 mod updates;
 
@@ -298,6 +299,7 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
     let mut command = match sidecar.filter(|path| path.exists()) {
         Some(path) => {
             let mut command = Command::new(path);
+            shell_open::sanitize_host_env(&mut command);
             command.arg(data_dir.to_string_lossy().as_ref());
             if let Some(path) = core_path.as_ref() {
                 command.env("TRANSFER_CORE_PATH", path);
@@ -317,6 +319,7 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
                 "python3"
             };
             let mut command = Command::new(python);
+            shell_open::sanitize_host_env(&mut command);
             command.args(["-m", "engine.service", data_dir.to_string_lossy().as_ref()]);
             command.current_dir(&workspace);
             command.env("TRANSFER_DEV_RELOAD", "1");
@@ -495,7 +498,11 @@ fn engine_request_sync(
     if method == "clipboard_set_autostart" || method == "app_set_autostart" {
         if let Some(object) = params.as_object_mut() {
             if !object.contains_key("command") {
-                if let Ok(executable) = std::env::current_exe() {
+                let appimage = std::env::var_os("APPIMAGE");
+                if let Some(executable) = shell_open::resolve_autostart_executable(
+                    appimage.as_deref(),
+                    std::env::current_exe().ok(),
+                ) {
                     object.insert(
                         "command".into(),
                         json!(format!("\"{}\"", executable.display())),
@@ -921,7 +928,15 @@ fn browser_install(
     let root = registration_root
         .map(PathBuf::from)
         .unwrap_or_else(|| default_registration_root(&data_dir));
-    let host = browser_host_path(&app)?;
+    let raw_host = browser_host_path(&app)?;
+    let appdir = std::env::var_os("APPDIR");
+    let appimage = std::env::var_os("APPIMAGE");
+    let host = shell_open::stage_persistent_native_host(
+        &raw_host,
+        &data_dir,
+        appdir.as_deref(),
+        appimage.as_deref(),
+    )?;
     let extras = extra_extension_ids.unwrap_or_default();
     native_host::install(&root, &host, &extras, !sandboxed)
 }
@@ -935,7 +950,16 @@ fn browser_status(
     let root = registration_root
         .map(PathBuf::from)
         .unwrap_or_else(|| default_registration_root(&data_dir));
-    let expected_host = browser_host_path(&app).ok();
+    let appdir = std::env::var_os("APPDIR");
+    let appimage = std::env::var_os("APPIMAGE");
+    let expected_host = browser_host_path(&app).ok().map(|raw_host| {
+        shell_open::expected_persistent_native_host_path(
+            &raw_host,
+            &data_dir,
+            appdir.as_deref(),
+            appimage.as_deref(),
+        )
+    });
     Ok(native_host::status(&root, expected_host.as_deref(), Some(&data_dir)))
 }
 
@@ -1043,128 +1067,26 @@ fn tray_set_labels(
 }
 
 #[tauri::command]
-fn open_path(path: String) -> Result<(), String> {
-    if path.starts_with("http://") || path.starts_with("https://") {
-        // URLs come from remote pages, so they must never pass through a shell:
-        // `cmd /C start` treats `&`, `|` and `^` in a URL as command syntax.
-        #[cfg(target_os = "windows")]
-        let mut command = {
-            let mut command = Command::new("rundll32.exe");
-            command.args(["url.dll,FileProtocolHandler", &path]);
-            command
-        };
-        #[cfg(target_os = "macos")]
-        let mut command = {
-            let mut command = Command::new("open");
-            command.arg(&path);
-            command
-        };
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let mut command = {
-            let mut command = Command::new("xdg-open");
-            command.arg(&path);
-            command
-        };
-        return command
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| {
-                eprintln!("[DesktopShell] Failed to open URL '{}': {}", path, error);
-                error.to_string()
-            });
-    }
-
-    let path = std::path::PathBuf::from(path);
-    if !path.exists() {
-        return Err("path does not exist".into());
-    }
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = Command::new("explorer");
-        command.arg(path);
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("open");
-        command.arg(path);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = Command::new("xdg-open");
-        command.arg(path);
-        command
-    };
-    command.spawn().map(|_| ()).map_err(|error| error.to_string())
+async fn open_path(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || shell_open::open_path_blocking(path))
+        .await
+        .map_err(|e| format!("open_path task failed: {e}"))?
 }
 
 /// Trigger the OS "Open with…" application picker for a downloaded file.
 #[tauri::command]
-fn open_with(path: String) -> Result<(), String> {
-    if path.starts_with("http://") || path.starts_with("https://") {
-        return Err("cannot open a URL with Open With".into());
-    }
-    let path_buf = std::path::PathBuf::from(&path);
-    if !path_buf.exists() {
-        return Err("file does not exist on disk".into());
-    }
-    if !path_buf.is_file() {
-        return Err("path is not a file".into());
-    }
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let win_path = path.replace('/', "\\");
-        let mut command = Command::new("rundll32.exe");
-        command.args(["shell32.dll,OpenAs_RunDLL", &win_path]);
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("open");
-        command.arg(&path_buf);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = Command::new("xdg-open");
-        command.arg(&path_buf);
-        command
-    };
-    command.spawn().map(|_| ()).map_err(|error| error.to_string())
+async fn open_with(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || shell_open::open_with_blocking(path))
+        .await
+        .map_err(|e| format!("open_with task failed: {e}"))?
 }
 
 /// Open the containing folder in the OS file manager, highlighting the file when possible.
 #[tauri::command]
-fn reveal_in_folder(path: String) -> Result<(), String> {
-    let path_buf = std::path::PathBuf::from(&path);
-    if !path_buf.exists() {
-        return Err("path does not exist".into());
-    }
-    if path_buf.is_dir() {
-        return open_path(path);
-    }
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let win_path = path.replace('/', "\\");
-        let mut command = Command::new("explorer.exe");
-        command.arg("/select,").arg(&win_path);
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("open");
-        command.arg("-R").arg(&path_buf);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let target = path_buf.parent().unwrap_or(path_buf.as_path());
-        let mut command = Command::new("xdg-open");
-        command.arg(target);
-        command
-    };
-    command.spawn().map(|_| ()).map_err(|error| error.to_string())
+async fn reveal_in_folder(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || shell_open::reveal_in_folder_blocking(path))
+        .await
+        .map_err(|e| format!("reveal_in_folder task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1182,6 +1104,7 @@ fn check_python_environment(app: tauri::AppHandle) -> Result<Value, String> {
 
     let python_cmd = if cfg!(target_os = "windows") { "python" } else { "python3" };
     let mut py_check = Command::new(python_cmd);
+    shell_open::sanitize_host_env(&mut py_check);
     py_check.arg("--version");
     let output = apply_no_window(&mut py_check).output();
 

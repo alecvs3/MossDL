@@ -27,6 +27,7 @@ def _find_tailscale() -> str | None:
 
 
 def _run(args: list[str], timeout: float = 8.0) -> subprocess.CompletedProcess[str]:
+    from ..platform import host_subprocess_env
     exe = _find_tailscale()
     if not exe:
         raise RuntimeError("Tailscale CLI not found. Install Tailscale from tailscale.com first.")
@@ -35,6 +36,7 @@ def _run(args: list[str], timeout: float = 8.0) -> subprocess.CompletedProcess[s
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=host_subprocess_env(),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 

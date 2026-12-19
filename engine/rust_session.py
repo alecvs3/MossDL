@@ -98,6 +98,7 @@ class CoreSession:
         binary = find_transfer_core()
         if binary is None:
             raise CoreUnavailable("Rust transfer-core binary is unavailable")
+        from .platform import host_subprocess_env
         process = subprocess.Popen(
             [str(binary)],
             text=True,
@@ -106,6 +107,7 @@ class CoreSession:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             bufsize=1,
+            env=host_subprocess_env(),
             creationflags=subprocess_creationflags(),
         )
         self._process = process

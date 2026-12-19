@@ -198,8 +198,10 @@ class ArchiveBackend:
         worker = find_archive_worker()
         if worker is None:
             raise RuntimeError("archive-worker binary is unavailable")
+        from .platform import host_subprocess_env
         process_options: dict[str, Any] = {
             "text": True, "stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
+            "env": host_subprocess_env(),
         }
         if os.name == "nt":
             process_options["creationflags"] = subprocess_creationflags(subprocess.CREATE_NEW_PROCESS_GROUP)

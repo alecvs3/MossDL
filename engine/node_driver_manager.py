@@ -176,11 +176,13 @@ def probe_node_version(exe: Path, timeout: float = 5.0) -> Optional[str]:
     if not exe.is_file():
         return None
     try:
+        from .platform import host_subprocess_env
         res = subprocess.run(
             [str(exe), "--version"],
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=host_subprocess_env(),
             creationflags=subprocess_creationflags(),
         )
         if res.returncode != 0:

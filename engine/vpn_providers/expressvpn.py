@@ -50,6 +50,7 @@ def _run(args: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
     exe = find_cli()
     if not exe:
         raise RuntimeError("ExpressVPN desktop app is not installed.")
+    from ..platform import host_subprocess_env
     cmd = [exe, "-t", str(max(4, int(timeout))), *args]
     with _CLI_LOCK:
         proc = subprocess.run(
@@ -57,6 +58,7 @@ def _run(args: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
             capture_output=True,
             text=True,
             timeout=timeout + 5.0,
+            env=host_subprocess_env(),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
@@ -104,15 +106,16 @@ def _auto_install_info() -> dict[str, Any]:
 
 
 def install_app() -> dict[str, Any]:
+    from ..platform import spawn_and_reap
     if sys.platform == "win32" and shutil.which("winget"):
         cmd = [
             "winget", "install", "--id", "ExpressVPN.ExpressVPN", "--exact",
             "--source", "winget", "--accept-package-agreements", "--accept-source-agreements",
         ]
-        subprocess.Popen(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        spawn_and_reap(cmd)
         return {"started": True, "method": "winget"}
     if sys.platform == "darwin" and shutil.which("brew"):
-        subprocess.Popen(["brew", "install", "--cask", "expressvpn"])
+        spawn_and_reap(["brew", "install", "--cask", "expressvpn"])
         return {"started": True, "method": "brew"}
     raise RuntimeError("Automatic install is unavailable on this system; use the direct download link.")
 

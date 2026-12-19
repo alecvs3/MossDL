@@ -696,9 +696,9 @@ class BrowserLoopbackSolver(CaptchaSolver):
         )
         def _open() -> None:
             try:
-                import webbrowser
+                from .platform import open_external_url
                 logger.info("Auto-opening captcha loopback URL in browser: %s", public)
-                webbrowser.open(url)
+                open_external_url(url)
             except Exception as e:
                 logger.warning("Failed to auto-open browser for captcha %s: %s", challenge_id, e)
         threading.Thread(target=_open, daemon=True).start()
