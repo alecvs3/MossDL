@@ -61,6 +61,17 @@ def _clean_directory_keep_gitkeep(path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
+def verify_media_bundle(executable: Path) -> None:
+    """Check the actual frozen archive, including dynamically discovered site modules."""
+    from PyInstaller.archive.readers import CArchiveReader
+
+    modules = CArchiveReader(str(executable)).open_embedded_archive("PYZ.pyz").toc
+    required = {"yt_dlp.extractor.youtube", "yt_dlp_ejs", "gallery_dl.extractor.imgur"}
+    missing = required.difference(modules)
+    if missing:
+        raise RuntimeError(f"Missing packaged media modules: {sorted(missing)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build frozen transfer-engine and Rust helpers.")
     parser.add_argument("--output", type=Path, default=ROOT / "src-tauri/resources/transfer-engine")
@@ -73,7 +84,7 @@ def main() -> None:
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    _run([sys.executable, "-c", "import curl_cffi, yt_dlp, patchright, playwright, keyring, Crypto"], env=env)
+    _run([sys.executable, "-c", "import curl_cffi, yt_dlp, gallery_dl, yt_dlp_ejs, patchright, playwright, keyring, Crypto"], env=env)
 
     hook_imports = _discover_hook_imports()
     print(f"Bundling {len(hook_imports)} engine modules imported by provider hooks")
@@ -92,6 +103,9 @@ def main() -> None:
         "--clean", "--onedir", "--name", "transfer-engine",
         "--add-data", f"{challenge_rules}{sep}engine",
         "--add-data", f"{tlds}{sep}engine",
+        "--collect-all", "gallery_dl",
+        "--collect-all", "yt_dlp",
+        "--collect-all", "yt_dlp_ejs",
         "--collect-all", "patchright",
         "--collect-all", "playwright",
         "--collect-all", "keyring",
@@ -118,6 +132,7 @@ def main() -> None:
     # binaries: engine/node_driver_manager.py reuses system Node >= 20 or downloads
     # only the single pinned Node binary on demand during stealth-browser setup.
     built_engine_dir = pyi_dist / "transfer-engine"
+    verify_media_bundle(built_engine_dir / f"transfer-engine{_EXE}")
     for driver_name in ("patchright", "playwright"):
         driver_pkg = built_engine_dir / "_internal" / driver_name / "driver" / "package"
         if driver_pkg.is_dir():

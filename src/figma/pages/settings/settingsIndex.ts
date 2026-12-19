@@ -61,7 +61,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: M, section: "Packaging & Playlists", label: "Embed metadata & title", sub: "Write video title and creator tags into the muxed file", words: "youtube ytdlp tags artist thumbnail chapters", toggle: "mediaEmbedMetadata" },
   { tab: M, section: "Packaging & Playlists", label: "Playlist links", sub: "Whether a video URL with a playlist parameter downloads only that video or the whole list", words: "youtube ytdlp playlist list batch" },
   { tab: M, section: "Tools & Authentication", label: "FFmpeg", sub: "HD/4K DASH muxing and audio conversion", words: "ffmpeg mux merge dash 1080p 4k convert mp3" },
-  { tab: M, section: "Tools & Authentication", label: "yt-dlp extractor engine", sub: "1,800+ streaming sites supported", words: "ytdlp yt-dlp version extractor" },
+  { tab: M, section: "Tools & Authentication", label: "yt-dlp extractor engine", sub: "1,800+ streaming sites supported", words: "ytdlp yt-dlp version extractor gallery-dl gallery automatic updates install ffmpeg" },
   { tab: M, section: "Tools & Authentication", label: "Browser cookies for media", sub: "Optional browser profile for age-gated, private, or member-only videos", words: "youtube ytdlp cookies login age gated chrome edge firefox brave" },
 
   { tab: N, section: "Speed", label: "Limit download speed", sub: "Cap bandwidth used by MossDL", words: "throttle slow rate", toggle: "speedLimit" },

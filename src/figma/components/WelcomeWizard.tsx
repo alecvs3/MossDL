@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { applyLanguage } from "../../i18n";
+import { MediaSetup } from "./MediaSetup";
 import { LanguagePicker } from "./LanguagePicker";
 import {
   checkCamoufoxStatus,
@@ -107,6 +108,7 @@ export interface WelcomeWizardProps {
 const STEP_IDS = [
   { id: "protection", icon: ic.shield },
   { id: "solver", icon: ic.download },
+  { id: "media", icon: ic.download },
   { id: "appearance", icon: ic.palette },
   { id: "extension", icon: ic.globe },
 ] as const;
@@ -208,7 +210,7 @@ export function WelcomeWizard({
     }
   }
 
-  const steps = STEP_IDS.map((item) => ({
+  const steps = STEP_IDS.filter(item => !sandboxMode || item.id !== "media").map((item) => ({
     ...item,
     label: t(`wizard.steps.${item.id}.label`),
     description: t(`wizard.steps.${item.id}.description`),
@@ -364,6 +366,8 @@ export function WelcomeWizard({
           </>
         )}
 
+        {step === "media" && <MediaSetup />}
+
         {step === "appearance" && (
           <>
             <section className="setup-card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -468,7 +472,7 @@ export function WelcomeWizard({
         {step === "solver" && (checkingBrowsers || targets.length > 0 || anyInstalling) ? (
           <>
             <button type="button" className="ui-btn ghost" disabled={anyInstalling}
-              onClick={() => setStep("appearance")}>{t("wizard.footer.skipForNow")}</button>
+              onClick={() => setStep(steps[stepIndex + 1].id)}>{t("wizard.footer.skipForNow")}</button>
             <button type="button" className="btn-accent ui-primary" disabled={checkingBrowsers || anyInstalling}
               onClick={() => void installStealthBrowsers()}>
               {anyInstalling ? t("wizard.stealth.installingButton")

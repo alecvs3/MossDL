@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { getMediaCapabilities, updateYtdlp, type MediaCapabilities } from "../../../api";
+import { getMediaCapabilities, type MediaCapabilities } from "../../../api";
 import type { AppSettings, SettingsTab } from "../../types";
 import { SectionLabel, SettingRow, Toggle } from "../../ui/SettingsControls";
-import { toast } from "../../ui/Toasts";
+import { MediaSetup } from "../../components/MediaSetup";
 
 export function MediaTab({
   settings,
@@ -27,7 +27,6 @@ export function MediaTab({
 
   const [caps, setCaps] = useState<MediaCapabilities | null>(null);
   const [checking, setChecking] = useState(false);
-  const [updatingYtdlp, setUpdatingYtdlp] = useState(false);
 
   const refreshCaps = useCallback(async (customPath?: string) => {
     setChecking(true);
@@ -255,74 +254,7 @@ export function MediaTab({
         </div>
       </SettingRow>
 
-      <SettingRow
-        settingId="yt-dlp extractor engine"
-        label={t("settingsExt.mediaYtdlp")}
-        sub={
-          caps?.ytdlp_available
-            ? caps.ytdlp_stale
-              ? t("settingsExt.mediaYtdlpStale", { version: caps.ytdlp_version, days: caps.ytdlp_age_days })
-              : t("settingsExt.mediaYtdlpOk", { version: caps.ytdlp_version || t("settingsExt.mediaYtdlpInstalled") })
-            : t("settingsExt.mediaYtdlpMissing")
-        }
-      >
-        <div className="flex items-center gap-2">
-          <span
-            className="px-2 py-0.5 rounded-full"
-            style={{
-              fontSize: "10px",
-              fontWeight: 600,
-              background: !caps?.ytdlp_available
-                ? "rgba(239,68,68,0.14)"
-                : caps.ytdlp_stale
-                ? "rgba(245,158,11,0.15)"
-                : "var(--accent-soft)",
-              color: !caps?.ytdlp_available
-                ? "var(--danger)"
-                : caps.ytdlp_stale
-                ? "var(--warning)"
-                : "var(--accent-light)",
-              border: `1px solid ${
-                !caps?.ytdlp_available
-                  ? "rgba(239,68,68,0.28)"
-                  : caps.ytdlp_stale
-                  ? "rgba(245,158,11,0.3)"
-                  : "var(--accent-line)"
-              }`,
-            }}
-          >
-            {!caps?.ytdlp_available
-              ? t("common.unavailable")
-              : caps.ytdlp_stale
-              ? t("settingsExt.mediaYtdlpOutdatedBadge", { version: caps.ytdlp_version })
-              : `v${caps.ytdlp_version || "OK"}`}
-          </span>
-          <button
-            type="button"
-            className="ui-btn"
-            style={{ fontSize: "11px", padding: "4px 10px" }}
-            disabled={updatingYtdlp}
-            onClick={async () => {
-              setUpdatingYtdlp(true);
-              try {
-                const res = await updateYtdlp();
-                await refreshCaps(ffmpegPath);
-                if (res.updated) {
-                  toast(t("settingsExt.mediaYtdlpUpdatedToast", { version: res.version }), { tone: "ok" });
-                } else {
-                  toast(t("settingsExt.mediaYtdlpUpToDateToast", { version: res.version || t("settingsExt.mediaYtdlpLatest") }));
-                }
-              } catch (err) {
-                toast(err instanceof Error ? err.message : t("settingsExt.mediaYtdlpUpdateError"), { tone: "danger" });
-              } finally {
-                setUpdatingYtdlp(false);
-              }
-            }}
-          >
-            {updatingYtdlp ? t("settingsExt.updating") : t("settingsExt.mediaUpdateYtdlpBtn")}
-          </button>
-        </div>
-      </SettingRow>
+      <div data-setting="yt-dlp extractor engine"><MediaSetup caps={caps} refresh={refreshCaps} /></div>
 
       <SettingRow
         settingId="Browser cookies for media"

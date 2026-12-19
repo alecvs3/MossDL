@@ -9,7 +9,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +109,8 @@ def find_ffmpeg(custom_path: str = "") -> str | None:
             candidates.append(str(p / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")))
         else:
             candidates.append(str(p))
+    if root := os.environ.get("MOSSDL_MEDIA_DIR"):
+        candidates.append(str(Path(root) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")))
     found = shutil.which("ffmpeg")
     if found:
         candidates.append(found)
@@ -136,9 +137,9 @@ def ffmpeg_version(ffmpeg_path: str) -> str | None:
             timeout=5,
         )
         first = (proc.stdout or "").splitlines()[:1]
-        if first:
+        if first and proc.returncode == 0:
             m = re.search(r"ffmpeg version\s+([^\s]+)", first[0], re.I)
-            return m.group(1) if m else first[0][:40]
+            return m.group(1) if m else None
     except Exception:
         pass
     return None
@@ -178,6 +179,7 @@ def media_capabilities(custom_ffmpeg_path: str = "") -> dict[str, Any]:
     ff_ver = ffmpeg_version(ff_path) if ff_path else None
     has_ff = bool(ff_path)
     return {
+        "gallery_dl_available": importlib.util.find_spec("gallery_dl") is not None,
         "ytdlp_available": yt_ver is not None,
         "ytdlp_version": yt_ver,
         "ytdlp_age_days": yt_age,
@@ -188,28 +190,6 @@ def media_capabilities(custom_ffmpeg_path: str = "") -> dict[str, Any]:
         "supports_dash_mux": has_ff,
         "supports_audio_convert": has_ff,
         "supports_embed": has_ff,
-    }
-
-
-def update_ytdlp() -> dict[str, Any]:
-    """Upgrade yt-dlp and yt-dlp-ejs in the active Python environment."""
-    prev = ytdlp_version()
-    proc = run_subprocess(
-        [sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "yt-dlp-ejs"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(f"yt-dlp update failed: {err[:300]}")
-    new_ver = ytdlp_version()
-    return {
-        "ok": True,
-        "previous_version": prev,
-        "version": new_ver,
-        "updated": bool(new_ver and new_ver != prev),
-        "restart_recommended": bool(new_ver and new_ver != prev),
     }
 
 

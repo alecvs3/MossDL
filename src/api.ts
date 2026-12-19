@@ -33,6 +33,7 @@ export type MediaOptions = {
 };
 
 export type MediaCapabilities = {
+  gallery_dl_available?: boolean;
   ytdlp_available: boolean;
   ytdlp_version: string | null;
   ytdlp_age_days?: number | null;

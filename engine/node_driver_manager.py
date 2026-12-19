@@ -9,7 +9,6 @@ demand during stealth-browser setup, MossDL cuts ~26-35 MB from every installer.
 from __future__ import annotations
 
 import atexit
-import hashlib
 import inspect
 import json
 import os
@@ -21,13 +20,13 @@ import sys
 import tarfile
 import tempfile
 import threading
-import time
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import route_http
+from .component_download import download_verified as _download_verified
 from .platform import subprocess_creationflags
 from .remote_zip import RangeNotSupportedError, extract_remote_zip_filtered
 from .telemetry import telemetry_bus
@@ -415,30 +414,3 @@ def _ensure_node_driver_unlocked(
     )
     _notify(100, f"Node.js {verified_ver} ready")
     return get_node_driver_status(allow_system=allow_system)
-
-
-def _download_verified(
-    url: str,
-    dest: Path,
-    expected_sha256: Optional[str],
-    notify: Callable[[int, str], None],
-) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 MossDL/1.0"})
-    sha = hashlib.sha256()
-    with route_http.urlopen(req, timeout=45.0) as resp, open(dest, "wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
-        dl = 0
-        while True:
-            chunk = resp.read(_CHUNK_BYTES)
-            if not chunk:
-                break
-            out.write(chunk)
-            sha.update(chunk)
-            dl += len(chunk)
-            if total > 0:
-                pct = 15 + int((dl / total) * 70)
-                notify(pct, f"Downloading Node runtime: {dl / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MB")
-            time.sleep(0)
-    if expected_sha256 and sha.hexdigest().lower() != expected_sha256.lower():
-        dest.unlink(missing_ok=True)
-        raise RuntimeError(f"SHA-256 mismatch downloading {url}")

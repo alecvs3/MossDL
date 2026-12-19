@@ -378,6 +378,8 @@ class _TaskControl:
 class EngineService:
     def __init__(self, data_dir: str | Path) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
+        from .media_components import MediaComponents
+        self.media_components = MediaComponents(self.data_dir / "media-tools")
         self._managed_by_rust = os.environ.get("TRANSFER_MANAGED_BY_RUST_CONTROL_PLANE") == "1"
         self._instance_lock = EngineInstanceLock(self.data_dir / "engine.lock")
         try:
@@ -2390,8 +2392,9 @@ class EngineService:
             custom_ff = str(params.get("ffmpeg_path") or self._ui_settings().get("media", {}).get("mediaFfmpegPath") or "")
             return media_capabilities(custom_ff)
         if method == "media_update_ytdlp":
-            from .media_tools import update_ytdlp
-            return update_ytdlp()
+            return self.media_components.update_legacy()
+        if method == "media_components":
+            return self.media_components.request(params)
         if method == "media_preview":
             from .media_preview import fetch_media_preview
             target_url = str(params.get("url") or "").strip()
@@ -9405,6 +9408,7 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
         # The app itself (not a test harness): refresh week-old filter lists in
         # the background, on the active route, and expose the authenticated
         # local browser-extension bridge for the lightweight Rust native host.
+        service.media_components.initialize()
         service._refresh_filter_lists_if_due()
         service._wipe_explore_on_launch()
         try:

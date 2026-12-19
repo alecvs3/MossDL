@@ -1,4 +1,15 @@
 {
+  "mediaSetup": {
+    "title": "Media extractors",
+    "extractors": "Video and image gallery support is included with MossDL.",
+    "ffmpeg": "Install privately for HD and 4K video, audio conversion and tagging. You can also install it later in Media settings.",
+    "ready": "Ready for HD and 4K video, audio conversion and tagging.",
+    "install": "Install FFmpeg",
+    "auto": "Automatically update extractors",
+    "autoSub": "Check PyPI when the engine starts, at most once a day. Updates take effect after restarting MossDL.",
+    "restart": "Restart MossDL to use the updated extractors.",
+    "current": "Your extractors are up to date."
+  },
   "captchaSetup": {
     "title": "Automatically solve CAPTCHAs",
     "detail": "Try local solvers for downloads and Explore. Some sites restrict automation. Enabled third-party solvers may receive challenge data. Finish setup to accept and enable this option.",
@@ -106,6 +117,10 @@
     "closeAria": "Close setup wizard",
     "stepsAria": "Setup steps",
     "steps": {
+      "media": {
+        "label": "Media",
+        "description": "Choose tools for video, music and image galleries."
+      },
       "protection": {
         "label": "Protection",
         "description": "Choose how MossDL handles CAPTCHAs and misleading ads."

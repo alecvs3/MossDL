@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { MediaSetup } from "./MediaSetup";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getMediaCapabilities,
@@ -167,6 +168,9 @@ export function MediaOptionsPanel({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [caps, setCaps] = useState<MediaCapabilities | null>(null);
+  const refreshTools = useCallback(async () => {
+    setCaps(await getMediaCapabilities(options.mediaFfmpegPath));
+  }, [options.mediaFfmpegPath]);
   const [preview, setPreview] = useState<MediaPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [inspecting, setInspecting] = useState(false);
@@ -736,12 +740,7 @@ export function MediaOptionsPanel({
           </div>
 
           {caps && !caps.ffmpeg_available && (
-            <div
-              className="rounded-lg px-2.5 py-1.5"
-              style={{ fontSize: "10.5px", background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.28)", color: "var(--warning)" }}
-            >
-              {t("shellExt.mediaFfmpegMissingBanner")}
-            </div>
+            <MediaSetup compact caps={caps} refresh={refreshTools} />
           )}
 
           {/* Footer: Save as default + link to full Media Settings */}
