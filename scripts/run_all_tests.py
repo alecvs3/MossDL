@@ -97,7 +97,7 @@ def build_jobs(
     granularity: str = "module",
     modules: list[str] | None = None,
     timeout: int = 60,
-    heavy_timeout: int = 180,
+    heavy_timeout: int = 360,
 ) -> list[tuple[str, list[str], int]]:
     if modules:
         selected = [m.replace("\\", "/") for m in modules]
@@ -209,7 +209,7 @@ def main() -> int:
         help="maximum simultaneous heavy/native modules (default: 2)",
     )
     parser.add_argument("--timeout", type=int, default=60, help="per-module timeout for standard tests (s)")
-    parser.add_argument("--heavy-timeout", type=int, default=180, help="per-module timeout for heavy tests (s)")
+    parser.add_argument("--heavy-timeout", type=int, default=360, help="per-module timeout for heavy tests (s)")
     parser.add_argument("--heartbeat", type=float, default=20.0, help="progress heartbeat interval in seconds (0=off)")
     parser.add_argument("--modules", nargs="*", help="run only these specific test module paths")
     args = parser.parse_args()

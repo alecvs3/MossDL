@@ -47,7 +47,7 @@ boringtun = { version = "0.7.1", default-features = false }
 smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-tcp-cubic", "socket-udp", "socket-dns", "proto-dns"] }
 base64 = "0.22"
 adblock = { version = "0.13.3", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 socket2 = { version = "0.5", features = ["all"] }
 scraper = "0.22"
 windows-sys = { version = "0.61", features = [
