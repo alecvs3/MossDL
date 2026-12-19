@@ -2,13 +2,15 @@
 // every outcome stated (including builds that were not released with updates).
 import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { checkForUpdate, installUpdate, type UpdateCheck } from "../../api";
+import discordIcon from "../assets/brand/discord.svg";
+import { openPath, checkForUpdate, installUpdate, type UpdateCheck } from "../../api";
 import { SectionLabel, SettingRow } from "../ui/SettingsControls";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function UpdateSettings() {
   const { t } = useTranslation();
+  const [communityError, setCommunityError] = useState("");
   const [result, setResult] = useState<UpdateCheck | null>(null);
   const [busy, setBusy] = useState<"check" | "install" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +46,13 @@ export function UpdateSettings() {
             {busy === "check" ? t("common.checking") : t("settingsExt.updateCheckNow")}
           </button>
         )}
+      </SettingRow>
+      <SettingRow settingId="Discord" label="MossDL Discord" sub={t("settingsExt.discordCommunity")}>
+        <button type="button" className="ui-btn flex items-center gap-2" style={{ background: "#4752c4", color: "white" }}
+          onClick={() => void openPath("https://discord.gg/EfgvaACc6m").catch(e => setCommunityError(message(e)))}>
+          <img src={discordIcon} width={18} height={18} alt="" /> Discord ↗
+        </button>
+        {communityError && <span role="alert">{communityError}</span>}
       </SettingRow>
     </>
   );

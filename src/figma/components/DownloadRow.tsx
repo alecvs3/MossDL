@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { HostCell, ProgressCell, SizeCell, progressTone } from "../ui/DownloadCells";
 import { KindTile } from "../ui/KindTile";
 import type { DownloadStatus, DownloadWithHistory } from "../types";
-import { fmtBytes, isArchiveStage, isGenuinelyDownloading, pct } from "../types";
+import { archiveProgress, fmtBytes, isArchiveStage, isGenuinelyDownloading, pct } from "../types";
 import { Icon, ic, detectProvider, providerLabel } from "../icons";
 import { ColumnCells, type ColumnLayout } from "../ui/ColumnHeader";
 import { StatusBadge } from "../ui/StatusBadge";
@@ -62,15 +62,17 @@ export function DownloadRow({
   const provider = detectProvider(d.url, d.provider);
   const live = isGenuinelyDownloading(d);
   const extracting = isArchiveStage(d.stage);
+  const arch = extracting ? archiveProgress(d) : null;
+  const barPct = extracting && arch && arch.totalMB > 0 ? arch.percent : p;
   const accent = extracting
-    ? "#c084fc"
+    ? "var(--archive-accent)"
     : d.stage === "archive_failed"
       ? "var(--danger)"
       : d.stage === "archive_needs_user"
         ? "#fbbf24"
         : STATUS_ACCENT[d.status];
   const fill = extracting
-    ? "rgba(192,132,252,0.75)"
+    ? "var(--archive-fill)"
     : d.stage === "archive_failed" || d.status === "error"
       ? "rgba(220,80,80,0.55)"
       : d.stage === "archive_needs_user"
@@ -94,7 +96,11 @@ export function DownloadRow({
       <div className="dl-row-progress" style={small ? { height: "1px" } : undefined}>
         <div
           className={`dl-row-progress-fill ${live || extracting ? "progress-shimmer" : ""}`}
-          style={{ width: `${p}%`, ...(fill ? { background: fill } : {}), boxShadow: live && !small ? "0 0 3px rgba(77,166,245,0.2)" : undefined }}
+          style={{
+            width: `${barPct}%`,
+            ...(fill ? { background: fill } : {}),
+            boxShadow: extracting && !small ? "0 0 4px var(--archive-glow)" : live && !small ? "0 0 3px rgba(77,166,245,0.2)" : undefined,
+          }}
         />
       </div>
       <ColumnCells
@@ -154,16 +160,22 @@ export function DownloadRow({
             />
           ),
           type: <TypeChip type={d.type} />,
-          speed: !showSpeeds ? null : small || !live ? (
+          speed: !showSpeeds ? null : extracting ? (
+            <span style={{ ...mono, fontSize: "9px", color: arch && arch.speedMBps > 0 ? "var(--archive-accent)" : "var(--ink-30)" }}>
+              {arch && arch.speedMBps > 0 ? `${fmtBytes(arch.speedMBps)}/s` : "—"}
+            </span>
+          ) : small || !live ? (
             <span style={{ ...mono, fontSize: "9px", color: live ? accent ?? "var(--ink-30)" : "var(--ink-20)" }}>
               {live ? `${fmtBytes(d.speed)}/s` : d.status === "paused" ? t("shellExt.paused") : "—"}
             </span>
           ) : (
             <Sparkline history={d.speedHistory} color="var(--success)" />
           ),
-          eta: <span style={{ ...mono, fontSize: "9px", color: "var(--ink-30)" }}>{live ? d.eta : "—"}</span>,
-          pct: <ProgressCell percent={p} tone={progressTone(d.status)} />,
-          size: <SizeCell done={d.downloaded} total={d.size} showDone={d.status !== "completed" && d.downloaded > 0} />,
+          eta: <span style={{ ...mono, fontSize: "9px", color: extracting ? "var(--archive-accent)" : "var(--ink-30)" }}>{extracting ? (arch?.etaText ?? "—") : live ? d.eta : "—"}</span>,
+          pct: <ProgressCell percent={barPct} tone={extracting ? "archiving" : progressTone(d.status)} />,
+          size: extracting && arch && arch.totalMB > 0
+            ? <SizeCell done={arch.extractedMB} total={arch.totalMB} showDone />
+            : <SizeCell done={d.downloaded} total={d.size} showDone={d.status !== "completed" && d.downloaded > 0} />,
           host: <HostCell url={d.url} />,
           added: <span className="truncate" style={{ ...mono, fontSize: "9.5px", color: "var(--ink-35)" }}>{d.added}</span>,
           folder: <span className="truncate" style={{ fontSize: "9.5px", color: "var(--ink-35)" }} title={d.destination}>{d.destination || "—"}</span>,

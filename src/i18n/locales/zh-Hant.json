@@ -112,6 +112,10 @@
       "protection": {
         "label": "防護",
         "description": "選擇 MossDL 如何處理驗證碼和誤導性廣告。"
+      },
+      "media": {
+        "label": "Optional tools",
+        "description": "Choose tools for media and RAR archives. You can skip this step and return in Media settings."
       }
     },
     "sandbox": {
@@ -157,11 +161,15 @@
       "installChrome": "安裝 Chrome / Edge / Brave 版",
       "installFirefox": "安裝 Firefox 版",
       "openGuide": "開啟設定指南",
-      "linkError": "無法在瀏覽器中開啟連結。"
+      "linkError": "無法在瀏覽器中開啟連結。",
+      "openLinkError": "Could not open the link in your browser."
     },
     "footer": {
       "finish": "完成設定",
       "skipForNow": "暫時略過"
+    },
+    "solver": {
+      "verifyError": "Could not verify {{name}} status."
     }
   },
   "downloads": {
@@ -387,6 +395,22 @@
     "amber": {
       "name": "琥珀",
       "description": "暖炭灰搭配金色強調色"
+    },
+    "evergreen": {
+      "name": "Evergreen",
+      "description": "Deep forest tones with emerald accents"
+    },
+    "graphite": {
+      "name": "Graphite",
+      "description": "Neutral charcoal studio palette"
+    },
+    "indigo": {
+      "name": "Indigo",
+      "description": "Rich twilight blue workspace"
+    },
+    "system": {
+      "name": "Match system",
+      "description": "Follows your operating system light or dark theme"
     }
   },
   "errors": {
@@ -710,7 +734,10 @@
     "configuredAccountsTitle": "已設定的帳號（{{count}}）",
     "noAccountsConfigured": "尚未設定任何帳號。新增 Google 帳號即可繞過 Google Drive 配額限制。",
     "accountIdState": "ID：{{id}}... • 狀態：{{state}}",
-    "accountStateHealthy": "正常"
+    "accountStateHealthy": "正常",
+    "discordCommunity": "Ask for help, share feedback or report a broken site.",
+    "autoExtractArchives": "Automatically extract archives",
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
   },
   "shellExt": {
     "aboutAccelerationLabel": "加速引擎：",
@@ -1077,7 +1104,13 @@
     "wizardSizeMb": "{{size}} MB",
     "wizardVersionPrefix": "版本 {{version}}",
     "zoomIn": "放大",
-    "zoomOut": "縮小"
+    "zoomOut": "縮小",
+    "chartAvg": "平均",
+    "chartAvgShort": "平均",
+    "chartNow": "目前",
+    "chartPeak": "峰值",
+    "chartVsAvg": "較平均",
+    "chartWaiting": "正在等待傳輸資料…"
   },
   "exploreExt": {
     "errorBoundaryTitle": "應用程式發生錯誤",
@@ -1845,5 +1878,41 @@
         "body": "VPN 與 Proxy 路由具備更嚴密的防洩漏保護與更快的原生主機控制。想隨時複習嗎？請開啟「說明」→「互動式教學」或「進階導覽」。"
       }
     }
+  },
+  "mediaSetup": {
+    "title": "Media extractors",
+    "extractors": "Video and image gallery support is included with MossDL.",
+    "ffmpeg": "Install privately for HD and 4K video, audio conversion and tagging. You can also install it later in Media settings.",
+    "ready": "Ready for HD and 4K video, audio conversion and tagging.",
+    "install": "Install FFmpeg",
+    "rarReady": "Ready to extract RAR archives.",
+    "rarMissing": "Optional for RAR archives. ZIP and .7z work without it.",
+    "rarInvalid": "This copy cannot open RAR archives. Install the full version of 7-Zip.",
+    "getSevenZip": "Get 7-Zip ↗",
+    "recheck": "Check again",
+    "auto": "Automatically update extractors",
+    "autoSub": "Check PyPI when the engine starts, at most once a day. Updates take effect after restarting MossDL.",
+    "restart": "Restart MossDL to use the updated extractors.",
+    "current": "Your extractors are up to date."
+  },
+  "settingsPortability": {
+    "sectionTitle": "Backup & Cleanup",
+    "exportImportLabel": "Export or import settings",
+    "exportImportSub": "Copy non-secret settings as JSON text or preview changes before applying.",
+    "copySettings": "Copy JSON",
+    "importSettings": "Import JSON",
+    "copied": "Settings copied to clipboard (secrets excluded).",
+    "pastePlaceholder": "Paste exported MossDL settings JSON here...",
+    "previewChanges": "Preview changes",
+    "applySelected": "Apply {{count}} of {{total}}",
+    "appliedCount": "Applied {{count}} setting changes.",
+    "noChanges": "No differences found.",
+    "execWarning": "(executable path)",
+    "deleteMissingLabel": "Delete missing downloads",
+    "deleteMissingSub": "Remove completed list entries whose files were moved or deleted (skips unplugged drives).",
+    "scanMissing": "Scan missing",
+    "confirmDeleteMissing": "Remove {{count}} missing",
+    "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
+    "removedMissing": "Removed {{count}} missing entries from the list."
   }
 }

@@ -61,9 +61,12 @@ class TestTaskDeletion(unittest.TestCase):
         )
         self.service.store.save(task)
 
+        # Incomplete tasks always clean up partial/staging files on delete while
+        # keeping any final file intact when delete_files=False.
         self.service.dispatch("delete_task", {"id": task.id, "delete_files": False})
         self.assertTrue(target_file.exists())
-        self.assertTrue(part_file.exists())
+        self.assertFalse(part_file.exists())
+        part_file.write_bytes(b"partial content")
 
         task2 = DownloadTask(
             source_url="https://example.com/movie.mp4",

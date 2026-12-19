@@ -162,10 +162,25 @@ def rank_page_links(cleaner: DomCleaner, html: str, url: str, *, contextual: boo
                     if _host_arch_recency_key(winner) > (0, 0):
                         for it in tied:
                             it.is_best = (it is winner)
+        def _host_priority(host_val: str) -> int:
+            h = (host_val or "").lower()
+            if "fuckingfast" in h or "buzzheavier" in h:
+                return 3
+            if any(k in h for k in ("mediafire", "gofile", "pixeldrain", "filekeeper", "vikingfile")):
+                return 2
+            if "datanodes" in h:
+                return 1
+            if "mega.nz" in h or "mega.co.nz" in h:
+                return -2
+            if any(k in h for k in ("rapidgator", "1fichier", "nitroflare", "turbobit", "katfile", "ddownload", "megaup")):
+                return -1
+            return 0
+
         items.sort(
             key=lambda item: (
                 not item.is_best,
                 -item.score,
+                -_host_priority(getattr(item, "host", "")),
                 -_host_arch_recency_key(item)[0],
                 -_host_arch_recency_key(item)[1],
                 item.multipart_part,
@@ -554,30 +569,81 @@ def orchestrate_explore(
             _log("tier0_provider_error", {"error": str(exc)})
         if provider and provider not in ("generic", "page", "media", "shortlink"):
             try:
-                resolved = plugins.resolve(url)
+                has_enum = callable(getattr(plugins, "has_operation", None)) and plugins.has_operation(provider, "enumerate") is True
+                resolved = None
+                if has_enum:
+                    try:
+                        resolved = plugins.enumerate(url)
+                        if not isinstance(resolved, (list, tuple)):
+                            resolved = None
+                    except Exception as enum_exc:
+                        if isinstance(enum_exc, NeedsUser) and enum_exc.challenge.get("reason") == "countdown_gate":
+                            raise
+                        _log("tier0_enumerate_fallback", {"provider": provider, "error": str(enum_exc)})
+                        resolved = None
+                if not resolved:
+                    resolved = plugins.resolve(url)
                 if resolved:
+                    from pathlib import PurePosixPath
+                    from .archive_joiner import MultiPartDetector
+                    from .element_scorer import apply_multipart_grouping
+
+                    folder_items = [it for it in resolved if (it.metadata or {}).get("type") == "folder"]
+                    file_items = [it for it in resolved if (it.metadata or {}).get("type") != "folder"]
+                    if not file_items:
+                        file_items = list(resolved)
+                    all_node_ids = {
+                        str((it.metadata or {}).get("node") or it.item_id or "")
+                        for it in resolved
+                    }
+                    root_folder_title = ""
+                    for f_item in folder_items:
+                        parent_id = str((f_item.metadata or {}).get("parent_id") or "")
+                        if (not parent_id or parent_id not in all_node_ids) and f_item.display_name:
+                            root_folder_title = str(f_item.display_name).strip()
+                            break
+                    if not root_folder_title and file_items:
+                        top_dirs = {
+                            PurePosixPath(it.relative_path).parts[0]
+                            for it in file_items
+                            if it.relative_path and len(PurePosixPath(it.relative_path).parts) >= 2
+                        }
+                        if len(top_dirs) == 1:
+                            root_folder_title = next(iter(top_dirs)).strip()
+
                     source_counts: dict[str, int] = {}
-                    for item in resolved:
+                    for item in file_items:
                         if item.source_url:
                             source_counts[item.source_url] = source_counts.get(item.source_url, 0) + 1
-                    elems = []
-                    for item in resolved:
+                    elems: list[MatrixElement] = []
+                    for item in file_items:
                         # Preserve canonical plugin source_url whenever possible so Downloads
                         # routes through the site plugin (decryption, auth/cookies, refresh)
-                        # instead of a raw/ephemeral CDN URL. Only fall back to direct_url when
-                        # multiple folder items share the same source_url and need no postprocess.
+                        # instead of a raw/ephemeral CDN URL. Item-level selection is carried
+                        # via `item_id` -> `selected_item_ids`.
                         use_source = bool(item.source_url) and (
-                            len(resolved) == 1
+                            len(file_items) == 1
                             or source_counts.get(item.source_url, 0) == 1
                             or bool(item.postprocess)
+                            or bool(item.item_id)
                         )
                         chosen_url = item.source_url if use_source else (item.direct_url or item.source_url)
+                        display_name = item.display_name or item.source_url
+                        mp = MultiPartDetector.detect(display_name) if display_name else None
+                        is_mp = bool(mp and mp.is_multipart and len(mp.base_name.strip(" _-.")) > 1)
+                        sub_path: list[str] = []
+                        if item.relative_path:
+                            parts = list(PurePosixPath(item.relative_path).parts[:-1])
+                            if parts and root_folder_title and parts[0] == root_folder_title:
+                                parts = parts[1:]
+                            sub_path = [seg for seg in parts if seg]
                         elems.append(
                             MatrixElement(
                                 id=_elem_id(f"plugin:{provider}:{item.item_id or item.direct_url or item.source_url}"),
                                 tag="a",
-                                text=item.display_name or item.source_url,
+                                text=display_name,
                                 target_url=chosen_url,
+                                source_url=chosen_url,
                                 host=ElementScorer.extract_host(item.source_url or chosen_url),
                                 score=95,
                                 category="high_utility",
@@ -586,12 +652,32 @@ def orchestrate_explore(
                                 file_kind=classify_file(filename=item.display_name, source_url=chosen_url).category,
                                 followable=False,
                                 unfollowable_reason="Resolved by site plugin",
+                                is_multipart=is_mp,
+                                multipart_base=mp.base_name if is_mp and mp else "",
+                                multipart_part=mp.part_number if is_mp and mp else 0,
+                                multipart_format=mp.format_type if is_mp and mp else "",
+                                group_path=sub_path,
+                                item_id=str(item.item_id) if item.item_id is not None else None,
                             )
                         )
-                    _log("tier0_plugin_hit", {"provider": provider, "count": len(elems)})
+                    apply_multipart_grouping(elems, boost_score=False)
+                    elems.sort(
+                        key=lambda el: (
+                            (el.package_name or el.multipart_base or "").lower(),
+                            el.multipart_part if el.is_multipart else 0,
+                            (el.filename_hint or el.text or "").lower(),
+                        )
+                    )
+                    page_title = (
+                        root_folder_title
+                        or (file_items[0].display_name if len(file_items) == 1 and file_items[0].display_name else "")
+                        or next((el.package_name for el in elems if el.package_name), "")
+                        or parsed.netloc.removeprefix("www.")
+                    )
+                    _log("tier0_plugin_hit", {"provider": provider, "count": len(elems), "enumerated": has_enum, "title": page_title})
                     return {
                         "url": url,
-                        "title": resolved[0].display_name or parsed.netloc,
+                        "title": page_title,
                         "favicon": "",
                         "total_elements": len(elems),
                         "ads_stripped": 0,

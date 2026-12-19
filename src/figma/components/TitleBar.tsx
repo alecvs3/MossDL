@@ -68,19 +68,29 @@ export function TitleBar({
 
   useEffect(() => {
     if (!appWindow) return;
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     let debounceTimer: number | undefined;
     const sync = () => {
       if (debounceTimer) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
-        void appWindow.isMaximized().then(setMaximized).catch(() => {});
+        void appWindow.isMaximized().then((v) => {
+          if (!cancelled) setMaximized(v);
+        }).catch((err) => console.warn("[TitleBar] isMaximized failed", err));
       }, 100);
     };
-    void appWindow.isMaximized().then(setMaximized).catch(() => {});
+    void appWindow.isMaximized().then((v) => {
+      if (!cancelled) setMaximized(v);
+    }).catch((err) => console.warn("[TitleBar] initial isMaximized failed", err));
     void appWindow.onResized(sync).then((dispose) => {
-      unlisten = dispose;
-    }).catch(() => {});
+      if (cancelled) {
+        dispose();
+      } else {
+        unlisten = dispose;
+      }
+    }).catch((err) => console.warn("[TitleBar] onResized registration failed", err));
     return () => {
+      cancelled = true;
       if (debounceTimer) window.clearTimeout(debounceTimer);
       unlisten?.();
     };
@@ -88,15 +98,28 @@ export function TitleBar({
 
   useEffect(() => {
     if (!appWindow) return;
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
+    let hasTray = true;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke<boolean>("tray_available"))
+      .then((available) => {
+        if (!cancelled) hasTray = Boolean(available);
+      })
+      .catch((err) => console.warn("[TitleBar] tray_available check failed", err));
     void appWindow.onCloseRequested(async (event) => {
-      if (!systemTray) return;
+      if (!systemTray || !hasTray) return;
       event.preventDefault();
-      await appWindow.hide().catch(() => {});
+      await appWindow.hide().catch((err) => console.warn("[TitleBar] hide to tray failed", err));
     }).then((dispose) => {
-      unlisten = dispose;
-    }).catch(() => {});
+      if (cancelled) {
+        dispose();
+      } else {
+        unlisten = dispose;
+      }
+    }).catch((err) => console.warn("[TitleBar] onCloseRequested registration failed", err));
     return () => {
+      cancelled = true;
       unlisten?.();
     };
   }, [appWindow, systemTray]);

@@ -69,6 +69,7 @@ export function ColumnHeader({
   sortDir,
   onSort,
   leading,
+  dataTour,
 }: {
   layout: ColumnLayout;
   className?: string;
@@ -78,6 +79,8 @@ export function ColumnHeader({
   onSort?: (key: string) => void;
   /** Content for a locked leading column's header cell, e.g. a select-all checkbox. */
   leading?: Partial<Record<string, React.ReactNode>>;
+  /** Optional `data-tour` spotlight anchor attribute. */
+  dataTour?: string;
 }) {
   const { t } = useTranslation();
   const colTitle = (def: ColumnDef) =>
@@ -331,6 +334,7 @@ export function ColumnHeader({
         ref={headerRef}
         className={`dl-col-header ${className}`}
         style={style}
+        data-tour={dataTour}
         // Header clicks must not reach the list's "click empty space to clear selection".
         onClick={(event) => event.stopPropagation()}
         onContextMenu={(event) => {

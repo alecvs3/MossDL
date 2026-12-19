@@ -31,6 +31,40 @@ from .shortlinks import fetch_and_extract, looks_like_html_item
 logger = logging.getLogger("engine.plugins")
 
 
+def _filter_by_selected_item_ids(
+    items: list[ResolvedItem],
+    secrets: dict[str, Any] | None,
+    *,
+    provider_id: str = "",
+    url: str = "",
+) -> list[ResolvedItem]:
+    """Filter multi-item provider results by ``secrets['selected_item_ids']``."""
+    raw_sel = (secrets or {}).get("selected_item_ids")
+    if raw_sel is None or not items:
+        return items
+    if isinstance(raw_sel, str):
+        selected = {part.strip() for part in raw_sel.split(",") if part.strip()}
+    elif isinstance(raw_sel, (list, tuple, set)):
+        selected = {str(part).strip() for part in raw_sel if str(part).strip()}
+    else:
+        return items
+    if not selected:
+        return items
+    matched = [
+        it for it in items
+        if (it.item_id is not None and str(it.item_id) in selected)
+        or (it.relative_path and str(it.relative_path) in selected)
+    ]
+    if matched:
+        return matched
+    if len(items) > 1:
+        logger.warning(
+            "[SELECTED_ITEM_ID_UNMATCHED] provider=%s url=%s selected=%s returned=%d",
+            provider_id, url, sorted(selected)[:8], len(items),
+        )
+    return items
+
+
 def plugin_worker_command(plugin_dir: Path | str) -> list[str]:
     """Command line that starts one isolated provider worker.
 
@@ -56,6 +90,7 @@ class PluginProcess:
         self.provider_id = self.plugin_dir.name
         self.timeout = timeout
         self.process: subprocess.Popen[str] | None = None
+        self._last_used = time.monotonic()
         self._spawn()
         self._lock = threading.RLock()
 
@@ -136,6 +171,7 @@ class PluginProcess:
             if self.process.poll() is not None or not self.process.stdin or not self.process.stdout:
                 raise EngineError(f"plugin {self.provider_id} worker is unavailable")
             self._id += 1
+            self._last_used = time.monotonic()
             call_params = dict(params or {})
             # The worker is another process and never sees the engine's route
             # state; every call carries the route it must use.
@@ -215,14 +251,66 @@ class PluginProcess:
 class PluginProcessPool:
     """Pool of up to max_workers persistent isolated JSON-RPC workers for one provider."""
 
-    def __init__(self, plugin_dir: Path | str, max_workers: int = 3, timeout: float = 120.0) -> None:
+    DEFAULT_IDLE_REAP_SECONDS = 120.0
+
+    def __init__(
+        self,
+        plugin_dir: Path | str,
+        max_workers: int = 3,
+        timeout: float = 120.0,
+        idle_reap_seconds: float | None = None,
+    ) -> None:
         self.plugin_dir = Path(plugin_dir)
         self.max_workers = max(1, int(max_workers))
         self.timeout = timeout
+        self.idle_reap_seconds = (
+            float(self.DEFAULT_IDLE_REAP_SECONDS) if idle_reap_seconds is None else float(idle_reap_seconds)
+        )
         self._available: queue.Queue[PluginProcess] = queue.Queue()
         self._all_processes: list[PluginProcess] = []
         self._lock = threading.Lock()
         self._closed = False
+        self._reaper_timer: threading.Timer | None = None
+
+    def _schedule_reaper_locked(self) -> None:
+        if self._closed or self.idle_reap_seconds <= 0 or not self._all_processes:
+            return
+        if self._reaper_timer is not None and self._reaper_timer.is_alive():
+            return
+        delay = max(0.05, self.idle_reap_seconds)
+        timer = threading.Timer(delay, self._reap_idle)
+        timer.daemon = True
+        self._reaper_timer = timer
+        timer.start()
+
+    def _reap_idle(self) -> None:
+        to_close: list[PluginProcess] = []
+        with self._lock:
+            self._reaper_timer = None
+            if self._closed:
+                return
+            now = time.monotonic()
+            keep: list[PluginProcess] = []
+            while not self._available.empty():
+                try:
+                    proc = self._available.get_nowait()
+                except queue.Empty:
+                    break
+                if proc.process.poll() is not None or (now - proc._last_used) >= self.idle_reap_seconds:
+                    to_close.append(proc)
+                    if proc in self._all_processes:
+                        self._all_processes.remove(proc)
+                else:
+                    keep.append(proc)
+            for proc in keep:
+                self._available.put(proc)
+            if keep:
+                self._schedule_reaper_locked()
+        for proc in to_close:
+            try:
+                proc.close()
+            except Exception as exc:
+                logger.debug("[PLUGIN_WORKER %s] idle reap close failed: %s", proc.provider_id, exc)
 
     def acquire(self, timeout: float | None = None) -> PluginProcess:
         eff_timeout = timeout if timeout is not None else self.timeout
@@ -264,7 +352,9 @@ class PluginProcessPool:
                 proc.close()
                 return
             if proc.process.poll() is None:
+                proc._last_used = time.monotonic()
                 self._available.put(proc)
+                self._schedule_reaper_locked()
             else:
                 proc.close()
                 if proc in self._all_processes:
@@ -273,6 +363,9 @@ class PluginProcessPool:
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            if self._reaper_timer is not None:
+                self._reaper_timer.cancel()
+                self._reaper_timer = None
             for proc in list(self._all_processes):
                 try:
                     proc.close()
@@ -717,7 +810,8 @@ class PluginRegistry:
             from .providers.generic import GenericProvider
             return GenericProvider.resolve(url, secrets or {})
         result = self._call(provider_id, "resolve", {"url": url, "secrets": secrets or {}}, timeout=timeout)
-        return [ResolvedItem(**item) for item in result]
+        items = [ResolvedItem(**item) for item in result]
+        return _filter_by_selected_item_ids(items, secrets, provider_id=provider_id, url=url)
 
     def refresh(self, item: ResolvedItem, reason: str, secrets: dict[str, str] | None = None,
                 status_code: int | None = None) -> list[ResolvedItem]:
@@ -928,7 +1022,9 @@ class PluginRegistry:
                         on_hop(hop, current, "provider")
                     gal_res = gdl.enumerate(current)
                     if gal_res and gal_res.get("resolved_items"):
-                        return list(gal_res["resolved_items"])
+                        return _filter_by_selected_item_ids(
+                            list(gal_res["resolved_items"]), secrets, provider_id="gallery-dl", url=current
+                        )
                     gal_err = str(getattr(gdl, "last_error", "") or "").strip()
                     if gal_err:
                         raise EngineError(f"Gallery extraction failed: {gal_err[:220]}")
@@ -945,7 +1041,9 @@ class PluginRegistry:
                 if matched_provider == "generic":
                     col_items = self._enumerate_generic_collection(current)
                     if col_items:
-                        return col_items
+                        return _filter_by_selected_item_ids(
+                            col_items, secrets, provider_id=matched_provider, url=current
+                        )
                 resolved = self.resolve(current, secrets)
                 # Generic HTTP resolution follows redirects for metadata, but
                 # the final URL may belong to a first-party provider or be an

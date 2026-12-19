@@ -5,6 +5,12 @@ import App from "./App";
 import "./figma/index.css";
 import "./figma/ui/controls.css";
 import { emitLog } from "./lib/telemetry";
+import { initLiveWireTracker, noteLiveWireError } from "./lib/livewire/tracker";
+import { DevHud } from "./lib/livewire/DevHud";
+
+if (import.meta.env.DEV) {
+  initLiveWireTracker();
+}
 
 // ─── Global Verbose Error Interceptors ───────────────────────────────────────
 const diagBanner = [
@@ -14,38 +20,39 @@ const diagBanner = [
 ].join("\n");
 console.log(`%c${diagBanner}`, "color: #60a5fa;");
 
-// ─── Suppress Default Browser Shortcuts ─────────────────────────────────────
-// Prevent webview defaults that do not belong in a desktop app (e.g. Print, Save Page As, View Source, Caret Browsing)
-window.addEventListener(
-  "keydown",
-  (e: KeyboardEvent) => {
-    const ctrlOrMeta = e.ctrlKey || e.metaKey;
-    if (ctrlOrMeta) {
-      const k = e.key.toLowerCase();
-      // Ctrl+P (Print), Ctrl+S (Save As), Ctrl+U (View Source), Ctrl+D (Bookmark),
-      // Ctrl+F (Browser Find), Ctrl+G (Find Next), Ctrl+H (Browser History), Ctrl+J (Browser Downloads)
-      if (["p", "s", "u", "d", "f", "g", "h", "j"].includes(k)) {
-        e.preventDefault();
-        return;
-      }
-      // Suppress accidental reload in production desktop builds
-      if (!import.meta.env.DEV && (k === "r" || e.key === "F5")) {
-        e.preventDefault();
-        return;
-      }
-    }
-    // F3 (Browser Find), F7 (Caret Browsing dialog)
-    if (e.key === "F3" || e.key === "F7") {
+// ─── Suppress Unhandled Default Browser Shortcuts ────────────────────────────
+// Run in bubble phase so app hotkeys (Ctrl+F, custom bindings) run first,
+// while unhandled webview defaults (Print, Save As, View Source, Find, Caret Browsing) stay suppressed.
+window.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.defaultPrevented) return;
+  const ctrlOrMeta = e.ctrlKey || e.metaKey;
+  if (ctrlOrMeta) {
+    const k = e.key.toLowerCase();
+    if (["p", "s", "u", "d", "f", "g", "h", "j"].includes(k)) {
       e.preventDefault();
       return;
     }
-    if (!import.meta.env.DEV && e.key === "F5") {
+    if (!import.meta.env.DEV && (k === "r" || e.key === "F5")) {
       e.preventDefault();
       return;
     }
-  },
-  { capture: true }
-);
+  }
+  if (e.key === "F3" || e.key === "F7") {
+    e.preventDefault();
+    return;
+  }
+  if (!import.meta.env.DEV && e.key === "F5") {
+    e.preventDefault();
+  }
+});
+
+function safeStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
 
 window.addEventListener("error", (event) => {
   const { error, message, filename, lineno, colno } = event;
@@ -72,6 +79,9 @@ window.addEventListener("error", (event) => {
     lineno,
     colno,
   }, error);
+  if (import.meta.env.DEV) {
+    noteLiveWireError(String(message || "Uncaught browser exception"));
+  }
 });
 
 window.addEventListener("unhandledrejection", (event) => {
@@ -80,7 +90,7 @@ window.addEventListener("unhandledrejection", (event) => {
     ? reason.message
     : typeof reason === "string"
       ? reason
-      : JSON.stringify(reason);
+      : safeStringify(reason);
   console.error(
     `%c🔥 [UNHANDLED PROMISE REJECTION] ${reasonStr}`,
     "color: #f97316; font-weight: bold; font-size: 13px;",
@@ -92,11 +102,14 @@ window.addEventListener("unhandledrejection", (event) => {
   if (reason && typeof reason === "object" && !(reason instanceof Error)) {
     try {
       console.error("  Full Reason:", JSON.stringify(reason, null, 2));
-    } catch { /* ignore */ }
+    } catch { /* ignore non-serializable */ }
   }
   emitLog("ERROR", "ui:unhandled_rejection", `Unhandled Promise Rejection: ${reasonStr}`, {
-    reason: typeof reason === "object" ? JSON.stringify(reason) : String(reason),
+    reason: typeof reason === "object" ? safeStringify(reason) : String(reason),
   }, reason);
+  if (import.meta.env.DEV) {
+    noteLiveWireError(`Unhandled rejection: ${reasonStr}`);
+  }
 });
 
 import { TelemetryErrorBoundary } from "./components/TelemetryErrorBoundary";
@@ -107,6 +120,7 @@ createRoot(document.getElementById("root")!).render(
     <TelemetryErrorBoundary>
       <App />
     </TelemetryErrorBoundary>
+    {import.meta.env.DEV ? <DevHud /> : null}
   </StrictMode>,
 );
 

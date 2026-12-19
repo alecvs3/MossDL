@@ -575,6 +575,7 @@ class ResourceManager:
     _host_lock: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _provider_lock: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     adaptive: AdaptiveTransferController = field(init=False)
+    disk_ledger: "DiskReservationLedger" = field(init=False)
 
     def __post_init__(self) -> None:
         self.active_tasks = asyncio.Semaphore(self.policy.max_active_tasks)
@@ -582,6 +583,7 @@ class ResourceManager:
         self.bandwidth = AsyncTokenBucket(self.policy.bandwidth_bytes_per_second)
         self.adaptive = AdaptiveTransferController(global_concurrency=self.policy.max_active_segments,
                                                    default_concurrency=max(1, self.policy.per_provider_transfers))
+        self.disk_ledger = DiskReservationLedger()
 
     async def set_bandwidth_rate(self, rate: int) -> None:
         """Change the shared limiter without interrupting active transfers."""
@@ -755,3 +757,80 @@ class ResourceManager:
             waiting.add_done_callback(_return_unclaimed_permit)
             raise
         return waiting.result()
+
+
+def _volume_root_key(path: object) -> str:
+    """Canonical drive/mount key so sibling downloads share one reservation bucket."""
+    import os
+    raw = os.path.abspath(str(path))
+    if os.name == "nt":
+        drive, _ = os.path.splitdrive(raw)
+        return (drive or raw[:2]).upper() + "\\"
+    best = "/"
+    cur = raw
+    while cur and cur != os.path.dirname(cur):
+        if os.path.ismount(cur):
+            best = cur
+            break
+        cur = os.path.dirname(cur)
+    return best
+
+
+class DiskReservationLedger:
+    """Tracks promised remaining bytes per destination volume across active tasks."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[str, int]] = {}
+
+    def reserve(
+        self,
+        task_id: str,
+        dest_path: object,
+        free_bytes: int,
+        required_bytes: int,
+        margin_bytes: int,
+    ) -> tuple[bool, int]:
+        """Atomically check and record a task's remaining byte reservation.
+
+        Returns ``(allowed, other_reserved_bytes)``. Zero-byte / unknown-size
+        requests never reserve or block known-size siblings.
+        """
+        needed = max(0, int(required_bytes))
+        margin = max(0, int(margin_bytes))
+        key = _volume_root_key(dest_path)
+        with self._lock:
+            other_reserved = sum(
+                rem for tid, (vkey, rem) in self._entries.items()
+                if tid != task_id and vkey == key
+            )
+            if needed > 0 and free_bytes < needed + other_reserved + margin:
+                return False, other_reserved
+            if needed > 0:
+                self._entries[task_id] = (key, needed)
+            else:
+                self._entries.pop(task_id, None)
+            return True, other_reserved
+
+    def update_written(self, task_id: str, total_bytes: int, written_bytes: int) -> None:
+        rem = max(0, int(total_bytes) - max(0, int(written_bytes)))
+        with self._lock:
+            entry = self._entries.get(task_id)
+            if entry is None:
+                return
+            if rem == 0:
+                self._entries.pop(task_id, None)
+            else:
+                self._entries[task_id] = (entry[0], rem)
+
+    def release(self, task_id: str) -> None:
+        with self._lock:
+            self._entries.pop(task_id, None)
+
+    def reserved_for(self, dest_path: object, exclude_task_id: str | None = None) -> int:
+        key = _volume_root_key(dest_path)
+        with self._lock:
+            return sum(
+                rem for tid, (vkey, rem) in self._entries.items()
+                if tid != exclude_task_id and vkey == key
+            )

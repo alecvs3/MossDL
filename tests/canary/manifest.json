@@ -1,0 +1,1240 @@
+{
+  "schema_version": 1,
+  "buckets": [
+    "permanent_public",
+    "keep_alive",
+    "discovery_fallback"
+  ],
+  "plugin_count": 87,
+  "plugins": [
+    {
+      "plugin_id": "1fichier",
+      "bucket": "discovery_fallback",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://1fichier.com/?5n0mgbv5vm52t8091bxt=",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "1fichier.com"
+      ],
+      "notes": "Parity fixture 1fichier link (may rate-limit or require browser form)"
+    },
+    {
+      "plugin_id": "anontransfer",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://anontransfer.com/d/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "anontransfer.com"
+      ],
+      "notes": "Ephemeral file host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "archive_org",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://archive.org/details/science-fiction-theatre-season-2/2-05+When+a+Camera+Fails.mp4",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "archive.org"
+      ],
+      "notes": "OSS/public domain Internet Archive sample"
+    },
+    {
+      "plugin_id": "bandcamp",
+      "bucket": "permanent_public",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://0101.bandcamp.com/track/mal-damour",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "bandcamp.com"
+      ],
+      "notes": "Parity fixture Bandcamp track expired/removed"
+    },
+    {
+      "plugin_id": "box",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://app.box.com/s/samplehash",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "box.com",
+        "app.box.com"
+      ],
+      "notes": "Lacks unauthenticated permanent public Box share fixture"
+    },
+    {
+      "plugin_id": "bunkr",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://bunkr.cr/f/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "bunkr.cr",
+        "bunkr.site",
+        "bunkr.ph",
+        "bunkr.is",
+        "bunkr.black",
+        "bunkr.media",
+        "bunkr.red",
+        "bunkr.ws"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "buzzheavier",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://buzzheavier.com/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "buzzheavier.com"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "catbox",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://files.catbox.moe/sample.png",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "catbox.moe",
+        "litter.catbox.moe",
+        "files.catbox.moe",
+        "fatbox.moe"
+      ],
+      "notes": "Lacks verified permanent Catbox public fixture"
+    },
+    {
+      "plugin_id": "chevereto_generic",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://demo.chevereto.com/i/sample",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "*chevereto*"
+      ],
+      "notes": "Generic wildcard *chevereto* pattern; no single fixed public anchor"
+    },
+    {
+      "plugin_id": "cloud_mail_ru",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://cloud.mail.ru/public/d1LR/hMBXG2mFo",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "cloud.mail.ru"
+      ],
+      "notes": "Parity fixture Cloud Mail.ru public link"
+    },
+    {
+      "plugin_id": "clyp_it",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://clyp.it/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "clyp.it"
+      ],
+      "notes": "Lacks verified permanent Clyp.it audio fixture"
+    },
+    {
+      "plugin_id": "cyberdrop",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://cyberdrop.cr/f/de155Wa0Z7OV59",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "cyberdrop.me",
+        "cyberdrop.to"
+      ],
+      "notes": "Active domain cyberdrop.cr; fixture ID expired"
+    },
+    {
+      "plugin_id": "cyberfile",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://cyberfile.me/c5w9",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "cyberfile.me"
+      ],
+      "notes": "Parity fixture Cyberfile link expired/offline"
+    },
+    {
+      "plugin_id": "dailymotion",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://www.dailymotion.com/video/x2pnrag",
+      "supports_ranges": false,
+      "demoted_to_media": true,
+      "hosts": [
+        "dailymotion.com",
+        "dai.ly"
+      ],
+      "notes": "Parity fixture Dailymotion video (.m3u8 director rejects Range requests)"
+    },
+    {
+      "plugin_id": "datanodes",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://datanodes.to/sample123/archive.rar",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "datanodes.to"
+      ],
+      "notes": "Ephemeral Turnstile-gated host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "discourse",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://meta.discourse.org/t/review-queue-note-box-is-small-and-cant-be-resized/420538",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "*discourse*",
+        "forums.plex.tv",
+        "meta.discourse.org"
+      ],
+      "notes": "Official Discourse Meta topic with /original/*.png upload"
+    },
+    {
+      "plugin_id": "doodstream",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://doodstream.com/e/l1ebnruggzly",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "doodstream.com",
+        "dood.so",
+        "dood.to",
+        "dood.la",
+        "dood.ws",
+        "dood.sh",
+        "doods.pro"
+      ],
+      "notes": "Parity fixture Doodstream video expired/removed"
+    },
+    {
+      "plugin_id": "dropbox",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://www.dropbox.com/scl/fo/6rtuuvcnhe8e0oivnfqtx/AO-LDPRIE_wqGhz8ZyLPWY0?rlkey=zbjcf274goirtfak2prmizi5p&dl=0",
+      "supports_ranges": false,
+      "demoted_to_media": false,
+      "hosts": [
+        "dropbox.com",
+        "www.dropbox.com"
+      ],
+      "notes": "Parity fixture public Dropbox share (folder ZIP streams without ranges)"
+    },
+    {
+      "plugin_id": "fileditch",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://fileditchfiles.me/file.php?f=%2Fb71%2FFrmLzfLKUHBWDTQfqaTZ.mp4",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "fileditch.com",
+        "fileditchfiles.me",
+        "theditch.st"
+      ],
+      "notes": "Parity fixture Fileditch file expired/removed"
+    },
+    {
+      "plugin_id": "filemail",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://app.filemail.com/d/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "filemail.com",
+        "www.filemail.com",
+        "app.filemail.com",
+        "fil.email"
+      ],
+      "notes": "Ephemeral transfer host (7-day expiry)"
+    },
+    {
+      "plugin_id": "filester",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://filester.me/d/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "filester.me"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "flickr",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://www.flickr.com/photos/soniaadammurray/52448052841",
+      "supports_ranges": false,
+      "demoted_to_media": true,
+      "hosts": [
+        "flickr.com",
+        "www.flickr.com"
+      ],
+      "notes": "Parity fixture Flickr photo (live.staticflickr.com does not serve 206 ranges)"
+    },
+    {
+      "plugin_id": "fuckingfast",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://fuckingfast.co/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "fuckingfast.co"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "generic",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://www.python.org/static/img/python-logo.png",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "*"
+      ],
+      "notes": "Official Python static PNG asset"
+    },
+    {
+      "plugin_id": "giphy",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://giphy.com/gifs/grandma-grandmother-offline-granny-B3s64Jh73fIk7qYLB5",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "giphy.com"
+      ],
+      "notes": "Parity fixture Giphy GIF"
+    },
+    {
+      "plugin_id": "gofile",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://gofile.io/d/pZLspCZv",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "gofile.io"
+      ],
+      "notes": "Parity fixture Gofile share"
+    },
+    {
+      "plugin_id": "google-drive",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://drive.google.com/file/d/1F0YBsnQRvrMbK0p9UlnyLu88kqQ0j_F6/edit",
+      "supports_ranges": null,
+      "demoted_to_media": false,
+      "hosts": [
+        "drive.google.com",
+        "docs.google.com"
+      ],
+      "notes": "Parity fixture public Google Drive file"
+    },
+    {
+      "plugin_id": "gupload",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://gupload.xyz/data/e/26011780d54f",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "gupload.xyz",
+        "gupload.to"
+      ],
+      "notes": "Parity fixture GUpload video expired/removed"
+    },
+    {
+      "plugin_id": "huggingface",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://huggingface.co/hf-internal-testing/tiny-random-gpt2/blob/main/config.json",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "huggingface.co",
+        "hf.co"
+      ],
+      "notes": "Immutable HF testing model repo file"
+    },
+    {
+      "plugin_id": "iceyfile",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://iceyfile.com/be60cca8a9dec177/fff.png",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "iceyfile.com"
+      ],
+      "notes": "Parity fixture Iceyfile PNG expired/removed"
+    },
+    {
+      "plugin_id": "imagebam",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://www.imagebam.com/image/9b65e0342494935",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "imagebam.com"
+      ],
+      "notes": "Parity fixture ImageBam image expired/removed"
+    },
+    {
+      "plugin_id": "imagepond",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://www.imagepond.net/image/zJfHAH",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "imagepond.net"
+      ],
+      "notes": "Parity fixture ImagePond image"
+    },
+    {
+      "plugin_id": "imagevenue",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://www.imagevenue.com/ME1CO3FX",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "imagevenue.com"
+      ],
+      "notes": "Parity fixture ImageVenue image expired/removed"
+    },
+    {
+      "plugin_id": "imgbb",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://ibb.co/FbtMCg43",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "imgbb.com",
+        "ibb.co"
+      ],
+      "notes": "Parity fixture ImgBB image"
+    },
+    {
+      "plugin_id": "imgbox",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://imgbox.com/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "imgbox.com"
+      ],
+      "notes": "Lacks verified permanent ImgBox public fixture"
+    },
+    {
+      "plugin_id": "imglike",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://imglike.com/image/Palm-Desert-Resuscitation-Education-%28YourCPRMD.com%29.L1xHc",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "imglike.com"
+      ],
+      "notes": "Parity fixture ImgLike image expired/removed"
+    },
+    {
+      "plugin_id": "imgur",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://imgur.com/gallery/something-wholesome-uvh9Obt",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "imgur.com",
+        "i.imgur.com"
+      ],
+      "notes": "Parity fixture Imgur gallery"
+    },
+    {
+      "plugin_id": "imx_to",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://imx.to/i/65axjs",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "imx.to"
+      ],
+      "notes": "Parity fixture IMX.to image expired/removed"
+    },
+    {
+      "plugin_id": "koofr",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://k00.fr/sngg51ex",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "koofr.eu",
+        "koofr.net",
+        "k00.fr",
+        "app.koofr.net"
+      ],
+      "notes": "Parity fixture Koofr share expired/removed"
+    },
+    {
+      "plugin_id": "krakenfiles",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://krakenfiles.com/view/sample123/file.html",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "krakenfiles.com"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "media",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "metadata",
+      "url": "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "*"
+      ],
+      "notes": "Mux public Big Buck Bunny HLS manifest"
+    },
+    {
+      "plugin_id": "mediafire",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://www.mediafire.com/file/ctppmpm7giofsgv/ADOFAI.vpk/file",
+      "supports_ranges": null,
+      "demoted_to_media": false,
+      "hosts": [
+        "mediafire.com",
+        "www.mediafire.com"
+      ],
+      "notes": "Parity fixture MediaFire sample"
+    },
+    {
+      "plugin_id": "mega",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://mega.nz/folder/yAkimbjQ",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "mega.nz"
+      ],
+      "notes": "Parity fixture MEGA public folder URL lacks decryption #key"
+    },
+    {
+      "plugin_id": "mixdrop",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://mixdrop.co/f/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "mixdrop.co",
+        "mixdrop.to",
+        "mixdrop.sx",
+        "mixdrop.bz",
+        "mixdrop.ch",
+        "mixdrop.ag"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "modrinth",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://modrinth.com/mod/sodium",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "modrinth.com",
+        "www.modrinth.com"
+      ],
+      "notes": "Official OSS Minecraft mod on Modrinth"
+    },
+    {
+      "plugin_id": "modsbase",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://modsbase.com/sample123/mod.zip.html",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "modsbase.com",
+        "www.modsbase.com"
+      ],
+      "notes": "Ephemeral mod locker lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "modsfile",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://modsfile.com/sample123/mod.zip.html",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "modsfile.com",
+        "www.modsfile.com"
+      ],
+      "notes": "Ephemeral mod locker lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "modsfire",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://modsfire.com/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "modsfire.com",
+        "www.modsfire.com"
+      ],
+      "notes": "Ephemeral mod locker lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "nova_storage",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://nova.storage/d/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "nova.storage"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "odysee",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://odysee.com/@fireship:6/robot-demos-have-a-dirty-little:c",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "odysee.com"
+      ],
+      "notes": "Parity fixture Odysee video"
+    },
+    {
+      "plugin_id": "onedrive",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://1drv.ms/u/s!sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "1drv.ms",
+        "onedrive.live.com",
+        "*.sharepoint.com",
+        "*.sharepoint-df.com"
+      ],
+      "notes": "Lacks unauthenticated permanent OneDrive share fixture"
+    },
+    {
+      "plugin_id": "owncloud",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://demo.nextcloud.com/s/sample",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "*owncloud*",
+        "*nextcloud*"
+      ],
+      "notes": "Generic wildcard *owncloud*/*nextcloud* pattern; no fixed public share"
+    },
+    {
+      "plugin_id": "page",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "extract_links",
+      "url": "https://www.python.org/ftp/python/3.12.0/",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "*"
+      ],
+      "notes": "Python.org official release index HTML page"
+    },
+    {
+      "plugin_id": "pcloud",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://u.pcloud.link/publink/show?code=XZKzRR5ZtNIEruF9jnuCXd8YUGkTyksJUy4X",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "pcloud.com",
+        "pcloud.link",
+        "pc.cd",
+        "e.pc.cd",
+        "u.pc.cd"
+      ],
+      "notes": "Parity fixture pCloud public link"
+    },
+    {
+      "plugin_id": "pillowcase",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://pillows.su/f/19ebe13944c4d628277e09c3eed52d09",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "pillowcase.su",
+        "pillowcase.zip",
+        "pillows.su"
+      ],
+      "notes": "Parity fixture Pillowcase file"
+    },
+    {
+      "plugin_id": "pinterest",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://www.pinterest.com/pin/99360735500167749/",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "pinterest.com",
+        "www.pinterest.com",
+        "pin.it"
+      ],
+      "notes": "Public Pinterest pin anchor expired/unavailable"
+    },
+    {
+      "plugin_id": "pixeldrain",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://pixeldrain.com/u/QMMLJjmb",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "pixeldrain.com"
+      ],
+      "notes": "Parity fixture Pixeldrain file"
+    },
+    {
+      "plugin_id": "pixhost",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://pixhost.cc/show/491/538303562_035.jpg",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "pixhost.to",
+        "pixhost.cc",
+        "pixhost.org"
+      ],
+      "notes": "Parity fixture PixHost image"
+    },
+    {
+      "plugin_id": "postimg",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://postimg.cc/XZH6FJ3D",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "postimg.cc",
+        "postimg.org",
+        "postimages.org",
+        "i.postimg.cc"
+      ],
+      "notes": "Parity fixture Postimg image"
+    },
+    {
+      "plugin_id": "rootz",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://rootz.so/d/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "rootz.so",
+        "www.rootz.so"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "rumble",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://rumble.com/vwu8gp-residente-bzrp-music-sessions-49.html?e9s=src_v1_s",
+      "supports_ranges": null,
+      "demoted_to_media": true,
+      "hosts": [
+        "rumble.com"
+      ],
+      "notes": "Parity fixture Rumble video (edge CDN intermittently serves 200 on range requests)"
+    },
+    {
+      "plugin_id": "send_now",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://send.now/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "send.now"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "sendvid",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://sendvid.com/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "sendvid.com"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "sharemods",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://sharemods.com/sample123/mod.zip.html",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "sharemods.com",
+        "www.sharemods.com"
+      ],
+      "notes": "Ephemeral mod locker lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "shortlink",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "extract_links",
+      "url": "https://bluemediafiles.com/get-url.php?url=https%3A%2F%2Fwww.python.org%2Fstatic%2Fimg%2Fpython-logo.png",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "*"
+      ],
+      "notes": "Static catalogued shortlink target extraction"
+    },
+    {
+      "plugin_id": "simfileshare",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://simfileshare.net/download/sample123/",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "simfileshare.net",
+        "www.simfileshare.net",
+        "simfil.es"
+      ],
+      "notes": "Lacks verified permanent SimFileShare public fixture"
+    },
+    {
+      "plugin_id": "sourceforge",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://sourceforge.net/projects/sevenzip/files/7-Zip/24.09/7z2409-x64.exe/download",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "sourceforge.net",
+        "www.sourceforge.net",
+        "downloads.sourceforge.net"
+      ],
+      "notes": "Official OSS 7-Zip release on SourceForge"
+    },
+    {
+      "plugin_id": "streamable",
+      "bucket": "discovery_fallback",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://streamable.com/moo",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "streamable.com"
+      ],
+      "notes": "Public Streamable sample video"
+    },
+    {
+      "plugin_id": "streamtape",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://streamtape.com/v/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "streamtape.com",
+        "streamtape.to",
+        "streamtape.net",
+        "streamta.pe"
+      ],
+      "notes": "Ephemeral video host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "swisstransfer",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://www.swisstransfer.com/d/00000000-0000-0000-0000-000000000000",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "swisstransfer.com",
+        "www.swisstransfer.com"
+      ],
+      "notes": "Ephemeral transfer host (30-day max expiry)"
+    },
+    {
+      "plugin_id": "terabox",
+      "bucket": "discovery_fallback",
+      "live_status": "NEEDS_AUTH",
+      "operation": "resolve",
+      "url": "https://1024terabox.com/s/1SingleFile77",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "terabox.com",
+        "1024tera.com",
+        "1024terabox.com",
+        "teraboxapp.com",
+        "teraboxlink.com",
+        "nephobox.com",
+        "4funbox.com",
+        "mirrobox.com",
+        "momerybox.com",
+        "freeterabox.com"
+      ],
+      "notes": "Requires authenticated TeraBox ndus cookie/session"
+    },
+    {
+      "plugin_id": "tiktok",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://tiktok.com/@_sophialocke_/video/7271803599443791146",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "tiktok.com",
+        "www.tiktok.com",
+        "vm.tiktok.com",
+        "vt.tiktok.com"
+      ],
+      "notes": "Parity fixture TikTok video"
+    },
+    {
+      "plugin_id": "transfer.it",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://transfer.it/t/mgxqsZtVCZCJ",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "transfer.it"
+      ],
+      "notes": "Parity fixture Transfer.it share expired (API error -8)"
+    },
+    {
+      "plugin_id": "transfernow",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://www.transfernow.net/dl/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "transfernow.net",
+        "www.transfernow.net"
+      ],
+      "notes": "Ephemeral transfer host (7-day expiry)"
+    },
+    {
+      "plugin_id": "twitch",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://www.twitch.tv/fanfan/clip/GeniusDifficultSproutPhilosoraptor-5i5Qz2jiQArtBROM",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "twitch.tv",
+        "www.twitch.tv",
+        "clips.twitch.tv"
+      ],
+      "notes": "Parity fixture Twitch clip"
+    },
+    {
+      "plugin_id": "twitter",
+      "bucket": "permanent_public",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://x.com/SpaceX/status/2079677787330289882",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "twitter.com",
+        "x.com",
+        "fxtwitter.com",
+        "vxtwitter.com"
+      ],
+      "notes": "Parity fixture X/Twitter post expired/unavailable"
+    },
+    {
+      "plugin_id": "upload_ee",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://www.upload.ee/files/123456/sample.zip.html",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "upload.ee",
+        "www.upload.ee"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "vikingfile",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://vikingfile.com/f/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "vikingfile.com",
+        "vik1ngfile.site"
+      ],
+      "notes": "Ephemeral Turnstile-gated host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "vipr",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://vipr.im/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "vipr.im"
+      ],
+      "notes": "Lacks verified permanent Vipr image fixture"
+    },
+    {
+      "plugin_id": "voe",
+      "bucket": "keep_alive",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://voe.sx/ueof3kkmzcal",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "voe.sx"
+      ],
+      "notes": "Parity fixture Voe video expired/removed"
+    },
+    {
+      "plugin_id": "vsco",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "http://vsco.co/heliaabbaszadeh/media/6966cb5dff125db06d53e4ee",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "vsco.co"
+      ],
+      "notes": "Parity fixture VSCO media"
+    },
+    {
+      "plugin_id": "webmshare",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://webmshare.com/o13vQ",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "webmshare.com"
+      ],
+      "notes": "Parity fixture Webmshare video"
+    },
+    {
+      "plugin_id": "wetransfer",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://wetransfer.com/downloads/sampleid/samplehash",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "wetransfer.com",
+        "we.tl"
+      ],
+      "notes": "Ephemeral transfer host (7-day expiry)"
+    },
+    {
+      "plugin_id": "whyp_it",
+      "bucket": "permanent_public",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://whyp.it/tracks/reading-your-shy-besties-mind-4eyNuDoUzLk1",
+      "supports_ranges": true,
+      "demoted_to_media": true,
+      "hosts": [
+        "whyp.it"
+      ],
+      "notes": "Parity fixture Whyp.it track expired/removed"
+    },
+    {
+      "plugin_id": "wordpress_media",
+      "bucket": "permanent_public",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://wordpress.org/news/",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "*wordpress*"
+      ],
+      "notes": "Official WordPress.org WP REST media endpoint"
+    },
+    {
+      "plugin_id": "workupload",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://workupload.com/file/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "workupload.com",
+        "www.workupload.com"
+      ],
+      "notes": "Ephemeral host lacking permanent public anchor"
+    },
+    {
+      "plugin_id": "yandex_disk",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://disk.yandex.com/d/sample123",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "disk.yandex.com",
+        "disk.yandex.ru",
+        "disk.yandex.com.tr",
+        "yadi.sk"
+      ],
+      "notes": "Lacks verified permanent Yandex Disk public fixture"
+    }
+  ]
+}

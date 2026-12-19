@@ -1,0 +1,53 @@
+# Nightly and on-demand MossDL Sentinel Layer 3 Live Canary Scorecard.
+name: Canary Scorecard
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      bucket:
+        description: "Optional anchor bucket filter (permanent_public, keep_alive, discovery_fallback)"
+        required: false
+        default: ""
+        type: string
+      concurrency:
+        description: "Parallel worker threads (8-12 recommended)"
+        required: false
+        default: "10"
+        type: string
+
+jobs:
+  canary-scorecard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt yt-dlp curl_cffi==0.16.2
+
+      - name: Run Layer 3 Live Canary Scorecard
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+        run: |
+          args=(--concurrency "${{ inputs.concurrency || '10' }}" --json-out .test-artifacts/canary-scorecard.json)
+          if [ -n "${{ inputs.bucket }}" ]; then
+            args+=(--bucket "${{ inputs.bucket }}")
+          fi
+          python tests/canary/runner.py "${args[@]}"
+
+      - name: Upload canary scorecard and HAR traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-scorecard-and-traces
+          path: |
+            .test-artifacts/canary-scorecard.json
+            tests/canary/traces/
+          if-no-files-found: ignore

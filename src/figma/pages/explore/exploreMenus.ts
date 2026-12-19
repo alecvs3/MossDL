@@ -34,6 +34,7 @@ export function exploreMenu(n: ExploreNode, ctx: {
   followables: ExploreNode[];
   selection: ExploreNode[];
   followSelection: ExploreNode[];
+  bestTargets?: ExploreNode[];
   queued: (n: ExploreNode) => boolean;
   mediaEligible: (n: ExploreNode) => boolean;
 }): MenuEntry[] {
@@ -95,7 +96,7 @@ export function exploreMenu(n: ExploreNode, ctx: {
   if (n.type === "source" || n.type === "site") {
     const best = files.find((f) => f.best) ?? files[0];
     const bestFollow = followables.filter((f) => f.best);
-    const bestTargets = best ? [best] : bestFollow.length ? bestFollow : followables;
+    const bestTargets = ctx.bestTargets?.length ? ctx.bestTargets : best ? [best] : bestFollow.length ? bestFollow : followables;
     const allTargets = files.length ? files : followables;
     return [
       { label: "Download best match", icon: ic.download, disabled: !bestTargets.length, onSelect: () => bestTargets.length && a.download(bestTargets, { includeLinks: true }) },

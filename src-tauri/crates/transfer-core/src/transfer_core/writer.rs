@@ -173,7 +173,11 @@ impl Drop for AlignedBuf {
 
 fn process_room() -> Arc<Semaphore> {
     static ROOM: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    ROOM.get_or_init(|| Arc::new(Semaphore::new((HOLD_MAX / UNIT) as usize))).clone()
+    ROOM.get_or_init(|| {
+        let hold_max = crate::mem::buffer_budget().hold_max;
+        Arc::new(Semaphore::new((hold_max / UNIT) as usize))
+    })
+    .clone()
 }
 
 /// Bounded per-download pool of recycled 4 KiB-aligned `BATCH`-capacity buffers.
@@ -196,7 +200,8 @@ impl SparePool {
         }
         buf.clear();
         let mut pool = self.buffers.lock().unwrap_or_else(|p| p.into_inner());
-        if pool.len() < SPARE_MAX {
+        let spare_max = crate::mem::buffer_budget().spare_max.min(SPARE_MAX);
+        if pool.len() < spare_max {
             pool.push(buf);
         }
     }
@@ -223,6 +228,7 @@ impl Drop for WriteChunk {
 /// Bytes waiting for the disk, and how often workers had to wait for room.
 pub struct Hold {
     own: Arc<Semaphore>,
+    own_limit: u64,
     shared: Arc<Semaphore>,
     shared_units: u64,
     waits: AtomicU64,
@@ -230,14 +236,21 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// A download's hold, drawing on the process-wide budget.
+    /// A download's hold, drawing on the process-wide RAM-scaled budget.
     pub fn new() -> Arc<Self> {
-        Self::within(process_room(), HOLD_MAX)
+        let budget = crate::mem::buffer_budget();
+        Self::within_limits(process_room(), budget.hold_max, budget.download_hold_max)
     }
 
+    #[cfg(test)]
     fn within(shared: Arc<Semaphore>, shared_bytes: u64) -> Arc<Self> {
+        Self::within_limits(shared, shared_bytes, DOWNLOAD_HOLD_MAX)
+    }
+
+    fn within_limits(shared: Arc<Semaphore>, shared_bytes: u64, own_bytes: u64) -> Arc<Self> {
         Arc::new(Self {
-            own: Arc::new(Semaphore::new((DOWNLOAD_HOLD_MAX / UNIT) as usize)),
+            own: Arc::new(Semaphore::new((own_bytes / UNIT) as usize)),
+            own_limit: own_bytes,
             shared,
             shared_units: shared_bytes / UNIT,
             waits: AtomicU64::new(0),
@@ -246,7 +259,7 @@ impl Hold {
     }
 
     async fn reserve(&self, bytes: usize) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), String> {
-        let units = (bytes as u64).div_ceil(UNIT).clamp(1, DOWNLOAD_HOLD_MAX / UNIT) as u32;
+        let units = (bytes as u64).div_ceil(UNIT).clamp(1, self.own_limit / UNIT) as u32;
         let started = Instant::now();
         // Own share first: a download at its cap waits without taking shared room.
         let own = self.own.clone().acquire_many_owned(units).await.map_err(|e| e.to_string())?;

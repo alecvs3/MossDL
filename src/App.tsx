@@ -113,6 +113,13 @@ function readSetting(settings: UiSettings, section: keyof UiSettings, key: strin
   return (settings?.[section] as Record<string, unknown> | undefined)?.[key] ?? fallback;
 }
 
+function captureBatchesSignature(batches: CaptureBatch[]): string {
+  if (batches.length === 0) return "";
+  return batches
+    .map((b) => `${b.batch_id}:${b.state}:${b.acknowledged ? 1 : 0}:${b.updated_at}:${b.candidates?.length ?? 0}:${b.imported_task_ids?.length ?? 0}`)
+    .join("|");
+}
+
 function taskActionMessage(action: TaskAction): string {
   return action === "stop" ? "Transfer stopped" : action === "restart" ? "Transfer restarted" : action === "pause" ? "Transfer paused" : "Transfer resumed";
 }
@@ -215,6 +222,7 @@ export default function App() {
   const pendingRefreshRef = useRef(false);
   const shownRef = useRef(false);
   const snapshotRevisionsRef = useRef<Record<string, string | number>>({});
+  const captureBatchesSigRef = useRef<string>("");
   const historyLoadedRef = useRef(false);
   const pageRef = useRef<AppPage>(page);
   pageRef.current = page;
@@ -394,7 +402,11 @@ export default function App() {
             }
           }
         }
-        setCaptureBatches(batches);
+        const nextBatchesSig = captureBatchesSignature(batches);
+        if (nextBatchesSig !== captureBatchesSigRef.current) {
+          captureBatchesSigRef.current = nextBatchesSig;
+          setCaptureBatches(batches);
+        }
 
         if (snapshot.settings !== undefined) {
           setUiSettings(snapshot.settings);
@@ -450,42 +462,54 @@ export default function App() {
     return result;
   }
 
-  const hasActiveTransfers = useMemo(() =>
-    tasks.some(
-      (t) =>
-        ["downloading", "resolving", "preflight", "verifying", "postprocessing"].includes(t.state) ||
-        isActiveStage(t.stage)
-    ),
-    [tasks]
-  );
+  const hasActiveTransfers = useMemo(() => {
+    const inactiveStates = new Set(["paused", "needs_user", "completed", "failed", "canceled", "cancelled"]);
+    return tasks.some((t) => {
+      if (["downloading", "resolving", "preflight", "verifying", "postprocessing"].includes(t.state)) {
+        return true;
+      }
+      if (inactiveStates.has(t.state)) return false;
+      return isActiveStage(t.stage);
+    });
+  }, [tasks]);
 
   useEffect(() => {
+    if (!onboardingOpen && page !== "settings" && page !== "explore") return;
     void preloadClearcoteStatus().catch((error: unknown) => {
       void emitLog("WARNING", "ui:startup", "Clearcote preload unavailable", {}, error);
     });
     void preloadCamoufoxStatus().catch((error: unknown) => {
       void emitLog("WARNING", "ui:startup", "Camoufox preload unavailable", {}, error);
     });
-  }, []);
+  }, [onboardingOpen, page]);
 
   useEffect(() => {
+    let disposed = false;
+    let timerId: number | undefined;
+    const schedule = () => {
+      if (disposed) return;
+      const delay = document.hidden ? 5000 : hasActiveTransfers ? 500 : 1500;
+      timerId = window.setTimeout(() => {
+        if (disposed) return;
+        lastRefreshRef.current = Date.now();
+        void refresh();
+        schedule();
+      }, delay);
+    };
     void refresh();
-    const interval = hasActiveTransfers ? 500 : 1000;
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      if (document.hidden && now - lastRefreshRef.current < 5000) return;
-      lastRefreshRef.current = now;
-      void refresh();
-    }, interval);
+    schedule();
     const onVisible = () => {
+      if (timerId !== undefined) window.clearTimeout(timerId);
       if (!document.hidden) {
         lastRefreshRef.current = Date.now();
         void refresh();
       }
+      schedule();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      window.clearInterval(timer);
+      disposed = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refresh, hasActiveTransfers]);
@@ -518,7 +542,8 @@ export default function App() {
     autoExtractArchives: Boolean(readSetting(uiSettings, "general", "autoExtractArchives", true)),
     packageSubfolder: Boolean(readSetting(uiSettings, "general", "packageSubfolder", true)),
     deleteArchivesAfterExtract: Boolean(readSetting(uiSettings, "general", "deleteArchivesAfterExtract", true)),
-    acrylic: Boolean(readSetting(uiSettings, "appearance", "acrylic", true)),
+    hostControl: String(readSetting(uiSettings, "general", "hostControl", "rust")) as "python" | "shadow" | "rust",
+    acrylic: Boolean(readSetting(uiSettings, "appearance", "acrylic", false)),
     rowSize: (String(readSetting(uiSettings, "appearance", "rowSize", "medium")) as "small" | "medium" | "large"),
     showSpeeds: Boolean(readSetting(uiSettings, "appearance", "showSpeeds", true)),
     colorAccent: String(readSetting(uiSettings, "appearance", "colorAccent", "var(--accent)")),
@@ -559,6 +584,7 @@ export default function App() {
     themeName: String(readSetting(uiSettings, "appearance", "themeName", "midnight")),
     uiScale: String(readSetting(uiSettings, "appearance", "uiScale", "Auto")),
     autoFullscreenScale: Boolean(readSetting(uiSettings, "appearance", "autoFullscreenScale", true)),
+    fontFamily: String(readSetting(uiSettings, "appearance", "fontFamily", "system-ui")),
     mediaMode: String(readSetting(uiSettings, "media", "mediaMode", "video_audio")) as "video_audio" | "audio_only" | "video_only",
     mediaMaxResolution: String(readSetting(uiSettings, "media", "mediaMaxResolution", "best")) as "best" | "2160" | "1440" | "1080" | "720" | "480" | "360",
     mediaContainer: String(readSetting(uiSettings, "media", "mediaContainer", "auto")) as "auto" | "mp4" | "mkv" | "webm",
@@ -571,6 +597,13 @@ export default function App() {
     mediaFfmpegPath: String(readSetting(uiSettings, "media", "mediaFfmpegPath", "")),
     mediaCookiesBrowser: String(readSetting(uiSettings, "media", "mediaCookiesBrowser", "")),
   }), [destination, uiSettings]);
+
+  function reportError(fallback: string, error: unknown) {
+    const text = error instanceof Error && error.message ? error.message : fallback;
+    setMessage(text);
+    toast(text, { tone: "danger" });
+    void emitLog("WARNING", "ui:action", text, {}, error);
+  }
 
   async function addUrl(
     url: string,
@@ -628,7 +661,8 @@ export default function App() {
       setMessage("Transfer added");
       if (shouldRefresh) await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not add transfer");
+      reportError("Could not add transfer", error);
+      throw error;
     } finally {
       setBusy(false);
     }
@@ -684,7 +718,7 @@ export default function App() {
       setMessage(taskActionMessage(action));
       if (shouldRefresh) await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : `Could not ${action} transfer`);
+      reportError(`Could not ${action} transfer`, error);
       if (shouldRefresh) await refresh();
     }
   }
@@ -693,12 +727,21 @@ export default function App() {
     if (!ids.length) return;
     setBusy(true);
     try {
-      if (ids.length === tasks.length && action !== "restart") await bulkTransferAction(action);
-      else await Promise.all(ids.map((id) => taskAction({ id }, action, false)));
+      if (ids.length > 1 && ids.length === tasks.length && action !== "restart") await bulkTransferAction(action);
+      else {
+        await Promise.all(ids.map((id) => {
+          if (tasks.some((item) => item.id === id)) return taskAction({ id }, action, false);
+          if (action === "restart") {
+            const record = historyRecords.find((h) => h.id === id);
+            if (record) return addUrl(record.source_url, record.destination, undefined, undefined, undefined, undefined, false);
+          }
+          return Promise.resolve();
+        }));
+      }
       setMessage(`${action} requested for ${ids.length} transfer${ids.length === 1 ? "" : "s"}`);
       await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : `Could not ${action} transfers`);
+      reportError(`Could not ${action} transfers`, error);
     } finally {
       setBusy(false);
     }
@@ -712,7 +755,13 @@ export default function App() {
         const validation = validateSetting(definition, normalized);
         if (!validation.ok) throw new Error(`${key}: ${validation.reason}`);
       }
-      const saved = await updateUiSettings({ [tab]: { [key]: normalized } });
+      const patch: Record<string, unknown> = { [key]: normalized };
+      // Keep Appearance Color mode coordinated with themeName so Dark/Light/System always works.
+      if (tab === "appearance" && key === "colorMode" && typeof normalized === "string") {
+        const mode = normalized.toLowerCase();
+        patch.themeName = mode === "light" ? "daylight" : mode === "system" ? "system" : "midnight";
+      }
+      const saved = await updateUiSettings({ [tab]: patch });
       setUiSettings(saved.settings);
       cacheAppearance(saved.settings.appearance);
       if (tab === "general" && key === "savePath" && typeof value === "string") setDestination(value);
@@ -732,18 +781,23 @@ export default function App() {
       }
       setMessage("Setting saved");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not save setting");
+      reportError("Could not save setting", error);
+      throw error;
     }
   }
 
   async function removeTask(id: string, shouldRefresh: boolean = true, deleteFiles: boolean = false) {
+    const inLiveTasks = tasks.some((t) => t.id === id);
+    const inHistory = historyRecords.some((h) => h.id === id);
     setTasks((prev) => prev.filter((t) => t.id !== id));
+    if (inHistory) setHistoryRecords((prev) => prev.filter((h) => h.id !== id));
     try {
-      await deleteTask(id, deleteFiles);
+      if (inLiveTasks) await deleteTask(id, deleteFiles);
+      if (inHistory) await clearHistory([id]);
       if (shouldRefresh) await refresh();
       setMessage("Transfer removed");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not remove transfer");
+      reportError("Could not remove transfer", error);
       if (shouldRefresh) await refresh();
     }
   }
@@ -751,13 +805,17 @@ export default function App() {
   async function removeTasks(ids: string[], deleteFiles: boolean = false) {
     if (!ids.length) return;
     const idSet = new Set(ids);
+    const liveIds = ids.filter((id) => tasks.some((t) => t.id === id));
+    const histIds = ids.filter((id) => historyRecords.some((h) => h.id === id));
     setTasks((prev) => prev.filter((t) => !idSet.has(t.id)));
+    if (histIds.length) setHistoryRecords((prev) => prev.filter((h) => !idSet.has(h.id)));
     try {
-      await deleteTasks(ids, deleteFiles);
+      if (liveIds.length) await deleteTasks(liveIds, deleteFiles);
+      if (histIds.length) await clearHistory(histIds);
       await refresh();
       setMessage(`${ids.length} transfer${ids.length === 1 ? "" : "s"} removed`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not remove transfers");
+      reportError("Could not remove transfers", error);
       await refresh();
     }
   }
@@ -856,6 +914,10 @@ export default function App() {
     setPage(newPage);
   }, []);
 
+  const handleRefreshEngine = useCallback(() => {
+    void refresh();
+  }, [refresh]);
+
   return <div className="app-root" data-engine-message={message} data-engine-busy={busy ? "true" : "false"}>
     <FigmaAppSurface
       page={page}
@@ -884,13 +946,13 @@ export default function App() {
         else void removeTask(id, true, deleteFiles);
       }}
       onClearCompleted={() => void clearCompleted()}
-      onOpenFolder={(path) => void openPath(path).catch((error) => setMessage(error instanceof Error ? error.message : "Could not open folder"))}
+      onOpenFolder={(path) => void openPath(path).catch((error) => reportError("Could not open folder", error))}
       onCaptchaSolve={async (id, solution, generation) => { await solveCaptcha(id, solution, generation); await refresh(); }}
       onCaptchaSkip={async (id, generation) => { await skipCaptcha(id, "single", generation); await refresh(); }}
       onCaptureImport={importBrowserCapture}
       onMediaImport={importMediaCapture}
       onMediaPlan={planMedia}
-      onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
+      onSettingChange={(tab, key, value) => updateSetting(tab, key, value).catch(() => undefined)}
       onLinkAdd={addLinks}
       onLinkUpdate={updateLink}
       onLinkBulkUpdate={bulkUpdateLinksHandler}
@@ -898,7 +960,7 @@ export default function App() {
       onLinkBulkDelete={bulkDeleteLinksHandler}
       onDismissCaptureBatch={async (batchId) => {
         try { await dismissCaptureBatches([batchId]); await refresh(); }
-        catch (error) { setMessage(error instanceof Error ? error.message : "Could not dismiss the capture"); }
+        catch (error) { reportError("Could not dismiss the capture", error); }
       }}
       onLinkInspect={inspectCapturedLink}
       onLinkRetry={retryLinks}
@@ -911,10 +973,25 @@ export default function App() {
         // A download removed from the list lives on in History: retrying adds it again.
         if (tasks.some((t) => t.id === id)) { void taskAction({ id }, "restart"); return; }
         const record = historyRecords.find((h) => h.id === id);
-        if (record) void addUrl(record.source_url, record.destination);
+        if (record) void addUrl(record.source_url, record.destination).catch(() => undefined);
       }}
-      onHistoryClear={() => void clearHistory().then(() => { setHistoryRecords([]); setMessage("History cleared"); },
-        (error: unknown) => setMessage(error instanceof Error ? error.message : "Could not clear history"))}
+      onHistoryClear={() => {
+        const completedHistIds = historyRecords
+          .filter((h) => h.state === "completed")
+          .map((h) => h.id);
+        const clearPromise = completedHistIds.length
+          ? clearHistory(completedHistIds).then(() => {
+              const idSet = new Set(completedHistIds);
+              setHistoryRecords((prev) => prev.filter((h) => !idSet.has(h.id)));
+            })
+          : clearHistory().then(() => setHistoryRecords([]));
+        void clearPromise
+          .then(() => {
+            setMessage("History cleared");
+            toast(t("shellExt.clearCompleted", { defaultValue: "History cleared" }), { tone: "ok" });
+          })
+          .catch((error: unknown) => reportError("Could not clear history", error));
+      }}
       onOpenSetupWizard={() => { setReplayingWizard(true); setOnboardingOpen(true); }}
       onboardingCompleted={Boolean(readSetting(uiSettings, "general", "onboardingCompleted", false)) || (() => { try { return localStorage.getItem("onboarding_dismissed") === "true"; } catch { return false; } })()}
       tutorialCompleted={Boolean(readSetting(uiSettings, "general", "tutorialCompleted", false))}
@@ -923,9 +1000,11 @@ export default function App() {
       onAutoStartTourConsumed={() => setAutoStartTourId(null)}
       onPersistTutorialState={(patch) => {
         setUiSettings((prev) => ({ ...prev, general: { ...(prev.general ?? {}), ...patch } }));
-        void updateUiSettings({ general: patch });
+        void updateUiSettings({ general: patch }).catch((error: unknown) =>
+          void emitLog("WARNING", "ui:tour", "Could not persist tutorial state", { patch }, error),
+        );
       }}
-      onRefreshEngine={() => void refresh()}
+      onRefreshEngine={handleRefreshEngine}
     />
     {pythonSetupRequired && (
       <PythonSetupModal
@@ -944,7 +1023,7 @@ export default function App() {
         onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
         currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
         currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
-        acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", true))}
+        acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", false))}
       />
     )}
     {onboardingOpen && !sandboxWizard.open && (
@@ -973,8 +1052,12 @@ export default function App() {
             })();
           try {
             localStorage.setItem("onboarding_dismissed", "true");
-            void updateUiSettings({ general: { onboardingCompleted: true } });
-          } catch {}
+          } catch (storageErr) {
+            console.warn("[Wizard] localStorage write failed", storageErr);
+          }
+          void updateUiSettings({ general: { onboardingCompleted: true } }).catch((error: unknown) =>
+            void emitLog("WARNING", "ui:wizard", "Could not persist onboardingCompleted", {}, error),
+          );
           if (!alreadyCompletedTour) {
             setAutoStartTourId("onboarding");
           }
@@ -982,7 +1065,7 @@ export default function App() {
         onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
         currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
         currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
-        acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", true))}
+        acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", false))}
       />
     )}
     {archiveChoices[0] && (

@@ -2,7 +2,7 @@
 // provider's locations, or its setup guide when nothing is imported yet.
 import React, { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { RouteProfile } from "../../../api";
+import { openPath, type RouteProfile } from "../../../api";
 import { Icon, ic } from "../../icons";
 import { ActionMenu, isMenuKey, menuAnchor, type MenuEntry } from "../../ui/ActionMenu";
 import { toast } from "../../ui/Toasts";
@@ -73,7 +73,16 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
     return { mine: [direct, ...mine].filter(match), rest: rest.filter(match) };
   }, [data.routes, query, t]);
   const flat = [...entries.mine, ...entries.rest];
-  const current = flat.find((e) => e.id === selected) ?? entries.mine[0];
+  const emptyCustomEntry: Entry = {
+    id: "custom",
+    name: t("routesExt.otherWireGuard"),
+    sub: t("routesExt.anyProvider"),
+    kind: "custom",
+    routes: [],
+  };
+  const current = selected === "custom"
+    ? (flat.find((e) => e.id === "custom") ?? emptyCustomEntry)
+    : (flat.find((e) => e.id === selected) ?? entries.mine[0]);
 
   const select = (id: string, focus = false) => {
     setSelected(id);
@@ -91,8 +100,8 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
     }
     if (!e.routes.length && e.provider) return [
       { label: t("routesExt.setUpProvider", { name: e.name }), icon: ic.plus, kbd: "Enter", onSelect: () => select(e.id) },
-      ...(e.provider.guideUrl ? [{ label: t("routesExt.openSetupPage"), icon: ic.externalLink, onSelect: () => window.open(e.provider!.guideUrl, "_blank", "noopener") }] : []),
-      ...(e.provider.githubToolUrl ? [{ label: t("routesExt.openTool", { name: e.provider.githubToolLabel ?? t("routesExt.communityToolLower") }), icon: ic.externalLink, onSelect: () => window.open(e.provider!.githubToolUrl, "_blank", "noopener") }] : []),
+      ...(e.provider.guideUrl ? [{ label: t("routesExt.openSetupPage"), icon: ic.externalLink, onSelect: () => void openPath(e.provider!.guideUrl!).catch((err) => toast(String(err), { tone: "danger" })) }] : []),
+      ...(e.provider.githubToolUrl ? [{ label: t("routesExt.openTool", { name: e.provider.githubToolLabel ?? t("routesExt.communityToolLower") }), icon: ic.externalLink, onSelect: () => void openPath(e.provider!.githubToolUrl!).catch((err) => toast(String(err), { tone: "danger" })) }] : []),
     ];
     return [
       { label: t("routesExt.checkEveryLocation"), icon: ic.refreshCw, onSelect: () => void data.checkMany(e.routes) },
@@ -181,6 +190,7 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
           />
         ) : (
           <ProviderSetup
+            key={current.id}
             provider={current.provider ?? providerById(current.id)}
             custom={current.id === "custom" || current.kind === "custom"}
             onImport={async (conf, location) => {

@@ -63,6 +63,7 @@ export interface Download {
   packageKey?: string | null;
   packagePartNumber?: number | null;
   packagePartCount?: number | null;
+  selectedItemIds?: string[] | null;
 }
 
 export interface DownloadWithHistory extends Download {
@@ -371,6 +372,52 @@ export function isActiveStage(stage?: string | null): boolean {
  */
 export function isGenuinelyDownloading(d: Pick<Download, "status" | "rawState">): boolean {
   return d.status === "downloading" && (d.rawState === undefined || d.rawState === "downloading");
+}
+
+export interface ArchiveLiveProgress {
+  extractedMB: number;
+  totalMB: number;
+  percent: number;
+  speedMBps: number;
+  etaText: string;
+  extractedFiles: number;
+  totalFiles: number;
+}
+
+/**
+ * Live extraction progress and speed reported by archive-worker's JSON-RPC
+ * `progress` notifications (stored on `task.stage_detail`).
+ * Converts engine bytes / bytes-per-second into view-model MB / MB/s units.
+ */
+export function archiveProgress(d?: Pick<Download, "stage" | "stageDetail"> | null): ArchiveLiveProgress | null {
+  if (!d || !isArchiveDrivenStage(d)) return null;
+  const detail = (d.stageDetail || {}) as Record<string, unknown>;
+  const extractedBytes =
+    typeof detail.extracted_bytes === "number"
+      ? detail.extracted_bytes
+      : typeof detail.progress_bytes === "number"
+        ? detail.progress_bytes
+        : 0;
+  const totalBytes = typeof detail.total_bytes === "number" ? detail.total_bytes : 0;
+  const speedBps = typeof detail.speed_bps === "number" ? detail.speed_bps : 0;
+  const extractedFiles = typeof detail.extracted_files === "number" ? detail.extracted_files : 0;
+  const totalFiles = typeof detail.total_files === "number" ? detail.total_files : 0;
+  const MB = 1024 * 1024;
+  const extractedMB = Math.max(0, extractedBytes) / MB;
+  const totalMB = Math.max(0, totalBytes) / MB;
+  const speedMBps = Math.max(0, speedBps) / MB;
+  const percent = totalBytes > 0 ? Math.min(100, Math.max(0, (extractedBytes / totalBytes) * 100)) : 0;
+  const remainingBytes = Math.max(0, totalBytes - extractedBytes);
+  const etaText =
+    totalBytes > 0 && speedBps > 0 && remainingBytes > 0
+      ? (() => {
+          const secs = Math.ceil(remainingBytes / speedBps);
+          if (secs < 60) return `${secs}s`;
+          if (secs < 3600) return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+          return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+        })()
+      : "—";
+  return { extractedMB, totalMB, percent, speedMBps, etaText, extractedFiles, totalFiles };
 }
 
 /**

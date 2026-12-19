@@ -13,9 +13,12 @@ path = "src/lib.rs"
 name = "mossdl-native-host"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource.workspace = true
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Security"] }
+windows-sys.workspace = true

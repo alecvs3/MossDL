@@ -1,0 +1,57 @@
+name: Badges
+
+# Computes honest desktop installer/package download counts across all GitHub
+# Releases, excluding updater feeds (latest.json), signature files (*.sig),
+# updater archives (*.app.tar.gz), checksums (SHA256SUMS.txt), and other
+# non-installer assets. Publishes downloads.json to the orphan `badges` branch
+# for shields.io endpoint badges.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: badges
+  cancel-in-progress: true
+
+jobs:
+  downloads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Count installer downloads
+        run: |
+          gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq '.[].assets[] | select(.name | test("(\\.exe|\\.msi|\\.dmg|\\.AppImage|\\.deb|\\.rpm)$")) | .download_count' > counts.txt
+          python3 - <<'PY'
+          import json
+          with open("counts.txt", encoding="utf-8") as fh:
+              n = sum(int(line) for line in fh if line.strip())
+          text = f"{n / 1000:.1f}k".replace(".0k", "k") if n >= 1000 else str(n)
+          badge = {
+              "schemaVersion": 1,
+              "label": "downloads",
+              "message": text,
+              "color": "2ea44f",
+          }
+          with open("downloads.json", "w", encoding="utf-8") as fh:
+              json.dump(badge, fh)
+          print(f"Total installer downloads: {n} ({text})")
+          PY
+
+      - name: Publish badges branch
+        run: |
+          mkdir -p out && mv downloads.json out/ && cd out
+          git init -q -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add downloads.json
+          git commit -qm "Update downloads badge"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" badges

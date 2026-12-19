@@ -144,7 +144,7 @@ class RouteManager:
             GENERIC_TOKENS = {
                 "vpn", "tunnel", "tap", "tun", "wireguard", "wintun", "wg", "adapter",
                 "network", "connection", "client", "profile", "route", "sec", "safe",
-                "fast", "default", "custom"
+                "fast", "default", "custom", "sys", "system"
             }
             raw_tokens = [k for k in re.split(r"[-_ ]+", profile.id.lower()) if len(k) >= 3]
             specific_tokens = [k for k in raw_tokens if k not in GENERIC_TOKENS]
@@ -406,11 +406,11 @@ def _detect_windows_adapters() -> list[dict[str, Any]]:
 
 def _check_tailscale_exit_node_error() -> str | None:
     """Return an error string if Tailscale has no online exit node selected."""
-    import shutil
     import subprocess
-    exe = shutil.which("tailscale")
+    from .vpn_providers.tailscale import _find_tailscale
+    exe = _find_tailscale()
     if not exe:
-        return None
+        return "Tailscale CLI was not found on this machine."
     try:
         from .platform import host_subprocess_env
         proc = subprocess.run(

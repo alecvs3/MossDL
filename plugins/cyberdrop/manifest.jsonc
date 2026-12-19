@@ -14,7 +14,8 @@
   },
   "hosts": [
     "cyberdrop.me",
-    "cyberdrop.to"
+    "cyberdrop.to",
+    "cyberdrop.cr"
   ],
   "id": "cyberdrop",
   "implementation": "python",

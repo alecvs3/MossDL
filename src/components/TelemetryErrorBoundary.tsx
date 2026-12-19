@@ -2,6 +2,8 @@ import { Component, ErrorInfo, ReactNode } from "react";
 import i18n from "../i18n";
 import { emitLog } from "../lib/telemetry";
 
+import { windowAction } from "../api";
+
 interface Props {
   children: ReactNode;
   fallback?: ReactNode;
@@ -49,17 +51,59 @@ export class TelemetryErrorBoundary extends Component<Props, State> {
         <div style={{
           display: "flex",
           flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "center",
           height: "100vh",
           width: "100vw",
           backgroundColor: "#0f172a",
           color: "#f8fafc",
           fontFamily: "system-ui, -apple-system, sans-serif",
-          padding: "24px",
           boxSizing: "border-box",
-          textAlign: "center",
         }}>
+          <div
+            onMouseDown={(e) => {
+              if (e.button === 0 && !(e.target as HTMLElement).closest("button")) {
+                void windowAction("start_dragging").catch((err) => console.warn("[ErrorBoundary] drag failed", err));
+              }
+            }}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              height: "36px",
+              padding: "0 8px 0 14px",
+              borderBottom: "1px solid rgba(255,255,255,0.08)",
+              userSelect: "none",
+              flexShrink: 0,
+            }}
+          >
+            <span style={{ fontSize: "12px", fontWeight: 600, color: "#94a3b8" }}>MossDL</span>
+            <div style={{ display: "flex", gap: "4px" }}>
+              <button
+                type="button"
+                aria-label="Minimize"
+                onClick={() => void windowAction("minimize").catch((err) => console.warn("[ErrorBoundary] minimize failed", err))}
+                style={{ background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 10px", cursor: "pointer" }}
+              >
+                —
+              </button>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => void windowAction("destroy").catch((err) => console.warn("[ErrorBoundary] destroy failed", err))}
+                style={{ background: "transparent", color: "#fca5a5", border: "none", padding: "4px 10px", cursor: "pointer" }}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+          <div style={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "24px",
+            textAlign: "center",
+          }}>
           <div style={{
             fontSize: "48px",
             marginBottom: "16px",
@@ -113,6 +157,7 @@ export class TelemetryErrorBoundary extends Component<Props, State> {
           >
             {i18n.t("exploreExt.errorBoundaryReload")}
           </button>
+          </div>
         </div>
       );
     }

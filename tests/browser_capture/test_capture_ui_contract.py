@@ -33,7 +33,7 @@ class CaptureUiContractTests(unittest.TestCase):
         self.assertIn("candidateIndex", download)
         self.assertIn("addAnyway", download)
         self.assertIn('"duplicate"', download)
-        self.assertIn("Add anyway", download)
+        self.assertIn("Add anyway", self.read("src/i18n/locales/en.json"))
         self.assertNotIn("isHighlighted", page)
         self.assertNotIn("browserQueue", page)
 
@@ -44,14 +44,15 @@ class CaptureUiContractTests(unittest.TestCase):
         self.assertIn("listCaptureBatches", app)
         self.assertIn("captureBatches", app)
         self.assertTrue("onCaptureImport" in figma or "onCaptureImport" in router)
-        self.assertIn('case "explore":', router)
+        self.assertIn('pane("explore"', router)
         self.assertIn("ExplorePage", router)
         self.assertIn("captureBatches=", router)
 
     def test_media_overlay_has_narrow_eligibility_and_drm_boundary(self) -> None:
         overlay = self.read("src/components/MediaCaptureOverlay.tsx")
-        for marker in ("audio/", "video/", "m3u8", "mpd", "encrypted", "DRM", "media_assemble"):
+        for marker in ("audio/", "video/", "m3u8", "mpd", "encrypted", "mediaDrmUnsupported", "media_assemble"):
             self.assertIn(marker, overlay if marker != "media_assemble" else self.read("src/api.ts"))
+        self.assertIn("DRM", self.read("src/i18n/locales/en.json"))
         self.assertIn("onPlan", overlay)
         self.assertIn("onImport", overlay)
         self.assertNotIn("document.querySelector", overlay)

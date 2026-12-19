@@ -1,0 +1,81 @@
+name: Build cache
+
+# Pre-warms the release Rust dependency caches on main so release.yml tag builds
+# can restore them (`save-if: false`) instead of compiling every crate from scratch.
+# Triggered only when Cargo manifests/lockfile change or on the daily cron (to pick
+# up new stable Rust toolchains). Uses Swatinem/rust-cache `lookup-only: true` so
+# an exact cache hit finishes immediately without downloading or rebuilding.
+on:
+  push:
+    branches: [main]
+    paths:
+      - src-tauri/Cargo.lock
+      - "src-tauri/**/Cargo.toml"
+      - .github/workflows/cache.yml
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cache:
+    name: cache (${{ matrix.key }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            key: release
+          - os: ubuntu-22.04
+            key: release-linux
+          - os: macos-latest
+            key: release-macos-arm64
+          - os: macos-15-intel
+            key: release-macos-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          workspaces: src-tauri
+          shared-key: ${{ matrix.key }}
+          # Only probe the cache key: an exact hit skips downloading and building;
+          # a miss compiles from scratch and saves the fresh cache in post-step.
+          lookup-only: true
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libgtk-3-dev libssl-dev build-essential
+
+      - uses: actions/setup-node@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Compile release dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix browser_extension
+          npm run build --prefix browser_extension
+          npm ci
+          npm run build
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked -p transfer-core -p archive-worker -p mossdl-native-host --bin transfer-core --bin archive-worker --bin mossdl-native-host
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features custom-protocol --bin transfer-manager

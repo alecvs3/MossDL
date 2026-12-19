@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-import json
+import gzip
 import hashlib
+import json
+import logging
 import os
 import posixpath
 import re
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,6 +23,39 @@ from .errors import NeedsUser
 from .models import MediaPlan, MediaSegment
 from .platform import run_subprocess
 from . import route_http
+
+logger = logging.getLogger(__name__)
+
+_MAX_CONSECUTIVE_404_SKIPS = 2
+
+
+def estimate_media_bytes(bandwidth_bps: Any, duration_seconds: Any) -> int | None:
+    """Estimate total media size from bitrate and duration, ignoring negative/invalid values."""
+    try:
+        bw = float(bandwidth_bps)
+        dur = float(duration_seconds)
+    except (TypeError, ValueError):
+        return None
+    if not (bw > 0 and dur > 0):
+        return None
+    est = int((bw * dur) / 8.0)
+    return est if est > 0 else None
+
+
+def _decompress_if_encoded(raw: bytes, content_encoding: str | None) -> bytes:
+    """Decompress HTTP Content-Encoding (gzip/deflate) on playlists, keys, or segments."""
+    enc = (content_encoding or "").strip().lower()
+    if not enc or enc == "identity":
+        return raw
+    tokens = [part.strip() for part in enc.split(",") if part.strip()]
+    if "gzip" in tokens or "x-gzip" in tokens:
+        return gzip.decompress(raw)
+    if "deflate" in tokens:
+        try:
+            return zlib.decompress(raw)
+        except zlib.error:
+            return zlib.decompress(raw, -zlib.MAX_WBITS)
+    return raw
 
 
 class MediaAssembler:
@@ -43,32 +80,54 @@ class MediaAssembler:
         if state.get("plan_fingerprint") != plan_fingerprint:
             state = {"plan_fingerprint": plan_fingerprint, "completed": []}
         completed = set(int(value) for value in state.get("completed", []))
+        skipped = set(int(value) for value in state.get("skipped", []))
         total = len(plan.segments)
         mode = "ab" if part_path.exists() else "wb"
         last_state_save = 0.0
+        consecutive_404 = 0
         with part_path.open(mode) as dest:
             for segment in plan.segments:
-                if segment.index in completed:
+                if segment.index in completed or segment.index in skipped:
                     continue
                 while pause and pause():
                     time.sleep(0.1)
-                data = self._fetch(segment)
+                try:
+                    data = self._fetch(segment)
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 404 and segment.index > 0 and consecutive_404 < _MAX_CONSECUTIVE_404_SKIPS:
+                        consecutive_404 += 1
+                        skipped.add(segment.index)
+                        logger.warning(
+                            "[HLS_SEGMENT_SKIPPED_404] skipping missing segment %d/%d (consecutive=%d): %s",
+                            segment.index, total, consecutive_404, segment.url,
+                        )
+                        continue
+                    raise
+                consecutive_404 = 0
                 dest.write(data)
                 completed.add(segment.index)
                 now = time.monotonic()
-                if (now - last_state_save >= 5.0) or len(completed) == total:
-                    state_path.write_text(json.dumps({"plan_fingerprint": plan_fingerprint,
-                                                      "completed": sorted(completed)}), encoding="utf-8")
+                if (now - last_state_save >= 5.0) or (len(completed) + len(skipped)) == total:
+                    state_path.write_text(json.dumps({
+                        "plan_fingerprint": plan_fingerprint,
+                        "completed": sorted(completed),
+                        "skipped": sorted(skipped),
+                    }), encoding="utf-8")
                     last_state_save = now
                 if progress:
-                    progress(len(completed), total)
-            if len(completed) > 0 and len(completed) != total:
-                state_path.write_text(json.dumps({"plan_fingerprint": plan_fingerprint,
-                                                  "completed": sorted(completed)}), encoding="utf-8")
-        if len(completed) != total:
-            return {"output": str(path), "segments": total, "completed": len(completed), "paused": True}
+                    progress(len(completed) + len(skipped), total)
+            if (len(completed) + len(skipped)) > 0 and (len(completed) + len(skipped)) != total:
+                state_path.write_text(json.dumps({
+                    "plan_fingerprint": plan_fingerprint,
+                    "completed": sorted(completed),
+                    "skipped": sorted(skipped),
+                }), encoding="utf-8")
+        if (len(completed) + len(skipped)) != total:
+            return {"output": str(path), "segments": total, "completed": len(completed),
+                    "skipped_segments": sorted(skipped), "paused": True}
         os.replace(part_path, path)
-        result = {"output": str(path), "segments": total, "completed": len(completed), "paused": False}
+        result = {"output": str(path), "segments": total, "completed": len(completed),
+                  "skipped_segments": sorted(skipped), "paused": False}
         try:
             state_path.unlink()
         except OSError:
@@ -91,7 +150,15 @@ class MediaAssembler:
             try:
                 request = urllib.request.Request(segment.url, headers=headers)
                 with route_http.urlopen(request, timeout=30) as response:
-                    return response.read()
+                    raw = response.read()
+                    enc = response.headers.get("Content-Encoding") if getattr(response, "headers", None) else None
+                    return _decompress_if_encoded(raw, enc)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    raise
+                error = exc
+                if attempt < self.retries:
+                    time.sleep(min(2 ** attempt, 8))
             except Exception as exc:  # pragma: no cover - exercised with mocked urlopen
                 error = exc
                 if attempt < self.retries:
@@ -102,9 +169,15 @@ class MediaAssembler:
     def _remux(ffmpeg: str, input_path: Path, output_format: str | None) -> Path | None:
         if not output_format:
             return None
-        output = input_path.with_suffix("." + output_format.lstrip("."))
+        ext = output_format.lstrip(".").lower()
+        output = input_path.with_suffix("." + ext)
+        args = [ffmpeg, "-nostdin", "-y", "-i", str(input_path), "-c", "copy"]
+        # Ensure fMP4/HLS-joined MP4 files gain a seekable moov index at the front.
+        if ext in {"mp4", "m4v", "mov"}:
+            args.extend(["-movflags", "+faststart"])
+        args.append(str(output))
         run_subprocess(
-            [ffmpeg, "-nostdin", "-y", "-i", str(input_path), "-c", "copy", str(output)],
+            args,
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

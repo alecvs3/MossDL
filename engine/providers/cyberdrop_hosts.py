@@ -538,44 +538,144 @@ class AnonTransferProvider(HostedProvider):
 class PCloudProvider(HostedProvider):
     id, hosts = "pcloud", ("pcloud.com", "pcloud.link", "pc.cd", "e.pc.cd", "u.pc.cd")
 
-    @classmethod
-    def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+    @staticmethod
+    def _code(url: str) -> str:
         parsed = urllib.parse.urlsplit(url)
-        code = parsed.path.strip("/")
-        if "code=" in parsed.query:
-            code = urllib.parse.parse_qs(parsed.query).get("code", [code])[0]
-        data = _json(f"https://api.pcloud.com/showpublink?code={code}", secrets)
-        metadata = data.get("metadata", {})
-        if metadata.get("isfolder"):
-            return [item for item in cls.enumerate(url, secrets) if (item.metadata or {}).get("type") == "file"]
-        hosts_list = data.get("hosts", ["api.pcloud.com"])
-        path = data.get("path", "")
-        direct = f"https://{hosts_list[0]}{path}" if path else url
-        fname = metadata.get("name", code)
-        return [cls._item(url, code, fname, direct, metadata.get("size"), metadata={"type": "file"})]
+        qs = urllib.parse.parse_qs(parsed.query)
+        if qs.get("code"):
+            return qs["code"][0].strip()
+        parts = [p for p in parsed.path.split("/") if p]
+        if not parts:
+            raise ProviderUnavailable("Invalid pCloud URL: missing link code")
+        return parts[-1]
+
+    @staticmethod
+    def _check_api_error(data: dict[str, Any]) -> None:
+        result = data.get("result")
+        if result in (None, 0):
+            return
+        err_msg = str(data.get("error") or f"pCloud API error {result}")
+        lower = err_msg.lower()
+        if result in {7001, 7002, 7003, 7004, 2009, 2010} or any(
+            tok in lower for tok in ("invalid link", "deleted", "not found", "expired", "does not exist")
+        ):
+            raise ProviderMappedError(f"pCloud: {err_msg}", "not_found", 404)
+        if result in {7005, 7006} or any(tok in lower for tok in ("traffic", "quota", "limit")):
+            raise ProviderMappedError(f"pCloud: {err_msg}", "quota_exceeded", 509)
+        if "password" in lower:
+            raise NeedsUser(f"pCloud: {err_msg}", "password")
+        raise ProviderUnavailable(f"pCloud API error ({result}): {err_msg}")
 
     @classmethod
-    def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        parsed = urllib.parse.urlsplit(url)
-        code = parsed.path.strip("/")
-        data = _json(f"https://api.pcloud.com/showpublink?code={code}", secrets)
+    def _publink_download_url(cls, code: str, fileid: str | int | None = None,
+                              secrets: dict[str, Any] | None = None,
+                              show_data: dict[str, Any] | None = None) -> str:
+        if show_data:
+            hosts_list = show_data.get("hosts") or []
+            path = show_data.get("path") or ""
+            if hosts_list and path:
+                return f"https://{hosts_list[0]}{path}"
+        api_url = f"https://api.pcloud.com/getpublinkdownload?code={urllib.parse.quote(code, safe='')}"
+        if fileid is not None:
+            api_url += f"&fileid={urllib.parse.quote(str(fileid), safe='')}"
+        dl_data = _json(api_url, secrets)
+        cls._check_api_error(dl_data)
+        hosts_list = dl_data.get("hosts") or []
+        path = dl_data.get("path") or ""
+        if hosts_list and path:
+            return f"https://{hosts_list[0]}{path}"
+        raise ProviderUnavailable("pCloud download link could not be resolved")
+
+    @classmethod
+    def _walk_items(cls, url: str, metadata: dict[str, Any]) -> list[ResolvedItem]:
         items: list[ResolvedItem] = []
 
-        def walk(node: dict[str, Any], path_prefix: str = ""):
-            is_folder = node.get("isfolder", False)
+        def walk(node: dict[str, Any], path_prefix: str = "") -> None:
+            is_folder = bool(node.get("isfolder", False))
             name = node.get("name", "item")
             rel = f"{path_prefix}/{name}".strip("/")
             if is_folder:
-                items.append(cls._item(url, f"folder:{rel}", name, None, metadata={"type": "folder", "mode": "tree"}))
-                for child in node.get("contents", []):
+                items.append(cls._item(url, f"folder:{rel}", name, None, relative=rel,
+                                       metadata={"type": "folder", "mode": "tree"}))
+                for child in node.get("contents", []) or []:
                     walk(child, rel)
             else:
-                items.append(cls._item(url, str(node.get("fileid", rel)), name, None, node.get("size"), relative=rel,
-                                       metadata={"type": "file", "mode": "tree"}))
+                raw_fid = node.get("fileid")
+                item_id = str(raw_fid) if raw_fid is not None else rel
+                meta: dict[str, Any] = {"type": "file", "mode": "tree"}
+                if raw_fid is not None:
+                    meta["fileid"] = raw_fid
+                items.append(cls._item(url, item_id, name, None, node.get("size"), relative=rel, metadata=meta))
 
-        metadata = data.get("metadata", {})
-        walk(metadata)
+        if metadata:
+            walk(metadata)
+        return items
+
+    @classmethod
+    def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        code = cls._code(url)
+        data = _json(f"https://api.pcloud.com/showpublink?code={urllib.parse.quote(code, safe='')}", secrets)
+        cls._check_api_error(data)
+        metadata = data.get("metadata") or {}
+        if not metadata:
+            raise ProviderUnavailable("pCloud returned no file metadata")
+        selected = _selected(secrets)
+        if selected is not None and not selected:
+            raise NeedsUser("No pCloud files are selected", "file_selection")
+        if metadata.get("isfolder"):
+            file_items = [item for item in cls._walk_items(url, metadata) if (item.metadata or {}).get("type") == "file"]
+            if selected is not None:
+                file_items = [item for item in file_items if item.item_id in selected]
+            if not file_items:
+                if selected is not None:
+                    raise NeedsUser("No pCloud files are selected", "file_selection")
+                raise ProviderUnavailable("pCloud folder contains no downloadable files")
+            for item in file_items:
+                fileid = (item.metadata or {}).get("fileid") or item.item_id
+                item.direct_url = cls._publink_download_url(code, fileid=fileid, secrets=secrets)
+                item.metadata["mode"] = "file"
+            return file_items
+        if selected is not None and code not in selected and str(metadata.get("fileid", "")) not in selected:
+            raise NeedsUser("No pCloud files are selected", "file_selection")
+        direct = cls._publink_download_url(code, secrets=secrets, show_data=data)
+        fname = metadata.get("name", code)
+        item_meta: dict[str, Any] = {"type": "file"}
+        if metadata.get("fileid") is not None:
+            item_meta["fileid"] = metadata["fileid"]
+        return [cls._item(url, code, fname, direct, metadata.get("size"), metadata=item_meta)]
+
+    @classmethod
+    def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        code = cls._code(url)
+        data = _json(f"https://api.pcloud.com/showpublink?code={urllib.parse.quote(code, safe='')}", secrets)
+        cls._check_api_error(data)
+        metadata = data.get("metadata") or {}
+        if not metadata:
+            raise ProviderUnavailable("pCloud returned no metadata")
+        items = cls._walk_items(url, metadata)
         return items or cls.resolve(url, secrets)
+
+    @classmethod
+    def refresh(cls, item: ResolvedItem | str, reason: str = "",
+                secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        if isinstance(reason, dict) and secrets is None:
+            secrets = reason
+            reason = ""
+        if isinstance(item, ResolvedItem):
+            url = item.source_url
+            merged_secrets = dict(secrets or {})
+            fileid = (item.metadata or {}).get("fileid") or item.item_id
+            if fileid and "selected_item_ids" not in merged_secrets:
+                code = cls._code(url)
+                if str(fileid) != code:
+                    merged_secrets["selected_item_ids"] = [str(fileid)]
+            try:
+                return cls.resolve(url, merged_secrets)
+            except NeedsUser as exc:
+                if exc.action == "file_selection" and "selected_item_ids" in merged_secrets and not (secrets or {}).get("selected_item_ids"):
+                    return cls.resolve(url, secrets)
+                raise
+        return cls.resolve(str(item), secrets)
 
 
 # ---------------------------------------------------------------------------
@@ -608,7 +708,10 @@ class DropboxProvider(HostedProvider):
         qs["dl"] = ["1"]
         direct = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(qs, doseq=True), parsed.fragment))
         fname = parsed.path.rsplit("/", 1)[-1] or "dropbox-download"
-        return [cls._item(url, parsed.path, fname, direct, metadata={"type": "file"})]
+        meta: dict[str, Any] = {"type": "file"}
+        if "/scl/fo/" in parsed.path:
+            meta["supports_ranges"] = False
+        return [cls._item(url, parsed.path, fname, direct, metadata=meta)]
 
 
 # ---------------------------------------------------------------------------
@@ -777,7 +880,14 @@ class PixHostProvider(HostedProvider):
         if m:
             direct = html.unescape(m.group(1))
             fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+            item = cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})
+            item.headers = {
+                "Referer": final,
+                "Sec-Fetch-Dest": "image",
+                "Sec-Fetch-Mode": "no-cors",
+                "Sec-Fetch-Site": "same-site",
+            }
+            return [item]
         raise ProviderUnavailable("PixHost image not found")
 
     @classmethod
@@ -797,20 +907,41 @@ class PixHostProvider(HostedProvider):
 # ---------------------------------------------------------------------------
 class ImgurProvider(HostedProvider):
     id, hosts = "imgur", ("imgur.com", "i.imgur.com")
+    _HEADERS: ClassVar[dict[str, str]] = {
+        "Accept": "image/avif,image/webp,image/png,image/jpeg,video/*,*/*;q=0.8",
+        "Referer": "https://imgur.com/",
+    }
+
+    @staticmethod
+    def _clean_direct_url(candidate: str) -> str:
+        parsed = urllib.parse.urlsplit(candidate)
+        if (parsed.hostname or "").lower() == "i.imgur.com" and parsed.query:
+            pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+            if any(k.lower() == "fbplay" for k, _ in pairs):
+                kept = [(k, v) for k, v in pairs if k.lower() != "fbplay"]
+                return urllib.parse.urlunsplit(
+                    (parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(kept), parsed.fragment)
+                )
+        return candidate
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         if "i.imgur.com" in url:
-            fname = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
-            return [cls._item(url, url, fname, url, metadata={"type": "file"})]
+            direct = cls._clean_direct_url(url)
+            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
+            item = cls._item(url, url, fname, direct, metadata={"type": "file"})
+            item.headers = dict(cls._HEADERS)
+            return [item]
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
         m = re.search(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', text) or \
             re.search(r'property=["\']og:video["\'][^>]*content=["\']([^"\']+)["\']', text)
         if m:
-            direct = html.unescape(m.group(1))
+            direct = cls._clean_direct_url(html.unescape(m.group(1)))
             fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+            item = cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})
+            item.headers = dict(cls._HEADERS)
+            return [item]
         raise ProviderUnavailable("Imgur media not found")
 
 
@@ -825,11 +956,13 @@ class StreamableProvider(HostedProvider):
         shortcode = urllib.parse.urlsplit(url).path.strip("/").split("/")[-1]
         data = _json(f"https://api.streamable.com/videos/{shortcode}", secrets)
         files = data.get("files", {})
-        mp4_info = files.get("mp4") or files.get("mp4-mobile") or next(iter(files.values()), {})
+        mp4_info = files.get("mp4") or files.get("mp4-mobile") or next(iter(files.values()), {}) or {}
         direct = mp4_info.get("url")
         if direct:
+            direct = direct.strip()
             if direct.startswith("//"):
                 direct = "https:" + direct
+            direct = re.sub(r"^(?:https?:)+(?=https?://)", "", direct, flags=re.I)
             fname = data.get("title") or f"{shortcode}.mp4"
             if not fname.endswith(".mp4"):
                 fname += ".mp4"
@@ -1802,7 +1935,9 @@ class GiphyProvider(HostedProvider):
         if m:
             direct = html.unescape(m.group(1))
             fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+            item = cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})
+            item.headers = {"Accept": "*/*", "Referer": final}
+            return [item]
         raise ProviderUnavailable("Giphy media not found")
 
 
@@ -2223,11 +2358,25 @@ class OdyseeProvider(HostedProvider):
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        og = re.search(r'property=["\']og:video["\'][^>]*content=["\']([^"\']+)["\']', text)
-        if og:
-            direct = html.unescape(og.group(1))
+        direct: str | None = None
+        ld = re.search(r'"contentUrl"\s*:\s*"([^"]+)"', text)
+        if ld:
+            direct = html.unescape(ld.group(1).replace("\\/", "/"))
+        if not direct:
+            og = re.search(r'property=["\']og:video(?::url)?["\'][^>]*content=["\']([^"\']+)["\']', text)
+            if og:
+                cand = html.unescape(og.group(1))
+                if "/$/embed/" not in cand:
+                    direct = cand
+        if direct:
             fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or "odysee_video.mp4"
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+            item = cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})
+            item.headers = {
+                "Referer": "https://odysee.com/",
+                "Origin": "https://odysee.com",
+                "Accept": "*/*",
+            }
+            return [item]
         raise ProviderUnavailable("Odysee video stream not found")
 
 
@@ -2266,6 +2415,20 @@ class RumbleProvider(HostedProvider):
 # ---------------------------------------------------------------------------
 class DailyMotionProvider(HostedProvider):
     id, hosts = "dailymotion", ("dailymotion.com", "dai.ly")
+    _HEADERS: ClassVar[dict[str, str]] = {
+        "Referer": "https://www.dailymotion.com/",
+        "Origin": "https://www.dailymotion.com",
+        "Accept": "*/*",
+    }
+
+    @classmethod
+    def _build_item(cls, url: str, vid_id: str, name: str, direct: str) -> ResolvedItem:
+        meta: dict[str, Any] = {"type": "file"}
+        if ".m3u8" in urllib.parse.urlsplit(direct).path.lower() or ".m3u8" in direct.lower():
+            meta["supports_ranges"] = False
+        item = cls._item(url, vid_id, name, direct, metadata=meta)
+        item.headers = dict(cls._HEADERS)
+        return item
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
@@ -2278,7 +2441,7 @@ class DailyMotionProvider(HostedProvider):
                 for item in q_list:
                     if item.get("url"):
                         title = meta.get("title") or f"dailymotion_{vid_id}"
-                        return [cls._item(url, vid_id, f"{title}.mp4", item["url"], metadata={"type": "file"})]
+                        return [cls._build_item(url, vid_id, f"{title}.mp4", item["url"])]
         except Exception:
             pass
         body, final, _ = _fetch(url, secrets)
@@ -2286,7 +2449,7 @@ class DailyMotionProvider(HostedProvider):
         og = re.search(r'property=["\']og:video["\'][^>]*content=["\']([^"\']+)["\']', text)
         if og:
             direct = html.unescape(og.group(1))
-            return [cls._item(url, vid_id, f"dailymotion_{vid_id}.mp4", direct, metadata={"type": "file"})]
+            return [cls._build_item(url, vid_id, f"dailymotion_{vid_id}.mp4", direct)]
         raise ProviderUnavailable("DailyMotion video not found")
 
 
@@ -2295,15 +2458,71 @@ class DailyMotionProvider(HostedProvider):
 # ---------------------------------------------------------------------------
 class TwitchProvider(HostedProvider):
     id, hosts = "twitch", ("twitch.tv", "www.twitch.tv", "clips.twitch.tv")
+    _GQL_CLIENT_ID: ClassVar[str] = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+    _CLIP_QUERY_HASH: ClassVar[str] = "36b89d2507fce29e5ca551df756d27c1cfe079e2609642b4390aa4c35796eb11"
+
+    @staticmethod
+    def _clip_slug(url: str) -> str | None:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        parts = [p for p in parsed.path.split("/") if p]
+        if host == "clips.twitch.tv" and parts:
+            if parts[0] == "embed":
+                return urllib.parse.parse_qs(parsed.query).get("clip", [None])[0]
+            return parts[0]
+        for idx, part in enumerate(parts):
+            if part == "clip" and idx + 1 < len(parts):
+                return parts[idx + 1]
+        return None
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        slug = cls._clip_slug(url)
+        if slug:
+            try:
+                gql_resp = _post_json(
+                    "https://gql.twitch.tv/gql",
+                    json_body={
+                        "operationName": "VideoAccessToken_Clip",
+                        "variables": {"slug": slug},
+                        "extensions": {
+                            "persistedQuery": {
+                                "version": 1,
+                                "sha256Hash": cls._CLIP_QUERY_HASH,
+                            }
+                        },
+                    },
+                    headers={"Client-ID": cls._GQL_CLIENT_ID, "Content-Type": "application/json"},
+                    secrets=secrets,
+                )
+                clip = (gql_resp.get("data") or {}).get("clip") or {}
+                qualities = clip.get("videoQualities") or []
+                access = clip.get("playbackAccessToken") or {}
+                sig = access.get("signature") or ""
+                token = access.get("value") or ""
+                if qualities and isinstance(qualities[0], dict) and qualities[0].get("sourceURL"):
+                    source_url = qualities[0]["sourceURL"]
+                    if sig and token:
+                        sep = "&" if "?" in source_url else "?"
+                        direct = f"{source_url}{sep}{urllib.parse.urlencode({'sig': sig, 'token': token})}"
+                    else:
+                        direct = source_url
+                    fname = urllib.parse.urlsplit(source_url).path.rsplit("/", 1)[-1] or f"{slug}.mp4"
+                    return [cls._item(url, slug, fname, direct, metadata={"type": "file"})]
+            except Exception:
+                pass
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        og = re.search(r'property=["\']og:video["\'][^>]*content=["\']([^"\']+)["\']', text) or \
-            re.search(r'<source[^>]+src=["\']([^"\']+)["\']', text)
-        if og:
-            direct = html.unescape(og.group(1))
+        src = re.search(r'<source[^>]+src=["\']([^"\']+)["\']', text)
+        direct: str | None = html.unescape(src.group(1)) if src else None
+        if not direct:
+            og = re.search(r'property=["\']og:video(?::url)?["\'][^>]*content=["\']([^"\']+)["\']', text)
+            if og:
+                cand = html.unescape(og.group(1))
+                cand_split = urllib.parse.urlsplit(cand)
+                if "clips.twitch.tv/embed" not in cand and "player.twitch.tv" not in cand and "/embed" not in cand_split.path:
+                    direct = cand
+        if direct:
             fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or "twitch_clip.mp4"
             return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
         raise ProviderUnavailable("Twitch clip or video not found")
@@ -2394,12 +2613,27 @@ class WordPressMediaProvider(HostedProvider):
             fname = parsed.path.rsplit("/", 1)[-1]
             return [cls._item(url, parsed.path, fname, url, metadata={"type": "file"})]
         try:
-            data = _json(f"{origin}/wp-json/wp/v2/media?per_page=20", secrets)
+            from . import hosted as _hosted_mod
+            api_url = f"{origin}/wp-json/wp/v2/media?per_page=20"
+            if _json is not _hosted_mod._json:
+                data = _json(api_url, secrets)
+            else:
+                body, _, _ = _fetch(api_url, secrets, True)
+                data = json.loads(body.decode("utf-8", errors="replace"))
+            if isinstance(data, dict):
+                data = data.get("data") or ([data] if any(k in data for k in ("source_url", "guid", "media_details")) else [])
             items = []
             for m in data:
-                direct = m.get("source_url")
+                if not isinstance(m, dict):
+                    continue
+                guid = m.get("guid") if isinstance(m.get("guid"), dict) else {}
+                media_details = m.get("media_details") if isinstance(m.get("media_details"), dict) else {}
+                sizes = media_details.get("sizes") if isinstance(media_details.get("sizes"), dict) else {}
+                full_size = sizes.get("full") if isinstance(sizes.get("full"), dict) else {}
+                direct = m.get("source_url") or guid.get("rendered") or full_size.get("source_url")
                 if direct:
-                    fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
+                    direct = html.unescape(str(direct).strip())
+                    fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or f"wp-media-{m.get('id', 'file')}"
                     items.append(cls._item(url, str(m.get("id", fname)), fname, direct, metadata={"type": "file"}))
             if items:
                 return items

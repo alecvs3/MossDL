@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::staging::{PASSWORD_REQUIRED, WRONG_PASSWORD};
+
 #[cfg(windows)]
 pub const MISSING: &str = "RAR archives need 7-Zip (free, from 7-zip.org). Install it, then retry the extraction.";
 #[cfg(target_os = "macos")]
@@ -61,8 +63,10 @@ pub fn seven_zip() -> Option<PathBuf> {
 
 fn command(tool: &Path) -> Command {
     let mut cmd = Command::new(tool);
-    // Never prompt (for a password or an overwrite): no stdin, -y, -p- style answers.
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Never prompt (for a password or an overwrite): no stdin, -y, -p style answers.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     sanitize_host_env(&mut cmd);
     #[cfg(windows)]
@@ -77,7 +81,9 @@ fn command(tool: &Path) -> Command {
 fn sanitize_host_env(cmd: &mut Command) {
     // Host 7-Zip binaries crash if they inherit PyInstaller's _MEIPASS or
     // AppImage's $APPDIR/usr/lib via LD_LIBRARY_PATH.
-    let appdir = std::env::var("APPDIR").ok().filter(|v| !v.trim().is_empty());
+    let appdir = std::env::var("APPDIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
     let in_appimage = appdir.is_some()
         || std::env::var("APPIMAGE")
             .map(|v| !v.trim().is_empty())
@@ -94,27 +100,43 @@ fn sanitize_host_env(cmd: &mut Command) {
                 if let Some(ref dir) = appdir {
                     let p = dir.trim_end_matches('/');
                     let e = entry.trim_end_matches('/');
-                    if e == p || e.strip_prefix(p).map(|r| r.starts_with('/')).unwrap_or(false) {
+                    if e == p
+                        || e.strip_prefix(p)
+                            .map(|r| r.starts_with('/'))
+                            .unwrap_or(false)
+                    {
                         return false;
                     }
                 }
                 true
             })
             .collect();
-        if kept.is_empty() { None } else { Some(kept.join(":")) }
+        if kept.is_empty() {
+            None
+        } else {
+            Some(kept.join(":"))
+        }
     };
 
     if let Ok(orig) = std::env::var("LD_LIBRARY_PATH_ORIG") {
         cmd.env_remove("LD_LIBRARY_PATH_ORIG");
         match filter_ld(&orig) {
-            Some(cleaned) => { cmd.env("LD_LIBRARY_PATH", cleaned); }
-            None => { cmd.env_remove("LD_LIBRARY_PATH"); }
+            Some(cleaned) => {
+                cmd.env("LD_LIBRARY_PATH", cleaned);
+            }
+            None => {
+                cmd.env_remove("LD_LIBRARY_PATH");
+            }
         }
     } else if in_appimage {
         if let Ok(cur) = std::env::var("LD_LIBRARY_PATH") {
             match filter_ld(&cur) {
-                Some(cleaned) => { cmd.env("LD_LIBRARY_PATH", cleaned); }
-                None => { cmd.env_remove("LD_LIBRARY_PATH"); }
+                Some(cleaned) => {
+                    cmd.env("LD_LIBRARY_PATH", cleaned);
+                }
+                None => {
+                    cmd.env_remove("LD_LIBRARY_PATH");
+                }
             }
         }
     }
@@ -131,19 +153,57 @@ pub struct Entry {
     pub size: u64,
     pub compressed_size: u64,
     pub encrypted: bool,
+    pub is_link: bool,
+}
+
+fn password_flag(password: Option<&str>) -> String {
+    match password.filter(|p| !p.is_empty()) {
+        Some(pw) => format!("-p{pw}"),
+        None => "-p".to_string(),
+    }
+}
+
+fn redact_secret(text: &str, password: Option<&str>) -> String {
+    match password.filter(|p| !p.is_empty()) {
+        Some(pw) => text.replace(pw, "[REDACTED]"),
+        None => text.to_string(),
+    }
+}
+
+fn classify_error(stderr: &str, password: Option<&str>, context: &str) -> String {
+    let cleaned = redact_secret(stderr.trim(), password);
+    let lower = cleaned.to_ascii_lowercase();
+    let is_password_error = lower.contains("wrong password")
+        || lower.contains("encrypted archive")
+        || lower.contains("encrypted file")
+        || lower.contains("can not open encrypted");
+    if is_password_error {
+        if password.is_some_and(|p| !p.is_empty()) {
+            return format!("{WRONG_PASSWORD} ({context})");
+        }
+        return format!("{PASSWORD_REQUIRED} ({context})");
+    }
+    format!("{context}: {cleaned}")
 }
 
 /// `7z l -slt` technical listing, parsed into entries.
-pub fn list(archive: &Path) -> Result<Vec<Entry>, String> {
+pub fn list(archive: &Path, password: Option<&str>) -> Result<Vec<Entry>, String> {
     let tool = seven_zip().ok_or(MISSING)?;
+    let pw_arg = password_flag(password);
     let output = command(&tool)
-        .args(["l", "-slt", "-ba", "-p", "-sccUTF-8", "--"])
+        .args(["l", "-slt", "-ba", "-sccUTF-8"])
+        .arg(&pw_arg)
+        .arg("--")
         .arg(archive)
         .output()
         .map_err(|e| format!("could not run 7-Zip: {e}"))?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("7-Zip could not read the archive: {}", detail.trim()));
+        return Err(classify_error(
+            &detail,
+            password,
+            "7-Zip could not read the archive",
+        ));
     }
     Ok(parse_listing(&String::from_utf8_lossy(&output.stdout)))
 }
@@ -152,25 +212,45 @@ pub fn parse_listing(text: &str) -> Vec<Entry> {
     let mut entries = Vec::new();
     for block in text.replace("\r\n", "\n").split("\n\n") {
         let field = |name: &str| {
-            block.lines().find_map(|line| line.strip_prefix(name).and_then(|rest| rest.strip_prefix(" = ")).map(str::to_string))
+            block.lines().find_map(|line| {
+                line.strip_prefix(name)
+                    .and_then(|rest| rest.strip_prefix(" = "))
+                    .map(str::to_string)
+            })
         };
         let Some(path) = field("Path") else { continue };
+        let attrs = field("Attributes").unwrap_or_default();
+        let mode = field("Mode").unwrap_or_default();
+        let is_link = field("Symbolic Link").is_some_and(|v| !v.is_empty())
+            || field("Hard Link").is_some_and(|v| !v.is_empty())
+            || mode.starts_with('l')
+            || attrs.contains('L');
         entries.push(Entry {
             path: path.replace('\\', "/"),
-            directory: field("Folder").as_deref() == Some("+") || field("Attributes").is_some_and(|a| a.starts_with('D')),
+            directory: field("Folder").as_deref() == Some("+") || attrs.starts_with('D'),
             size: field("Size").and_then(|s| s.parse().ok()).unwrap_or(0),
-            compressed_size: field("Packed Size").and_then(|s| s.parse().ok()).unwrap_or(0),
+            compressed_size: field("Packed Size")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
             encrypted: field("Encrypted").as_deref() == Some("+"),
+            is_link,
         });
     }
     entries
 }
 
 /// Extract everything into `staging` (which must exist and be empty).
-pub fn extract(archive: &Path, staging: &Path, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+pub fn extract(
+    archive: &Path,
+    staging: &Path,
+    password: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
     let tool = seven_zip().ok_or(MISSING)?;
+    let pw_arg = password_flag(password);
     let mut child = command(&tool)
-        .args(["x", "-y", "-p", "-aoa"])
+        .args(["x", "-y", "-aoa"])
+        .arg(&pw_arg)
         .arg(format!("-o{}", staging.display()))
         .arg("--")
         .arg(archive)
@@ -190,7 +270,11 @@ pub fn extract(archive: &Path, staging: &Path, cancel: &Arc<AtomicBool>) -> Resu
                     use std::io::Read;
                     let _ = stderr.read_to_string(&mut detail);
                 }
-                return Err(format!("7-Zip failed ({status}): {}", detail.trim()));
+                return Err(classify_error(
+                    &detail,
+                    password,
+                    &format!("7-Zip failed ({status})"),
+                ));
             }
             None => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -207,8 +291,30 @@ mod tests {
         let entries = parse_listing(listing);
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].path, "Game/part.bin");
-        assert_eq!((entries[0].size, entries[0].compressed_size), (1_048_576, 524_288));
+        assert_eq!(
+            (entries[0].size, entries[0].compressed_size),
+            (1_048_576, 524_288)
+        );
         assert!(entries[1].directory);
         assert!(entries[2].encrypted);
+        assert!(!entries[0].is_link);
+    }
+
+    #[test]
+    fn classifies_and_redacts_password_errors() {
+        let req = classify_error(
+            "ERROR: Can not open encrypted archive. Wrong password?",
+            None,
+            "7-Zip failed",
+        );
+        assert!(req.starts_with(PASSWORD_REQUIRED), "{req}");
+
+        let wrong = classify_error(
+            "ERROR: Data Error in encrypted file. Wrong password? secret123",
+            Some("secret123"),
+            "7-Zip failed",
+        );
+        assert!(wrong.starts_with(WRONG_PASSWORD), "{wrong}");
+        assert!(!wrong.contains("secret123"), "{wrong}");
     }
 }

@@ -85,7 +85,7 @@ class MediaComponentsTests(unittest.TestCase):
         result = media.subprocess.CompletedProcess
         path = str(self.root / "7z")
         def check():
-            return self.manager.request({"action": "rar_status"})["available"]
+            return self.manager.request({"action": "rar_status"})
         with patch.object(media, "find_archive_worker", return_value=self.root / "worker"), patch.object(
             media, "run_subprocess", side_effect=[
                 result([], 0, "null"),
@@ -93,9 +93,16 @@ class MediaComponentsTests(unittest.TestCase):
                 result([], 0, json.dumps(path)), result([], 0, b"Rar Rar5"),
             ]
         ):
-            self.assertFalse(check())
-            self.assertFalse(check())
-            self.assertTrue(check())
+            r1 = check()
+            self.assertTrue(r1["available"])
+            self.assertTrue(r1["builtin"])
+            self.assertFalse(r1["seven_zip_available"])
+            r2 = check()
+            self.assertTrue(r2["available"])
+            self.assertFalse(r2["seven_zip_available"])
+            r3 = check()
+            self.assertTrue(r3["available"])
+            self.assertTrue(r3["seven_zip_available"])
 
     def test_damaged_update_falls_back(self):
         wheel = self.root / "gallery_dl-999-py3-none-any.whl"

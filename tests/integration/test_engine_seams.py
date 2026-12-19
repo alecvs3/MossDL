@@ -212,7 +212,8 @@ class TestEngineSeams(unittest.TestCase):
     def test_seam_ui_rpc_parity_complete(self):
         """SEAM-07: 100% of UI RPC methods in src/api.ts are registered in engine/service.py."""
         from scripts.contract_scanner import check_ui_rpc_parity
-        missing = check_ui_rpc_parity()
+        missing, total = check_ui_rpc_parity()
+        self.assertGreater(total, 0)
         self.assertEqual(len(missing), 0, f"Missing RPC handlers: {missing}")
 
     def test_seam_multipart_detector_comprehensive_matrix(self):

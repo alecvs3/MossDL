@@ -38,6 +38,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "MossDL",
     "shortDescription": "All-in-one download manager for the whole download process.",
     "category": "Utility",
     "icon": [

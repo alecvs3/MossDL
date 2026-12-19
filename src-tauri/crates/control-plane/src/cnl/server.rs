@@ -121,15 +121,15 @@ impl CnlServer {
     }
 
     pub fn bound_port(&self) -> u16 {
-        self.state.lock().unwrap().bound_port
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).bound_port
     }
 
     pub fn status(&self) -> Value {
-        self.state.lock().unwrap().status_json()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).status_json()
     }
 
     pub fn start(&self) -> Value {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.enabled = true;
         if st.running {
             return st.status_json();
@@ -205,7 +205,7 @@ impl CnlServer {
 
     pub fn stop(&self) {
         let (tx, handles, owned_rt) = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.enabled = false;
             st.running = false;
             st.ipv6 = false;
@@ -216,11 +216,14 @@ impl CnlServer {
         if let Some(tx) = tx {
             let _ = tx.send(true);
         }
+        let had_handles = !handles.is_empty();
         for h in handles {
             h.abort();
         }
         if let Some(rt) = owned_rt {
-            rt.shutdown_background();
+            rt.shutdown_timeout(std::time::Duration::from_millis(250));
+        } else if had_handles {
+            std::thread::sleep(std::time::Duration::from_millis(30));
         }
     }
 }
@@ -467,7 +470,7 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<ConnCtx>) {
             };
             (ctx.on_batch)(batch);
             {
-                let mut st = ctx.state.lock().unwrap();
+                let mut st = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.received_batches += 1;
                 st.received_links += link_count;
             }
@@ -480,7 +483,7 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<ConnCtx>) {
 fn check_rate_limit(state: &Mutex<ServerState>) -> bool {
     let now = Instant::now();
     let window = Duration::from_secs(RATE_LIMIT_WINDOW_SECS);
-    let mut st = state.lock().unwrap();
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     while let Some(&front) = st.post_times.front() {
         if now.duration_since(front) > window {
             st.post_times.pop_front();
@@ -498,7 +501,7 @@ fn check_rate_limit(state: &Mutex<ServerState>) -> bool {
 fn is_duplicate(state: &Mutex<ServerState>, key: String) -> bool {
     let now = Instant::now();
     let ttl = Duration::from_secs(DEDUPE_TTL_SECS);
-    let mut st = state.lock().unwrap();
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     st.dedupe.retain(|_, ts| now.duration_since(*ts) <= ttl);
     if st.dedupe.contains_key(&key) {
         return true;

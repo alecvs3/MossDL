@@ -15,6 +15,7 @@ import "./captchas/captchas.css";
 type Tab = "waiting" | "history" | "shortlinks" | "solvers";
 
 interface CaptchasPageProps {
+  isActive?: boolean;
   captchaPending?: CaptchaChallenge[];
   solverProgress?: ReadonlyMap<string, string>;
   onCaptchaSolve?: (id: string, solution: Record<string, unknown>, generation?: number) => Promise<void>;
@@ -24,16 +25,23 @@ interface CaptchasPageProps {
   onAutoSolveChange?: (enabled: boolean) => void;
 }
 
-export function CaptchasPage({ captchaPending = [], solverProgress, onCaptchaSolve, onCaptchaSkip, onAddUrl, autoSolve = false, onAutoSolveChange }: CaptchasPageProps) {
+export function CaptchasPage({ isActive = true, captchaPending = [], solverProgress, onCaptchaSolve, onCaptchaSkip, onAddUrl, autoSolve = false, onAutoSolveChange }: CaptchasPageProps) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>(captchaPending.length ? "waiting" : "history");
+  const [visited, setVisited] = useState<Set<Tab>>(() => new Set([captchaPending.length ? "waiting" : "history"]));
+  useEffect(() => {
+    setVisited((prev) => (prev.has(tab) ? prev : new Set([...prev, tab])));
+  }, [tab]);
   const [autoOpen, setAutoOpen] = useState<boolean | null>(null);
   const pendingKey = captchaPending.map((c) => `${c.id}:${c.status}`).join(",");
 
   useEffect(() => {
     getUiSettings().then(
-      (s) => setAutoOpen(typeof s?.captcha?.captchaAutoOpenManual === "boolean" ? s.captcha.captchaAutoOpenManual : true),
-      (e: unknown) => void emitLog("WARNING", "ui:captchas", "Could not read captcha settings", {}, e),
+      (s) => setAutoOpen(typeof s?.captcha?.captchaAutoOpenManual === "boolean" ? s.captcha.captchaAutoOpenManual : false),
+      (e: unknown) => {
+        void emitLog("WARNING", "ui:captchas", "Could not read captcha settings", {}, e);
+        setAutoOpen(false);
+      },
     );
   }, []);
 
@@ -70,16 +78,16 @@ export function CaptchasPage({ captchaPending = [], solverProgress, onCaptchaSol
       </div>
 
       <section id="cp-panel-waiting" role="tabpanel" aria-labelledby="cp-tab-waiting" hidden={tab !== "waiting"} className="page-panel">
-        {tab === "waiting" && <div className="cp-body"><CaptchaQueue pending={captchaPending} solverProgress={solverProgress} onSolve={onCaptchaSolve} onSkip={onCaptchaSkip} /></div>}
+        {(tab === "waiting" || visited.has("waiting")) && <div className="cp-body"><CaptchaQueue pending={captchaPending} solverProgress={solverProgress} onSolve={onCaptchaSolve} onSkip={onCaptchaSkip} /></div>}
       </section>
       <section id="cp-panel-history" role="tabpanel" aria-labelledby="cp-tab-history" hidden={tab !== "history"} className="page-panel">
-        {tab === "history" && <CaptchaHistoryTab refreshKey={pendingKey} />}
+        {(tab === "history" || visited.has("history")) && <CaptchaHistoryTab refreshKey={pendingKey} active={isActive && tab === "history"} />}
       </section>
       <section id="cp-panel-shortlinks" role="tabpanel" aria-labelledby="cp-tab-shortlinks" hidden={tab !== "shortlinks"} className="page-panel">
-        {tab === "shortlinks" && <ShortlinksTab onAddUrl={onAddUrl} />}
+        {(tab === "shortlinks" || visited.has("shortlinks")) && <ShortlinksTab onAddUrl={onAddUrl} />}
       </section>
       <section id="cp-panel-solvers" role="tabpanel" aria-labelledby="cp-tab-solvers" hidden={tab !== "solvers"} className="page-panel">
-        {tab === "solvers" && <SolversTab />}
+        {(tab === "solvers" || visited.has("solvers")) && <SolversTab />}
       </section>
     </div>
   );

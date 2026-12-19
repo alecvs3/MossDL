@@ -122,7 +122,7 @@ class ArchiveWorkerTests(unittest.TestCase):
         with self.assertRaisesRegex(NeedsUser, "(?i)password"):
             self.backend.extract(self.FIXTURES / "crypted.rar", self.root / "crypted")
 
-    def test_without_7zip_rar_says_what_to_install(self):
+    def test_without_7zip_rar_probes_with_builtin_rarchive(self):
         import os
         from unittest.mock import patch
         empty = self.root / "no-7zip"
@@ -130,8 +130,9 @@ class ArchiveWorkerTests(unittest.TestCase):
         hidden = {"ProgramFiles": str(empty), "ProgramW6432": str(empty), "ProgramFiles(x86)": str(empty),
                   "PATH": str(empty), "MOSSDL_7ZIP": ""}
         with patch.dict(os.environ, hidden):
-            with self.assertRaisesRegex(RuntimeError, "7-Zip"):
-                self.backend.probe(self.FIXTURES / "solid.rar")
+            info = self.backend.probe(self.FIXTURES / "solid.rar")
+            self.assertEqual(info.get("format"), "rar")
+            self.assertGreaterEqual(len(info.get("entries") or []), 1)
 
     def test_rar_is_supported_and_rejects_invalid_archive(self):
         archive = self.root / "archive.rar"

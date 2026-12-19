@@ -1,15 +1,20 @@
 //! Native Rust Control Plane front-door RPC router & lazy Python escalation.
 
 use crate::cnl::server::{CnlBatch, CnlServer, DEFAULT_CNL_HOST, DEFAULT_CNL_PORT};
+use crate::control_plane::aria2_server::{Aria2Config, Aria2Server, DEFAULT_ARIA2_HOST, DEFAULT_ARIA2_PORT};
 use crate::control_plane::dev_log::DevLogSink;
+use crate::control_plane::disk_ledger::DiskLedger;
 use crate::control_plane::events::{ControlPlaneEventHub, EventEmitter};
+use crate::control_plane::livewire::{is_livewire_enabled, LiveWireHub};
 use crate::control_plane::lock::EngineInstanceLock;
+use crate::control_plane::missing;
 use crate::control_plane::snapshot;
 use crate::control_plane::store::{RustTaskStore, SchemaStatus};
 use crate::control_plane::tutorial_demo::{self, TutorialDemoServer};
+use crate::control_plane::win_fs;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RouteDecision {
@@ -20,11 +25,14 @@ pub enum RouteDecision {
 pub struct RustControlPlane {
     data_dir: PathBuf,
     _instance_lock: Option<EngineInstanceLock>,
-    store: Option<RustTaskStore>,
+    store: RwLock<Option<RustTaskStore>>,
     cnl: CnlServer,
+    aria2: Aria2Server,
     tutorial_demo: TutorialDemoServer,
     events: Arc<ControlPlaneEventHub>,
     dev_log: Arc<DevLogSink>,
+    livewire: Option<Arc<LiveWireHub>>,
+    disk_ledger: DiskLedger,
 }
 
 impl RustControlPlane {
@@ -88,6 +96,10 @@ impl RustControlPlane {
                 (None, None)
             }
             Ok(SchemaStatus::NeedsMigration { version }) => {
+                if let Ok(Some(bak)) = RustTaskStore::snapshot_before_migration(&db_path, version) {
+                    eprintln!("[ControlPlane] Saved pre-migration DB snapshot: {}", bak.display());
+                    dev_log.record("INFO", "control_plane", "cp:backup", "Saved pre-migration DB snapshot", None, None, None, Some(json!({ "from_version": version, "backup": bak.display().to_string() })), None);
+                }
                 let msg = format!("Schema v{version} needs migration — deferring to Python");
                 eprintln!("[ControlPlane] {msg}");
                 dev_log.record("INFO", "control_plane", "cp:startup", &msg, None, None, None, Some(json!({ "schema_version": version })), None);
@@ -101,6 +113,7 @@ impl RustControlPlane {
         };
 
         let cnl = CnlServer::new(DEFAULT_CNL_HOST, cnl_port, on_cnl_batch);
+        let aria2 = Aria2Server::new(db_path.clone());
         let tutorial_demo = TutorialDemoServer::new(data_dir.clone());
         let _ = tutorial_demo::cleanup_demo_dir(&data_dir);
         if let Some(st) = store.as_ref() {
@@ -111,17 +124,97 @@ impl RustControlPlane {
             eprintln!("[ControlPlane] Auto-started native CNL listener: {status}");
             dev_log.record("INFO", "control_plane", "cp:cnl", "Auto-started native CNL listener", None, None, None, Some(status), None);
         }
-        Self { data_dir, _instance_lock: instance_lock, store, cnl, tutorial_demo, events: Arc::new(ControlPlaneEventHub::new(emitter)), dev_log }
+        let livewire = if is_livewire_enabled() {
+            match LiveWireHub::start(Arc::clone(&dev_log)) {
+                Ok(hub) => {
+                    eprintln!("[LiveWire] Hub listening on http://127.0.0.1:{}", hub.port());
+                    dev_log.record(
+                        "INFO",
+                        "livewire",
+                        "livewire:hub",
+                        &format!("LiveWire hub listening on 127.0.0.1:{}", hub.port()),
+                        None,
+                        None,
+                        None,
+                        Some(json!({ "port": hub.port(), "bundles_dir": hub.bundles_dir().to_string_lossy() })),
+                        None,
+                    );
+                    Some(hub)
+                }
+                Err(err) => {
+                    dev_log.record("WARN", "livewire", "livewire:hub", &err, None, None, None, None, None);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Self {
+            data_dir,
+            _instance_lock: instance_lock,
+            store: RwLock::new(store),
+            cnl,
+            aria2,
+            tutorial_demo,
+            events: Arc::new(ControlPlaneEventHub::new(emitter)),
+            dev_log,
+            livewire,
+            disk_ledger: DiskLedger::with_default_margin(),
+        }
     }
 
     pub fn data_dir(&self) -> &Path { &self.data_dir }
-    pub fn store(&self) -> Option<&RustTaskStore> { self.store.as_ref() }
     pub fn cnl(&self) -> &CnlServer { &self.cnl }
     pub fn events(&self) -> Arc<ControlPlaneEventHub> { Arc::clone(&self.events) }
     pub fn dev_log(&self) -> Arc<DevLogSink> { Arc::clone(&self.dev_log) }
-    pub fn is_store_ready(&self) -> bool { self.store.is_some() }
+    pub fn livewire(&self) -> Option<Arc<LiveWireHub>> { self.livewire.as_ref().map(Arc::clone) }
+    pub fn disk_ledger(&self) -> &DiskLedger { &self.disk_ledger }
+    pub fn is_store_ready(&self) -> bool { self.store.read().map(|g| g.is_some()).unwrap_or(false) }
     pub fn owns_instance_lock(&self) -> bool { self._instance_lock.is_some() }
-    pub fn needs_eager_python(&self) -> bool { self.store.is_none() }
+    pub fn needs_eager_python(&self) -> bool { !self.is_store_ready() }
+
+    /// Attach `RustTaskStore` after Python finishes creating/migrating schema v8.
+    pub fn try_attach_store(&self) -> bool {
+        if self.is_store_ready() {
+            return true;
+        }
+        let db_path = self.data_dir.join("downloads.sqlite3");
+        if matches!(RustTaskStore::check_schema_status(&db_path), Ok(SchemaStatus::Ready { .. })) {
+            if let Ok(st) = RustTaskStore::open(&db_path) {
+                let enable_cnl = cnl_enabled_in_store(&st);
+                if let Ok(mut guard) = self.store.write() {
+                    *guard = Some(st);
+                }
+                if enable_cnl {
+                    let _ = self.cnl.start();
+                }
+                self.dev_log.record(
+                    "INFO", "control_plane", "cp:startup",
+                    "Attached RustTaskStore after Python DB bootstrap/migration",
+                    None, None, None, None, None,
+                );
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Persist a Click'N'Load batch directly into SQLite (`link_grabber` + `event_outbox`)
+    /// so incoming batches are never lost regardless of whether Python is running.
+    pub fn ingest_cnl_batch(&self, batch: &CnlBatch) -> Result<usize, String> {
+        let _ = self.try_attach_store();
+        let guard = self.store.read().map_err(|_| "store rwlock poisoned".to_string())?;
+        if let Some(ref st) = *guard {
+            st.ingest_cnl_batch(
+                &batch.urls,
+                batch.package.as_deref(),
+                batch.source_url.as_deref(),
+                &batch.passwords,
+            )
+        } else {
+            Err("control-plane store not ready for CNL batch ingestion".to_string())
+        }
+    }
 
     pub fn try_handle_native(&self, method: &str, params: &Value, python_running: bool) -> Result<RouteDecision, String> {
         if let Some(demo_res) = self.try_handle_tutorial_demo(method)? {
@@ -129,6 +222,24 @@ impl RustControlPlane {
         }
         if let Some(cnl_res) = self.try_handle_cnl(method, params, python_running) {
             return Ok(RouteDecision::Handled(cnl_res));
+        }
+        match method {
+            "aria2_status" => return Ok(RouteDecision::Handled(self.aria2.status())),
+            "aria2_start" => {
+                let host = params.get("host").and_then(Value::as_str).unwrap_or(DEFAULT_ARIA2_HOST).to_string();
+                let port = params.get("port").and_then(Value::as_u64).unwrap_or(DEFAULT_ARIA2_PORT as u64) as u16;
+                let secret = params.get("secret").and_then(Value::as_str).unwrap_or("").to_string();
+                let allow_origin_all = params.get("allow_origin_all").and_then(Value::as_bool).unwrap_or(false);
+                let status = self.aria2.start(Aria2Config { host, port, secret, allow_origin_all })?;
+                return Ok(RouteDecision::Handled(status));
+            }
+            "aria2_stop" => return Ok(RouteDecision::Handled(self.aria2.stop())),
+            "livewire_status" | "livewire_save_bundle" | "log_event" => {
+                if let Some(log_res) = self.try_handle_logs(method, params) {
+                    return Ok(RouteDecision::Handled(log_res));
+                }
+            }
+            _ => {}
         }
         if python_running {
             if matches!(method, "update_settings" | "ui_settings_update") {
@@ -139,7 +250,14 @@ impl RustControlPlane {
         if let Some(log_res) = self.try_handle_logs(method, params) {
             return Ok(RouteDecision::Handled(log_res));
         }
-        let Some(store) = self.store.as_ref() else {
+        if method == "stealth_sandbox_status" {
+            return Ok(RouteDecision::Handled(json!({
+                "active": false,
+                "sandbox_dir": Value::Null,
+            })));
+        }
+        let guard = self.store.read().map_err(|_| "store rwlock poisoned".to_string())?;
+        let Some(store) = guard.as_ref() else {
             eprintln!("[ControlPlane] method='{method}' -> ForwardToPython (reason=store_not_ready)");
             self.dev_log.record(
                 "INFO", "control_plane", "cp:route",
@@ -152,6 +270,21 @@ impl RustControlPlane {
         match method {
             "ui_snapshot" => Ok(RouteDecision::Handled(snapshot::build_ui_snapshot(store, params, self.cnl.status(), true)?)),
             "api_info" => Ok(RouteDecision::Handled(native_api_info())),
+            "list_events" => {
+                let after_id = params.get("after_id").and_then(Value::as_i64).unwrap_or(0);
+                let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+                Ok(RouteDecision::Handled(Value::Array(store.list_events_since(after_id, limit)?)))
+            }
+            "ack_event" | "event_acknowledge" => {
+                if let Some(eid) = params.get("id").or_else(|| params.get("event_id")).and_then(Value::as_i64) {
+                    return Ok(RouteDecision::Handled(json!({ "acknowledged": eid })));
+                }
+                if let Some(arr) = params.get("event_ids").and_then(Value::as_array) {
+                    let ids: Vec<i64> = arr.iter().filter_map(Value::as_i64).collect();
+                    return Ok(RouteDecision::Handled(json!({ "acknowledged": ids })));
+                }
+                Err("event id is required".into())
+            }
             "get_settings" | "ui_settings_get" => Ok(RouteDecision::Handled(store.get_settings()?)),
             "update_settings" | "ui_settings_update" => {
                 let patch = params.get("settings").unwrap_or(params);
@@ -159,9 +292,24 @@ impl RustControlPlane {
                 self.sync_cnl_from_patch(patch);
                 Ok(RouteDecision::Handled(updated))
             }
-            "get_download_directory" => Ok(RouteDecision::Handled(json!({
-                "valid": true, "path": store.get_download_directory()?, "free_bytes": Value::Null,
-            }))),
+            "get_download_directory" => {
+                let mut val = store.validate_download_directory()?;
+                if let Some(obj) = val.as_object_mut() {
+                    if obj.get("valid").and_then(Value::as_bool) == Some(true) {
+                        if let Some(p) = obj.get("path").and_then(Value::as_str).map(PathBuf::from) {
+                            if let Some(snap) = self.disk_ledger.snapshot(&p, None) {
+                                obj.insert("free_bytes".into(), json!(snap.free_bytes));
+                                obj.insert("reserved_bytes".into(), json!(snap.reserved_bytes));
+                                obj.insert("usable_bytes".into(), json!(snap.usable_bytes));
+                            }
+                            if let Some(fs_name) = win_fs::volume_fs_name(&p) {
+                                obj.insert("filesystem".into(), json!(fs_name));
+                            }
+                        }
+                    }
+                }
+                Ok(RouteDecision::Handled(val))
+            }
             "list_queues" => Ok(RouteDecision::Handled(Value::Array(store.list_queues()?))),
             "list_archive_jobs" => Ok(RouteDecision::Handled(Value::Array(
                 store.list_archive_jobs(params.get("task_id").and_then(Value::as_str))?,
@@ -169,6 +317,30 @@ impl RustControlPlane {
             "task_status" => {
                 let id = params.get("id").and_then(Value::as_str).ok_or("task id is required")?;
                 Ok(RouteDecision::Handled(store.get_task(id)?.ok_or("task not found")?))
+            }
+            "find_missing_tasks" => {
+                let items = collect_completed_task_paths(store)?;
+                let checked = items.len();
+                let missing_ids = missing::find_missing_task_ids(&items);
+                Ok(RouteDecision::Handled(json!({ "missing_ids": missing_ids, "checked": checked })))
+            }
+            "delete_missing_tasks" => {
+                let items = collect_completed_task_paths(store)?;
+                let confirmed_missing = missing::find_missing_task_ids(&items);
+                let requested: Option<std::collections::HashSet<&str>> = params
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).collect());
+                let targets: Vec<String> = confirmed_missing
+                    .into_iter()
+                    .filter(|id| requested.as_ref().is_none_or(|set| set.contains(id.as_str())))
+                    .collect();
+                let (deleted_ids, skipped) = store.delete_idle_tasks_detailed(&targets)?;
+                Ok(RouteDecision::Handled(json!({
+                    "affected_ids": deleted_ids,
+                    "skipped": skipped,
+                    "deleted_count": deleted_ids.len(),
+                })))
             }
             "capture_review_list" | "capture_inbox_list" => {
                 let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
@@ -184,13 +356,34 @@ impl RustControlPlane {
                 let name = params.get("display_name").or_else(|| params.get("name")).and_then(Value::as_str).ok_or("display_name is required")?;
                 escalate_if_active(method, store.rename_idle_task(id, name))
             }
+            "set_task_options" => {
+                let obj = params.as_object();
+                let only_rename = obj.is_some_and(|m| {
+                    m.contains_key("display_name")
+                        && m.keys().all(|k| matches!(k.as_str(), "id" | "display_name" | "expected_revision"))
+                });
+                if only_rename {
+                    let id = params.get("id").and_then(Value::as_str).ok_or("task id is required")?;
+                    let name = params.get("display_name").and_then(Value::as_str).ok_or("display_name is required")?;
+                    escalate_if_active(method, store.rename_idle_task(id, name))
+                } else {
+                    Ok(RouteDecision::ForwardToPython { reason: "requires_python_engine" })
+                }
+            }
             "pause_task" => {
                 let id = params.get("id").and_then(Value::as_str).ok_or("task id is required")?;
-                escalate_if_active(method, store.set_idle_task_status(id, "paused"))
+                let expected_rev = params.get("expected_revision").and_then(Value::as_i64);
+                escalate_if_active(method, store.set_idle_task_status_checked(id, "paused", expected_rev))
             }
             "resume_task" => {
-                let id = params.get("id").and_then(Value::as_str).ok_or("task id is required")?;
-                escalate_if_active(method, store.set_idle_task_status(id, "queued"))
+                // Resuming a task requires waking the Python scheduler/worker so the task
+                // actually downloads instead of sitting permanently in "queued".
+                self.dev_log.record(
+                    "INFO", "control_plane", "cp:route",
+                    "method='resume_task' -> ForwardToPython (reason=resume_requires_python_scheduler)",
+                    None, params.get("id").and_then(Value::as_str).map(String::from), None, None, None,
+                );
+                Ok(RouteDecision::ForwardToPython { reason: "resume_requires_python_scheduler" })
             }
             "telemetry_recent" => {
                 let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
@@ -222,7 +415,12 @@ impl RustControlPlane {
             "tutorial_demo_status" => Ok(Some(self.tutorial_demo.status())),
             "tutorial_demo_stop" => {
                 let mut res = self.tutorial_demo.stop();
-                let purged = self.store.as_ref().and_then(|st| st.purge_tutorial_demo_records().ok()).unwrap_or(0);
+                let purged = self
+                    .store
+                    .read()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|st| st.purge_tutorial_demo_records().ok()))
+                    .unwrap_or(0);
                 if let Some(obj) = res.as_object_mut() {
                     obj.insert("purged_records".to_string(), json!(purged));
                 }
@@ -242,13 +440,54 @@ impl RustControlPlane {
                 let message = params.get("message").and_then(Value::as_str).unwrap_or("");
                 let req_id = params.get("req_id").and_then(Value::as_str).map(String::from);
                 let task_id = params.get("task_id").and_then(Value::as_str).map(String::from);
+                let interaction_id = params
+                    .get("interaction_id")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .or_else(|| {
+                        params
+                            .get("context")
+                            .and_then(|c| c.get("interaction_id"))
+                            .and_then(Value::as_str)
+                            .map(String::from)
+                    });
                 let duration_ms = params.get("duration_ms").and_then(Value::as_f64);
                 let context = params.get("context").filter(|v| !v.is_null()).cloned();
                 let error = params.get("error").filter(|v| !v.is_null()).cloned();
                 #[cfg(debug_assertions)]
-                eprintln!("[{level}] [{subsystem}] {message}");
-                let seq_id = self.dev_log.record(level, tier, subsystem, message, req_id, task_id, duration_ms, context, error);
+                if subsystem != "ui:perf" {
+                    eprintln!("[{level}] [{subsystem}] {message}");
+                }
+                let seq_id = self.dev_log.record_full(
+                    level,
+                    tier,
+                    subsystem,
+                    message,
+                    req_id,
+                    task_id,
+                    interaction_id,
+                    duration_ms,
+                    context,
+                    error,
+                );
                 Some(json!({ "recorded": true, "seq_id": seq_id }))
+            }
+            "livewire_status" => {
+                if let Some(ref hub) = self.livewire {
+                    Some(hub.status_json())
+                } else {
+                    Some(json!({ "enabled": false }))
+                }
+            }
+            "livewire_save_bundle" => {
+                if let Some(ref hub) = self.livewire {
+                    match hub.save_bundle(params) {
+                        Ok(res) => Some(res),
+                        Err(err) => Some(json!({ "ok": false, "error": err })),
+                    }
+                } else {
+                    Some(json!({ "ok": false, "error": "livewire_disabled" }))
+                }
             }
             "logs_query" => {
                 let since_id = params.get("since_id").and_then(Value::as_u64);
@@ -267,20 +506,26 @@ impl RustControlPlane {
         }
     }
 
-    fn try_handle_cnl(&self, method: &str, params: &Value, python_running: bool) -> Option<Value> {
+    fn try_handle_cnl(&self, method: &str, params: &Value, _python_running: bool) -> Option<Value> {
         match method {
             "cnl_status" | "cnl_get_status" => Some(self.cnl.status()),
             "cnl_start" => Some(self.cnl.start()),
             "cnl_stop" => { self.cnl.stop(); Some(self.cnl.status()) }
             "cnl_retry_bind" => {
                 self.cnl.stop();
-                let enabled = self.store.as_ref().map(cnl_enabled_in_store).unwrap_or(true);
+                let enabled = self
+                    .store
+                    .read()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(cnl_enabled_in_store))
+                    .unwrap_or(true);
                 Some(if enabled { self.cnl.start() } else { self.cnl.status() })
             }
             "cnl_set_enabled" => {
                 let enabled = params.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-                if !python_running {
-                    if let Some(ref st) = self.store {
+                let _ = self.try_attach_store();
+                if let Ok(guard) = self.store.read() {
+                    if let Some(ref st) = *guard {
                         let _ = st.update_settings(&json!({ "general": { "clickNLoad": enabled } }));
                     }
                 }
@@ -291,12 +536,9 @@ impl RustControlPlane {
     }
 
     fn handle_delete_task(&self, store: &RustTaskStore, params: &Value) -> Result<RouteDecision, String> {
-        if params.get("delete_files").and_then(Value::as_bool).unwrap_or(false)
-            || params.get("delete_from_disk").and_then(Value::as_bool).unwrap_or(false)
-        {
-            eprintln!("[ControlPlane] method='delete_task' -> ForwardToPython (reason=delete_files_requires_python)");
-            return Ok(RouteDecision::ForwardToPython { reason: "delete_files_requires_python" });
-        }
+        let delete_files = params.get("delete_files").and_then(Value::as_bool).unwrap_or(false)
+            || params.get("delete_from_disk").and_then(Value::as_bool).unwrap_or(false);
+        let to_recycle_bin = params.get("recycle").and_then(Value::as_bool).unwrap_or(cfg!(windows));
         let ids: Vec<String> = if let Some(arr) = params.get("ids").and_then(Value::as_array) {
             arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()
         } else if let Some(id) = params.get("id").and_then(Value::as_str) {
@@ -304,12 +546,64 @@ impl RustControlPlane {
         } else {
             return Ok(RouteDecision::Handled(json!({ "affected_ids": [], "skipped": [{ "id": "", "reason": "no task id specified" }] })));
         };
-        match store.delete_idle_tasks(&ids) {
-            Ok(count) => Ok(RouteDecision::Handled(json!({
-                "deleted": if count > 0 { ids.first().cloned() } else { None },
-                "affected_ids": if count > 0 { ids } else { Vec::<String>::new() },
-                "skipped": [], "revision": Value::Null,
-            }))),
+
+        let mut snapshots: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+        if delete_files {
+            for id in &ids {
+                if let Ok(Some(task)) = store.get_task(id) {
+                    snapshots.insert(id.clone(), task);
+                }
+            }
+        }
+        let download_root = store.get_download_directory().ok().map(PathBuf::from);
+
+        match store.delete_idle_tasks_detailed(&ids) {
+            Ok((deleted_ids, skipped)) => {
+                let mut deleted_files_count = 0usize;
+                let mut file_delete_error: Option<String> = None;
+                if delete_files && !deleted_ids.is_empty() {
+                    let mut paths_to_remove: Vec<PathBuf> = Vec::new();
+                    for id in &deleted_ids {
+                        if let Some(task) = snapshots.get(id) {
+                            collect_task_disk_paths(task, download_root.as_deref(), &mut paths_to_remove);
+                        }
+                    }
+                    match win_fs::recycle_or_delete_paths(&paths_to_remove, to_recycle_bin) {
+                        Ok(count) => deleted_files_count = count,
+                        Err(err) => {
+                            eprintln!("[ControlPlane] delete_task disk cleanup failed: {err}");
+                            self.dev_log.record(
+                                "WARN",
+                                "control_plane",
+                                "cp:delete_task",
+                                &format!("Native disk cleanup failed: {err}"),
+                                None,
+                                deleted_ids.first().cloned(),
+                                None,
+                                Some(json!({ "recycle": to_recycle_bin, "paths": paths_to_remove.len() })),
+                                Some(json!({ "message": err })),
+                            );
+                            file_delete_error = Some(err);
+                        }
+                    }
+                }
+                let mut out = json!({
+                    "deleted": deleted_ids.first().cloned(),
+                    "affected_ids": deleted_ids,
+                    "skipped": skipped,
+                    "revision": Value::Null,
+                });
+                if delete_files {
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.insert("deleted_files".into(), json!(deleted_files_count));
+                        obj.insert("recycled".into(), json!(to_recycle_bin));
+                        if let Some(err) = file_delete_error {
+                            obj.insert("file_delete_error".into(), json!(err));
+                        }
+                    }
+                }
+                Ok(RouteDecision::Handled(out))
+            }
             Err(err) if err.contains("cannot mutate active task") => {
                 eprintln!("[ControlPlane] method='delete_task' -> ForwardToPython (reason=active_task_mutation)");
                 Ok(RouteDecision::ForwardToPython { reason: "active_task_mutation" })
@@ -321,6 +615,159 @@ impl RustControlPlane {
     fn sync_cnl_from_patch(&self, patch: &Value) {
         if let Some(en) = patch.get("general").and_then(|g| g.get("clickNLoad").or_else(|| g.get("cnlEnabled"))).and_then(Value::as_bool) {
             if en { let _ = self.cnl.start(); } else { self.cnl.stop(); }
+        }
+    }
+}
+
+fn safe_join_rel(base: &Path, rel: &str) -> Option<PathBuf> {
+    let rp = Path::new(rel.trim());
+    if rp.as_os_str().is_empty() {
+        return None;
+    }
+    for comp in rp.components() {
+        if matches!(
+            comp,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        ) {
+            return None;
+        }
+    }
+    Some(base.join(rp))
+}
+
+fn collect_completed_task_paths(store: &RustTaskStore) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut out = Vec::new();
+    for task in store.list_tasks()? {
+        if task.get("state").and_then(Value::as_str) != Some("completed") {
+            continue;
+        }
+        let Some(id) = task.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let dest_str = task.get("destination").and_then(Value::as_str).unwrap_or("").trim();
+        if dest_str.is_empty() {
+            continue;
+        }
+        let base = task
+            .get("folder_path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(dest_str));
+        let candidate = task
+            .get("resolved")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|item| {
+                let rel = item.get("relative_path").and_then(Value::as_str).unwrap_or("").trim();
+                let name = item.get("display_name").or_else(|| item.get("filename")).and_then(Value::as_str).unwrap_or("").trim();
+                if !rel.is_empty() {
+                    safe_join_rel(&base, rel).map(|p| {
+                        if !name.is_empty() && !p.is_file() && p.file_name().and_then(|n| n.to_str()) != Some(name) {
+                            safe_join_rel(&p, name).unwrap_or(p)
+                        } else {
+                            p
+                        }
+                    })
+                } else if !name.is_empty() {
+                    safe_join_rel(&base, name)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                task.get("display_name")
+                    .and_then(Value::as_str)
+                    .and_then(|n| safe_join_rel(&base, n))
+            });
+        if let Some(path) = candidate {
+            out.push((id.to_string(), path));
+        }
+    }
+    Ok(out)
+}
+
+fn collect_task_disk_paths(task: &Value, download_root: Option<&Path>, out: &mut Vec<PathBuf>) {
+    const SIDECARS: &[&str] = &[
+        ".part",
+        ".part.ranges.json",
+        ".part.ranges.json.tmp",
+        ".ranges.json",
+        ".ranges.json.tmp",
+        ".tmp",
+        ".partial",
+        ".aria2",
+        ".crdownload",
+    ];
+    let safe_join = safe_join_rel;
+    let push_with_sidecars = |target: PathBuf, out: &mut Vec<PathBuf>| {
+        if let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) {
+            for suffix in SIDECARS {
+                let sidecar = target.with_file_name(format!("{name}{suffix}"));
+                if std::fs::symlink_metadata(&sidecar).is_ok() {
+                    out.push(sidecar);
+                }
+            }
+        }
+        if std::fs::symlink_metadata(&target).is_ok() {
+            out.push(target);
+        }
+    };
+
+    let dest_str = task.get("destination").and_then(Value::as_str).unwrap_or("").trim();
+    if dest_str.is_empty() {
+        return;
+    }
+    let dest = PathBuf::from(dest_str);
+    // If `destination` itself is an existing file (not a directory and not the shared root), include it directly.
+    if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+        if !meta.is_dir() && download_root.is_none_or(|r| r != dest.as_path()) {
+            push_with_sidecars(dest.clone(), out);
+        }
+    }
+
+    let mut bases: Vec<PathBuf> = vec![dest];
+    if let Some(fp) = task.get("folder_path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(fp);
+        if !bases.contains(&p) {
+            bases.push(p);
+        }
+    }
+
+    let mut had_resolved = false;
+    if let Some(items) = task.get("resolved").and_then(Value::as_array) {
+        for item in items {
+            let rel = item.get("relative_path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let name = item
+                .get("display_name")
+                .or_else(|| item.get("filename"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            for base in &bases {
+                if let Some(r) = rel.and_then(|r| safe_join(base, r)) {
+                    had_resolved = true;
+                    push_with_sidecars(r.clone(), out);
+                    if let Some(n) = name.and_then(|n| safe_join(&r, n)) {
+                        push_with_sidecars(n, out);
+                    }
+                } else if let Some(n) = name.and_then(|n| safe_join(base, n)) {
+                    had_resolved = true;
+                    push_with_sidecars(n, out);
+                }
+            }
+        }
+    }
+    if !had_resolved {
+        if let Some(name) = task.get("display_name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            for base in &bases {
+                if let Some(target) = safe_join(base, name) {
+                    push_with_sidecars(target, out);
+                }
+            }
         }
     }
 }
@@ -379,9 +826,9 @@ mod tests {
              CREATE TABLE notification_sinks(id TEXT PRIMARY KEY, enabled INTEGER, event_types_json TEXT, endpoint TEXT);\
              CREATE TABLE plugin_health(plugin_id TEXT PRIMARY KEY, enabled INTEGER, quarantined INTEGER);\
              CREATE TABLE provider_health_snapshots(provider_id TEXT PRIMARY KEY, failure_categories_json TEXT, quarantined INTEGER);\
-             CREATE TABLE archive_jobs(id TEXT PRIMARY KEY, task_id TEXT, state TEXT);\
+             CREATE TABLE archive_jobs(id TEXT PRIMARY KEY, task_id TEXT, state TEXT, updated_at REAL);\
              CREATE TABLE capture_batches(batch_id TEXT PRIMARY KEY, request_id TEXT, protocol_version TEXT, extension_origin TEXT, page_origin TEXT, page_url TEXT, session_ref TEXT, candidates_json TEXT, state TEXT, acknowledged INTEGER, imported_task_ids_json TEXT, created_at REAL, updated_at REAL);\
-             CREATE TABLE event_outbox(id INTEGER PRIMARY KEY, task_id TEXT);\
+             CREATE TABLE event_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT, task_id TEXT, payload_json TEXT, dedupe_key TEXT, created_at REAL, published_at REAL);\
              CREATE TABLE captcha_challenges(id TEXT PRIMARY KEY, task_id TEXT);\
              CREATE TABLE resolution_cache(source_url TEXT PRIMARY KEY);\
              INSERT INTO tasks(id,source_url,display_name,destination,state,queue_id,priority,queue_order,revision,created_at,updated_at) VALUES ('idle-1','https://example.com/a.zip','a.zip','/tmp/a.zip','paused','default',0,0,1,1.0,1.0),('active-1','https://example.com/b.zip','b.zip','/tmp/b.zip','downloading','default',0,1,1,1.0,1.0);",
@@ -401,9 +848,10 @@ mod tests {
         assert!(matches!(cp.try_handle_native("api_info", &json!({}), false).unwrap(), RouteDecision::Handled(v) if v["version"] == "v1"));
         assert!(matches!(cp.try_handle_native("ui_snapshot", &json!({}), false).unwrap(), RouteDecision::Handled(v) if v["tasks"].as_array().unwrap().len() == 2));
         assert!(matches!(cp.try_handle_native("rename_task", &json!({"id":"idle-1","display_name":"new.zip"}), false).unwrap(), RouteDecision::Handled(v) if v["display_name"] == "new.zip"));
-        assert!(matches!(cp.try_handle_native("resume_task", &json!({"id":"idle-1"}), false).unwrap(), RouteDecision::Handled(v) if v["state"] == "queued"));
+        assert_eq!(cp.try_handle_native("resume_task", &json!({"id":"idle-1"}), false).unwrap(), RouteDecision::ForwardToPython { reason: "resume_requires_python_scheduler" });
         assert!(matches!(cp.try_handle_native("pause_task", &json!({"id":"idle-1"}), false).unwrap(), RouteDecision::Handled(v) if v["state"] == "paused"));
-        assert!(matches!(cp.try_handle_native("delete_task", &json!({"id":"idle-1"}), false).unwrap(), RouteDecision::Handled(v) if v["deleted"] == "idle-1"));
+        assert!(matches!(cp.try_handle_native("list_events", &json!({"after_id":0,"limit":10}), false).unwrap(), RouteDecision::Handled(v) if v.as_array().unwrap().len() >= 1));
+        assert!(matches!(cp.try_handle_native("delete_task", &json!({"ids":["idle-1","missing-1"]}), false).unwrap(), RouteDecision::Handled(v) if v["deleted"] == "idle-1" && v["affected_ids"].as_array().unwrap().len() == 1 && v["skipped"].as_array().unwrap().len() == 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -428,6 +876,119 @@ mod tests {
         assert!(matches!(cp.try_handle_native("cnl_start", &json!({}), true).unwrap(), RouteDecision::Handled(v) if v["running"] == true));
         assert!(matches!(cp.try_handle_native("cnl_status", &json!({}), true).unwrap(), RouteDecision::Handled(v) if v["state"] == "listening"));
         assert!(matches!(cp.try_handle_native("cnl_stop", &json!({}), true).unwrap(), RouteDecision::Handled(v) if v["running"] == false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_download_directory_populates_free_bytes_and_delete_files_works_natively() {
+        let dir = temp_dir("win_fs_native");
+        seed_v8_db(&dir);
+        let dl_dir = dir.join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let artifact = dl_dir.join("a.zip");
+        let part = dl_dir.join("a.zip.part");
+        std::fs::write(&artifact, b"payload").unwrap();
+        std::fs::write(&part, b"partial").unwrap();
+
+        let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET destination = ?1 WHERE id = 'idle-1'",
+            [dl_dir.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let cp = make_cp(dir.clone());
+        let dir_res = cp.try_handle_native("get_download_directory", &json!({}), false).unwrap();
+        match dir_res {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["valid"], true);
+                assert!(v["free_bytes"].as_u64().is_some_and(|b| b > 0), "expected free_bytes > 0, got {v}");
+            }
+            other => panic!("expected Handled, got {other:?}"),
+        }
+
+        // Active task with delete_files still escalates without touching disk.
+        assert_eq!(
+            cp.try_handle_native("delete_task", &json!({"id":"active-1","delete_files":true,"recycle":false}), false).unwrap(),
+            RouteDecision::ForwardToPython { reason: "active_task_mutation" }
+        );
+
+        // Idle task with delete_files removes both the artifact and .part sidecar natively.
+        let del_res = cp
+            .try_handle_native("delete_task", &json!({"id":"idle-1","delete_files":true,"recycle":false}), false)
+            .unwrap();
+        match del_res {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["deleted"], "idle-1");
+                assert_eq!(v["deleted_files"], 2);
+            }
+            other => panic!("expected Handled, got {other:?}"),
+        }
+        assert!(!artifact.exists());
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_and_delete_missing_tasks_only_removes_confirmed_missing_rows() {
+        let dir = temp_dir("missing_rpc");
+        seed_v8_db(&dir);
+        let dl_dir = dir.join("downloads");
+        let _ = std::fs::create_dir_all(&dl_dir);
+        let present = dl_dir.join("present.bin");
+        std::fs::write(&present, b"still here").unwrap();
+
+        let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+        let dest = dl_dir.to_string_lossy().to_string();
+        let offline = dir.join("unplugged_drive").to_string_lossy().to_string();
+        conn.execute(
+            "INSERT INTO tasks(id,source_url,destination,display_name,state,revision,priority,queue_id,queue_order,created_at,updated_at)
+             VALUES('c-present','https://example.com/1',?1,'present.bin','completed',1,0,'default',0,1.0,1.0),
+                   ('c-gone','https://example.com/2',?1,'gone.bin','completed',1,0,'default',1,1.0,1.0),
+                   ('c-offline','https://example.com/3',?2,'movie.mkv','completed',1,0,'default',2,1.0,1.0)",
+            rusqlite::params![dest, offline],
+        ).unwrap();
+        drop(conn);
+
+        let cp = make_cp(dir.clone());
+        let found = cp.try_handle_native("find_missing_tasks", &json!({}), false).unwrap();
+        match found {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["checked"], 3);
+                assert_eq!(v["missing_ids"], json!(["c-gone"]));
+            }
+            other => panic!("expected Handled, got {other:?}"),
+        }
+
+        // Requesting deletion of both present and gone removes ONLY c-gone.
+        let deleted = cp
+            .try_handle_native("delete_missing_tasks", &json!({"ids":["c-present","c-gone","c-offline"]}), false)
+            .unwrap();
+        match deleted {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["affected_ids"], json!(["c-gone"]));
+                assert_eq!(v["deleted_count"], 1);
+            }
+            other => panic!("expected Handled, got {other:?}"),
+        }
+        assert!(present.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stealth_sandbox_status_handled_natively_without_waking_python() {
+        let dir = std::env::temp_dir().join(format!("cp_stealth_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cp = make_cp(dir.clone());
+        let res = cp.try_handle_native("stealth_sandbox_status", &json!({}), false).unwrap();
+        match res {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["active"], json!(false));
+                assert_eq!(v["sandbox_dir"], Value::Null);
+            }
+            other => panic!("expected Handled, got {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

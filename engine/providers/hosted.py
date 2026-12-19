@@ -506,13 +506,13 @@ class KrakenfilesProvider(HostedProvider):
 
 
 class CyberdropProvider(HostedProvider):
-    id, hosts = "cyberdrop", ("cyberdrop.me", "cyberdrop.to")
+    id, hosts = "cyberdrop", ("cyberdrop.me", "cyberdrop.to", "cyberdrop.cr")
 
     @classmethod
     def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         result = []
-        for index, candidate in enumerate(_links(body, final, ("cyberdrop.me", "cyberdrop.to", "cyberdrop.cc"))):
+        for index, candidate in enumerate(_links(body, final, ("cyberdrop.me", "cyberdrop.to", "cyberdrop.cr", "cyberdrop.cc"))):
             if any(part in candidate.lower() for part in ("/a/", "/f/", ".jpg", ".jpeg", ".png", ".mp4", ".zip", ".mkv")):
                 name = urllib.parse.urlsplit(candidate).path.rsplit("/", 1)[-1] or f"file-{index}"
                 result.append(cls._item(url, f"cyberdrop:{index}:{candidate}", name, candidate, metadata={"type": "file", "mode": "tree"}))
@@ -528,7 +528,7 @@ class CyberdropProvider(HostedProvider):
             if not items: raise NeedsUser("No Cyberdrop files are selected", "file_selection")
             return items
         body, final, _ = _fetch(url, secrets)
-        direct = next((candidate for candidate in _links(body, final, ("cyberdrop.me", "cyberdrop.to", "cyberdrop.cc")) if "/f/" in candidate or "." in urllib.parse.urlsplit(candidate).path.rsplit("/", 1)[-1]), None)
+        direct = next((candidate for candidate in _links(body, final, ("cyberdrop.me", "cyberdrop.to", "cyberdrop.cr", "cyberdrop.cc")) if "/f/" in candidate or "." in urllib.parse.urlsplit(candidate).path.rsplit("/", 1)[-1]), None)
         if not direct: raise ProviderUnavailable("Cyberdrop file link was not present")
         name = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or "download"
         return [cls._item(url, urllib.parse.urlsplit(direct).path, name, direct, metadata={"type": "file"})]

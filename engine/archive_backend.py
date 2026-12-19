@@ -73,7 +73,7 @@ def find_archive_worker() -> Path | None:
 class ArchiveBackend:
     """Supervises the isolated Rust archive worker over JSON-RPC."""
 
-    def __init__(self) -> None:
+    def __init__(self, password_resolver: Callable[[str], str | None] | None = None) -> None:
         # A call that writes nothing watchable (probe, list) must answer in this time.
         self.call_timeout: float = float(os.environ.get("ARCHIVE_WORKER_TIMEOUT", "3600"))
         # An extraction has no fixed limit (47 GB on a hard drive takes hours); it
@@ -82,6 +82,7 @@ class ArchiveBackend:
         self.progress_interval: float = float(os.environ.get("ARCHIVE_WORKER_PROGRESS_INTERVAL", "3"))
         self.cancel_grace: float = float(os.environ.get("ARCHIVE_WORKER_CANCEL_GRACE", "5"))
         self.release_timeout: float = float(os.environ.get("ARCHIVE_WORKER_RELEASE_TIMEOUT", "5"))
+        self.password_resolver = password_resolver
 
     @staticmethod
     def _path_locked(path: Path) -> bool:
@@ -185,7 +186,8 @@ class ArchiveBackend:
         return find_archive_worker() is not None
 
     def call(self, method: str, params: dict[str, Any], control=None, *,
-             watch: Path | None = None, progress: Callable[[int], None] | None = None) -> dict[str, Any]:
+             watch: Path | None = None, progress: Callable[[int], None] | None = None,
+             progress_detail: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
         """Run one worker request.
 
         With `watch` (the staging folder of an extraction) the call has no fixed
@@ -210,18 +212,52 @@ class ArchiveBackend:
         stdout_chunks: list[str] = []
         stderr_chunks: list[str] = []
         response_ready = threading.Event()
+        worker_progress_seen = threading.Event()
+        progress_state = {"last_change": time.monotonic(), "last_bytes": 0}
 
-        def _drain(stream: Any, sink: list[str], signal: threading.Event | None = None) -> None:
+        def _drain_stdout(stream: Any) -> None:
             try:
                 while True:
                     line = stream.readline()
                     if not line:
                         break
-                    sink.append(line)
-                    if signal is not None:
-                        signal.set()
+                    stripped = line.strip()
+                    if stripped:
+                        try:
+                            msg = json.loads(stripped)
+                        except Exception:
+                            msg = None
+                        if isinstance(msg, dict) and msg.get("method") == "progress" and "id" not in msg:
+                            worker_progress_seen.set()
+                            progress_state["last_change"] = time.monotonic()
+                            p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                            extracted = int(p.get("extracted_bytes") or 0)
+                            progress_state["last_bytes"] = max(progress_state["last_bytes"], extracted)
+                            if progress_detail is not None:
+                                try:
+                                    progress_detail(p)
+                                except Exception as cb_err:
+                                    logger.warning("archive progress_detail callback failed: %s", cb_err)
+                            elif progress is not None and extracted > 0:
+                                try:
+                                    progress(extracted)
+                                except Exception as cb_err:
+                                    logger.warning("archive progress callback failed: %s", cb_err)
+                            continue
+                    stdout_chunks.append(line)
+                    response_ready.set()
             except Exception as err:
-                logger.warning("archive worker pipe drain failed: %s", err)
+                logger.warning("archive worker stdout drain failed: %s", err)
+
+        def _drain_stderr(stream: Any) -> None:
+            try:
+                while True:
+                    line = stream.readline()
+                    if not line:
+                        break
+                    stderr_chunks.append(line)
+            except Exception as err:
+                logger.warning("archive worker stderr drain failed: %s", err)
 
         try:
             assert process.stdin is not None and process.stdout is not None and process.stderr is not None
@@ -229,8 +265,8 @@ class ArchiveBackend:
             process.stdin.flush()
             # Drain both pipes concurrently so a verbose worker can never block on
             # a full OS pipe buffer while the supervisor waits for the response.
-            out_reader = threading.Thread(target=_drain, args=(process.stdout, stdout_chunks, response_ready), daemon=True)
-            err_reader = threading.Thread(target=_drain, args=(process.stderr, stderr_chunks), daemon=True)
+            out_reader = threading.Thread(target=_drain_stdout, args=(process.stdout,), daemon=True)
+            err_reader = threading.Thread(target=_drain_stderr, args=(process.stderr,), daemon=True)
             out_reader.start()
             err_reader.start()
             deadline = time.time() + self.call_timeout
@@ -243,7 +279,14 @@ class ArchiveBackend:
                     raise DownloadCanceled()
                 if watch is not None:
                     now = time.monotonic()
-                    if now >= next_probe:
+                    if worker_progress_seen.is_set():
+                        # Worker streams live JSON-RPC progress notifications; no os.walk needed.
+                        if now - progress_state["last_change"] > self.stall_timeout:
+                            self._terminate_process_tree(process)
+                            raise ArchiveStalled(
+                                f"extraction stalled: nothing new written for {self.stall_timeout / 60:.0f} min "
+                                f"({_format_bytes(max(0, progress_state['last_bytes']))} extracted)")
+                    elif now >= next_probe:
                         next_probe = now + self.progress_interval
                         size = _tree_bytes(watch) if watch.exists() else 0
                         if size != last_size:
@@ -293,11 +336,16 @@ class ArchiveBackend:
             raise RuntimeError("archive-worker returned no response")
         response = json.loads(lines[-1])
         if response.get("error"):
+            err_code = response["error"].get("code")
             message = str(response["error"].get("message", "archive operation failed"))
             if stderr.strip():
                 logger.warning("archive-worker %s reported an error: %s", method, stderr.strip())
-            if response["error"].get("code") == "ARCHIVE_NO_SPACE":
+            if err_code == "ARCHIVE_NO_SPACE":
                 raise ArchiveNoSpace(message)
+            if err_code == "ARCHIVE_WRONG_PASSWORD":
+                raise NeedsUser("archive password is incorrect", action="archive_password")
+            if err_code == "ARCHIVE_PASSWORD_REQUIRED":
+                raise NeedsUser("archive password is required", action="archive_password")
             lowered = message.casefold()
             if any(marker in lowered for marker in ("password", "encrypted archive", "encrypted zip", "requires a supervisor-resolved secret")):
                 raise NeedsUser("archive password is required", action="archive_password")
@@ -307,8 +355,24 @@ class ArchiveBackend:
         self._ensure_handles_released(params, method)
         return response.get("result") or {}
 
+    def _resolve_password(self, password_ref: str | None, password: str | None) -> str | None:
+        if password:
+            return password
+        if password_ref and self.password_resolver is not None:
+            try:
+                resolved = self.password_resolver(password_ref)
+                if resolved:
+                    return resolved
+            except Exception as exc:
+                logger.warning("archive password_ref resolution failed: %s", exc)
+        return None
+
     def _params(self, path: str | Path, **kwargs: Any) -> dict[str, Any]:
-        return {"path": str(Path(path).resolve()), **kwargs}
+        password = self._resolve_password(kwargs.get("password_ref"), kwargs.pop("password", None))
+        params: dict[str, Any] = {"path": str(Path(path).resolve()), **kwargs}
+        if password is not None:
+            params["password"] = password
+        return params
 
     @staticmethod
     def _archive_policy(policy: dict[str, Any] | None) -> dict[str, Any]:
@@ -322,14 +386,52 @@ class ArchiveBackend:
             "minimum_free_space": int(policy.get("min_free_space", policy.get("minimum_free_space", 1024**3))),
         }
 
-    def probe(self, path: str | Path, password_ref: str | None = None, policy: dict[str, Any] | None = None) -> dict[str, Any]:
-        return self.call("probe", self._params(path, password_ref=password_ref, policy=self._archive_policy(policy)))
+    def probe(
+        self,
+        path: str | Path,
+        password_ref: str | None = None,
+        policy: dict[str, Any] | None = None,
+        *,
+        password: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "probe",
+            self._params(path, password_ref=password_ref, password=password, policy=self._archive_policy(policy)),
+        )
 
-    def list(self, path: str | Path, password_ref: str | None = None, policy: dict[str, Any] | None = None) -> dict[str, Any]:
-        return self.call("list", self._params(path, password_ref=password_ref, policy=self._archive_policy(policy)))
+    def list(
+        self,
+        path: str | Path,
+        password_ref: str | None = None,
+        policy: dict[str, Any] | None = None,
+        *,
+        password: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "list",
+            self._params(path, password_ref=password_ref, password=password, policy=self._archive_policy(policy)),
+        )
 
-    def test(self, path: str | Path, password_ref: str | None = None, policy: dict[str, Any] | None = None, control=None) -> dict[str, Any]:
-        return self.call("test", self._params(path, password_ref=password_ref, job_id=f"test-{os.getpid()}", policy=self._archive_policy(policy)), control)
+    def test(
+        self,
+        path: str | Path,
+        password_ref: str | None = None,
+        policy: dict[str, Any] | None = None,
+        control=None,
+        *,
+        password: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "test",
+            self._params(
+                path,
+                password_ref=password_ref,
+                password=password,
+                job_id=f"test-{os.getpid()}",
+                policy=self._archive_policy(policy),
+            ),
+            control,
+        )
 
     def extract(
         self,
@@ -340,6 +442,9 @@ class ArchiveBackend:
         control=None,
         job_id: str | None = None,
         progress: Callable[[int], None] | None = None,
+        *,
+        password: str | None = None,
+        progress_detail: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         # job_id is append-only: durable jobs pass their store id so the worker's
         # completion sentinel is addressable across restarts.
@@ -351,10 +456,12 @@ class ArchiveBackend:
                 path,
                 output_directory=str(output),
                 password_ref=password_ref,
+                password=password,
                 job_id=job_id,
                 policy=self._archive_policy(policy),
             ),
             control,
             watch=staging_directory_path(output, job_id),
             progress=progress,
+            progress_detail=progress_detail,
         )

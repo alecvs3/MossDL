@@ -13,8 +13,8 @@ from .rust_session import find_transfer_core
 from .route_http import proxy_url_for
 from .transfer_contracts import BackendCapabilities, TransferResult, result_from_path
 
-_CORE_ERROR_PATTERN = re.compile(r"^(THROTTLED|RETRYABLE|AUTH):(\d{3}):(\d+(?:\.\d+)?)")
-_CORE_ERROR_CATEGORIES = {"THROTTLED": "throttle", "RETRYABLE": "retryable", "AUTH": "auth"}
+_CORE_ERROR_PATTERN = re.compile(r"^(QUOTA|THROTTLED|RETRYABLE|AUTH|HTTP):(\d{3}):(\d+(?:\.\d+)?)")
+_CORE_ERROR_CATEGORIES = {"QUOTA": "quota", "THROTTLED": "throttle", "RETRYABLE": "retryable", "AUTH": "auth", "HTTP": "terminal"}
 
 # Routes the kernel handles for us, where the core connects directly.
 ROUTE_KINDS = ("direct", "system_vpn", "wireguard", "http_proxy", "socks5", "docker_socks5")

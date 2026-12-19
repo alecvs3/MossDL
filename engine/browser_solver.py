@@ -119,18 +119,42 @@ _PAGE_CLASSES_AND_IDS = """() => {
 }"""
 
 
+_INTERSTITIAL_TITLE_MARKERS = (
+    "just a moment",
+    "cloudflare",
+    "checking your browser",
+    "client challenge",
+)
+
+
+def _is_challenge_interstitial_title(title: str) -> bool:
+    low = (title or "").strip().lower()
+    return any(marker in low for marker in _INTERSTITIAL_TITLE_MARKERS)
+
+
 async def hide_ads(page: Any, blocker: Any) -> int:
     """Hide the elements the filter lists' cosmetic rules match on this page.
 
     One rule per selector: a selector the browser does not support would
-    otherwise void every selector grouped with it.
+    otherwise void every selector grouped with it. Swallows strict-CSP /
+    mid-navigation errors so cosmetic ad-hiding never aborts a solver.
     """
-    classes, ids = await page.evaluate(_PAGE_CLASSES_AND_IDS)
-    rules = await asyncio.to_thread(blocker.cosmetic, page.url, classes, ids)
-    selectors = (rules or {}).get("hide_selectors") or []
-    if selectors:
-        await page.add_style_tag(content="\n".join(f"{sel}{{display:none!important}}" for sel in selectors[:5000]))
-    return len(selectors)
+    try:
+        classes, ids = await page.evaluate(_PAGE_CLASSES_AND_IDS)
+        rules = await asyncio.to_thread(blocker.cosmetic, page.url, classes, ids)
+        selectors = (rules or {}).get("hide_selectors") or []
+        if selectors:
+            await page.add_style_tag(content="\n".join(f"{sel}{{display:none!important}}" for sel in selectors[:5000]))
+        return len(selectors)
+    except Exception as exc:
+        telemetry_bus.record(
+            level="DEBUG",
+            subsystem="engine:captcha",
+            message=f"[HIDE_ADS_SKIPPED] Cosmetic ad-hide skipped: {exc}",
+            context={"url": getattr(page, "url", None), "error": str(exc)},
+            tier="engine",
+        )
+        return 0
 
 
 class BrowserSolverDaemon:
@@ -578,8 +602,6 @@ class BrowserSolverDaemon:
                 ):
                     await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000))
                     self._notify_stage(task_id, "browser_check", {"engine": engine_name})
-                if blocker is not None:
-                    await hide_ads(page, blocker)
             except Exception as exc:
                 telemetry_bus.record(
                     level="ERROR",
@@ -589,6 +611,9 @@ class BrowserSolverDaemon:
                     tier="engine",
                 )
                 return {"success": False, "engine": engine_name, "error": f"Browser navigation failed: {exc}"}
+
+            if blocker is not None:
+                await hide_ads(page, blocker)
 
             # Step advance: If page has an advance button (e.g. #method_free on DataNodes), click it
             saw_step_advance = False
@@ -968,7 +993,8 @@ class BrowserSolverDaemon:
                     except Exception:
                         pass
 
-                if not saw_cloudflare_interstitial and ("just a moment" in title.lower() or "cloudflare" in title.lower() or "checking your browser" in title.lower()):
+                is_interstitial_now = _is_challenge_interstitial_title(title)
+                if not saw_cloudflare_interstitial and is_interstitial_now:
                     saw_cloudflare_interstitial = True
 
                 if turnstile_token:
@@ -990,11 +1016,11 @@ class BrowserSolverDaemon:
                     resolved = True
                     harvested_cookies = cookies
                     break
-                elif saw_cloudflare_interstitial and ("Just a moment" not in title and "Cloudflare" not in title and title != ""):
+                elif saw_cloudflare_interstitial and (not is_interstitial_now and title != ""):
                     resolved = True
                     harvested_cookies = cookies
                     break
-                elif elapsed >= 5.0 and not saw_turnstile and not saw_step_advance and not has_turnstile_widget:
+                elif elapsed >= 5.0 and not saw_turnstile and not saw_step_advance and not has_turnstile_widget and not is_interstitial_now:
                     resolved = True
                     harvested_cookies = cookies
                     break
@@ -1007,6 +1033,13 @@ class BrowserSolverDaemon:
                 ua_val = ""
                 try:
                     ua_val = await page.evaluate("navigator.userAgent")
+                except Exception:
+                    pass
+                try:
+                    solved_html = await page.content()
+                    if solved_html:
+                        from .media_hydrator import cache_solved_html
+                        cache_solved_html(url, solved_html)
                 except Exception:
                     pass
                 clearance_cache.set_clearance(

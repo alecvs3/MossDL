@@ -119,6 +119,36 @@ def normalize_package_name(base_name: str) -> str:
     return s or base_name
 
 
+def apply_multipart_grouping(results: list["MatrixElement"], *, boost_score: bool = True) -> None:
+    """Group multipart archive items by (host, multipart_base) and clear false positives (len < 2)."""
+    host_base_counts: dict[tuple[str, str], list[MatrixElement]] = {}
+    for elem in results:
+        if elem.is_multipart and elem.multipart_base:
+            key = (elem.host, elem.multipart_base)
+            host_base_counts.setdefault(key, []).append(elem)
+
+    for (host, base), items in host_base_counts.items():
+        if len(items) >= 2:
+            total_parts = max(len(items), max((it.multipart_part for it in items), default=len(items)))
+            pkg_name = normalize_package_name(base)
+            for it in items:
+                it.multipart_total = total_parts
+                it.package_name = pkg_name
+                it.mirror_host = host
+                if boost_score:
+                    it.score = min(100, it.score + 15)
+                    if it.score >= 70:
+                        it.category = "high_utility"
+        else:
+            for it in items:
+                it.is_multipart = False
+                it.multipart_base = ""
+                it.multipart_part = 0
+                it.multipart_total = 0
+                it.multipart_format = ""
+                it.package_name = ""
+
+
 @dataclass
 class MatrixElement:
     id: str
@@ -167,6 +197,7 @@ class MatrixElement:
     track_number: int | None = None
     quality_badge: str | None = None
     media_options: dict[str, Any] | None = None
+    item_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -208,6 +239,7 @@ class MatrixElement:
             is_chrome=bool(data.get("is_chrome", False)),
             element_id=str(data.get("element_id") or ""),
             element_classes=list(data.get("element_classes") or []),
+            item_id=str(data["item_id"]) if data.get("item_id") is not None else None,
         )
 
 
@@ -716,31 +748,7 @@ class ElementScorer:
             seen_ids.add(item.id)
 
         # 3. Multi-part grouping by host with strict false-positive prevention (len >= 2)
-        host_base_counts: dict[tuple[str, str], list[MatrixElement]] = {}
-        for elem in results:
-            if elem.is_multipart and elem.multipart_base:
-                key = (elem.host, elem.multipart_base)
-                host_base_counts.setdefault(key, []).append(elem)
-
-        for (host, base), items in host_base_counts.items():
-            if len(items) >= 2:
-                total_parts = max(len(items), max((it.multipart_part for it in items), default=len(items)))
-                pkg_name = normalize_package_name(base)
-                for it in items:
-                    it.multipart_total = total_parts
-                    it.package_name = pkg_name
-                    it.mirror_host = host
-                    it.score = min(100, it.score + 15)
-                    if it.score >= 70:
-                        it.category = "high_utility"
-            else:
-                for it in items:
-                    it.is_multipart = False
-                    it.multipart_base = ""
-                    it.multipart_part = 0
-                    it.multipart_total = 0
-                    it.multipart_format = ""
-                    it.package_name = ""
+        apply_multipart_grouping(results, boost_score=True)
 
         # 4. Rust-native structural ranking, archive-set clustering & cross-host
         # mirror entity resolution (falls back to pure-Python parity helper when

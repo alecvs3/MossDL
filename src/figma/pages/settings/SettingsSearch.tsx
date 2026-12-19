@@ -20,6 +20,7 @@ export function SettingsSearchBox({ query, onChange, onOpenFirst }: {
       <Icon d={ic.search} size={12} />
       <input
         ref={ref}
+        data-search-input="true"
         value={query}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {

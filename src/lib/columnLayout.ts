@@ -209,7 +209,7 @@ export function isDefaultState(defs: ColumnDef[], state: ColumnState): boolean {
 }
 
 /** The flexible column keeps this much until every other column is at its minimum. */
-const FLEX_COMFORT = 260;
+const FLEX_COMFORT = 200;
 
 /**
  * Fits tracks to the viewport without altering the user's preferred sizes: the
@@ -254,10 +254,10 @@ export function fitToWidth(defs: ColumnDef[], state: ColumnState, available: num
 }
 
 /** Drops low-priority columns until the minimums fit. What the user hid is not touched. */
-export function dropToWidth(defs: ColumnDef[], state: ColumnState, available: number): ColumnState {
+export function dropToWidth(defs: ColumnDef[], state: ColumnState, available: number, hold?: string): ColumnState {
   let next = state;
   const smallest = () => visibleColumns(defs, next).reduce(
-    (total, def) => total + (canResize(def) ? def.minSize ?? DEFAULT_MIN_SIZE : columnSize(def, next)), 0);
+    (total, def) => total + (canResize(def) && def.id !== hold ? def.minSize ?? DEFAULT_MIN_SIZE : columnSize(def, next)), 0);
   const order = defs.filter((def) => def.dropOrder !== undefined).sort((a, b) => a.dropOrder! - b.dropOrder!);
   for (const def of order) {
     if (smallest() <= available) break;
@@ -274,7 +274,7 @@ export function dropToWidth(defs: ColumnDef[], state: ColumnState, available: nu
  * dragged (see `fitToWidth`).
  */
 export function fitLayout(defs: ColumnDef[], state: ColumnState, room: (count: number) => number, hold?: string) {
-  const kept = dropToWidth(defs, state, room(visibleColumns(defs, state).length));
+  const kept = dropToWidth(defs, state, room(visibleColumns(defs, state).length), hold);
   const columns = visibleColumns(defs, kept);
   const available = room(columns.length);
   const fitted = fitToWidth(defs, kept, available, hold);

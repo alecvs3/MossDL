@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration "binaries": MossDL's own Windows executables,
+  signed BEFORE Tauri bundles them into the NSIS/MSI installers so that every
+  installed MossDL program file carries a verified Authenticode signature.
+
+  Third-party PyInstaller DLLs and runtimes are intentionally excluded.
+  Every binary listed below embeds Windows VERSIONINFO with
+  ProductName="MossDL" and ProductVersion="${version}" (SignPath Foundation
+  metadata restrictions).
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="MossDL" product-version="${version}">
+      <include path="MossDL.exe" />
+      <include path="transfer-core.exe" />
+      <include path="archive-worker.exe" />
+      <include path="mossdl-native-host.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

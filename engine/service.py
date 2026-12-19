@@ -35,6 +35,7 @@ from .flaresolverr_client import FlareSolverrClient
 from .limits import ResourceManager, SchedulerPolicy, is_local_outcome, normalize_bandwidth_rate
 from .concurrency_auditor import concurrency_auditor
 from .host_control import DEFAULT_MODE as _HOST_CONTROL_DEFAULT, MODES as _HOST_CONTROL_MODES, host_control
+from .settings_schema import ui_setting_defaults as _schema_ui_setting_defaults, validate_ui_setting as _validate_ui_setting
 from .storage_concurrency import StorageHostConcurrencyManager
 from .rust_backend import RustTransferBackend
 from .models import ArchiveJob, DownloadTask, TransferLease
@@ -316,6 +317,12 @@ def _redact_diagnostic(value: Any) -> Any:
 
 def _normalize_input_url(value: Any) -> str:
     url = str(value or "").strip()
+    if url.lower().startswith(("thunder://", "flashget://", "qqdl://")):
+        from .link_unwrap import unwrap_link
+        unwrapped = unwrap_link(url)
+        if not unwrapped:
+            raise ValueError("invalid or disallowed wrapped download URL")
+        url = unwrapped
     if url.startswith("//"):
         url = "https:" + url
     elif "://" not in url:
@@ -427,7 +434,9 @@ class EngineService:
         set_ad_blocker(lambda: self._adblock() if self._ui_settings()["network"].get("adblock", True) else None)
         self._sync_active_route()
         self.fallback = ProviderFallback(self.store)
-        self.archive_backend = ArchiveBackend()
+        self.archive_backend = ArchiveBackend(
+            password_resolver=lambda ref: self.secrets.resolve_operation(ref),
+        )
         initial_ui_settings = self._ui_settings()
         general = initial_ui_settings["general"]
         network = initial_ui_settings["network"]
@@ -502,7 +511,9 @@ class EngineService:
         self.archive_orchestrator = ArchiveOrchestrator(self.archive_backend)
         stored_flare = str(self.store.get_setting("flaresolverr_endpoint", "http://127.0.0.1:8191"))
         self.flaresolverr = FlareSolverrClient(endpoint=stored_flare)
-        self.shortlink_resolver = RecursiveShortlinkResolver(self.captcha, flaresolverr=self.flaresolverr)
+        self.shortlink_resolver = RecursiveShortlinkResolver(
+            self.captcha, flaresolverr=self.flaresolverr, plugins=self.plugins
+        )
         self.resolution_broker = ResolutionBroker(self.store)
         self.session_broker = SessionBroker()
         self._host_sessions: dict[str, dict[str, Any]] = {}
@@ -727,6 +738,11 @@ class EngineService:
         self._clipboard_watcher.stop()
         self._cnl_server.stop()
         concurrency_auditor.close()
+        try:
+            from . import rust_session
+            rust_session.session().close()
+        except Exception:
+            pass
         telemetry_bus.flush(close=True)
         try:
             from .http_client import close_sessions
@@ -885,59 +901,10 @@ class EngineService:
 
     @staticmethod
     def _ui_setting_defaults() -> dict[str, dict[str, Any]]:
-        return {
-            "general": {
-                "autoStart": True, "systemTray": True, "startWithWindows": False,
-                "clearOnExit": False, "clearOnStartup": False, "confirmClear": True, "hotkeys": "", "savePath": "", "maxConcurrent": _DEFAULT_MAX_CONCURRENT, "clipboardWatcher": False, "clickNLoad": False,
-                "retryFailed": True, "retryCount": 3, "onboardingCompleted": False,
-                "autoExtractArchives": True, "packageSubfolder": True, "deleteArchivesAfterExtract": True,
-                # Which breaker gates hosts: "python", "shadow" (Python decides, Rust
-                # is compared) or "rust" (engine/host_control.py).
-                "hostControl": _HOST_CONTROL_DEFAULT,
-            },
-            "network": {
-                "speedLimit": False, "speedLimitVal": 10, "proxy": False, "proxyAddr": "",
-                "connectionsPerFile": 8, "timeoutSeconds": 30,
-                # Ad blocking on uBlock Origin's lists; fullLists fetches them
-                # (about 4 MB, weekly), otherwise the built-in domain list is used.
-                "adblock": True, "adblockFullLists": True,
-            },
-            "appearance": {
-                "acrylic": True, "rowSize": "medium", "showSpeeds": True, "colorAccent": "#0078D4",
-                "themeName": "midnight",
-                "colorMode": "Dark", "language": "English (US)", "uiScale": "Auto",
-                "autoFullscreenScale": True,
-            },
-            "notifications": {
-                "notifComplete": True, "notifFailed": True, "notifPause": False, "notifSound": True,
-                "soundPreset": "Windows Notify",
-            },
-            "captcha": {
-                "captchaAcknowledged": False, "captchaMaster": False, "captchaAutoSkip": True,
-                "captchaAutoSkipSecs": 30, "captchaSound": False, "captchaAudio": True,
-                "captchaHcaptcha": True, "captchaRecaptcha": True, "captchaPositional": False,
-                "captcha2captcha": False, "captchaFlare": False,
-                "captchaFlareEndpoint": "http://127.0.0.1:8191",
-                "captchaAutoOpenManual": False, "captchaShowAutoBanner": True,
-                "captchaAutoSolve": False, "captchaAutoSolveExplore": True,
-            },
-            "routes": {"routeType": "Direct", "activeLocation": "auto",
-                       # Quota handling: rotate to another route, which kinds may be used.
-                       "autoSwitchOnQuota": True, "switchIncludesProxies": True, "allowDirectFallback": True},
-            "media": {
-                "mediaMode": "video_audio",
-                "mediaMaxResolution": "best",
-                "mediaContainer": "auto",
-                "mediaAudioFormat": "best",
-                "mediaAudioBitrate": "192",
-                "mediaSubtitles": "off",
-                "mediaSubtitleLang": "en",
-                "mediaEmbedMetadata": True,
-                "mediaPlaylist": "single",
-                "mediaFfmpegPath": "",
-                "mediaCookiesBrowser": "",
-            },
-        }
+        defaults = _schema_ui_setting_defaults()
+        defaults["general"]["maxConcurrent"] = _DEFAULT_MAX_CONCURRENT
+        defaults["general"]["hostControl"] = _HOST_CONTROL_DEFAULT
+        return defaults
 
     def _ui_settings(self) -> dict[str, dict[str, Any]]:
         defaults = self._ui_setting_defaults()
@@ -969,19 +936,7 @@ class EngineService:
             for key, value in values.items():
                 if key not in settings[section]:
                     raise ValueError(f"unknown UI setting: {section}.{key}")
-                if isinstance(settings[section][key], bool) and not isinstance(value, bool):
-                    raise ValueError(f"{section}.{key} must be boolean")
-                if isinstance(settings[section][key], int) and not isinstance(settings[section][key], bool) and (isinstance(value, bool) or not isinstance(value, (int, float))):
-                    raise ValueError(f"{section}.{key} must be numeric")
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    bounds = {
-                        "maxConcurrent": (1, 64), "retryCount": (0, 20),
-                        "speedLimitVal": (0, 102400), "connectionsPerFile": (1, 32),
-                        "timeoutSeconds": (1, 3600), "captchaAutoSkipSecs": (0, 3600),
-                    }
-                    minimum, maximum = bounds.get(key, (None, None))
-                    if minimum is not None and not minimum <= value <= maximum:
-                        raise ValueError(f"{section}.{key} must be between {minimum} and {maximum}")
+                _validate_ui_setting(section, key, value)
                 if key == "hostControl" and value not in _HOST_CONTROL_MODES:
                     raise ValueError(f"{section}.{key} must be one of {', '.join(_HOST_CONTROL_MODES)}")
                 settings[section][key] = value
@@ -2181,6 +2136,169 @@ class EngineService:
         if method == "ui_settings_update":
             settings, changed, revision = self._save_ui_settings(params.get("settings", {}))
             return {"settings": settings, "changed": changed, "revision": revision}
+        if method == "settings_export":
+            from .settings_export import export_settings, export_settings_text
+            current = self._ui_settings()
+            return {"bundle": export_settings(current), "text": export_settings_text(current)}
+        if method == "settings_import_preview":
+            from .settings_export import compute_settings_diff, parse_import_bundle
+            raw = params.get("bundle") if params.get("bundle") is not None else params.get("text", "")
+            accepted, unknown = parse_import_bundle(raw)
+            diffs = compute_settings_diff(self._ui_settings(), accepted)
+            return {
+                "diffs": [
+                    {
+                        "section": d.section,
+                        "key": d.key,
+                        "current_value": d.current_value,
+                        "incoming_value": d.incoming_value,
+                        "default_checked": d.default_checked,
+                        "warning": d.warning,
+                    }
+                    for d in diffs
+                ],
+                "unknown_sections": sorted(unknown.keys()),
+            }
+        if method == "settings_import_apply":
+            from .settings_export import apply_selected_diff, compute_settings_diff, parse_import_bundle
+            raw = params.get("bundle") if params.get("bundle") is not None else params.get("text", "")
+            accepted, _unknown = parse_import_bundle(raw)
+            diffs = compute_settings_diff(self._ui_settings(), accepted)
+            raw_selected = params.get("selected")
+            if isinstance(raw_selected, list):
+                selected = {
+                    (str(item["section"]), str(item["key"]))
+                    for item in raw_selected
+                    if isinstance(item, dict) and "section" in item and "key" in item
+                }
+            else:
+                selected = {(d.section, d.key) for d in diffs if d.default_checked}
+            updated = apply_selected_diff(self._ui_settings(), diffs, selected)
+            merged_patch: dict[str, dict[str, Any]] = {}
+            for d in diffs:
+                if (d.section, d.key) in selected:
+                    merged_patch.setdefault(d.section, {})[d.key] = updated[d.section][d.key]
+            settings, changed, revision = self._save_ui_settings(merged_patch)
+            return {"settings": settings, "changed": changed, "revision": revision, "applied_count": len(selected)}
+        if method == "import_links_from_text":
+            from .link_unwrap import extract_links_from_text, parse_ef2_blocks, parse_shortcut_file_text
+            text = str(params.get("text") or "")
+            existing = params.get("existing_urls")
+            known = [str(u) for u in existing] if isinstance(existing, list) else [t.source_url for t in self.store.list()]
+            shortcut = parse_shortcut_file_text(text)
+            ef2 = parse_ef2_blocks(text)
+            if ef2:
+                return {
+                    "kind": "ef2",
+                    "entries": [
+                        {"url": e.url, "filename": e.filename, "referer": e.referer, "user_agent": e.user_agent}
+                        for e in ef2
+                    ],
+                }
+            if shortcut:
+                return {"kind": "shortcut", "urls": [shortcut]}
+            return {"kind": "text", "urls": extract_links_from_text(text, existing_urls=known)}
+        if method == "grabber_expand_url":
+            from .grabbers import fetch_github_release_assets, parse_github_release_url, parse_huggingface_url
+            url = _normalize_input_url(params.get("url"))
+            if parse_github_release_url(url):
+                assets, skipped = fetch_github_release_assets(url)
+                return {
+                    "source": "github_release",
+                    "url": url,
+                    "skipped": skipped,
+                    "assets": [
+                        {"name": a.name, "relative_path": a.relative_path, "url": a.url, "size": a.size, "sha256": a.sha256}
+                        for a in assets
+                    ],
+                }
+            hf = parse_huggingface_url(url)
+            if hf:
+                kind, owner, repo, rev, subpath = hf
+                return {"source": "huggingface", "kind": kind, "owner": owner, "repo": repo, "revision": rev, "subpath": subpath, "assets": []}
+            raise ValueError("URL is not a supported GitHub release or Hugging Face repository")
+        if method == "export_unfinished_bundle":
+            from .portable_part import export_unfinished_bundle
+            task = self.store.get(str(params.get("task_id") or ""))
+            if not task:
+                raise KeyError("task not found")
+            bundle_path = Path(str(params.get("bundle_path") or "")).expanduser()
+            part_path = Path(str(params.get("part_path") or "")) if params.get("part_path") else (Path(task.destination) / f"{task.display_name or 'download'}.part")
+            journal_path = Path(str(params.get("journal_path") or "")) if params.get("journal_path") else part_path.with_name(part_path.name + ".ranges.json")
+            out = export_unfinished_bundle(
+                part_path, journal_path,
+                {"url": task.source_url, "display_name": task.display_name, "size": task.size, "category": task.category},
+                bundle_path,
+            )
+            return {"bundle_path": str(out)}
+        if method == "import_unfinished_bundle":
+            from .portable_part import import_unfinished_bundle
+            bundle_path = Path(str(params.get("bundle_path") or "")).expanduser()
+            dest_dir = Path(effective_directory(params.get("destination") or self.store.get_setting("download_directory", str(self.data_dir / "downloads")), self.data_dir, create=True))
+            return import_unfinished_bundle(bundle_path, dest_dir, str(params.get("filename") or "download"))
+        if method == "find_missing_tasks":
+            checked = 0
+            missing_ids: list[str] = []
+            for t in self.store.list():
+                if t.state != "completed":
+                    continue
+                checked += 1
+                p = self._completed_task_primary_path(t)
+                if p is not None and p.parent.is_dir() and not p.exists():
+                    missing_ids.append(t.id)
+            return {"missing_ids": missing_ids, "checked": checked}
+        if method == "delete_missing_tasks":
+            requested = set(str(x) for x in params.get("ids", [])) if isinstance(params.get("ids"), list) else None
+            deleted_ids: list[str] = []
+            skipped: list[dict[str, str]] = []
+            for t in self.store.list():
+                if t.state != "completed":
+                    continue
+                if requested is not None and t.id not in requested:
+                    continue
+                p = self._completed_task_primary_path(t)
+                if p is None or not p.parent.is_dir() or p.exists():
+                    skipped.append({"id": t.id, "reason": "file not confirmed missing"})
+                    continue
+                self.store.delete(t.id)
+                self.events.emit("TaskDeleted", t.id, {"id": t.id})
+                deleted_ids.append(t.id)
+            return {"affected_ids": deleted_ids, "skipped": skipped, "deleted_count": len(deleted_ids)}
+        if method == "debrid_unlock":
+            from .debrid import ALL_DEBRID_PROVIDERS, create_unlocker, mask_direct_url
+            url = _normalize_input_url(params.get("url"))
+            wanted = str(params.get("provider_id") or "").strip().lower()
+            accounts = [
+                acc for acc in self.store.list_accounts()
+                if acc.get("enabled", True)
+                and str(acc.get("provider_id") or "").lower() in ALL_DEBRID_PROVIDERS
+                and (not wanted or str(acc.get("provider_id") or "").lower() == wanted)
+            ]
+            if not accounts:
+                raise ValueError("no enabled debrid account configured")
+            acc = accounts[0]
+            provider_id = str(acc["provider_id"]).lower()
+            secret_ref = str(acc.get("secret_ref") or "")
+            token = self.secrets.resolve_operation(secret_ref) if secret_ref else ""
+            if not token:
+                raise ValueError(f"debrid account for {provider_id} has no stored API token")
+            unlocker = create_unlocker(provider_id)
+            res = unlocker.unlock(url, token)
+            self.telemetry.info(
+                "debrid_unlock",
+                f"Unlocked via {provider_id}: {mask_direct_url(res.direct_url)}",
+                provider=provider_id,
+            )
+            return {
+                "unlocked": True,
+                "provider_id": provider_id,
+                "filename": res.filename,
+                "size": res.size,
+                "host": res.host,
+                "masked_url": mask_direct_url(res.direct_url),
+            }
+        if method in {"aria2_status", "aria2_start", "aria2_stop"}:
+            return {"running": False, "host": "127.0.0.1", "port": 0, "allow_origin_all": False, "error": "handled by native Rust control plane"}
         if method in {"backend_canary_status", "transfer_canary_status"}:
             return self._canary_status()
         if method in {"backend_canary_update", "transfer_canary_update"}:
@@ -3382,7 +3500,13 @@ class EngineService:
             return self.store.list_hashes(params["task_id"])
         if method == "get_download_directory":
             value = self.store.get_setting("download_directory", str(self.data_dir / "downloads"))
-            return validate_directory(value, self.data_dir, create=False)
+            info = validate_directory(value, self.data_dir, create=False)
+            free_bytes = info.get("free_bytes")
+            if isinstance(free_bytes, int):
+                reserved = self.resources.disk_ledger.reserved_for(Path(info["path"]))
+                info["reserved_bytes"] = reserved
+                info["usable_bytes"] = max(0, free_bytes - reserved)
+            return info
         if method == "set_download_directory":
             value = effective_directory(params.get("directory"), self.data_dir, create=True)
             self.store.set_setting("download_directory", value)
@@ -4629,8 +4753,15 @@ class EngineService:
                         self._package_autosolve_armed.discard(deleted_pkey)
                         self._package_solve_inflight.discard(deleted_pkey)
                         self._multipart_transfer_events.pop(deleted_pkey, None)
-                if delete_files:
-                    self._delete_task_files(task)
+                should_clean_files = bool(delete_files) or task.state != "completed"
+                if should_clean_files:
+                    self._delete_task_files(task, include_final=bool(delete_files))
+                    if fut is not None and not fut.done():
+                        pending = getattr(self, "_pending_file_cleanup", None)
+                        if pending is None:
+                            pending = {}
+                            self._pending_file_cleanup = pending
+                        pending[tid] = (task, bool(delete_files))
                 self.events.emit("TaskDeleted", tid, {"id": tid})
                 deleted_ids.append(tid)
                 affected_all.append(tid)
@@ -4643,6 +4774,28 @@ class EngineService:
                 "revision": last_rev,
             }
         raise KeyError(f"unknown engine method: {method}")
+
+    @staticmethod
+    def _completed_task_primary_path(task: DownloadTask) -> Path | None:
+        base = Path(task.folder_path or task.destination) if (task.folder_path or task.destination) else None
+        if base is None:
+            return None
+        if task.resolved:
+            first = task.resolved[0]
+            rel = (first.relative_path or "").strip()
+            name = (first.display_name or "").strip()
+            if rel and ".." not in Path(rel).parts and not Path(rel).is_absolute():
+                p = base / rel
+                if name and not p.is_file() and p.name != name:
+                    return p / name
+                return p
+            if name and ".." not in Path(name).parts and not Path(name).is_absolute():
+                return base / name
+        if task.display_name:
+            name = task.display_name.strip()
+            if name and ".." not in Path(name).parts and not Path(name).is_absolute():
+                return base / name
+        return None
 
     @staticmethod
     def _safe_unlink(path: Path) -> bool:
@@ -4717,6 +4870,22 @@ class EngineService:
 
         for target in all_targets:
             self._safe_unlink(target)
+
+        # Clean per-task DASH staging directory (<dest>/.mossdl-staging/<id[:12]>)
+        # and any FFmpeg .<stem>.muxing<ext> temporary output files.
+        if dest.is_dir():
+            staging_dir = (dest / ".mossdl-staging" / task.id[:12]).resolve()
+            try:
+                if staging_dir.is_dir() and dest in staging_dir.parents:
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                staging_root = (dest / ".mossdl-staging").resolve()
+                if staging_root.is_dir() and not any(staging_root.iterdir()):
+                    staging_root.rmdir()
+            except OSError:
+                pass
+            if task.display_name:
+                dn = Path(task.display_name)
+                self._safe_unlink(dest / f".{dn.stem}.muxing{dn.suffix}")
 
         if include_final:
             for d in candidate_dirs:
@@ -4837,7 +5006,7 @@ class EngineService:
         action = {"tasks_pause_all": "pause", "tasks_resume_all": "resume", "tasks_stop_all": "stop"}[method]
         affected: list[str] = []
         skipped: list[dict[str, str]] = []
-        active_states = {"resolving", "preflight", "downloading", "retrying"}
+        active_states = {"resolving", "preflight", "downloading", "verifying", "retrying"}
         for task in self.store.list():
             if action == "pause":
                 if task.state in active_states:
@@ -6475,7 +6644,12 @@ class EngineService:
                                     if task.state in {"queued", "resolving", "preflight", "retrying"}:
                                         is_stalled = True
                                         reason = task.error or task.paused_reason or f"Waiting in {task.state} state"
-                                    elif task.state == "downloading" and (task.completed_bytes or 0) == 0 and (task.speed_bytes_per_second or 0) == 0:
+                                    elif (
+                                        task.state == "downloading"
+                                        and (task.completed_bytes or 0) == 0
+                                        and (task.speed_bytes_per_second or 0) == 0
+                                        and not (isinstance(task.user_challenge, dict) and task.user_challenge.get("waiting_storage_slot"))
+                                    ):
                                         is_stalled = True
                                         reason = "Downloading with 0 bytes transferred (waiting for host stream)"
 
@@ -6620,6 +6794,7 @@ class EngineService:
                     browser_session_ref=(task.browser_context or {}).get("session_ref"),
                     account_ref=(task.browser_context or {}).get("account_ref"),
                     refresh_policy="on_expiry",
+                    item_id=",".join(str(x) for x in task.selected_item_ids) if task.selected_item_ids else None,
                 )
                 target_host = (urlsplit(url_to_resolve).hostname or "").lower()
                 cached_session = self.get_host_session(target_host, task.route_profile_id) if target_host else {}
@@ -6947,9 +7122,18 @@ class EngineService:
             destination_root = Path(task.destination).resolve()
             destination_root.mkdir(parents=True, exist_ok=True)
             required_space = sum(int(item.size or 0) for item in task.resolved)
+            remaining_space = max(0, required_space - int(task.completed_bytes or 0))
             free_space = shutil.disk_usage(destination_root).free
-            if free_space < required_space + self.resources.policy.min_free_space:
-                raise OSError(f"not enough free space for task: need {required_space + self.resources.policy.min_free_space} bytes")
+            margin_space = int(self.resources.policy.min_free_space)
+            allowed, other_reserved = self.resources.disk_ledger.reserve(
+                task.id, destination_root, free_space, remaining_space, margin_space,
+            )
+            if not allowed:
+                need_total = remaining_space + other_reserved + margin_space
+                raise OSError(
+                    f"not enough free space for task: need {need_total} bytes "
+                    f"({free_space} free, {other_reserved} reserved by active downloads)"
+                )
             if not task.resolved:
                 raise ValueError("provider returned no downloadable items")
             if (
@@ -7070,7 +7254,10 @@ class EngineService:
                             concurrency_auditor.update_stream_progress(h, f"{task.id}:{item_index}", count, smoothed_speed)
                             self.storage_concurrency.update_stream(h, f"{task.id}:{item_index}", count, smoothed_speed)
 
+            items_downloaded_count = 0
+
             async def _download_single_item(item_index: int, item: ResolvedItem) -> None:
+                nonlocal items_downloaded_count
                 if task.state != "downloading":
                     self._transition(task, "downloading", "TaskDownloading")
                     self.store.save(task)
@@ -7185,7 +7372,9 @@ class EngineService:
                         finally:
                             self.storage_concurrency.unregister_stream(storage_host, stream_id)
                 total_items = len(task.resolved) if task.resolved else 1
-                is_last_item = (item_index >= total_items - 1)
+                with progress_lock:
+                    items_downloaded_count += 1
+                    is_last_item = (items_downloaded_count >= total_items)
                 sess_log = download_loggers.get(task.id)
                 if sess_log:
                     sess_log.phase = "verifying" if is_last_item else "downloading"
@@ -7362,6 +7551,8 @@ class EngineService:
             metrics.set_integrity(task.integrity_state)
             if task.state != "verifying":
                 self._transition(task, "verifying", "TaskVerifying")
+            if control.cancel.is_set() or task.id in self._deleted_task_ids:
+                raise DownloadCanceled("transfer canceled")
             # Mux DASH video+audio tracks or convert audio via FFmpeg after verification.
             _mux_pp = (
                 ((task.resolved[0].metadata or {}).get("media_mux") or (task.resolved[0].postprocess or {}))
@@ -7390,6 +7581,9 @@ class EngineService:
                 _muxed = await asyncio.to_thread(
                     run_media_postprocess, _track_files, _final_out, _mux_pp, _ff_exe
                 )
+                if control.cancel.is_set() or task.id in self._deleted_task_ids:
+                    self._safe_unlink(_muxed)
+                    raise DownloadCanceled("transfer canceled")
                 # Clean up the per-task staging folder (and parent if empty).
                 _staging_dir = (_dest_root / ".mossdl-staging" / task.id[:12]).resolve()
                 try:
@@ -7556,6 +7750,16 @@ class EngineService:
                     provider=task.provider or attempt_provider,
                 )
                 # Asked again right after carrying an answer: the site rejected it.
+                was_verifying_captcha = isinstance(task.user_challenge, dict) and bool(task.user_challenge.get("verifying"))
+                rej_counts = getattr(self, "_captcha_rejection_counts", None)
+                if rej_counts is None:
+                    rej_counts = {}
+                    self._captcha_rejection_counts = rej_counts
+                if was_verifying_captcha:
+                    rej_counts[task.id] = rej_counts.get(task.id, 0) + 1
+                else:
+                    rej_counts.pop(task.id, None)
+                consecutive_rejections = rej_counts.get(task.id, 0)
                 self._settle_task_challenge(task, False, "the site asked for a captcha again")
                 c_params = exc.params if isinstance(exc, NeedsCaptcha) else dict(raw_challenge if isinstance(raw_challenge, dict) else {})
                 if "sitekey" in c_params and "site_key" not in c_params:
@@ -7643,6 +7847,28 @@ class EngineService:
                             pkey, captcha_host,
                             c_params.get("page_url") or c_params.get("url") or task.source_url or "",
                             challenge_id=challenge.id)
+                    return
+
+                if consecutive_rejections >= 2:
+                    loop_msg = (
+                        f"Site still requested verification after {consecutive_rejections} automated attempts; "
+                        "solve manually or switch VPN/route."
+                    )
+                    telemetry_bus.record(
+                        level="WARN",
+                        subsystem="engine:captcha",
+                        message=f"[CAPTCHA_LOOP_GUARD] Stopping auto-solve loop for task {task.id}: {loop_msg}",
+                        context={"task_id": task.id, "consecutive_rejections": consecutive_rejections, "url": task.source_url},
+                        tier="engine",
+                    )
+                    task.user_challenge = {
+                        **(task.user_challenge if isinstance(task.user_challenge, dict) else {}),
+                        "solver_error": loop_msg,
+                        "auto_solve_halted": True,
+                    }
+                    task.error = loop_msg
+                    self.store.save(task)
+                    self._transition(task, "needs_user", "TaskNeedsUser", loop_msg)
                     return
 
                 # D-03: Do NOT block inside the transfer worker slot while waiting for solver/user!
@@ -7972,6 +8198,14 @@ class EngineService:
                 quota_msg = (f"{prov_label} account quota reached. Change accounts or wait for the quota to reset."
                              if account_quota else f"Download quota reached: Add a {prov_label} account or switch VPN to retry")
                 task.error = quota_msg
+                task.user_action = "quota"
+                task.user_challenge = {
+                    "action": "quota",
+                    "provider": prov_label,
+                    "message": quota_msg,
+                    "scope": "account" if account_quota else "ip",
+                    "retry_after": getattr(exc, "retry_after", None),
+                }
                 self.store.save(task)
                 self._transition(task, "needs_user", "TaskNeedsUser", quota_msg)
                 self._log_task(task, "warn", "quota_needs_user", quota_msg)
@@ -8053,6 +8287,15 @@ class EngineService:
             self._clear_canary_operation(task.id)
             for lease_id in leases:
                 self.store.release_lease(lease_id)
+            pending_cleanup = getattr(self, "_pending_file_cleanup", None)
+            if pending_cleanup:
+                entry = pending_cleanup.pop(task.id, None)
+                if entry is not None:
+                    snap_task, inc_final = entry
+                    try:
+                        self._delete_task_files(snap_task, include_final=inc_final)
+                    except Exception:
+                        pass
             latest = self.store.get(task.id)
             if latest and (latest.state == "queued" or (latest.error and "starved" in latest.error)):
                 pass
@@ -8064,7 +8307,14 @@ class EngineService:
         identity = f"{task.id}|{path.parent}|{info.base_name.casefold()}|{info.format_type}"
         return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
-    def _archive_event(self, event_type: str, job: ArchiveJob, *, reason: str | None = None) -> None:
+    def _archive_event(
+        self,
+        event_type: str,
+        job: ArchiveJob,
+        *,
+        reason: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         payload = {
             "job_id": job.id,
             "package_key": job.package_key,
@@ -8078,8 +8328,13 @@ class EngineService:
         }
         if reason:
             payload["reason"] = reason
+        if extra:
+            for k in ("extracted_bytes", "total_bytes", "extracted_files", "total_files", "speed_bps"):
+                if k in extra and extra[k] is not None:
+                    payload[k] = extra[k]
+        dedupe_suffix = f"{job.revision}:{payload.get('extracted_bytes', job.progress_bytes)}" if extra else str(job.revision)
         self.events.emit(event_type, job.task_id or None, payload,
-                         f"archive:{job.id}:{event_type}:{job.revision}")
+                         f"archive:{job.id}:{event_type}:{dedupe_suffix}")
         if event_type in {"ArchiveFailed", "ArchiveNeedsUser", "ArchiveCanceled"}:
             # The event alone reached only the UI; engine.jsonl said nothing when a
             # 47 GB extraction failed for lack of space, so the log read as a hang.
@@ -8093,7 +8348,7 @@ class EngineService:
                          "error": payload["error"], "reason": reason},
                 tier="engine",
             )
-        self._apply_archive_stage(event_type, job)
+        self._apply_archive_stage(event_type, job, extra=extra)
 
     def _archive_stage_target(self, job: ArchiveJob) -> DownloadTask | None:
         if job.task_id:
@@ -8118,7 +8373,13 @@ class EngineService:
         )
         return None
 
-    def _apply_archive_stage(self, event_type: str, job: ArchiveJob) -> None:
+    def _apply_archive_stage(
+        self,
+        event_type: str,
+        job: ArchiveJob,
+        *,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         stage = lifecycle.ARCHIVE_EVENT_STAGE_MAP.get(event_type)
         if event_type not in lifecycle.ARCHIVE_EVENT_STAGE_MAP:
             telemetry_bus.record(
@@ -8132,6 +8393,10 @@ class EngineService:
         if target is None:
             return
         detail = lifecycle.archive_event_detail(event_type, job.to_dict())
+        if extra:
+            for k in ("extracted_bytes", "total_bytes", "extracted_files", "total_files", "speed_bps"):
+                if k in extra and extra[k] is not None:
+                    detail[k] = extra[k]
         if event_type == "ArchiveQueued":
             detail["parts"] = len(job.part_manifest or [])
         if stage is None:
@@ -8185,6 +8450,12 @@ class EngineService:
         """Sanitize a multipart package base name for use as a subfolder name."""
         if not base_name:
             return "Package"
+        # For split archives like `MyGame.7z.001` / `MyGame.tar.gz.001`, `info.base_name`
+        # still carries the inner archive suffix (`MyGame.7z`); strip it so the output
+        # folder is `MyGame` rather than `MyGame.7z`.
+        single = MultiPartDetector.detect_single_archive(base_name)
+        if single is not None:
+            base_name = single[0]
         sanitized = re.sub(r"[\x00/\\:*?\"<>|]", "_", base_name)
         sanitized = re.sub(r"\.{2,}", ".", sanitized).strip(". ")
         return sanitized or "Package"
@@ -8421,6 +8692,15 @@ class EngineService:
                 continue
             if len(members) < 2:
                 continue
+            if all(self._is_tutorial_demo_task(t) for t in members):
+                telemetry_bus.record(
+                    level="DEBUG",
+                    subsystem="engine:archive",
+                    message=f"[ARCHIVE_SKIPPED_DEMO] Skipping synthetic tutorial demo package {package_key}",
+                    context={"package_key": package_key, "parts": len(members)},
+                    tier="engine",
+                )
+                continue
             if jobs:
                 # `_on_download_completed` would only find this job again and leave
                 # it failed, so the once-per-session retry has to re-queue it here.
@@ -8461,9 +8741,20 @@ class EngineService:
         self._archive_event("ArchiveQueued", queued, reason="reconciled_retry")
         self._schedule_archive_job(job_id)
 
+    @staticmethod
+    def _is_tutorial_demo_task(task: DownloadTask) -> bool:
+        """Identify ephemeral local tutorial showcase downloads (synthetic non-extractable RAR bytes)."""
+        url = str(getattr(task, "source_url", "") or "")
+        if "127.0.0.1:" in url and ("/files/MossDL-Showcase-Pack." in url or "/media/MossDL-4K-Tour-Clip.mp4" in url):
+            return True
+        dest = str(getattr(task, "destination", "") or "").replace("\\", "/").lower()
+        return "/tutorial-demo" in dest
+
     async def _on_download_completed(self, task: DownloadTask) -> None:
         """Create at most one archive job for every completed multipart package."""
         if task.package_key:
+            if self._is_tutorial_demo_task(task):
+                return
             # Use the in-hand task for ITS OWN state. The caller transitions it to
             # `completed` immediately before calling us, and re-reading it from the
             # store raced that write: the last part could fail its own gate check,
@@ -8584,10 +8875,17 @@ class EngineService:
                 )
                 continue
 
-            # Multi-part archives (e.g. .part01.rar, .r00, .7z) extract the archive into the parent folder.
-            # Split binaries (.001) join together and verify.
+            # Multi-part archives (e.g. .part01.rar, .r00, .z01/.zip, and split .7z.001/.zip.001/.tar.*.001)
+            # extract directly via archive-worker's zero-copy VolumeReader / rarchive.
+            # Only non-archive split binaries (e.g. .iso.001, .mkv.001) use BinaryPartJoiner.
             operation = "join_verify"
-            if info.format_type in {"part_archive", "numbered_rar"} and self.archive_backend.available():
+            if self.archive_backend.available() and (
+                info.format_type in {"part_archive", "numbered_rar", "multipart_zip"}
+                or (
+                    info.format_type == "split_binary"
+                    and MultiPartDetector.is_zero_copy_split_archive(info.base_name)
+                )
+            ):
                 operation = "extract"
             job = ArchiveJob(
                 id=str(uuid4()), task_id=task.package_leader_id or task.id, input_path=str(first), output_directory=output_directory,
@@ -8733,8 +9031,10 @@ class EngineService:
                     fresh_extract = True
                     extracting_id = job.id
 
+                    last_persist = [0.0]
+
                     def extraction_progress(staged_bytes: int) -> None:
-                        # Called from the worker's supervising thread every few seconds.
+                        # Fallback callback for external 7z.exe polling.
                         current = self.store.get_archive_job(extracting_id)
                         if not current or current.state != "extracting":
                             return
@@ -8742,9 +9042,33 @@ class EngineService:
                         self._archive_event("ArchiveProgress", self.store.update_archive_job(current),
                                             reason="extracting")
 
+                    def extraction_progress_detail(detail: dict[str, Any]) -> None:
+                        # Real-time ~150 ms stream from archive-worker's atomic counters.
+                        current = self.store.get_archive_job(extracting_id)
+                        if not current or current.state != "extracting":
+                            return
+                        extracted = int(detail.get("extracted_bytes") or 0)
+                        current.progress_bytes = extracted
+                        now = time.monotonic()
+                        if now - last_persist[0] >= 1.5:
+                            last_persist[0] = now
+                            current = self.store.update_archive_job(current)
+                        self._archive_event(
+                            "ArchiveProgress",
+                            current,
+                            reason="extracting",
+                            extra=detail,
+                        )
+
+                    extract_kwargs: dict[str, Any] = {
+                        "job_id": job.id,
+                        "progress": extraction_progress,
+                    }
+                    if isinstance(self.archive_backend, ArchiveBackend):
+                        extract_kwargs["progress_detail"] = extraction_progress_detail
                     result = await asyncio.to_thread(
                         self.archive_backend.extract, source, output, job.password_ref, job.policy, control,
-                        job_id=job.id, progress=extraction_progress)
+                        **extract_kwargs)
                 if not isinstance(result, dict):
                     raise ValueError("archive worker returned an invalid result")
                 reported_output = result.get("output_directory")
@@ -8972,9 +9296,15 @@ class EngineService:
         # flapping task cannot starve healthy sibling parts in the same group.
         base_priority = -(int(task.priority or 0)) if task else 0
         penalty_tier = min(4, int(task.retry_count or 0)) if task else 0
+        async def _guarded_run() -> None:
+            try:
+                await self._run_task_async(task_id, secrets, control, backend_name)
+            finally:
+                self.resources.disk_ledger.release(task_id)
+
         await self._scheduler.submit(
             group,
-            lambda: self._run_task_async(task_id, secrets, control, backend_name),
+            _guarded_run,
             priority=base_priority + penalty_tier * 100,
             dedupe_key=f"task:{task_id}",
         )
@@ -9383,6 +9713,11 @@ class EngineService:
         tier = str(params.get("tier", "ui"))
         req_id = str(params["req_id"]) if isinstance(params.get("req_id"), str) and params["req_id"] else None
         task_id = str(params["task_id"]) if isinstance(params.get("task_id"), str) and params["task_id"] else None
+        interaction_id = (
+            str(params["interaction_id"])
+            if isinstance(params.get("interaction_id"), str) and params["interaction_id"]
+            else None
+        )
         seq_id = telemetry_bus.record(
             level=level,
             subsystem=subsystem,
@@ -9393,6 +9728,7 @@ class EngineService:
             tier=tier,
             req_id=req_id,
             task_id=task_id,
+            interaction_id=interaction_id,
         )
         return {"recorded": True, "seq_id": seq_id}
 
@@ -9446,65 +9782,95 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
             return str(auth.get("token") or auth.get("bearer") or "")
         return str(request.get("token") or "")
 
+    emit_lock = threading.Lock()
+
     def emit(response: dict[str, Any]) -> None:
-        output_stream.write(json.dumps(response, separators=(",", ":")) + "\n")
-        output_stream.flush()
+        line_out = json.dumps(response, separators=(",", ":")) + "\n"
+        with emit_lock:
+            output_stream.write(line_out)
+            output_stream.flush()
+
+    def handle_request(request: dict[str, Any], active_session: dict[str, Any] | None) -> dict[str, Any]:
+        corr_req_id = str(request.get("req_id")) if isinstance(request, dict) and request.get("req_id") else None
+        corr_ix_id = str(request.get("interaction_id")) if isinstance(request, dict) and request.get("interaction_id") else None
+        raw_params = request.get("params") if isinstance(request, dict) else None
+        corr_task_id = None
+        if isinstance(raw_params, dict):
+            tid = raw_params.get("task_id") or raw_params.get("id")
+            if isinstance(tid, str) and tid:
+                corr_task_id = tid
+        with bind_log_context(req_id=corr_req_id, task_id=corr_task_id, interaction_id=corr_ix_id):
+            try:
+                if active_session is None:
+                    if bootstrap_token is not None:
+                        raise PermissionError("stdio hello is required before dispatch")
+                    result = service.dispatch(request["method"], request.get("params", {}))
+                else:
+                    if str(request.get("client_id") or "") != str(active_session["client_id"]):
+                        raise PermissionError("stdio client identity does not match hello")
+                    result = pre_dispatch(service, request, active_session)
+                return {"jsonrpc": "2.0", "id": request.get("id"), "result": result}
+            except Exception as exc:
+                import traceback
+                trace = traceback.format_exc()
+                method_name = request.get("method") if isinstance(request, dict) else "unknown"
+                print(f"[ENGINE ERROR] RPC '{method_name}' failed: {type(exc).__name__}: {exc}\n{trace}", file=sys.stderr, flush=True)
+                telemetry_bus.record(
+                    level="ERROR",
+                    subsystem="engine:rpc",
+                    message=f"RPC '{method_name}' failed: {type(exc).__name__}: {exc}",
+                    context={"method": method_name},
+                    error={"type": type(exc).__name__, "message": _redact_diagnostic(str(exc)), "traceback": trace},
+                    tier="engine",
+                )
+                return {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None, "error": {
+                    "type": type(exc).__name__, "message": _redact_diagnostic(str(exc)), "traceback": trace}}
+
+    concurrent_stdio = input_stream is sys.stdin
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="engine-rpc") if concurrent_stdio else None
 
     try:
         for line in input_stream:
             if not line.strip():
                 continue
-            request = json.loads(line)
-            corr_req_id = str(request.get("req_id")) if isinstance(request, dict) and request.get("req_id") else None
-            raw_params = request.get("params") if isinstance(request, dict) else None
-            corr_task_id = None
-            if isinstance(raw_params, dict):
-                tid = raw_params.get("task_id") or raw_params.get("id")
-                if isinstance(tid, str) and tid:
-                    corr_task_id = tid
-            with bind_log_context(req_id=corr_req_id, task_id=corr_task_id):
+            try:
+                request = json.loads(line)
+            except json.JSONDecodeError as exc:
+                emit({"jsonrpc": "2.0", "id": None, "error": {"type": "JSONDecodeError", "message": str(exc)}})
+                continue
+            if not isinstance(request, dict):
+                emit({"jsonrpc": "2.0", "id": None, "error": {"type": "ValueError", "message": "request must be JSON object"}})
+                continue
+            if session is None and request.get("method") == "hello":
                 try:
-                    if session is None:
-                        if request.get("method") == "hello":
-                            params = request.get("params") or {}
-                            if not isinstance(params, dict) or params.get("protocol_version", API_VERSION) != API_VERSION:
-                                raise ValueError("unsupported stdio protocol version")
-                            requested_client = str(params.get("client_id") or request.get("client_id") or "")
-                            if not requested_client:
-                                raise ValueError("stdio hello requires client_id")
-                            auth_context = authenticate_headless_token(service, token_from({**request, **params}), bootstrap_token)
-                            if auth_context is None or requested_client != str(auth_context["client_id"]):
-                                raise PermissionError("invalid stdio credentials")
-                            session = auth_context
-                            result = {"type": "hello_ack", "protocol_version": API_VERSION,
-                                      "client_id": auth_context["client_id"],
-                                      "scopes": sorted(auth_context["scopes"])}
-                        elif bootstrap_token is not None:
-                            raise PermissionError("stdio hello is required before dispatch")
-                        else:
-                            result = service.dispatch(request["method"], request.get("params", {}))
-                    else:
-                        if str(request.get("client_id") or "") != str(session["client_id"]):
-                            raise PermissionError("stdio client identity does not match hello")
-                        result = pre_dispatch(service, request, session)
-                    response = {"jsonrpc": "2.0", "id": request.get("id"), "result": result}
+                    params = request.get("params") or {}
+                    if not isinstance(params, dict) or params.get("protocol_version", API_VERSION) != API_VERSION:
+                        raise ValueError("unsupported stdio protocol version")
+                    requested_client = str(params.get("client_id") or request.get("client_id") or "")
+                    if not requested_client:
+                        raise ValueError("stdio hello requires client_id")
+                    auth_context = authenticate_headless_token(service, token_from({**request, **params}), bootstrap_token)
+                    if auth_context is None or requested_client != str(auth_context["client_id"]):
+                        raise PermissionError("invalid stdio credentials")
+                    session = auth_context
+                    emit({"jsonrpc": "2.0", "id": request.get("id"), "result": {
+                        "type": "hello_ack", "protocol_version": API_VERSION,
+                        "client_id": auth_context["client_id"],
+                        "scopes": sorted(auth_context["scopes"]),
+                    }})
                 except Exception as exc:
-                    import traceback
-                    trace = traceback.format_exc()
-                    method_name = request.get("method") if isinstance(request, dict) else "unknown"
-                    print(f"[ENGINE ERROR] RPC '{method_name}' failed: {type(exc).__name__}: {exc}\n{trace}", file=sys.stderr, flush=True)
-                    telemetry_bus.record(
-                        level="ERROR",
-                        subsystem="engine:rpc",
-                        message=f"RPC '{method_name}' failed: {type(exc).__name__}: {exc}",
-                        context={"method": method_name},
-                        error={"type": type(exc).__name__, "message": _redact_diagnostic(str(exc)), "traceback": trace},
-                        tier="engine",
-                    )
-                    response = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None, "error": {
-                        "type": type(exc).__name__, "message": _redact_diagnostic(str(exc)), "traceback": trace}}
-            emit(response)
+                    emit({"jsonrpc": "2.0", "id": request.get("id"), "error": {
+                        "type": type(exc).__name__, "message": _redact_diagnostic(str(exc))}})
+                continue
+            if pool is not None:
+                active_sess = session
+                pool.submit(lambda req=request, sess=active_sess: emit(handle_request(req, sess)))
+            else:
+                emit(handle_request(request, session))
     finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=False)
         if bridge_server is not None:
             bridge_server.close()
         if owned_service:

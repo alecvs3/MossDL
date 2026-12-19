@@ -9,6 +9,7 @@ every render. No third-party favicon services are contacted.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import re
 import threading
@@ -35,14 +36,24 @@ _SIGNATURES = (
 
 
 def normalize_host(value: str) -> str | None:
-    """Host from a host name or URL, lowercased, without ``www.``."""
+    """Host from a host name or URL, lowercased, without ``www.``.
+
+    Returns ``None`` for IP literals (e.g. ``127.0.0.1``, ``0.0.0.1``) and
+    single-label hosts so favicon fetches never stall on loopback or invalid IPs.
+    """
     value = (value or "").strip().lower()
     if "://" in value:
         value = urlsplit(value).hostname or ""
     value = value.split("/")[0].split(":")[0]
     if value.startswith("www."):
         value = value[4:]
-    return value if value and _HOST_RE.match(value) and "." in value else None
+    if not value or not _HOST_RE.match(value) or "." not in value:
+        return None
+    try:
+        ipaddress.ip_address(value)
+        return None
+    except ValueError:
+        return value
 
 
 def _sniff(data: bytes, declared: str | None) -> str | None:

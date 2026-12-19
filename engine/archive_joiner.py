@@ -120,12 +120,47 @@ class MultiPartDetector:
     SINGLE_ARCHIVE_SUFFIXES: tuple[tuple[str, str], ...] = (
         (".tar.gz", "tar.gz"),
         (".tgz", "tar.gz"),
+        (".tar.xz", "tar.xz"),
+        (".txz", "tar.xz"),
+        (".tar.bz2", "tar.bz2"),
+        (".tbz2", "tar.bz2"),
+        (".tbz", "tar.bz2"),
+        (".tar.zst", "tar.zst"),
+        (".tzst", "tar.zst"),
         (".rar", "rar"),
         (".zip", "zip"),
         (".7z", "7z"),
         (".tar", "tar"),
         (".gz", "gzip"),
+        (".xz", "xz"),
+        (".bz2", "bz2"),
+        (".zst", "zst"),
     )
+
+    ZERO_COPY_SPLIT_SUFFIXES: tuple[str, ...] = (
+        ".tar.gz",
+        ".tgz",
+        ".tar.xz",
+        ".txz",
+        ".tar.bz2",
+        ".tbz2",
+        ".tbz",
+        ".tar.zst",
+        ".tzst",
+        ".7z",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".xz",
+        ".bz2",
+        ".zst",
+    )
+
+    @classmethod
+    def is_zero_copy_split_archive(cls, base_name: str) -> bool:
+        """True when a `.001` split set can be streamed directly by archive-worker's VolumeReader."""
+        lower = base_name.lower()
+        return any(lower.endswith(suffix) and len(base_name) > len(suffix) for suffix in cls.ZERO_COPY_SPLIT_SUFFIXES)
 
     @classmethod
     def detect_single_archive(cls, filename_or_path: str | Path) -> tuple[str, str] | None:
@@ -285,8 +320,9 @@ class ArchiveOrchestrator:
         output_directory: str | Path | None = None,
         delete_parts_on_success: bool = False,
         password_ref: str | None = None,
+        password: str | None = None,
     ) -> dict[str, Any]:
-        """Processes a completed multi-part package (joining if split, or extracting volume 1)."""
+        """Processes a completed multi-part package (zero-copy streaming or joining raw splits)."""
         dir_path = Path(directory).resolve()
         complete, parts = MultiPartDetector.is_package_complete(dir_path, base_name, format_type)
         if not complete or not parts:
@@ -296,10 +332,42 @@ class ArchiveOrchestrator:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         if format_type == "split_binary":
-            # Raw split parts: combine into single file
+            # Zero-copy fast path: archive-worker's VolumeReader streams .7z.001 / .zip.001 /
+            # .tar.*.001 directly across volumes without creating a 2x joined copy on disk.
+            if self.backend.available() and MultiPartDetector.is_zero_copy_split_archive(base_name):
+                primary_volume = parts[0]
+                try:
+                    ext_res = self.backend.extract(
+                        str(primary_volume), str(out_dir), password_ref, password=password
+                    )
+                    result: dict[str, Any] = {
+                        "success": True,
+                        "action": "extracted_multivolume",
+                        "primary_volume": str(primary_volume),
+                        "parts_count": len(parts),
+                        "extracted": ext_res,
+                        "parts_removed": False,
+                    }
+                    if delete_parts_on_success:
+                        for p in parts:
+                            try:
+                                p.unlink()
+                            except OSError:
+                                pass
+                        result["parts_removed"] = True
+                    return result
+                except Exception as exc:
+                    return {
+                        "success": False,
+                        "error": str(exc),
+                        "extract_error": str(exc),
+                        "primary_volume": str(primary_volume),
+                    }
+
+            # Raw split parts (e.g. .mkv.001, .iso.001, .rar.001): combine into single file
             combined_file = dir_path / base_name
             joined_path, digest, total_size = BinaryPartJoiner.join(parts, combined_file)
-            result: dict[str, Any] = {
+            result = {
                 "success": True,
                 "action": "joined_binary",
                 "output_file": str(joined_path),
@@ -308,10 +376,11 @@ class ArchiveOrchestrator:
                 "parts_removed": False,
             }
 
-            # If combined file is itself an archive (e.g. game.iso.001 -> game.iso, backup.7z.001 -> backup.7z, file.rar.001 -> file.rar)
-            if self.backend.available() and joined_path.suffix.lower() in (".rar", ".7z", ".zip", ".tar", ".gz"):
+            if self.backend.available() and MultiPartDetector.detect_single_archive(joined_path.name) is not None:
                 try:
-                    ext_res = self.backend.extract(str(joined_path), str(out_dir), password_ref)
+                    ext_res = self.backend.extract(
+                        str(joined_path), str(out_dir), password_ref, password=password
+                    )
                     result["extracted"] = ext_res
                     result["action"] = "joined_and_extracted"
                 except Exception as exc:
@@ -339,7 +408,9 @@ class ArchiveOrchestrator:
             }
 
         try:
-            ext_res = self.backend.extract(str(primary_volume), str(out_dir), password_ref)
+            ext_res = self.backend.extract(
+                str(primary_volume), str(out_dir), password_ref, password=password
+            )
             result = {
                 "success": True,
                 "action": "extracted_multivolume",

@@ -242,8 +242,8 @@ def failure_http_status(error: BaseException | str) -> int | None:
 
 
 def _extract_embedded_http_status(text: str) -> int | None:
-    """Extract an HTTP status code from flat error strings like 'HTTP 429' or 'HTTP 503'."""
-    match = re.search(r"\bhttp(?:/\d(?:\.\d)?)?\s+(\d{3})\b", text, re.IGNORECASE)
+    """Extract an HTTP status code from flat error strings like 'HTTP 429', 'HTTP 503', or 'HTTP:410:0.000'."""
+    match = re.search(r"\bhttp(?:/\d(?:\.\d)?)?(?:\s+|:)(\d{3})\b", text, re.IGNORECASE)
     if match:
         code = int(match.group(1))
         if 400 <= code <= 599:
@@ -288,6 +288,9 @@ def _classify_failure_text(error: BaseException | str, status_code: int | None =
         "error reading a body", "broken pipe", "reset by peer", "incomplete read",
         "unexpected eof", "connection aborted", "exited unexpectedly",
         "returned no direct link",
+        "error sending request", "connection error", "forcibly closed",
+        "connection closed", "connection refused", "os error 10054",
+        "os error 10053", "os error 10060", "dns error", "sendrequest",
     )):
         return FailureClass.TRANSIENT_NETWORK
     if any(x in text for x in ("provider rejected", "private", "forbidden")):

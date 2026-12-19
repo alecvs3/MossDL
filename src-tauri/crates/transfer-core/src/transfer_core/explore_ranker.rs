@@ -526,13 +526,29 @@ fn default_host_quality(host: &str, overrides: &HashMap<String, f64>) -> f64 {
     if let Some(&q) = overrides.get(host) {
         return q.clamp(-2.0, 2.0);
     }
-    // Zero-captcha / fast direct CDN mirrors edge out heavier captcha hosts on ties.
-    if host.contains("fuckingfast") {
-        1.2
+    // Fast, quota-free native plugins outrank IP-quota-walled or throttled hosts.
+    if host.contains("fuckingfast") || host.contains("buzzheavier") {
+        1.4
+    } else if host.contains("mediafire")
+        || host.contains("gofile")
+        || host.contains("pixeldrain")
+        || host.contains("filekeeper")
+        || host.contains("vikingfile")
+    {
+        1.1
     } else if host.contains("datanodes") {
-        0.6
-    } else if host.contains("filekeeper") || host.contains("gofile") || host.contains("pixeldrain") {
-        0.8
+        0.9
+    } else if host.contains("mega.nz") || host.contains("mega.co.nz") {
+        -1.2
+    } else if host.contains("rapidgator")
+        || host.contains("1fichier")
+        || host.contains("nitroflare")
+        || host.contains("turbobit")
+        || host.contains("katfile")
+        || host.contains("ddownload")
+        || host.contains("megaup")
+    {
+        -1.0
     } else {
         0.0
     }

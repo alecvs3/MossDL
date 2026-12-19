@@ -1,10 +1,16 @@
 //! Native Rust Control Plane: SQLite TaskStore, ui_snapshot deltas,
 //! direct telemetry events, Direct-URL fast path, and lazy Python router.
 
+pub mod aria2_rpc;
+pub mod aria2_server;
 pub mod dev_log;
 pub mod direct_url;
+pub mod disk_ledger;
 pub mod events;
+pub mod livewire;
 pub mod lock;
+pub mod mcp_tools;
+pub mod missing;
 pub mod plugin_matcher;
 pub mod recipe;
 pub mod recovery;
@@ -12,6 +18,7 @@ pub mod router;
 pub mod snapshot;
 pub mod store;
 pub mod tutorial_demo;
+pub mod win_fs;
 
 #[cfg(test)]
 mod tests;

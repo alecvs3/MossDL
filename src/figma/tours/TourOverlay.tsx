@@ -1,12 +1,17 @@
-import React, { useEffect, useLayoutEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../icons";
-import type { TourDefinition, TourDemoAction, TourDemoState } from "./types";
+import type { TourDefinition, TourDemoAction, TourDemoState, TourStep } from "./types";
 import "./tourOverlay.css";
 
 interface Rect {
   top: number;
   left: number;
+  width: number;
+  height: number;
+}
+
+interface CardSize {
   width: number;
   height: number;
 }
@@ -24,41 +29,82 @@ export interface TourOverlayProps {
 }
 
 const PAD = 6;
-const CARD_W = 390;
-const CARD_H_EST = 250;
 const GAP = 14;
+const EDGE = 16;
+const DEFAULT_CARD_W = 400;
+const DEFAULT_CARD_H = 220;
 
-function computeCardPosition(rect: Rect | null, placement: string | undefined): React.CSSProperties {
+function isFullPaneRect(rect: Rect): boolean {
+  return rect.width >= window.innerWidth * 0.65 && rect.height >= window.innerHeight * 0.55;
+}
+
+function computeCardPosition(
+  rect: Rect | null,
+  step: TourStep,
+  cardSize: CardSize,
+): React.CSSProperties {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const cardW = Math.min(CARD_W, vw - 32);
+  const cardW = Math.min(cardSize.width || DEFAULT_CARD_W, vw - EDGE * 2);
+  const cardH = Math.min(cardSize.height || DEFAULT_CARD_H, vh - EDGE * 2);
 
-  if (!rect || placement === "center") {
+  const clampX = (x: number) => Math.max(EDGE, Math.min(vw - cardW - EDGE, Math.round(x)));
+  const clampY = (y: number) => Math.max(EDGE, Math.min(vh - cardH - EDGE, Math.round(y)));
+
+  const placement = step.placement ?? (rect ? "bottom" : "center");
+
+  // Dock mode keeps the active workspace completely unobstructed & clickable.
+  if (placement === "dock" || (rect && isFullPaneRect(rect) && placement !== "center")) {
     return {
-      top: Math.max(24, Math.round((vh - CARD_H_EST) / 2)),
-      left: Math.max(16, Math.round((vw - cardW) / 2)),
+      top: clampY(vh - cardH - 28),
+      left: clampX(vw - cardW - 24),
     };
   }
 
-  const clampX = (x: number) => Math.max(16, Math.min(vw - cardW - 16, Math.round(x)));
-  const clampY = (y: number) => Math.max(16, Math.min(vh - CARD_H_EST - 16, Math.round(y)));
+  if (!rect || placement === "center") {
+    return {
+      top: clampY((vh - cardH) / 2),
+      left: clampX((vw - cardW) / 2),
+    };
+  }
 
-  const pref = placement ?? "bottom";
-  if (pref === "right" && rect.left + rect.width + GAP + cardW < vw - 12) {
-    return { top: clampY(rect.top), left: clampX(rect.left + rect.width + GAP) };
+  const alignedX =
+    step.align === "end"
+      ? rect.left + rect.width - cardW
+      : rect.left;
+
+  if (placement === "right" && rect.left + rect.width + GAP + cardW <= vw - EDGE) {
+    return {
+      top: clampY(rect.top + rect.height / 2 - cardH / 2),
+      left: clampX(rect.left + rect.width + GAP),
+    };
   }
-  if (pref === "left" && rect.left - GAP - cardW > 12) {
-    return { top: clampY(rect.top), left: clampX(rect.left - GAP - cardW) };
+  if (placement === "left" && rect.left - GAP - cardW >= EDGE) {
+    return {
+      top: clampY(rect.top + rect.height / 2 - cardH / 2),
+      left: clampX(rect.left - GAP - cardW),
+    };
   }
-  if (pref === "top" && rect.top - GAP - CARD_H_EST > 12) {
-    return { top: clampY(rect.top - GAP - CARD_H_EST), left: clampX(rect.left) };
+  if (placement === "top" && rect.top - GAP - cardH >= EDGE) {
+    return {
+      top: clampY(rect.top - GAP - cardH),
+      left: clampX(alignedX),
+    };
   }
-  if (rect.top + rect.height + GAP + CARD_H_EST < vh - 12) {
-    return { top: clampY(rect.top + rect.height + GAP), left: clampX(rect.left) };
+  if (rect.top + rect.height + GAP + cardH <= vh - EDGE) {
+    return {
+      top: clampY(rect.top + rect.height + GAP),
+      left: clampX(alignedX),
+    };
   }
-  // Fallback: place in the open bottom-right corner so the spotlighted area stays visible.
+  if (rect.top - GAP - cardH >= EDGE) {
+    return {
+      top: clampY(rect.top - GAP - cardH),
+      left: clampX(alignedX),
+    };
+  }
   return {
-    top: clampY(vh - CARD_H_EST - 24),
+    top: clampY(vh - cardH - 28),
     left: clampX(vw - cardW - 24),
   };
 }
@@ -80,9 +126,32 @@ export function TourOverlay({
   const isFirst = stepIndex === 0;
   const isLast = stepIndex >= tour.steps.length - 1;
   const [anchorRect, setAnchorRect] = useState<Rect | null>(null);
+  const [cardSize, setCardSize] = useState<CardSize>({ width: DEFAULT_CARD_W, height: DEFAULT_CARD_H });
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  // Measure the card itself so positioning stays accurate across locales and demo banners.
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setCardSize((prev) =>
+          Math.abs(prev.width - r.width) < 1 && Math.abs(prev.height - r.height) < 1
+            ? prev
+            : { width: r.width, height: r.height },
+        );
+      }
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [step?.id, demoState.statusText, demoState.error, demoState.busy]);
 
   useLayoutEffect(() => {
-    if (!step?.anchor) {
+    if (!step?.anchor || step.placement === "dock" || step.placement === "center") {
       setAnchorRect(null);
       return;
     }
@@ -93,7 +162,7 @@ export function TourOverlay({
     let ro: ResizeObserver | null = null;
 
     const measure = () => {
-      if (cancelled || !step.anchor) return;
+      if (cancelled || !step.anchor) return false;
       const el = document.querySelector<HTMLElement>(`[data-tour="${step.anchor}"]`);
       if (!el) {
         setAnchorRect(null);
@@ -118,7 +187,7 @@ export function TourOverlay({
     };
 
     if (!measure()) {
-      // Allow route transitions to mount before settling on centered fallback.
+      // Allow route transitions to mount before settling on fallback position.
       rafId = requestAnimationFrame(() => {
         if (!measure()) {
           retryTimer = window.setTimeout(() => {
@@ -128,9 +197,7 @@ export function TourOverlay({
       });
     }
 
-    const onViewportChange = () => {
-      measure();
-    };
+    const onViewportChange = () => measure();
     window.addEventListener("resize", onViewportChange);
     window.addEventListener("scroll", onViewportChange, true);
 
@@ -142,18 +209,26 @@ export function TourOverlay({
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("scroll", onViewportChange, true);
     };
-  }, [step?.id, step?.anchor, step?.route]);
+  }, [step?.id, step?.anchor, step?.route, step?.placement]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping = Boolean(
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable),
+      );
       if (e.key === "Escape") {
         e.preventDefault();
         onSkip();
-      } else if (e.key === "ArrowRight") {
+      } else if (!isTyping && e.key === "ArrowRight") {
         e.preventDefault();
         if (isLast) onFinish();
         else onNext();
-      } else if (e.key === "ArrowLeft" && !isFirst) {
+      } else if (!isTyping && e.key === "ArrowLeft" && !isFirst) {
         e.preventDefault();
         onPrev();
       }
@@ -164,12 +239,15 @@ export function TourOverlay({
 
   if (!step) return null;
 
-  const cardStyle = computeCardPosition(anchorRect, step.placement);
+  const isDocked = step.placement === "dock" || (anchorRect ? isFullPaneRect(anchorRect) : false);
+  const showSpotlight = Boolean(anchorRect && !isDocked && !step.interactive);
+  const showBackdrop = !isDocked && !step.interactive && !showSpotlight && step.placement === "center";
+  const cardStyle = computeCardPosition(anchorRect, step, cardSize);
   const actionRan = step.action ? Boolean(demoState.ranActions[step.action.kind]) : false;
 
   return (
     <div className="tour-layer" role="dialog" aria-modal="false" aria-label={tr(tour.titleKey)}>
-      {anchorRect ? (
+      {showSpotlight && anchorRect && (
         <div
           className="tour-spotlight-ring"
           style={{
@@ -179,16 +257,26 @@ export function TourOverlay({
             height: anchorRect.height,
           }}
         />
-      ) : (
-        <div className="tour-backdrop" onClick={onSkip} />
       )}
+      {showBackdrop && <div className="tour-backdrop" onClick={onSkip} />}
 
-      <div className="tour-card" style={cardStyle} data-tauri-drag-region="false">
+      <div
+        ref={cardRef}
+        key={step.id}
+        className={`tour-card${isDocked ? " is-docked" : ""}`}
+        style={cardStyle}
+        data-tauri-drag-region="false"
+      >
         <div className="tour-card-header">
-          <span className="tour-badge">
-            <Icon d={ic.sparkles} size={11} />
-            {step.badgeKey ? tr(step.badgeKey) : tr(tour.titleKey)}
-          </span>
+          <div className="tour-header-meta">
+            <span className={`tour-badge${step.action ? " is-live" : ""}`}>
+              <Icon d={ic.sparkles} size={11} />
+              {step.badgeKey ? tr(step.badgeKey) : tr(tour.titleKey)}
+            </span>
+            <span className="tour-step-counter">
+              {t("tours.common.stepOf", { current: stepIndex + 1, total: tour.steps.length })}
+            </span>
+          </div>
           <button
             type="button"
             className="tour-close-btn"
@@ -205,11 +293,10 @@ export function TourOverlay({
 
         {step.action && (
           <div className="tour-demo-box">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div className="tour-demo-row">
               <button
                 type="button"
-                className="ui-primary"
-                style={{ height: 28, fontSize: 12 }}
+                className="ui-primary tour-action-btn"
                 disabled={demoState.busy}
                 onClick={() => onRunAction(step.action!.kind)}
               >
@@ -219,13 +306,12 @@ export function TourOverlay({
                     ? tr(step.action.doneLabelKey)
                     : tr(step.action.labelKey)}
               </button>
-              <span style={{ fontSize: 11, color: "var(--text-muted, #94a3b8)" }}>
-                {t("tours.common.autoCleaned")}
-              </span>
+              <span className="tour-demo-note">{t("tours.common.autoCleaned")}</span>
             </div>
             {demoState.statusText && (
               <div className="tour-demo-status" role="status">
-                {demoState.statusText}
+                <span className={`tour-status-dot${demoState.busy ? " is-busy" : ""}`} />
+                <span>{demoState.statusText}</span>
               </div>
             )}
             {demoState.error && (
@@ -238,9 +324,7 @@ export function TourOverlay({
 
         {step.secondaryTour && (
           <div className="tour-secondary-optin">
-            <span style={{ fontSize: 12, color: "var(--text-secondary, #cbd5e1)" }}>
-              {t("tours.onboarding.advancedHint")}
-            </span>
+            <span className="tour-secondary-text">{t("tours.onboarding.advancedHint")}</span>
             <button
               type="button"
               className="ui-btn sm shrink-0"
@@ -252,7 +336,10 @@ export function TourOverlay({
         )}
 
         <div className="tour-footer">
-          <div className="tour-progress" aria-label={t("tours.common.stepOf", { current: stepIndex + 1, total: tour.steps.length })}>
+          <div
+            className="tour-progress"
+            aria-label={t("tours.common.stepOf", { current: stepIndex + 1, total: tour.steps.length })}
+          >
             {tour.steps.map((s, idx) => (
               <span
                 key={s.id}
@@ -262,20 +349,22 @@ export function TourOverlay({
           </div>
 
           <div className="tour-actions">
-            <button type="button" className="ui-btn ghost sm" onClick={onSkip}>
-              {t("tours.common.skip")}
-            </button>
+            {!isLast && (
+              <button type="button" className="ui-btn ghost sm" onClick={onSkip}>
+                {t("tours.common.skip")}
+              </button>
+            )}
             {!isFirst && (
               <button type="button" className="ui-btn sm" onClick={onPrev}>
                 {t("tours.common.back")}
               </button>
             )}
             {isLast ? (
-              <button type="button" className="ui-primary" style={{ height: 28, fontSize: 12 }} onClick={onFinish}>
+              <button type="button" className="ui-primary tour-action-btn" onClick={onFinish}>
                 {t("tours.common.done")}
               </button>
             ) : (
-              <button type="button" className="ui-primary" style={{ height: 28, fontSize: 12 }} onClick={onNext}>
+              <button type="button" className="ui-primary tour-action-btn" onClick={onNext}>
                 {t("tours.common.next")}
               </button>
             )}

@@ -186,19 +186,18 @@ export function MediaOptionsPanel({
     return () => { alive = false; };
   }, [options.mediaFfmpegPath]);
 
-  // 2-stage progressive hydration (strictly sequential so media_inspect never
-  // blocks media_preview in Python's single-threaded JSON-RPC loop):
-  // Stage 1 (~150-350ms): fast oEmbed preview (thumbnail, title, author, description)
-  // Stage 2 (~1.5-2.5s): background yt-dlp stream inspection (cached for Download click)
+  // Parallel progressive hydration: media_inspect_start runs on a background
+  // worker thread so oEmbed preview (~150-350ms) and stream inspection (~500-800ms
+  // on YouTube fast-path) race concurrently instead of waiting serially.
   useEffect(() => {
     let alive = true;
     setPreview(null);
     setInspection(null);
     setInspectError(null);
     setPreviewLoading(true);
-    setInspecting(false);
+    setInspecting(true);
 
-    (async () => {
+    void (async () => {
       try {
         const res = await getMediaPreview(url);
         if (alive && res && (res.title || res.thumbnail_data_url)) {
@@ -210,9 +209,9 @@ export function MediaOptionsPanel({
       } finally {
         if (alive) setPreviewLoading(false);
       }
+    })();
 
-      if (!alive) return;
-      setInspecting(true);
+    void (async () => {
       try {
         const res = await inspectMedia(url, options);
         if (alive && res) {

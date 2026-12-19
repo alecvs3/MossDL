@@ -114,7 +114,7 @@ const STEP_IDS = [
 ] as const;
 
 type Step = (typeof STEP_IDS)[number]["id"];
-const SETUP_GUIDE = "https://mossdownloader.com/docs/extension/";
+const SETUP_GUIDE = "https://github.com/alecvs3/MossDL#browser-extension";
 
 export function WelcomeWizard({
   onDismiss,
@@ -124,7 +124,7 @@ export function WelcomeWizard({
   onSettingChange,
   currentTheme = "midnight",
   currentLanguage = "auto",
-  acrylic = true,
+  acrylic = false,
   sandboxMode = false,
   sandboxDir = null,
 }: WelcomeWizardProps) {
@@ -162,7 +162,7 @@ export function WelcomeWizard({
       .then((status) => { if (active && status) setBridgeStatus(status); })
       .catch((error) => void emitLog("WARNING", "ui:wizard", "Browser bridge unavailable", {}, error));
     return () => { active = false; };
-  }, [sandboxMode]);
+  }, [sandboxMode, step === "extension"]);
 
   useEffect(() => {
     let active = true;
@@ -172,14 +172,14 @@ export function WelcomeWizard({
       (status) => { if (active) { setClearcoteError(""); setClearcote(status); } },
       (error: unknown) => {
         void emitLog("WARNING", "ui:wizard", "Clearcote status unavailable", {}, error);
-        if (active) setClearcoteError("Could not verify Clearcote status.");
+        if (active) setClearcoteError(t("wizard.solver.verifyError", { name: "Clearcote", defaultValue: "Could not verify Clearcote status." }));
       },
     );
     fetchCamoufox.then(
       (status) => { if (active) { setCamoufoxError(""); setCamoufox(status); } },
       (error: unknown) => {
         void emitLog("WARNING", "ui:wizard", "Camoufox status unavailable", {}, error);
-        if (active) setCamoufoxError("Could not verify Camoufox status.");
+        if (active) setCamoufoxError(t("wizard.solver.verifyError", { name: "Camoufox", defaultValue: "Could not verify Camoufox status." }));
       },
     );
     return () => { active = false; };
@@ -255,13 +255,13 @@ export function WelcomeWizard({
     setLinkError("");
     void openPath(url).catch((error: unknown) => {
       void emitLog("WARNING", "ui:wizard", "Could not open setup link", { url }, error);
-      setLinkError("Could not open the link in your browser.");
+      setLinkError(t("wizard.extension.openLinkError", { defaultValue: "Could not open the link in your browser." }));
     });
   }
 
   return (
-    <dialog ref={dialogRef} className="modal-panel setup-wizard" aria-labelledby="setup-title"
-      onCancel={(event) => { event.preventDefault(); if (!saving) onDismiss(); }}>
+    <dialog ref={dialogRef} className="modal-panel setup-wizard" aria-modal="true" aria-labelledby="setup-title"
+      onCancel={(event) => { event.preventDefault(); if (!saving && !anyInstalling) void finish(); }}>
       <header className="setup-header">
         <span className="setup-icon" aria-hidden="true"><Icon d={current.icon} size={18} /></span>
         <div className="setup-title">
@@ -269,7 +269,7 @@ export function WelcomeWizard({
           <p>{current.description}</p>
         </div>
         <LanguagePicker variant="compact" value={selectedLanguage} onChange={selectLanguage} />
-        <button type="button" className="dlg-close" disabled={saving} onClick={onDismiss} aria-label={t("wizard.closeAria")}>
+        <button type="button" className="dlg-close" disabled={saving || anyInstalling} onClick={() => void finish()} aria-label={t("wizard.closeAria")}>
           <Icon d={ic.close} size={13} />
         </button>
       </header>

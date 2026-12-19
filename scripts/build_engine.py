@@ -97,15 +97,20 @@ def main() -> None:
     sep = os.pathsep
     challenge_rules = str((ROOT / "engine" / "challenge_rules.json").resolve())
     tlds = str((ROOT / "engine" / "tlds.txt").resolve())
+    settings_schema = str((ROOT / "engine" / "settings_schema.json").resolve())
 
     pyi_cmd = [
         sys.executable, "-m", "PyInstaller",
         "--clean", "--onedir", "--name", "transfer-engine",
         "--add-data", f"{challenge_rules}{sep}engine",
         "--add-data", f"{tlds}{sep}engine",
+        "--add-data", f"{settings_schema}{sep}engine",
         "--collect-all", "gallery_dl",
         "--collect-all", "yt_dlp",
         "--collect-all", "yt_dlp_ejs",
+        "--copy-metadata", "gallery_dl",
+        "--copy-metadata", "yt_dlp",
+        "--copy-metadata", "yt_dlp_ejs",
         "--collect-all", "patchright",
         "--collect-all", "playwright",
         "--collect-all", "keyring",

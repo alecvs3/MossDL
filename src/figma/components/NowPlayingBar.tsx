@@ -138,6 +138,7 @@ export function NowPlayingBar({
     <div className="now-playing-bar" onClick={openFromBackground}>
       {statusText && (
         <div
+          className="ui-pulse-slow"
           style={{
             display: "flex",
             alignItems: "center",
@@ -147,7 +148,6 @@ export function NowPlayingBar({
             color: "#60a5fa",
             fontSize: "11px",
             fontWeight: 600,
-            animation: "pulse 2s ease-in-out infinite",
           }}
         >
           <span style={{ fontSize: "13px" }}>⟳</span>

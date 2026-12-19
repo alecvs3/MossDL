@@ -404,10 +404,19 @@ export function AddUrlWindow({
   // Fresh window each time it opens, pre-filled with initialUrl if given,
   // or pre-filled from clipboard.
   const [pastedFromClipboard, setPastedFromClipboard] = useState(false);
+  const defaultPathRef = useRef(defaultSavePath);
+  useEffect(() => {
+    const prev = defaultPathRef.current;
+    defaultPathRef.current = defaultSavePath;
+    if (open && defaultSavePath && (!savePath || savePath === "downloads" || savePath === prev)) {
+      setSavePath(defaultSavePath);
+    }
+  }, [defaultSavePath, open, savePath]);
+
   useEffect(() => {
     if (!open) return;
     setEntries([]);
-    setSavePath(defaultSavePath);
+    setSavePath(defaultPathRef.current);
     setAutoExtract(autoExtractDefault);
     setPackageSubfolder(packageSubfolderDefault);
     setDeleteArchivesAfterExtract(deleteArchivesAfterExtractDefault);
@@ -442,16 +451,16 @@ export function AddUrlWindow({
     return () => {
       cancelled = true;
     };
-  }, [open, defaultSavePath, initialUrl]);
+  }, [open, initialUrl]);
 
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !submitting) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, submitting, onClose]);
 
   // Check every pasted link shortly after typing stops.
   useEffect(() => {
@@ -625,7 +634,7 @@ export function AddUrlWindow({
   if (!open) return null;
 
   return (
-    <div className="modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !submitting) onClose(); }}>
       <div className="modal-panel flex flex-col" role="dialog" aria-modal="true" aria-label={t("shellExt.addUrlTitle")} style={{ width: 640 }}>
         <div className="dlg-header shrink-0">
           <span className="dlg-header-icon" style={lockedUrl ? { background: "var(--accent-soft)", color: "var(--accent-light)" } : undefined}>
@@ -635,7 +644,7 @@ export function AddUrlWindow({
             <h2 className="dlg-title">{lockedUrl ? t("shellExt.addUrlReviewCapturedTitle") : t("shellExt.addUrlTitle")}</h2>
             <p className="dlg-subtitle">{lockedUrl ? t("shellExt.addUrlReviewCapturedSubtitle") : t("shellExt.addUrlSubtitle")}</p>
           </div>
-          <button type="button" onClick={onClose} title={t("shellExt.closeEsc")} aria-label={t("shellExt.close")} className="dlg-close">
+          <button type="button" disabled={submitting} onClick={onClose} title={t("shellExt.closeEsc")} aria-label={t("shellExt.close")} className="dlg-close">
             <Icon d={ic.close} size={15} />
           </button>
         </div>
@@ -847,7 +856,10 @@ export function AddUrlWindow({
             {onPickDirectory && (
               <button
                 type="button"
-                onClick={() => void onPickDirectory().then((path) => path && setSavePath(path))}
+                disabled={submitting}
+                onClick={() => void onPickDirectory()
+                  .then((path) => { if (path) setSavePath(path); })
+                  .catch((error) => console.warn("[AddUrlWindow] pickDirectory failed", error))}
                 className="dlg-button shrink-0"
                 style={{ minWidth: 0, height: 28 }}
               >
@@ -858,7 +870,7 @@ export function AddUrlWindow({
           <div className="dlg-commands">
             <span className="dlg-hint">{explorePage ? t("shellExt.addUrlHintEnterExplore") : t("shellExt.addUrlHintEnterAdd")}</span>
             <span className="flex-1" />
-            <button type="button" onClick={onClose} className="dlg-button">
+            <button type="button" disabled={submitting} onClick={onClose} className="dlg-button">
               {t("shellExt.cancel")}
             </button>
             {explorePage ? (

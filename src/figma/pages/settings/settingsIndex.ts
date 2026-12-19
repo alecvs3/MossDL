@@ -42,6 +42,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Storage", label: "Clear history on exit", sub: "Remove completed items on close", words: "privacy delete", toggle: "clearOnExit" },
   { tab: G, section: "Storage", label: "Clear downloads on startup", sub: "Start with an empty download list and remove incomplete .part files on launch", words: "privacy delete reset fresh startup clean", toggle: "clearOnStartup" },
   { tab: G, section: "Storage", label: "Confirm before clearing", sub: "Ask before removing finished downloads from the list", words: "warning prompt dialog ask clear finished", toggle: "confirmClear" },
+  { tab: G, section: "Updates", label: "Discord", sub: "Join the MossDL community", words: "help support chat feedback broken sites" },
   { tab: G, section: "Updates", label: "App updates", sub: "Check for a new version", words: "upgrade version release" },
   { tab: G, section: "Downloads", label: "Max concurrent downloads", sub: "Downloads running simultaneously", words: "parallel queue limit at once" },
   { tab: G, section: "Downloads", label: "Retry failed downloads", sub: "Auto-retry on connection error", words: "again reconnect", toggle: "retryFailed" },

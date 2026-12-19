@@ -63,3 +63,7 @@ benchmark/results/
 
 # Private distribution strategy, outreach packets, and tracking ledger
 /distribution/
+
+# MossDL Sentinel Layer 3 live wire traces and scorecards (keep manifest.json and vcr cassettes tracked)
+tests/canary/traces/*.har.json
+tests/canary/scorecard.json

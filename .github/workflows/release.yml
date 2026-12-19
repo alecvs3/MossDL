@@ -28,6 +28,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   # The tests already ran on main for this commit; publish waits for that
@@ -71,7 +72,6 @@ jobs:
     timeout-minutes: 90
     env:
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-      VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       MOSSDL_UPDATER_PUBKEY: ${{ vars.MOSSDL_UPDATER_PUBKEY }}
@@ -95,7 +95,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          # Filled by the release-cache job in ci.yml; a tag's own cache is never reused.
+          # Filled by cache.yml; a tag's own cache is never reused.
           shared-key: release
           save-if: false
 
@@ -116,7 +116,11 @@ jobs:
 
       - name: Build installers
         shell: pwsh
-        run: ./scripts/release.ps1 -SkipGate
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "src-tauri/Cargo.lock is out of date (--locked check failed)." }
+          ./scripts/release.ps1 -SkipGate
 
       - name: Find the release folder
         id: out
@@ -125,6 +129,74 @@ jobs:
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           "dir=dist/release/$version" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
+
+      # Stage 1 SignPath signing (.signpath/binaries.xml): sign MossDL's own four
+      # Windows executables before re-bundling the NSIS/MSI installers so that every
+      # installed MossDL binary carries a verified Authenticode signature.
+      - name: Stage binaries for SignPath
+        if: env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_PROJECT_SLUG != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force unsigned-binaries | Out-Null
+          Copy-Item `
+            src-tauri/target/release/MossDL.exe, `
+            src-tauri/resources/transfer-core/transfer-core.exe, `
+            src-tauri/resources/archive-worker/archive-worker.exe, `
+            src-tauri/resources/native-host/mossdl-native-host.exe `
+            unsigned-binaries/
+
+      - name: Upload unsigned binaries
+        id: unsigned-binaries
+        if: env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_PROJECT_SLUG != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mossdl-unsigned-binaries
+          path: unsigned-binaries
+          if-no-files-found: error
+
+      - name: Sign binaries with SignPath
+        if: env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_PROJECT_SLUG != ''
+        # v3.2, pinned to its commit
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: binaries
+          github-artifact-id: ${{ steps.unsigned-binaries.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.out.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 21600
+          output-artifact-directory: signed-binaries
+
+      - name: Verify signed binaries and re-bundle installers
+        if: env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_PROJECT_SLUG != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Copy-Item signed-binaries/MossDL.exe src-tauri/target/release/MossDL.exe -Force
+          Copy-Item signed-binaries/transfer-core.exe src-tauri/resources/transfer-core/transfer-core.exe -Force
+          Copy-Item signed-binaries/archive-worker.exe src-tauri/resources/archive-worker/archive-worker.exe -Force
+          Copy-Item signed-binaries/mossdl-native-host.exe src-tauri/resources/native-host/mossdl-native-host.exe -Force
+          foreach ($f in @(
+            "src-tauri/target/release/MossDL.exe",
+            "src-tauri/resources/transfer-core/transfer-core.exe",
+            "src-tauri/resources/archive-worker/archive-worker.exe",
+            "src-tauri/resources/native-host/mossdl-native-host.exe"
+          )) {
+            $s = Get-AuthenticodeSignature $f
+            Write-Host ("{0}: {1} ({2})" -f $f, $s.Status, $s.SignerCertificate.Subject)
+            if (-not $s.SignerCertificate) { throw "$f is not signed: $($s.Status)" }
+          }
+          npx tauri bundle --config .build/tauri.release.json
+          if ($LASTEXITCODE -ne 0) { throw "Re-bundling signed binaries failed." }
+          $version = "${{ steps.out.outputs.version }}"
+          $bundle = "src-tauri/target/release/bundle"
+          Get-ChildItem "$bundle/nsis/*_$($version)_*.exe", "$bundle/msi/*_$($version)_*.msi", "$bundle/nsis/*_$($version)_*.sig", "$bundle/msi/*_$($version)_*.sig" -ErrorAction SilentlyContinue |
+            Copy-Item -Destination "${{ steps.out.outputs.dir }}" -Force
 
       - name: Upload unsigned installers
         id: unsigned
@@ -136,19 +208,37 @@ jobs:
             ${{ steps.out.outputs.dir }}/*.msi
           if-no-files-found: error
 
-      # Free code signing for open source by the SignPath Foundation.
-      - name: Sign with SignPath
+      # Stage 2 SignPath signing (.signpath/installers.xml): free code signing for open source by the SignPath Foundation.
+      - name: Sign installers with SignPath
         # The token alone is not enough: the SignPath project must exist too.
         if: env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_PROJECT_SLUG != ''
-        uses: signpath/github-action-submit-signing-request@v2
+        # v3.2, pinned to its commit
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: installers
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.out.outputs.version) }}
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 21600
           output-artifact-directory: signed
+
+      - name: Verify signed installers
+        if: env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_PROJECT_SLUG != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = Get-ChildItem signed/*.exe, signed/*.msi
+          if (-not $files) { throw "No signed installers found in signed/." }
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            Write-Host ("{0}: {1} ({2})" -f $f.Name, $s.Status, $s.SignerCertificate.Subject)
+            if (-not $s.SignerCertificate) { throw "$($f.FullName) is not signed: $($s.Status)" }
+          }
 
       - name: Collect release files
         shell: pwsh
@@ -175,23 +265,6 @@ jobs:
             }
             python scripts/verify_release.py upload
             if ($LASTEXITCODE -ne 0) { throw "Final release verification failed" }
-          }
-
-      - name: Upload installers to VirusTotal
-        if: env.VIRUSTOTAL_API_KEY != ''
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          foreach ($f in (Get-ChildItem upload/*.exe, upload/*.msi)) {
-            $sha = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            $urlRes = curl.exe -sS -H "x-apikey: $env:VIRUSTOTAL_API_KEY" "https://www.virustotal.com/api/v3/files/upload_url" | ConvertFrom-Json
-            if ($urlRes.data) {
-              $up = curl.exe -sS -X POST -H "x-apikey: $env:VIRUSTOTAL_API_KEY" -F "file=@$($f.FullName)" "$($urlRes.data)" | ConvertFrom-Json
-              Write-Host "VirusTotal submitted $($f.Name) (analysis: $($up.data.id)): https://www.virustotal.com/gui/file/$sha"
-              "- **$($f.Name)**: https://www.virustotal.com/gui/file/$sha" >> $env:GITHUB_STEP_SUMMARY
-            } else {
-              Write-Warning "VirusTotal upload_url failed for $($f.Name); skipping."
-            }
           }
 
       - name: Upload Windows release bundle
@@ -236,7 +309,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          # Filled by the release-cache job in ci.yml; a tag's own cache is never reused.
+          # Filled by cache.yml; a tag's own cache is never reused.
           shared-key: release-linux
           save-if: false
 
@@ -254,7 +327,7 @@ jobs:
           python scripts/build_engine.py
           python scripts/verify_packaged_engine.py src-tauri/resources
           npm run build
-          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features custom-protocol --bin transfer-manager
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
@@ -308,7 +381,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          # Filled by the release-cache job in ci.yml; a tag's own cache is never reused.
+          # Filled by cache.yml; a tag's own cache is never reused.
           shared-key: release-macos-${{ matrix.arch }}
           save-if: false
 
@@ -326,7 +399,7 @@ jobs:
           python3 scripts/build_engine.py
           python3 scripts/verify_packaged_engine.py src-tauri/resources
           npm run build
-          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features custom-protocol --bin transfer-manager
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
@@ -389,22 +462,51 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
+      - name: Check whether alecvs3.MossDL exists in winget-pkgs
+        id: known
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_PR_TOKEN }}
+        run: |
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
+            Write-Host "WINGET_PR_TOKEN secret is not configured; skipping wingetcreate."
+            "yes=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          try {
+            Invoke-RestMethod `
+              -Uri "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/a/alecvs3/MossDL" `
+              -Headers @{ Authorization = "Bearer $($env:GH_TOKEN)"; "User-Agent" = "MossDL-Release" } | Out-Null
+            "yes=true" >> $env:GITHUB_OUTPUT
+          } catch {
+            Write-Host "::notice::alecvs3.MossDL is not in microsoft/winget-pkgs yet (initial manifest pending); skipping wingetcreate update."
+            "yes=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+
       - name: Update winget-pkgs manifest
+        if: steps.known.outputs.yes == 'true'
         shell: pwsh
         env:
           WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_PR_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           REPO: ${{ github.repository }}
         run: |
-          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
-            Write-Host "WINGET_PR_TOKEN secret is not configured; skipping wingetcreate."
-            exit 0
-          }
           $version = $env:RELEASE_TAG.TrimStart('v')
           $installerUrl = "https://github.com/$($env:REPO)/releases/download/$($env:RELEASE_TAG)/MossDL_${version}_x64-setup.exe"
           Invoke-WebRequest -Uri "https://aka.ms/wingetcreate/latest" -OutFile "wingetcreate.exe"
           .\wingetcreate.exe update alecvs3.MossDL --version $version --urls $installerUrl --submit
           if ($LASTEXITCODE -ne 0) { throw "wingetcreate update failed" }
+
+  virustotal:
+    # Scans published release installers on VirusTotal and appends report links
+    # to the GitHub Release notes (skips cleanly when VIRUSTOTAL_API_KEY is unset).
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/virustotal.yml
+    with:
+      tag: ${{ github.event.release.tag_name }}
+    secrets: inherit
 
   publish-extensions:
     if: github.event_name == 'release' && !github.event.release.prerelease

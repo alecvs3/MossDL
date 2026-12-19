@@ -1,9 +1,11 @@
 /* Settings search: box in the section list, results in the page. */
-.ss-box { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; margin-bottom: 8px;
-  border-radius: var(--radius-control); border: 1px solid var(--line-09); background: var(--surface-04); color: var(--ink-40); }
+.ss-box { display: flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px; margin-bottom: 8px;
+  border-radius: var(--radius-control); border: 1px solid var(--line-09); background: var(--surface-04); color: var(--ink-40); overflow: hidden; }
+.ss-box > svg { flex-shrink: 0; }
 .ss-box:focus-within { border-color: var(--accent-light); background: var(--surface-06); }
-.ss-box input { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--ink-90); font: inherit; font-size: 11.5px; }
-.ss-box kbd { font: 10px var(--font-mono); color: var(--ink-40); border: 1px solid var(--line-09); background: var(--surface-05); padding: 1px 5px; border-radius: 3px; white-space: nowrap; }
+.ss-box input { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--ink-90); font: inherit; font-size: 11px; text-overflow: ellipsis; }
+.ss-box kbd { flex-shrink: 0; font: 9px var(--font-mono); color: var(--ink-40); border: 1px solid var(--line-09); background: var(--surface-05); padding: 1px 4px; border-radius: 3px; white-space: nowrap; }
+.ss-box:focus-within kbd { display: none; }
 .ss-clear { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 3px; background: none; color: var(--ink-40); cursor: pointer; }
 .ss-clear:hover { background: var(--surface-10); color: var(--ink-90); }
 

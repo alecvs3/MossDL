@@ -34,26 +34,39 @@ PACKAGES = ("yt-dlp", "yt-dlp-ejs", "gallery-dl")
 
 
 def _rar_status():
-    """Ask the extraction worker which executable it will use, including user overrides."""
+    """Report built-in pure-Rust RAR support (`rarchive`) and optional external 7-Zip fallback."""
     worker = find_archive_worker()
     if not worker:
         raise RuntimeError("Archive worker unavailable")
-    result = run_subprocess([str(worker), "--seven-zip-path"], capture_output=True, host_env=True,
-                            encoding="utf-8", timeout=5, check=True)
-    path = json.loads(result.stdout)
-    if not path:
-        return {"available": False}
-    if not isinstance(path, str) or not Path(path).is_absolute():
-        raise ValueError("Invalid 7-Zip path from archive worker")
+    seven_zip_path: str | None = None
+    seven_zip_ok = False
     try:
-        info = run_subprocess([path, "i"], host_env=True, capture_output=True, timeout=5, check=True)
-        formats = set(re.findall(rb"\bRar5?\b", info.stdout))
-        if formats == {b"Rar", b"Rar5"}:
-            return {"available": True, "path": path}
-        log.warning("7-Zip lacks RAR support", extra={"candidate": path})
+        result = run_subprocess([str(worker), "--seven-zip-path"], capture_output=True, host_env=True,
+                                encoding="utf-8", timeout=5, check=True)
+        path = json.loads(result.stdout)
+        if path:
+            if not isinstance(path, str) or not Path(path).is_absolute():
+                raise ValueError("Invalid 7-Zip path from archive worker")
+            seven_zip_path = path
+            info = run_subprocess([path, "i"], host_env=True, capture_output=True, timeout=5, check=True)
+            formats = set(re.findall(rb"\bRar5?\b", info.stdout))
+            if formats == {b"Rar", b"Rar5"}:
+                seven_zip_ok = True
+            else:
+                log.warning("7-Zip lacks RAR support", extra={"candidate": path})
+    except ValueError:
+        raise
     except (OSError, subprocess.SubprocessError) as exc:
-        log.warning("7-Zip check failed: %s", exc, extra={"candidate": path})
-    return {"available": False, "path": path}
+        log.warning("7-Zip fallback check failed: %s", exc, extra={"candidate": seven_zip_path})
+    status: dict[str, object] = {
+        "available": True,
+        "builtin": True,
+        "engine": "rarchive",
+        "seven_zip_available": seven_zip_ok,
+    }
+    if seven_zip_path:
+        status["path"] = seven_zip_path
+    return status
 
 
 def _installed(name):
@@ -154,7 +167,7 @@ class MediaComponents:
             return
         if self.auto.exists() and time.time() - self.auto.stat().st_mtime > 86400:
             self.auto.touch()
-            self.request({"action": "update"})
+            self.request({"action": "update", "auto_triggered": True})
 
     def request(self, params):
         if params.get("action") == "rar_status":
@@ -170,7 +183,13 @@ class MediaComponents:
                     self.auto.unlink(missing_ok=True)
             elif action in ("ffmpeg", "update") and not self.state["running"]:
                 self.state.update(running=True, percent=0, message="", error="", action=action)
-                threading.Thread(target=self._run, args=(action,), daemon=True, name="media-components").start()
+                auto_triggered = bool(params.get("auto_triggered"))
+                threading.Thread(
+                    target=self._run,
+                    args=(action, auto_triggered),
+                    daemon=True,
+                    name="media-components",
+                ).start()
             elif action not in ("status", "ffmpeg", "update"):
                 raise ValueError("Unknown media component action")
             return {**self.state, "auto": self.auto.exists(), "gallery": _installed("gallery-dl")}
@@ -179,12 +198,17 @@ class MediaComponents:
         with self.lock:
             self.state.update(percent=pct, message=message)
 
-    def _run(self, action):
+    def _run(self, action, auto_triggered=False):
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             if action == "ffmpeg":
                 self._ffmpeg()
             else:
+                if auto_triggered:
+                    from .media_helpers_policy import is_metered_connection
+                    if is_metered_connection():
+                        log.info("[MEDIA_AUTO_UPDATE_DEFERRED] skipping automatic extractor update on metered connection")
+                        return
                 updated = self._extractors()
                 with self.lock:
                     self.state["restart"] = updated

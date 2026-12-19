@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { engine, getMediaCapabilities, type MediaCapabilities } from "../../api";
 import { ArchiveSetup } from "./ArchiveSetup";
@@ -25,25 +25,38 @@ export function MediaSetup({ caps, refresh, compact = false }: {
   const [status, setStatus] = useState<Status>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const mountedRef = useRef(true);
+  const pollingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const tools = caps === undefined ? local : caps;
   const check = useCallback(async () => {
     if (refresh) await refresh();
-    else setLocal(await getMediaCapabilities());
+    else {
+      const next = await getMediaCapabilities();
+      if (mountedRef.current) setLocal(next);
+    }
   }, [refresh]);
 
-  const request = useCallback(async (action = "status", enabled?: boolean) => {
-    setPending(true);
+  const request = useCallback(async (action = "status", enabled?: boolean, silent = false) => {
+    if (silent && pollingRef.current) return;
+    if (silent) pollingRef.current = true;
+    else setPending(true);
     try {
       const next = await engine<Status>("media_components", { action, enabled });
+      if (!mountedRef.current) return;
       setStatus(next);
       setError("");
       if (!next.running && ((!refresh && action === "status") || (next.action === "ffmpeg" && !next.error))) {
         await check();
       }
     } catch (e) {
-      setError(String(e));
+      if (mountedRef.current) setError(String(e));
     } finally {
-      setPending(false);
+      if (silent) pollingRef.current = false;
+      else if (mountedRef.current) setPending(false);
     }
   }, [check, refresh]);
 
@@ -52,10 +65,10 @@ export function MediaSetup({ caps, refresh, compact = false }: {
   }, [request]);
 
   useEffect(() => {
-    if (!status?.running || pending || error) return;
-    const timer = window.setInterval(() => void request(), 600);
+    if (!status?.running || error) return;
+    const timer = window.setInterval(() => void request("status", undefined, true), 600);
     return () => window.clearInterval(timer);
-  }, [status?.running, error, pending, request]);
+  }, [status?.running, error, request]);
 
   const busy = pending || status?.running;
   const ready = t("settingsExt.mediaStatusReady");

@@ -49,7 +49,7 @@ export function useExploreData() {
       setCrawls((all) => all.map((c) => (c.id === id ? { ...c, response, loading: false, error: undefined } : c)));
       if (response.gated && response.terminal_reason) {
         setBanner({
-          text: response.terminal_reason, tone: "warn", verificationUrl: response.url || url,
+          text: response.terminal_reason, tone: "warn", verificationUrl: response.verification_url || response.url || url,
           gateType: response.gate_type ?? "verification_gate", retry: { crawlId: id, url, sourceUrl },
         });
       }
@@ -148,14 +148,17 @@ export function useExploreData() {
             ...(el.element_classes && el.element_classes.length > 0 ? { classes: el.element_classes } : {}),
           }
         : undefined;
+      const sameOrigin = (a: string, b: string) => {
+        try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
+      };
       const browserStart = buttonHint && pageUrl ? pageUrl : target;
       const result: ShortlinkResolutionResult = await track(n.id, (request) => viaBrowser
-        ? followDownload(browserStart, new URL(browserStart).origin === new URL(target).origin ? auth : undefined, buttonHint, request)
+        ? followDownload(browserStart, sameOrigin(browserStart, target) ? auth : undefined, buttonHint, request)
         : resolveShortlink(isFinalChild ? target : el!.target_url, undefined, isFinalChild ? "GET" : el!.method, isFinalChild ? undefined : el!.form_data, true, request));
       if (result.captcha) {
         const verificationUrl = result.final_url || target;
         if (!viaBrowser) {
-          const page = await explore(verificationUrl, { parentId: n.id, headless: true, auth: new URL(verificationUrl).origin === new URL(target).origin ? auth : undefined });
+          const page = await explore(verificationUrl, { parentId: n.id, headless: true, auth: sameOrigin(verificationUrl, target) ? auth : undefined });
           if (page && (!page.terminal || page.gated)) return;
         }
         setBanner({ text: "Complete verification in your browser, then retry Explore with the verified session.", tone: "warn", verificationUrl,

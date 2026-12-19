@@ -22,6 +22,7 @@ import { Toggle, SettingRow, SectionLabel } from "../ui/SettingsControls";
 import { toast } from "../ui/Toasts";
 import { AdblockSettings } from "./AdblockSettings";
 import { UpdateSettings } from "./UpdateSettings";
+import { SettingsPortabilityCard } from "./settings/SettingsPortabilityCard";
 import { ShortcutsSettings } from "./ShortcutsSettings";
 import { parseHotkeyMap, type HotkeyMap } from "../../lib/hotkeys";
 
@@ -145,7 +146,9 @@ export function SettingsPage({
   useEffect(() => {
     if (tab === "accounts") {
       void refreshAccounts();
-      void getGoogleOAuthUrl().then((res) => setGoogleAuthUrl(res.auth_url)).catch(() => {});
+      void getGoogleOAuthUrl()
+        .then((res) => setGoogleAuthUrl(res.auth_url))
+        .catch((err) => console.warn("[SettingsPage] getGoogleOAuthUrl failed", err));
     }
   }, [refreshAccounts, tab]);
 
@@ -155,10 +158,18 @@ export function SettingsPage({
     setAccountError(null);
     setAccountSuccess(null);
     try {
+      const inferredType =
+        newAccProvider === "google-drive"
+          ? (newAccSecret.includes("=") ? "cookie" : newAccType)
+          : ["real-debrid", "alldebrid", "premiumize", "torbox", "mega-debrid", "1fichier"].includes(newAccProvider)
+            ? "api_key"
+            : newAccProvider === "mega"
+              ? "session"
+              : "cookie";
       await createAccount({
         provider_id: newAccProvider,
         label: newAccLabel.trim(),
-        account_type: newAccType,
+        account_type: inferredType,
         secret_value: newAccSecret.trim(),
       });
       setAccountSuccess(t("settingsExt.accountSaved", { label: newAccLabel }));
@@ -597,6 +608,7 @@ export function SettingsPage({
               <Toggle on={settings.confirmClear ?? true} onToggle={() => set("confirmClear", !(settings.confirmClear ?? true))} />
             </SettingRow>
             <UpdateSettings />
+            <SettingsPortabilityCard />
             <SectionLabel title={t("settings.tabs.downloads")} />
             <SettingRow settingId="Max concurrent downloads" label={t("settingsExt.maxConcurrent")} sub={t("settingsExt.maxConcurrentSub")}>
               <select
@@ -662,7 +674,7 @@ export function SettingsPage({
             >
               <select
                 className="win-select"
-                value={settings.hostControl ?? "shadow"}
+                value={settings.hostControl ?? "rust"}
                 onChange={(e) => set("hostControl", e.target.value)}
               >
                 <option value="python">Python</option>
@@ -981,8 +993,10 @@ export function SettingsPage({
                 <Toggle
                   on={settings.captchaAcknowledged}
                   onToggle={() => {
+                    const nextAck = !settings.captchaAcknowledged;
+                    if (!nextAck) setCaptchaConfirm(false);
                     tog("captchaAcknowledged");
-                    if (settings.captchaMaster) set("captchaMaster", false);
+                    if (!nextAck && settings.captchaMaster) set("captchaMaster", false);
                   }}
                 />
               </div>
@@ -1006,7 +1020,7 @@ export function SettingsPage({
               />
             </SettingRow>
 
-            {captchaConfirm && !settings.captchaMaster && (
+            {captchaConfirm && settings.captchaAcknowledged && !settings.captchaMaster && (
               <div className="captcha-danger mb-2">
                 <div className="flex items-start gap-3">
                   <Icon d={ic.shield} size={16} style={{ color: "var(--danger)", flexShrink: 0 }} />
@@ -1181,8 +1195,8 @@ export function SettingsPage({
                 sub={t("settingsExt.captchaAutoOpenTurnstileSub")}
               >
                 <Toggle
-                  on={settings.captchaAutoOpenManual ?? true}
-                  onToggle={() => set("captchaAutoOpenManual", !(settings.captchaAutoOpenManual ?? true))}
+                  on={settings.captchaAutoOpenManual ?? false}
+                  onToggle={() => set("captchaAutoOpenManual", !(settings.captchaAutoOpenManual ?? false))}
                 />
               </SettingRow>
               <SettingRow
@@ -1573,6 +1587,10 @@ export function SettingsPage({
                       <option value="google-drive">{t("settingsExt.providerGoogleDrive")}</option>
                       <option value="mega">Mega</option>
                       <option value="real-debrid">Real-Debrid</option>
+                      <option value="alldebrid">AllDebrid</option>
+                      <option value="premiumize">Premiumize</option>
+                      <option value="torbox">TorBox</option>
+                      <option value="mega-debrid">Mega-Debrid</option>
                       <option value="1fichier">1Fichier</option>
                       <option value="rapidgator">Rapidgator</option>
                       <option value="mediafire">MediaFire</option>

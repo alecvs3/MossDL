@@ -112,6 +112,10 @@
       "protection": {
         "label": "Koruma",
         "description": "MossDL'in CAPTCHA'ları ve yanıltıcı reklamları nasıl işleyeceğini seçin."
+      },
+      "media": {
+        "label": "Optional tools",
+        "description": "Choose tools for media and RAR archives. You can skip this step and return in Media settings."
       }
     },
     "sandbox": {
@@ -157,11 +161,15 @@
       "installChrome": "Chrome / Edge / Brave için kur",
       "installFirefox": "Firefox için kur",
       "openGuide": "Kurulum kılavuzunu aç",
-      "linkError": "Bağlantı tarayıcınızda açılamadı."
+      "linkError": "Bağlantı tarayıcınızda açılamadı.",
+      "openLinkError": "Could not open the link in your browser."
     },
     "footer": {
       "finish": "Kurulumu tamamla",
       "skipForNow": "Şimdilik atla"
+    },
+    "solver": {
+      "verifyError": "Could not verify {{name}} status."
     }
   },
   "downloads": {
@@ -387,6 +395,22 @@
     "amber": {
       "name": "Kehribar",
       "description": "Altın vurgularla sıcak kömür tonu"
+    },
+    "evergreen": {
+      "name": "Evergreen",
+      "description": "Deep forest tones with emerald accents"
+    },
+    "graphite": {
+      "name": "Graphite",
+      "description": "Neutral charcoal studio palette"
+    },
+    "indigo": {
+      "name": "Indigo",
+      "description": "Rich twilight blue workspace"
+    },
+    "system": {
+      "name": "Match system",
+      "description": "Follows your operating system light or dark theme"
     }
   },
   "errors": {
@@ -710,7 +734,10 @@
     "configuredAccountsTitle": "Yapılandırılmış Hesaplar ({{count}})",
     "noAccountsConfigured": "Henüz yapılandırılmış hesap yok. Google Drive kota sınırlarını aşmak için bir Google hesabı ekleyin.",
     "accountIdState": "Kimlik: {{id}}... • Durum: {{state}}",
-    "accountStateHealthy": "sağlıklı"
+    "accountStateHealthy": "sağlıklı",
+    "discordCommunity": "Ask for help, share feedback or report a broken site.",
+    "autoExtractArchives": "Automatically extract archives",
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Hızlandırma:",
@@ -1077,7 +1104,13 @@
     "wizardSizeMb": "{{size}} MB",
     "wizardVersionPrefix": "Sürüm {{version}}",
     "zoomIn": "Yakınlaştır",
-    "zoomOut": "Uzaklaştır"
+    "zoomOut": "Uzaklaştır",
+    "chartAvg": "Ort.",
+    "chartAvgShort": "ORT",
+    "chartNow": "Şimdi",
+    "chartPeak": "Zirve",
+    "chartVsAvg": "ort. göre",
+    "chartWaiting": "Aktarım verileri bekleniyor…"
   },
   "exploreExt": {
     "errorBoundaryTitle": "Uygulama Hatası Oluştu",
@@ -1845,5 +1878,41 @@
         "body": "VPN ve proxy rotaları daha sıkı sızıntı koruması ve daha hızlı yerel sunucu denetimi sunar. Bilgilerinizi tazelemek ister misiniz? Yardım → Etkileşimli Eğitim veya Gelişmiş Tur bölümünü açın."
       }
     }
+  },
+  "mediaSetup": {
+    "title": "Media extractors",
+    "extractors": "Video and image gallery support is included with MossDL.",
+    "ffmpeg": "Install privately for HD and 4K video, audio conversion and tagging. You can also install it later in Media settings.",
+    "ready": "Ready for HD and 4K video, audio conversion and tagging.",
+    "install": "Install FFmpeg",
+    "rarReady": "Ready to extract RAR archives.",
+    "rarMissing": "Optional for RAR archives. ZIP and .7z work without it.",
+    "rarInvalid": "This copy cannot open RAR archives. Install the full version of 7-Zip.",
+    "getSevenZip": "Get 7-Zip ↗",
+    "recheck": "Check again",
+    "auto": "Automatically update extractors",
+    "autoSub": "Check PyPI when the engine starts, at most once a day. Updates take effect after restarting MossDL.",
+    "restart": "Restart MossDL to use the updated extractors.",
+    "current": "Your extractors are up to date."
+  },
+  "settingsPortability": {
+    "sectionTitle": "Backup & Cleanup",
+    "exportImportLabel": "Export or import settings",
+    "exportImportSub": "Copy non-secret settings as JSON text or preview changes before applying.",
+    "copySettings": "Copy JSON",
+    "importSettings": "Import JSON",
+    "copied": "Settings copied to clipboard (secrets excluded).",
+    "pastePlaceholder": "Paste exported MossDL settings JSON here...",
+    "previewChanges": "Preview changes",
+    "applySelected": "Apply {{count}} of {{total}}",
+    "appliedCount": "Applied {{count}} setting changes.",
+    "noChanges": "No differences found.",
+    "execWarning": "(executable path)",
+    "deleteMissingLabel": "Delete missing downloads",
+    "deleteMissingSub": "Remove completed list entries whose files were moved or deleted (skips unplugged drives).",
+    "scanMissing": "Scan missing",
+    "confirmDeleteMissing": "Remove {{count}} missing",
+    "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
+    "removedMissing": "Removed {{count}} missing entries from the list."
   }
 }

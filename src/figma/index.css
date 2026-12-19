@@ -25,6 +25,8 @@
   --app-bg: #0d0d14;
   --app-bg-deep: #0a0a12;
   --titlebar-bg: rgba(10,10,14,0.98);
+  --glass-tint: rgba(13, 13, 20, 0.90);
+  --glass-titlebar: rgba(10, 10, 14, 0.28);
   --surface-1: rgba(255,255,255,0.028);
   --surface-2: rgba(255,255,255,0.045);
   --surface-3: rgba(255,255,255,0.07);
@@ -45,6 +47,9 @@
   --accent-soft: rgba(0,120,212,0.16);
   --accent-line: rgba(77,166,245,0.25);
   --accent-glow: rgba(0,120,212,0.8);
+  --archive-accent: #c084fc;
+  --archive-fill: rgba(192,132,252,0.78);
+  --archive-glow: rgba(192,132,252,0.34);
   --control-hover: rgba(255,255,255,0.09);
   --close-hover: rgba(196,43,28,0.9);
   --success: #34d399;
@@ -118,6 +123,9 @@
   --accent-soft: rgba(0,120,212,0.12);
   --accent-line: rgba(0,100,190,0.25);
   --accent-glow: rgba(0,100,190,0.32);
+  --archive-accent: #7c3aed;
+  --archive-fill: rgba(124,58,237,0.78);
+  --archive-glow: rgba(124,58,237,0.28);
   --control-hover: rgba(20,35,55,0.1);
   --close-hover: #c42b1c;
   --on-accent: #fff;
@@ -171,6 +179,9 @@
   --accent-soft: rgba(76,194,255,0.16);
   --accent-line: rgba(118,208,255,0.28);
   --accent-glow: rgba(76,194,255,0.6);
+  --archive-accent: #c084fc;
+  --archive-fill: rgba(192,132,252,0.75);
+  --archive-glow: rgba(192,132,252,0.3);
   --on-accent: #0b1219;
   --success: #6ccb5f;
   --warning: #fce100;
@@ -234,6 +245,9 @@
   --accent-soft: rgba(124,108,255,0.18);
   --accent-line: rgba(167,155,255,0.3);
   --accent-glow: rgba(124,108,255,0.7);
+  --archive-accent: #e879f9;
+  --archive-fill: rgba(232,121,249,0.78);
+  --archive-glow: rgba(232,121,249,0.34);
   --success: #5ee0b0;
   --warning: #ffc95c;
   --danger: #ff8096;
@@ -296,6 +310,9 @@
   --accent-soft: rgba(47,158,104,0.18);
   --accent-line: rgba(94,203,146,0.3);
   --accent-glow: rgba(47,158,104,0.7);
+  --archive-accent: #c084fc;
+  --archive-fill: rgba(192,132,252,0.78);
+  --archive-glow: rgba(192,132,252,0.34);
   --success: #5ecb92;
   --warning: #e2b53f;
   --danger: #e8736d;
@@ -605,6 +622,28 @@
 
 .app-root { height: 100%; min-height: 0; overflow: hidden; }
 .figma-shell { position: relative; min-height: 0; background: var(--app-bg); color: var(--text-primary); }
+/* Keep visited pages mounted for instant tab switches without paying layout/paint while hidden. */
+.router-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+}
+.router-page[hidden] {
+  display: none;
+  contain: strict;
+}
+/* Smooth 8-bit grayscale micro-dither (true L-mode PNG, no palette spikes or SVG feTurbulence). */
+.shell-grain {
+  opacity: 0.032;
+  background-image: url("./assets/grain.png");
+  background-repeat: repeat;
+  background-size: 128px 128px;
+}
+.figma-shell[data-theme="daylight"] .shell-grain {
+  opacity: 0.016;
+}
 /* Rows never blur: one backdrop-filter per visible row costs a repaint of the
    whole list on every scroll, hover and progress tick. The window material
    behind the app already provides the glass. */
@@ -683,8 +722,35 @@ body,
 @keyframes win-overlay-in { from { opacity: 0; } to { opacity: 1; } }
 .modal-overlay { animation: win-overlay-in 140ms ease-out; }
 .modal-panel { animation: win-dialog-in 180ms cubic-bezier(0.1, 0.9, 0.2, 1); }
+.ui-pulse-slow { animation: pulse-dot 2s ease-in-out infinite; }
+
 @media (prefers-reduced-motion: reduce) {
-  .modal-overlay, .modal-panel, .pulse-dot, .animate-pulse { animation: none !important; }
+  .modal-overlay,
+  .modal-panel,
+  .pulse-dot,
+  .ui-pulse-slow,
+  .animate-pulse,
+  .progress-shimmer,
+  .spin,
+  .ui-dot.busy,
+  .setting-found,
+  .xp-row.fresh,
+  .xp-spin,
+  .toast { animation: none !important; }
+  .dl-sheet, .dl-find, .dl-col-head, .dl-col-sort { transition: none !important; }
+}
+
+/* Pause continuous animations when the window is unfocused or hidden to keep
+   WebView2 GPU compositing idle instead of re-blurring glass every frame. */
+html[data-window-active="false"] .pulse-dot,
+html[data-window-active="false"] .ui-pulse-slow,
+html[data-window-active="false"] .animate-pulse,
+html[data-window-active="false"] .progress-shimmer,
+html[data-window-active="false"] .spin,
+html[data-window-active="false"] .ui-dot.busy,
+html[data-window-active="false"] .xp-spin,
+html[data-window-active="false"] .dl-chart-pulse {
+  animation-play-state: paused !important;
 }
 
 /* ── Base ──────────────────────────────────────────────────── */
@@ -746,13 +812,14 @@ html.window-glass[data-theme="daylight"] .now-playing-bar { background: rgba(231
   pointer-events: none;
   z-index: 1;
 }
-/* noise grain */
+/* Smooth micro-dither (shared true-grayscale tile) */
 .acrylic-panel::after {
   content: '';
   position: absolute;
   inset: 0;
-  opacity: 0.025;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0.02;
+  background-image: url("./assets/grain.png");
+  background-repeat: repeat;
   background-size: 128px 128px;
   pointer-events: none;
   z-index: 0;
@@ -1087,11 +1154,6 @@ html.window-glass[data-theme="daylight"] .now-playing-bar { background: rgba(231
 }
 
 /* ── Compact download row ──────────────────────────────────── */
-@keyframes rowIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
 .dl-row {
   position: relative;
   display: grid;
@@ -1105,7 +1167,6 @@ html.window-glass[data-theme="daylight"] .now-playing-bar { background: rgba(231
   overflow: clip;
   transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
   cursor: default;
-  animation: rowIn 0.18s ease-out;
 }
 .dl-row:hover {
   background: rgba(255,255,255,0.048);
@@ -1185,10 +1246,13 @@ html.window-glass[data-theme="daylight"] .now-playing-bar { background: rgba(231
 .dl-row-small:not(:hover, :focus-within) > [data-pin-end]::after,
 .dt-row:not(:hover, :focus-within):not(:has(.history-action)) > [data-pin-end]::before,
 .dt-row:not(:hover, :focus-within):not(:has(.history-action)) > [data-pin-end]::after { opacity: 0; }
-/* On a glass window an opaque cover is a solid slab: frost it like the header. */
+/* On a glass window fade smoothly behind hovered row actions without a per-row backdrop blur or hard slab. */
 html.window-glass .dt-scroll[data-overflows] [data-pin-end]::before {
-  background: color-mix(in srgb, var(--app-bg) 70%, transparent);
-  backdrop-filter: blur(14px);
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    color-mix(in srgb, var(--app-bg) 88%, transparent) 28%
+  );
   box-shadow: none;
 }
 /* The header's pinned cell is untitled, so any fill there is only an empty box over
@@ -1540,7 +1604,6 @@ html.window-glass .dl-find[data-active] {
   border: 1px solid rgba(255,255,255,0.045);
   overflow: clip;
   cursor: default;
-  animation: rowIn 0.18s ease-out;
   transition: background 0.12s;
 }
 .dl-row-small:hover { background: rgba(255,255,255,0.044); border-color: rgba(255,255,255,0.08); }
@@ -1868,6 +1931,67 @@ html.window-glass .dl-find[data-active] {
   box-shadow: 0 -12px 48px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.08);
 }
 
+/* ── Transfer speed interactive chart ──────────────────────── */
+.dl-sheet-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: transparent;
+}
+.dl-sheet-progress-fill {
+  height: 100%;
+  background: var(--accent-light);
+  opacity: 0.9;
+  transition: width 0.35s ease;
+}
+.dl-sheet-progress-fill[data-status="completed"] {
+  background: var(--success);
+  opacity: 0.65;
+}
+.dl-sheet-progress-fill[data-status="paused"] {
+  background: var(--warning);
+}
+.dl-sheet-progress-fill[data-status="error"] {
+  background: var(--danger);
+}
+.dl-chart-tick {
+  position: absolute;
+  pointer-events: none;
+  font-size: 9.5px;
+  line-height: 1;
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-40);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--surface-strong) 72%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.dl-chart-tooltip {
+  position: absolute;
+  min-width: 106px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-strong) 92%, transparent);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  z-index: 4;
+}
+.dl-chart-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dl-chart-beacon 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+@keyframes dl-chart-beacon {
+  0% { transform: scale(1); opacity: 0.55; }
+  75%, 100% { transform: scale(3.1); opacity: 0; }
+}
+
 /* ── Right-click context menu ──────────────────────────────── */
 .context-menu {
   position: fixed;
@@ -1921,6 +2045,7 @@ html.window-glass .dl-find[data-active] {
 .dl-progress-bar { flex: 1; min-width: 24px; height: 5px; border-radius: 3px; background: var(--surface-10); overflow: hidden; }
 .dl-progress-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--ink-35); transition: width 0.4s linear; }
 .dl-progress-bar.active > span { background: var(--accent-light); }
+.dl-progress-bar.archiving > span { background: var(--archive-accent); }
 .dl-progress-bar.done > span { background: var(--success); }
 .dl-progress-bar.paused > span { background: var(--warning); }
 .dl-progress-bar.error > span { background: var(--danger); }
@@ -1943,7 +2068,7 @@ html.window-glass .dl-find[data-active] {
 .hist-card.expanded { --row-bg: var(--surface-04); background: var(--row-bg); border-color: var(--line-12); }
 .hist-card.selected, .hist-card.selected.expanded { --row-bg: var(--accent-soft); background: var(--row-bg); border-color: var(--accent-line); }
 .hist-card.selected:hover { --row-bg: color-mix(in srgb, var(--accent) 22%, transparent); background: var(--row-bg); border-color: var(--accent-line); }
-.hist-card.nested { --row-bg: var(--surface-02); margin: 2px 0; border-inline: 0; background: var(--row-bg); }
+.hist-card.nested { --row-bg: var(--surface-02); margin: 2px 0; border-inline-color: transparent; background: var(--row-bg); }
 .hist-card.package > .dt-row { font-weight: 600; }
 .hist-card .dt-row { border-radius: 7px; }
 /* The card border stands in for the row border, so columns stay on the header's pixels. */
@@ -2279,6 +2404,9 @@ html.window-glass .dl-find[data-active] {
   color: var(--text-primary);
   background: var(--surface-3);
 }
+:root[data-theme="daylight"] .menu-dropdown,
+:root[data-theme="daylight"] .modal-panel,
+:root[data-theme="daylight"] .context-menu,
 .figma-shell[data-theme="daylight"] .menu-dropdown,
 .figma-shell[data-theme="daylight"] .modal-panel,
 .figma-shell[data-theme="daylight"] .context-menu,
@@ -2292,6 +2420,13 @@ html.window-glass .dl-find[data-active] {
   background: var(--surface-menu);
   border-color: var(--border-strong);
 }
+.figma-shell[data-theme="daylight"] .dl-chart-tick {
+  background: color-mix(in srgb, var(--surface-menu) 82%, transparent);
+}
+.figma-shell[data-theme="daylight"] .dl-chart-tooltip {
+  background: color-mix(in srgb, var(--surface-menu) 96%, transparent);
+  box-shadow: 0 6px 18px rgba(30, 45, 70, 0.14);
+}
 .figma-shell[data-theme="daylight"] .menu-item,
 .figma-shell[data-theme="daylight"] .context-menu-item,
 .figma-shell[data-theme="daylight"] .history-action {
@@ -2304,6 +2439,9 @@ html.window-glass .dl-find[data-active] {
   color: var(--text-primary);
   background: var(--accent-soft);
 }
+:root[data-theme="daylight"] .win-input,
+:root[data-theme="daylight"] .win-select,
+:root[data-theme="daylight"] .segmented,
 .figma-shell[data-theme="daylight"] .win-input,
 .figma-shell[data-theme="daylight"] .win-select,
 .figma-shell[data-theme="daylight"] .segmented {
@@ -2311,12 +2449,15 @@ html.window-glass .dl-find[data-active] {
   background: var(--surface-2);
   border-color: var(--border-strong);
 }
+:root[data-theme="daylight"] .win-input:focus,
+:root[data-theme="daylight"] .win-select:focus,
 .figma-shell[data-theme="daylight"] .win-input:focus,
 .figma-shell[data-theme="daylight"] .win-select:focus {
   background: var(--accent-soft);
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
+:root[data-theme="daylight"] .win-select option,
 .figma-shell[data-theme="daylight"] .win-select option { color: var(--text-primary); background: #fff; }
 .figma-shell[data-theme="daylight"] .dl-row,
 .figma-shell[data-theme="daylight"] .dl-row-small,

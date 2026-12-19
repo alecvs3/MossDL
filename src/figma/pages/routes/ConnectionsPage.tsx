@@ -22,6 +22,10 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
   const { t } = useTranslation();
   const data = useConnections(initialRoutes);
   const [tab, setTab] = useState<Tab>("connections");
+  const [visited, setVisited] = useState<Set<Tab>>(() => new Set(["connections"]));
+  useEffect(() => {
+    setVisited((prev) => (prev.has(tab) ? prev : new Set([...prev, tab])));
+  }, [tab]);
   const proxies = useMemo(() => data.routes.filter(isProxyRoute), [data.routes]);
   const tabs = useMemo<PageTab<Tab>[]>(() => [
     { id: "connections", label: t("routesExt.connections") },
@@ -73,13 +77,13 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
       </div>
 
       <section id="cx-panel-connections" role="tabpanel" aria-labelledby="cx-tab-connections" hidden={tab !== "connections"} className="page-panel">
-        {tab === "connections" && <ConnectionsTab data={data} activeId={settings.activeLocation} onUse={useRoute} settings={settings} onSettingChange={onSettingChange} />}
+        {(tab === "connections" || visited.has("connections")) && <ConnectionsTab data={data} activeId={settings.activeLocation} onUse={useRoute} settings={settings} onSettingChange={onSettingChange} />}
       </section>
       <section id="cx-panel-proxies" role="tabpanel" aria-labelledby="cx-tab-proxies" hidden={tab !== "proxies"} className="page-panel">
-        {tab === "proxies" && <ProxiesTab data={data} proxies={proxies} activeId={settings.activeLocation} onUse={useRoute} />}
+        {(tab === "proxies" || visited.has("proxies")) && <ProxiesTab data={data} proxies={proxies} activeId={settings.activeLocation} onUse={useRoute} />}
       </section>
       <section id="cx-panel-settings" role="tabpanel" aria-labelledby="cx-tab-settings" hidden={tab !== "settings"} className="page-panel page-scroll">
-        {tab === "settings" && <ConnectionsSettings settings={settings} routes={data.routes} onChange={onSettingChange} />}
+        {(tab === "settings" || visited.has("settings")) && <ConnectionsSettings settings={settings} routes={data.routes} onChange={onSettingChange} />}
       </section>
     </div>
   );

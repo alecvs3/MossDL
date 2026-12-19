@@ -18,7 +18,7 @@ const FILTER_KEYS = {
   skipped: "routesExt.filterSkipped",
 } as const;
 
-export function CaptchaHistoryTab({ refreshKey }: { refreshKey: string }) {
+export function CaptchaHistoryTab({ refreshKey, active = true }: { refreshKey: string; active?: boolean }) {
   const { t } = useTranslation();
   const [entries, setEntries] = useState<CaptchaHistoryEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -35,6 +35,7 @@ export function CaptchaHistoryTab({ refreshKey }: { refreshKey: string }) {
   const layout = useColumnLayout(COLUMNS_KEY, columns);
 
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     const load = async () => {
       if (document.hidden) return;
@@ -50,7 +51,7 @@ export function CaptchaHistoryTab({ refreshKey }: { refreshKey: string }) {
     // New captchas also arrive through refreshKey; this catches outcomes that change later.
     const timer = window.setInterval(() => void load(), 60_000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [refreshKey]);
+  }, [refreshKey, active]);
 
   const shown = useMemo(() => (filter === "all" ? entries : entries.filter((e) => e.outcome === filter)), [entries, filter]);
   const count = (f: CaptchaOutcome) => entries.filter((e) => e.outcome === f).length;

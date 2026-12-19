@@ -45,7 +45,24 @@ def status() -> dict[str, Any]:
     exe = _find_tailscale()
     if not exe:
         return {"installed": False, "running": False, "exit_nodes": [], "active_exit_node": None}
-    proc = _run(["status", "--json"], timeout=6.0)
+    try:
+        proc = _run(["status", "--json"], timeout=6.0)
+    except subprocess.TimeoutExpired:
+        return {
+            "installed": True,
+            "running": False,
+            "error": "Timed out waiting for Tailscale daemon.",
+            "exit_nodes": [],
+            "active_exit_node": None,
+        }
+    except OSError as exc:
+        return {
+            "installed": True,
+            "running": False,
+            "error": str(exc),
+            "exit_nodes": [],
+            "active_exit_node": None,
+        }
     if proc.returncode != 0:
         return {
             "installed": True,
@@ -54,7 +71,16 @@ def status() -> dict[str, Any]:
             "exit_nodes": [],
             "active_exit_node": None,
         }
-    data = json.loads(proc.stdout or "{}")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        return {
+            "installed": True,
+            "running": False,
+            "error": f"Invalid Tailscale status JSON: {exc}",
+            "exit_nodes": [],
+            "active_exit_node": None,
+        }
     backend_state = str(data.get("BackendState") or "")
     exit_status = data.get("ExitNodeStatus") or None
     active_id = exit_status.get("ID") if isinstance(exit_status, dict) else None

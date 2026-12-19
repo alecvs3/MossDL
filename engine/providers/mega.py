@@ -57,7 +57,7 @@ class MegaProvider:
                 retry_after = float(exc.headers.get("Retry-After")) if exc.headers.get("Retry-After") else None
             except (TypeError, ValueError):
                 retry_after = None
-            category = "rate_limited" if exc.code in {429, 509} else "provider_unavailable"
+            category = "quota_exceeded" if exc.code == 509 else ("rate_limited" if exc.code == 429 else "provider_unavailable")
             raise ProviderMappedError(
                 f"MEGA API returned HTTP {exc.code}; please retry",
                 category, exc.code, retry_after,
@@ -74,11 +74,13 @@ class MegaProvider:
                           -8: ("provider_rejected", "MEGA says this item is no longer available"),
                           -9: ("provider_rejected", "MEGA says this item is no longer available"),
                           -16: ("authentication", "MEGA rejected the request"),
-                          -17: ("rate_limited", "MEGA transfer limit reached"),
-                          -24: ("rate_limited", "MEGA transfer limit reached"),
-                          -401: ("rate_limited", "MEGA transfer limit reached")}
+                          -17: ("quota_exceeded", "MEGA transfer quota reached"),
+                          -18: ("transient_network", "MEGA temporarily unavailable"),
+                          -24: ("quota_exceeded", "MEGA transfer quota reached"),
+                          -401: ("quota_exceeded", "MEGA transfer quota reached")}
             category, message = categories.get(code, ("provider_rejected", f"MEGA API error {code}"))
-            raise ProviderMappedError(message, category, 410 if code in {-8, -9} else None)
+            status_code = 410 if code in {-8, -9} else (509 if category == "quota_exceeded" else None)
+            raise ProviderMappedError(message, category, status_code)
         return data
 
     @staticmethod
@@ -99,9 +101,9 @@ class MegaProvider:
 
     @staticmethod
     def _download_request(node_handle: str, public_folder_handle: str | None = None) -> tuple[dict, str | None]:
-        """Build the public-download request used by async-mega-py."""
+        """Build the public-download request (ssl=2 forces HTTPS gfs storage URLs)."""
         field = "n" if public_folder_handle else "p"
-        return {"a": "g", field: node_handle, "g": 1}, public_folder_handle
+        return {"a": "g", field: node_handle, "g": 1, "ssl": 2}, public_folder_handle
 
     @classmethod
     def _decrypt_node_key(cls, encoded: str | list[int] | None, shared_key: list[int]) -> list[int]:

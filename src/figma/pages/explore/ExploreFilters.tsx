@@ -48,14 +48,14 @@ export function ExploreFilters({ view, counts, onChange }: {
   const hosts = Object.entries(counts.hosts)
     .filter(([h]) => !hostQuery || h.includes(hostQuery.toLowerCase()))
     .sort((a, b) => b[1] - a[1]);
-  const changed = view.kind !== "all" || view.hosts.length > 0 || view.size !== "any" || view.groupBy !== initialView.groupBy;
+  const changed = view.kind !== "all" || view.hosts.length > 0 || view.size !== "any" || view.groupBy !== initialView.groupBy || view.showLow !== initialView.showLow;
 
   return (
     <aside className="xp-filters" aria-label={t("exploreExt.filtersLabel")}>
       <div className="xp-filters-head">
         <span><Icon d={ic.sliders} size={12} /> {t("exploreExt.filtersLabel")}</span>
         <button type="button" className="xp-fh-clear" disabled={!changed}
-          onClick={() => { onChange({ kind: "all", hosts: [], size: "any", groupBy: initialView.groupBy }); setHostQuery(""); }}>
+          onClick={() => { onChange({ kind: "all", hosts: [], size: "any", groupBy: initialView.groupBy, showLow: initialView.showLow }); setHostQuery(""); }}>
           {t("exploreExt.filtersReset")}
         </button>
       </div>

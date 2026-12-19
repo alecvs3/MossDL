@@ -23,9 +23,9 @@ pub const DEMO_EXPLORE_PATH: &str = "/explore";
 const MULTIPART_SIZE_BYTES: u64 = 6 * 1024 * 1024; // 6 MiB per part (3 parts = 18 MiB)
 const VIDEO_SIZE_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB sample clip
 const CHUNK_SIZE: usize = 64 * 1024; // 64 KiB
-// Target ~2.0s completion per file so users see live progress, speed, and sparkline.
-const MULTIPART_BYTES_PER_SEC: f64 = 3.0 * 1024.0 * 1024.0;
-const VIDEO_BYTES_PER_SEC: f64 = 4.0 * 1024.0 * 1024.0;
+// Target ~4.0s per part so users have time to read the card, see live speeds, and try pause/right-click.
+const MULTIPART_BYTES_PER_SEC: f64 = 1.5 * 1024.0 * 1024.0;
+const VIDEO_BYTES_PER_SEC: f64 = 2.0 * 1024.0 * 1024.0;
 
 struct RunningDemo {
     port: u16,

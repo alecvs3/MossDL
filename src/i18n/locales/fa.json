@@ -121,6 +121,10 @@
       "extension": {
         "label": "افزونه مرورگر",
         "description": "مرورگر خود را به MossDL متصل کنید."
+      },
+      "media": {
+        "label": "Optional tools",
+        "description": "Choose tools for media and RAR archives. You can skip this step and return in Media settings."
       }
     },
     "sandbox": {
@@ -166,11 +170,15 @@
       "installChrome": "نصب برای Chrome / Edge / Brave",
       "installFirefox": "نصب برای Firefox",
       "openGuide": "باز کردن راهنمای راه‌اندازی",
-      "linkError": "باز کردن پیوند در مرورگر ممکن نشد."
+      "linkError": "باز کردن پیوند در مرورگر ممکن نشد.",
+      "openLinkError": "Could not open the link in your browser."
     },
     "footer": {
       "finish": "پایان راه‌اندازی",
       "skipForNow": "فعلاً رد کردن"
+    },
+    "solver": {
+      "verifyError": "Could not verify {{name}} status."
     }
   },
   "downloads": {
@@ -396,6 +404,22 @@
     "amber": {
       "name": "کهربایی",
       "description": "ذغالی گرم با رنگ‌های تأکید طلایی"
+    },
+    "evergreen": {
+      "name": "Evergreen",
+      "description": "Deep forest tones with emerald accents"
+    },
+    "graphite": {
+      "name": "Graphite",
+      "description": "Neutral charcoal studio palette"
+    },
+    "indigo": {
+      "name": "Indigo",
+      "description": "Rich twilight blue workspace"
+    },
+    "system": {
+      "name": "Match system",
+      "description": "Follows your operating system light or dark theme"
     }
   },
   "errors": {
@@ -813,7 +837,10 @@
     "configuredAccountsTitle": "حساب‌های پیکربندی‌شده ({{count}})",
     "noAccountsConfigured": "هنوز حسابی پیکربندی نشده است. یک حساب Google اضافه کنید تا محدودیت سهمیه Google Drive را دور بزنید.",
     "accountIdState": "شناسه: {{id}}... • وضعیت: {{state}}",
-    "accountStateHealthy": "سالم"
+    "accountStateHealthy": "سالم",
+    "discordCommunity": "Ask for help, share feedback or report a broken site.",
+    "autoExtractArchives": "Automatically extract archives",
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
   },
   "shellExt": {
     "aboutAccelerationLabel": "شتاب‌دهی:",
@@ -1180,7 +1207,13 @@
     "wizardSizeMb": "{{size}} MB",
     "wizardVersionPrefix": "نسخه {{version}}",
     "zoomIn": "بزرگ‌نمایی",
-    "zoomOut": "کوچک‌نمایی"
+    "zoomOut": "کوچک‌نمایی",
+    "chartAvg": "میانگین",
+    "chartAvgShort": "میانگین",
+    "chartNow": "اکنون",
+    "chartPeak": "اوج",
+    "chartVsAvg": "نسبت به میانگین",
+    "chartWaiting": "در انتظار داده‌های انتقال…"
   },
   "exploreExt": {
     "errorBoundaryTitle": "خطای برنامه رخ داد",
@@ -1845,5 +1878,41 @@
     "noCaptchasYet": "هنوز کپچایی وجود ندارد. به محض درخواست میزبان، اینجا ظاهر می‌شوند.",
     "noFilteredCaptchas": "هیچ کپچای {{filter}} وجود ندارد.",
     "openThePage": "باز کردن صفحه"
+  },
+  "mediaSetup": {
+    "title": "Media extractors",
+    "extractors": "Video and image gallery support is included with MossDL.",
+    "ffmpeg": "Install privately for HD and 4K video, audio conversion and tagging. You can also install it later in Media settings.",
+    "ready": "Ready for HD and 4K video, audio conversion and tagging.",
+    "install": "Install FFmpeg",
+    "rarReady": "Ready to extract RAR archives.",
+    "rarMissing": "Optional for RAR archives. ZIP and .7z work without it.",
+    "rarInvalid": "This copy cannot open RAR archives. Install the full version of 7-Zip.",
+    "getSevenZip": "Get 7-Zip ↗",
+    "recheck": "Check again",
+    "auto": "Automatically update extractors",
+    "autoSub": "Check PyPI when the engine starts, at most once a day. Updates take effect after restarting MossDL.",
+    "restart": "Restart MossDL to use the updated extractors.",
+    "current": "Your extractors are up to date."
+  },
+  "settingsPortability": {
+    "sectionTitle": "Backup & Cleanup",
+    "exportImportLabel": "Export or import settings",
+    "exportImportSub": "Copy non-secret settings as JSON text or preview changes before applying.",
+    "copySettings": "Copy JSON",
+    "importSettings": "Import JSON",
+    "copied": "Settings copied to clipboard (secrets excluded).",
+    "pastePlaceholder": "Paste exported MossDL settings JSON here...",
+    "previewChanges": "Preview changes",
+    "applySelected": "Apply {{count}} of {{total}}",
+    "appliedCount": "Applied {{count}} setting changes.",
+    "noChanges": "No differences found.",
+    "execWarning": "(executable path)",
+    "deleteMissingLabel": "Delete missing downloads",
+    "deleteMissingSub": "Remove completed list entries whose files were moved or deleted (skips unplugged drives).",
+    "scanMissing": "Scan missing",
+    "confirmDeleteMissing": "Remove {{count}} missing",
+    "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
+    "removedMissing": "Removed {{count}} missing entries from the list."
   }
 }

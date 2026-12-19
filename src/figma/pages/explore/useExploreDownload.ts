@@ -91,13 +91,14 @@ export function useExploreDownload(deps: DownloadDeps, followControl: (node: Exp
           }
         }
         const hasArchiveOpts = Object.keys(archiveOptions).length > 0;
+        const selectedItemIds = matrixEl?.item_id ? [matrixEl.item_id] : undefined;
         deps.onAddUrl?.(
           targetUrl,
           destination ?? undefined,
-          undefined,
+          selectedItemIds,
           undefined,
           needsFollow && !matrixEl?.is_multipart ? undefined : displayName,
-          true,
+          undefined,
           undefined,
           hasArchiveOpts ? archiveOptions : undefined,
         );

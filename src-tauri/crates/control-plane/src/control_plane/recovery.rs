@@ -189,6 +189,18 @@ pub fn recover_on_startup(
         }
     }
 
+    // 3b. Recover interrupted archive_jobs (matching engine/db.py:1916-1929).
+    let _ = tx.execute(
+        "UPDATE archive_jobs
+         SET state='failed',
+             error=COALESCE(error, 'Interrupted when MossDL closed; retry extraction to continue'),
+             recovery_reason='application_restart',
+             revision=revision+1,
+             updated_at=?1
+         WHERE state IN ('running', 'verifying', 'extracting', 'cleanup_pending')",
+        params![now],
+    );
+
     tx.commit()
         .map_err(|e| format!("startup recovery commit failed: {e}"))?;
     Ok(report)

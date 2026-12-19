@@ -743,6 +743,12 @@ class RecursiveShortlinkResolver:
             return True
         if host.startswith(("dl.", "cdn.", "storage.", "direct.", "downloads.")):
             return True
+        from .extractor_index import lookup_url
+        ext_match = lookup_url(url)
+        if ext_match.get("ytdlp") or (
+            ext_match.get("gallerydl") and ext_match.get("matched_host") != "blogspot.com"
+        ):
+            return True
         path = parsed.path.lower()
         if any(path.endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS):
             return True

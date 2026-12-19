@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-from ..errors import NeedsUser
+from ..errors import NeedsUser, ProviderMappedError
 from ..models import ResolvedItem
 from .. import route_http
 
@@ -205,6 +205,12 @@ class TransferItProvider:
                 raise NeedsUser("Transfer.it link requires a password", "password")
             if err_code in {-17, -509}:
                 raise RuntimeError("Transfer.it bandwidth quota exceeded")
+            if err_code == -8:
+                raise ProviderMappedError(
+                    "Transfer.it item not found, deleted, or link has expired (-8)",
+                    "not_found",
+                    status_code=404,
+                )
             if err_code == -9:
                 raise RuntimeError("Transfer.it item not found, deleted, or link has expired")
             if err_code == -11:

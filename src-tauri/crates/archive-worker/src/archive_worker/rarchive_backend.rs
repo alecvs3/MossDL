@@ -1,0 +1,454 @@
+//! Primary pure-Rust archive backend powered by `rarchive` (RAR 1.5–5/7, 7z, ZIP).
+//!
+//! Enforces MossDL's staging sandbox, `ArchivePolicy` budgets, Win32 path hardening,
+//! symlink/reparse-point rejection, cancellation, and conditional drive-aware `ParWriter`
+//! routing:
+//! - Solid archives and seek-sensitive drives (HDD/USB) route small files (`<= 4 MiB`)
+//!   through `ParWriter` so single-threaded solid appliers never stall on NTFS/Defender
+//!   file open/close and HDD/USB writes stay sequential.
+//! - Non-solid archives on NVMe/SATA SSD write directly in each parallel decoder worker
+//!   with `IoPriority::raise()`, directory caching, and `set_len` preallocation, avoiding
+//!   extra channel/memcpy overhead.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use super::formats::ArchiveFormat;
+use super::names;
+use super::parwrite::{
+    detect_drive_class, open_staged_file, IoPriority, ParWriter, SMALL_FILE_THRESHOLD,
+};
+use super::sanitize::{long_path, safe_relative, REPARSE_POINT};
+use super::staging::{
+    prepare_staging, promote, remove_staging, ArchiveEntrySummary, ArchiveParams, ArchiveSummary,
+    Budget, ExtractResult, ProgressReporter, PASSWORD_REQUIRED, WRONG_PASSWORD,
+};
+
+const LARGE_WRITE_BUF: usize = 1 << 20;
+#[cfg(not(windows))]
+const NON_WINDOWS_DEFAULT_MEM_BUDGET: u64 = 512 << 20;
+
+fn map_rarchive_error(err: rarchive::Error) -> String {
+    match err {
+        rarchive::Error::NeedPassword => PASSWORD_REQUIRED.into(),
+        rarchive::Error::BadPassword => WRONG_PASSWORD.into(),
+        other => other.to_string(),
+    }
+}
+
+fn entry_display_name(e: &rarchive::Entry) -> String {
+    if e.raw_name.is_empty() {
+        e.name.clone()
+    } else {
+        names::entry_name(&e.raw_name, Cow::Borrowed(&e.name)).into_owned()
+    }
+}
+
+fn is_root_dir_entry(e: &rarchive::Entry, name: &str) -> bool {
+    e.is_dir && (name.is_empty() || name == "." || name == "./")
+}
+
+fn is_rejected_link(e: &rarchive::Entry, format: ArchiveFormat) -> bool {
+    e.is_link
+        || (format == ArchiveFormat::SevenZ && (e.attributes & u64::from(REPARSE_POINT)) != 0)
+}
+
+/// Attempts to open `path` with `rarchive`.
+/// Returns:
+/// - `Ok(Some(archive))` when `rarchive` fully supports every member.
+/// - `Ok(None)` when `rarchive` does not support the archive/codec (caller should fall back).
+/// - `Err(...)` for password errors, I/O errors, or corrupt archives.
+pub fn open_rarchive(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<Option<rarchive::Archive>, String> {
+    match rarchive::Archive::open_with_password(path, password) {
+        Ok(archive) => {
+            if archive.unsupported().is_some() {
+                return Ok(None);
+            }
+            Ok(Some(archive))
+        }
+        Err(rarchive::Error::OldFormat | rarchive::Error::Unsupported(_)) => Ok(None),
+        Err(err) => Err(map_rarchive_error(err)),
+    }
+}
+
+/// Converts an opened `rarchive::Archive` into MossDL's `ArchiveEntrySummary` list,
+/// rejecting symlinks and 7z NTFS reparse points.
+pub fn list_entries(
+    archive: &rarchive::Archive,
+    format: ArchiveFormat,
+) -> Result<Vec<ArchiveEntrySummary>, String> {
+    let raw = archive.entries();
+    let mut entries = Vec::with_capacity(raw.len());
+    for e in raw {
+        let name = entry_display_name(e);
+        if is_root_dir_entry(e, &name) {
+            continue;
+        }
+        if is_rejected_link(e, format) {
+            return Err(format!("symlink archive entry rejected: {name}"));
+        }
+        entries.push(ArchiveEntrySummary {
+            path: name,
+            directory: e.is_dir,
+            size: if e.is_dir { 0 } else { e.size },
+            compressed_size: e.packed_size,
+            encrypted: e.encrypted && !e.is_dir,
+        });
+    }
+    Ok(entries)
+}
+
+struct SharedExtractState {
+    staging: PathBuf,
+    format: ArchiveFormat,
+    max_depth: u32,
+    max_files: u64,
+    max_bytes: u64,
+    files: AtomicU64,
+    bytes: AtomicU64,
+    cancel: Arc<AtomicBool>,
+    made_dirs: Mutex<HashSet<PathBuf>>,
+    first_error: Mutex<Option<String>>,
+    par_writer: Option<Arc<ParWriter>>,
+    progress: Option<Arc<ProgressReporter>>,
+}
+
+impl SharedExtractState {
+    fn record_error(&self, msg: String) -> io::Error {
+        let mut slot = self.first_error.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_none() {
+            *slot = Some(msg.clone());
+        }
+        io::Error::other(msg)
+    }
+
+    fn check_cancel(&self) -> io::Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(self.record_error("archive job canceled".into()));
+        }
+        if let Some(pw) = &self.par_writer {
+            if let Err(err) = pw.check() {
+                return Err(self.record_error(err));
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_dir(&self, dir: &Path) -> io::Result<()> {
+        if let Some(pw) = &self.par_writer {
+            return pw.ensure_dir(dir).map_err(|e| self.record_error(e));
+        }
+        let need_create = {
+            let guard = self.made_dirs.lock().unwrap_or_else(|p| p.into_inner());
+            !guard.contains(dir)
+        };
+        if need_create {
+            let _io = IoPriority::raise();
+            fs::create_dir_all(long_path(dir))
+                .map_err(|e| self.record_error(format!("create staging dir {}: {e}", dir.display())))?;
+            self.made_dirs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(dir.to_path_buf());
+        }
+        Ok(())
+    }
+
+    fn ensure_parent(&self, target: &Path) -> io::Result<()> {
+        if let Some(parent) = target.parent() {
+            self.ensure_dir(parent)?;
+        }
+        Ok(())
+    }
+}
+
+struct StagedSink {
+    sh: Arc<SharedExtractState>,
+    cur_path: Option<PathBuf>,
+    cur_mtime: Option<SystemTime>,
+    cur_size: u64,
+    small_buf: Vec<u8>,
+    large_writer: Option<BufWriter<File>>,
+    is_large: bool,
+}
+
+impl StagedSink {
+    fn new(sh: Arc<SharedExtractState>) -> Self {
+        Self {
+            sh,
+            cur_path: None,
+            cur_mtime: None,
+            cur_size: 0,
+            small_buf: Vec::new(),
+            large_writer: None,
+            is_large: false,
+        }
+    }
+
+    fn open_large_writer(&mut self, target: &Path, size_hint: u64) -> io::Result<()> {
+        let _io = IoPriority::raise();
+        self.sh.ensure_parent(target)?;
+        let file = open_staged_file(target, size_hint).map_err(|e| {
+            self.sh
+                .record_error(format!("create staged file {}: {e}", target.display()))
+        })?;
+        self.large_writer = Some(BufWriter::with_capacity(LARGE_WRITE_BUF, file));
+        self.is_large = true;
+        Ok(())
+    }
+}
+
+impl rarchive::Sink for StagedSink {
+    fn begin(&mut self, e: &rarchive::Entry) -> io::Result<bool> {
+        self.sh.check_cancel()?;
+        let name = entry_display_name(e);
+        if is_root_dir_entry(e, &name) {
+            return Ok(false);
+        }
+        if is_rejected_link(e, self.sh.format) {
+            return Err(self
+                .sh
+                .record_error(format!("symlink archive entry rejected: {name}")));
+        }
+        let safe = safe_relative(&name, self.sh.max_depth)
+            .map_err(|err| self.sh.record_error(err))?;
+        let target = self.sh.staging.join(safe);
+        if e.is_dir {
+            self.sh.ensure_dir(&target)?;
+            return Ok(false);
+        }
+        let next_files = self.sh.files.fetch_add(1, Ordering::Relaxed) + 1;
+        if next_files > self.sh.max_files {
+            return Err(self
+                .sh
+                .record_error("archive file-count limit exceeded".into()));
+        }
+        self.cur_path = Some(target.clone());
+        self.cur_mtime = e.mtime;
+        self.cur_size = e.size;
+        self.small_buf.clear();
+        self.large_writer = None;
+        if e.size > SMALL_FILE_THRESHOLD {
+            self.open_large_writer(&target, e.size)?;
+        } else {
+            self.is_large = false;
+            let want = e.size as usize;
+            if self.small_buf.capacity() < want {
+                self.small_buf.reserve(want - self.small_buf.capacity());
+            }
+        }
+        Ok(true)
+    }
+
+    fn data(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.sh.check_cancel()?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let prev = self.sh.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        let next = prev.saturating_add(bytes.len() as u64);
+        if next > self.sh.max_bytes {
+            return Err(self
+                .sh
+                .record_error("archive output-size limit exceeded".into()));
+        }
+        if let Some(rep) = &self.sh.progress {
+            rep.report(next, self.sh.files.load(Ordering::Relaxed), false);
+        }
+        if self.is_large {
+            if let Some(w) = self.large_writer.as_mut() {
+                w.write_all(bytes).map_err(|e| {
+                    self.sh
+                        .record_error(format!("write staged file: {e}"))
+                })?;
+            }
+            return Ok(());
+        }
+        if (self.small_buf.len() + bytes.len()) as u64 > SMALL_FILE_THRESHOLD {
+            // Entry exceeded SMALL_FILE_THRESHOLD: spill directly to a large streaming file.
+            let Some(path) = self.cur_path.clone() else {
+                return Ok(());
+            };
+            let hint = self.cur_size.max((self.small_buf.len() + bytes.len()) as u64);
+            self.open_large_writer(&path, hint)?;
+            if let Some(w) = self.large_writer.as_mut() {
+                w.write_all(&self.small_buf)
+                    .and_then(|_| w.write_all(bytes))
+                    .map_err(|e| self.sh.record_error(format!("write staged file: {e}")))?;
+            }
+            self.small_buf.clear();
+            return Ok(());
+        }
+        self.small_buf.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn end(&mut self, _: &rarchive::Entry) -> io::Result<()> {
+        let Some(path) = self.cur_path.take() else {
+            return Ok(());
+        };
+        if self.is_large {
+            let _io = IoPriority::raise();
+            if let Some(mut w) = self.large_writer.take() {
+                w.flush().map_err(|e| {
+                    self.sh
+                        .record_error(format!("flush staged file {}: {e}", path.display()))
+                })?;
+                let file = w.into_inner().map_err(|e| {
+                    self.sh
+                        .record_error(format!("finish staged file {}: {}", path.display(), e.error()))
+                })?;
+                if let Some(t) = self.cur_mtime {
+                    let _ = file.set_modified(t);
+                }
+                drop(file);
+            }
+            return Ok(());
+        }
+        if let Some(pw) = &self.sh.par_writer {
+            let data = std::mem::take(&mut self.small_buf);
+            pw.submit(path, data, self.cur_mtime)
+                .map_err(|e| self.sh.record_error(e))?;
+            return Ok(());
+        }
+        let _io = IoPriority::raise();
+        self.sh.ensure_parent(&path)?;
+        let mut file = open_staged_file(&path, self.small_buf.len() as u64).map_err(|e| {
+            self.sh
+                .record_error(format!("create staged file {}: {e}", path.display()))
+        })?;
+        file.write_all(&self.small_buf).map_err(|e| {
+            self.sh
+                .record_error(format!("write staged file {}: {e}", path.display()))
+        })?;
+        if let Some(t) = self.cur_mtime {
+            let _ = file.set_modified(t);
+        }
+        drop(file);
+        Ok(())
+    }
+}
+
+/// Extracts `archive` into a staging directory using `rarchive` + MossDL's conditional
+/// drive-aware `ParWriter` pipeline, then atomically promotes into `output`.
+pub fn extract(
+    archive: &mut rarchive::Archive,
+    format: ArchiveFormat,
+    params: &ArchiveParams,
+    summary: &ArchiveSummary,
+    cancel: Arc<AtomicBool>,
+    output: &Path,
+    progress: Option<Arc<ProgressReporter>>,
+) -> Result<ExtractResult, String> {
+    if archive.needs_password() {
+        if params.resolved_password().is_none() {
+            return Err(PASSWORD_REQUIRED.into());
+        }
+        archive.verify_password().map_err(map_rarchive_error)?;
+    }
+
+    if let Some(rep) = &progress {
+        rep.report(0, 0, true);
+    }
+
+    let staging = prepare_staging(output, params.job_id.as_deref().unwrap_or("job"))?;
+    let result = (|| {
+        archive.set_priority(rarchive::Priority::Normal);
+        #[cfg(not(windows))]
+        archive.set_memory_budget(NON_WINDOWS_DEFAULT_MEM_BUDGET);
+
+        let drive = detect_drive_class(&staging);
+        let cores = rarchive::threads();
+        let writer_threads = drive.writer_threads(cores);
+        // Solid streams have a single applier thread (must never block on NTFS/Defender open/close),
+        // and HDD/USB drives must serialize writes to avoid seek collapse.
+        let use_parwriter = archive.is_solid() || drive.is_seek_sensitive();
+        let par_writer = use_parwriter.then(|| Arc::new(ParWriter::new(writer_threads, cancel.clone())));
+
+        let shared = Arc::new(SharedExtractState {
+            staging: staging.clone(),
+            format,
+            max_depth: params.policy.max_nesting_depth,
+            max_files: params.policy.max_file_count,
+            max_bytes: summary.expanded_bytes.min(params.policy.max_output_bytes),
+            files: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            cancel: cancel.clone(),
+            made_dirs: Mutex::new(HashSet::new()),
+            first_error: Mutex::new(None),
+            par_writer: par_writer.clone(),
+            progress: progress.clone(),
+        });
+
+        let worker_threads = if use_parwriter {
+            cores
+        } else {
+            cores.min(writer_threads)
+        };
+
+        let extract_res = archive.extract_parallel(worker_threads, || StagedSink::new(shared.clone()));
+        if let Err(err) = extract_res {
+            if let Some(pw) = &par_writer {
+                pw.abandon();
+            }
+            let recorded = shared
+                .first_error
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            drop(shared);
+            drop(par_writer);
+            return Err(recorded.unwrap_or_else(|| map_rarchive_error(err)));
+        }
+
+        // Wait for any queued ParWriter files to finish before promoting.
+        let files = shared.files.load(Ordering::Relaxed);
+        let bytes = shared.bytes.load(Ordering::Relaxed);
+        let recorded_err = shared
+            .first_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        drop(shared);
+        if let Some(pw) = par_writer {
+            match Arc::try_unwrap(pw) {
+                Ok(pw) => {
+                    pw.finish()?;
+                }
+                Err(arc) => {
+                    arc.check()?;
+                }
+            }
+        }
+        if let Some(err) = recorded_err {
+            return Err(err);
+        }
+        if let Some(rep) = &progress {
+            rep.report(bytes, files, true);
+        }
+
+        let budget = Budget {
+            bytes,
+            files,
+            max_bytes: summary.expanded_bytes.min(params.policy.max_output_bytes),
+            max_files: params.policy.max_file_count,
+            cancel,
+        };
+        let outcome = promote(&staging, output)?;
+        Ok(ExtractResult::completed(output, &budget, outcome))
+    })();
+
+    if result.is_err() {
+        remove_staging(&staging);
+    }
+    result
+}

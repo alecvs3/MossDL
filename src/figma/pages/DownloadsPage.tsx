@@ -510,12 +510,12 @@ export function DownloadsPage({
                 )}
                 {solvingEngine && solvingEngine !== "__solved__" && (
                   <p
+                    className="ui-pulse-slow"
                     style={{
                       fontSize: "10.5px",
                       color: "#60a5fa",
                       margin: 0,
                       fontWeight: 600,
-                      animation: "pulse 2s ease-in-out infinite",
                     }}
                   >
                     {t("shellExt.captchaSolvingWith", { engine: solvingEngine })}
@@ -591,6 +591,7 @@ export function DownloadsPage({
               sortKey={sortKey}
               sortDir={sortDir}
               onSort={(key) => toggleSort(key as "name" | "size" | "speed")}
+              dataTour="downloads-header"
             />
           }
           onKeyDown={(e) => {
@@ -804,19 +805,8 @@ export function DownloadsPage({
             );
           })}
         </TableScroll>
-        </div>
-        <DownloadsStatusBar downloads={downloads} selectedCount={selectedIds.length} />
 
-        {/* ── Detail sheet ─────────────────────────────────── */}
-        <DownloadSheet
-          d={sheet}
-          defaultSavePath={defaultSavePath}
-          onClose={() => setSheetId(null)}
-          onOpenFolder={onOpenFolder}
-          onNavigate={onNavigate}
-        />
-
-        {/* ── Batch action bar ───────────────────────────────── */}
+        {/* ── Batch action bar (inside table wrap so it floats above DownloadsStatusBar) ── */}
         {anySelected && (
           <div className="dl-select-bar">
             <span
@@ -884,6 +874,17 @@ export function DownloadsPage({
             </button>
           </div>
         )}
+        </div>
+        <DownloadsStatusBar downloads={downloads} selectedCount={selectedIds.length} />
+
+        {/* ── Detail sheet ─────────────────────────────────── */}
+        <DownloadSheet
+          d={sheet}
+          defaultSavePath={defaultSavePath}
+          onClose={() => setSheetId(null)}
+          onOpenFolder={onOpenFolder}
+          onNavigate={onNavigate}
+        />
       </div>
     </>
   );

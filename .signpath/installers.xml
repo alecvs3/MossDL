@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration "installers": the Windows NSIS (.exe) and
+  WiX (.msi) installers produced by Tauri from the signed MossDL binaries.
+
+  Signed after bundling so the outer installer packages carry Authenticode
+  signatures; release.yml then re-signs the Tauri updater .sig metadata over
+  the final signed installer bytes.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="MossDL" product-version="${version}">
+      <include path="MossDL_${version}_x64-setup.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+    <msi-file path="MossDL_${version}_x64_*.msi">
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

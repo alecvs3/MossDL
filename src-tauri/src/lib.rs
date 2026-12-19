@@ -3,28 +3,66 @@ use mossdl_control_plane::control_plane::events::EventEmitter;
 use mossdl_control_plane::control_plane::router::{RouteDecision, RustControlPlane};
 use mossdl_native_host as native_host;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use tauri::{path::BaseDirectory, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
+mod rpc_bridge;
 mod shell_open;
 mod tray;
 mod updates;
+mod win_dwm;
+mod win_instance;
+mod win_quiet;
+mod win_shell;
 
-#[cfg(windows)]
-use std::sync::OnceLock;
+use rpc_bridge::{EngineProcess, EngineState};
 
-#[cfg(windows)]
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
-#[cfg(windows)]
-use windows_sys::Win32::System::Threading::CreateMutexW;
-#[cfg(windows)]
-use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+static WINDOW_DARK_MODE: AtomicBool = AtomicBool::new(true);
+static TRIM_GENERATION: AtomicU64 = AtomicU64::new(0);
+static TRIM_THREAD_ACTIVE: AtomicBool = AtomicBool::new(false);
+const TRIM_IDLE_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn is_window_tucked_away(window: &tauri::WebviewWindow) -> bool {
+    let hidden = !window.is_visible().unwrap_or(true);
+    let minimized = window.is_minimized().unwrap_or(false);
+    hidden || minimized
+}
+
+fn schedule_deferred_working_set_trim(window: &tauri::WebviewWindow) {
+    let gen = TRIM_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    if !is_window_tucked_away(window) {
+        return;
+    }
+    if TRIM_THREAD_ACTIVE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let trim_win = window.clone();
+    std::thread::spawn(move || {
+        let mut expected_gen = gen;
+        loop {
+            std::thread::sleep(TRIM_IDLE_DELAY);
+            if !is_window_tucked_away(&trim_win) {
+                TRIM_THREAD_ACTIVE.store(false, Ordering::Release);
+                return;
+            }
+            let current_gen = TRIM_GENERATION.load(Ordering::Acquire);
+            if current_gen != expected_gen {
+                expected_gen = current_gen;
+                continue;
+            }
+            win_shell::trim_working_set();
+            TRIM_THREAD_ACTIVE.store(false, Ordering::Release);
+            return;
+        }
+    });
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -39,54 +77,6 @@ fn apply_no_window(command: &mut Command) -> &mut Command {
     }
     command
 }
-
-#[cfg(windows)]
-static INSTANCE_MUTEX: OnceLock<usize> = OnceLock::new();
-
-#[cfg(windows)]
-fn ensure_single_instance() -> bool {
-    let name: Vec<u16> = "Local\\TransferManager.MainWindow\0".encode_utf16().collect();
-    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    if handle.is_null() {
-        return true;
-    }
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        unsafe { CloseHandle(handle) };
-        let title: Vec<u16> = "MossDL\0".encode_utf16().collect();
-        let window = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-        if !window.is_null() {
-            unsafe {
-                ShowWindow(window, SW_RESTORE);
-                SetForegroundWindow(window);
-            }
-        }
-        return false;
-    }
-    let _ = INSTANCE_MUTEX.set(handle as usize);
-    true
-}
-
-#[cfg(not(windows))]
-fn ensure_single_instance() -> bool { true }
-
-struct EngineProcess {
-    _child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    request_id: u64,
-    started_at: SystemTime,
-}
-
-impl Drop for EngineProcess {
-    fn drop(&mut self) {
-        if self._child.try_wait().ok().flatten().is_none() {
-            let _ = self._child.kill();
-            let _ = self._child.wait();
-        }
-    }
-}
-
-struct EngineState(Mutex<Option<EngineProcess>>);
 
 /// Resolve a helper binary that ships as a bundle resource but is also compiled
 /// into `src-tauri/target` during development.
@@ -166,6 +156,7 @@ fn is_noisy_poll_method(method: &str) -> bool {
     matches!(
         method,
         "ui_snapshot"
+            | "list_events"
             | "logs_query"
             | "telemetry_recent"
             | "cnl_status"
@@ -244,7 +235,7 @@ fn resolve_plugin_dir(
     None
 }
 
-fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
+fn start_engine(app: &tauri::AppHandle) -> Result<Arc<EngineProcess>, String> {
     let (data_dir, sandboxed) = active_data_dir(app)?;
     if cfg!(debug_assertions) && sandboxed {
         eprintln!("[Engine] Dev isolated data_dir: {}", data_dir.display());
@@ -252,7 +243,11 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     let resource_dir = app.path().resource_dir().ok();
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
-    let manifest_workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(|p| p.to_path_buf());
+    let manifest_workspace = if cfg!(debug_assertions) {
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(|p| p.to_path_buf())
+    } else {
+        None
+    };
     let workspace = manifest_workspace
         .filter(|p| p.is_dir())
         .or_else(|| resource_dir.clone().filter(|p| p.is_dir()))
@@ -322,15 +317,16 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
             shell_open::sanitize_host_env(&mut command);
             command.args(["-m", "engine.service", data_dir.to_string_lossy().as_ref()]);
             command.current_dir(&workspace);
-            command.env("TRANSFER_DEV_RELOAD", "1");
+            if cfg!(debug_assertions) {
+                command.env("TRANSFER_DEV_RELOAD", "1");
+            }
             // Ensure python can import engine even if working directory is outside workspace
             let mut python_paths = Vec::new();
             python_paths.push(workspace.to_string_lossy().to_string());
             if let Some(r) = resource_dir.as_ref() {
-                python_paths.push(r.to_string_lossy().to_string());
-                let engine_sub = r.join("engine");
-                if engine_sub.is_dir() {
-                    python_paths.push(r.to_string_lossy().to_string());
+                let r_str = r.to_string_lossy().to_string();
+                if !python_paths.contains(&r_str) {
+                    python_paths.push(r_str);
                 }
             }
             if let Some(e) = exe_dir.as_ref() {
@@ -408,13 +404,7 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
             })
             .ok();
     }
-    Ok(EngineProcess {
-        _child: child,
-        stdin,
-        stdout: BufReader::new(stdout),
-        request_id: 0,
-        started_at: SystemTime::now(),
-    })
+    Ok(EngineProcess::new(child, stdin, stdout, dev_log_sink))
 }
 
 fn newest_dev_source_mtime(root: &Path) -> Option<SystemTime> {
@@ -469,7 +459,7 @@ fn dev_engine_reload_required(engine: &EngineProcess) -> bool {
     [workspace.join("engine"), workspace.join("plugins")]
         .iter()
         .filter_map(|path| newest_dev_source_mtime(path))
-        .any(|modified| modified > engine.started_at)
+        .any(|modified| modified > engine.started_at())
 }
 
 #[tauri::command]
@@ -478,9 +468,17 @@ async fn engine_request(
     method: String,
     params: Value,
     req_id: Option<String>,
+    interaction_id: Option<String>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        engine_request_sync(app.state::<EngineState>(), app.clone(), method, params, req_id)
+        engine_request_sync(
+            app.state::<EngineState>(),
+            app.clone(),
+            method,
+            params,
+            req_id,
+            interaction_id,
+        )
     }).await.map_err(|error| format!("engine request worker failed: {error}"))?
 }
 
@@ -490,9 +488,11 @@ fn engine_request_sync(
     method: String,
     params: Value,
     req_id_opt: Option<String>,
+    interaction_id_opt: Option<String>,
 ) -> Result<Value, String> {
     let call_start = std::time::Instant::now();
     let corr_id = req_id_opt.filter(|s| !s.is_empty()).unwrap_or_else(next_shell_req_id);
+    let ix_id = interaction_id_opt.filter(|s| !s.is_empty());
     let task_id = extract_task_id(&params);
     let mut params = params;
     if method == "clipboard_set_autostart" || method == "app_set_autostart" {
@@ -511,12 +511,12 @@ fn engine_request_sync(
             }
         }
     }
-    let python_running = state.0.lock().map(|g| g.is_some()).unwrap_or(false);
+    let python_running = state.is_running();
     if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
         match cp.try_handle_native(&method, &params, python_running) {
             Ok(RouteDecision::Handled(val)) => {
                 let dur_ms = call_start.elapsed().as_secs_f64() * 1000.0;
-                if (!is_noisy_poll_method(&method) && method != "log_event") || dur_ms > 250.0 {
+                if (!is_noisy_poll_method(&method) && method != "log_event" && method != "livewire_status" && method != "livewire_save_bundle") || dur_ms > 250.0 {
                     shell_log(
                         &app,
                         if dur_ms > 250.0 { "WARN" } else { "INFO" },
@@ -526,7 +526,7 @@ fn engine_request_sync(
                         Some(corr_id),
                         task_id,
                         Some(dur_ms),
-                        Some(json!({ "method": method, "route": "native" })),
+                        Some(json!({ "method": method, "route": "native", "interaction_id": ix_id })),
                         None,
                     );
                 }
@@ -547,7 +547,7 @@ fn engine_request_sync(
                         Some(corr_id.clone()),
                         task_id.clone(),
                         None,
-                        Some(json!({ "method": method, "reason": reason })),
+                        Some(json!({ "method": method, "reason": reason, "interaction_id": ix_id })),
                         None,
                     );
                 }
@@ -563,172 +563,52 @@ fn engine_request_sync(
                     Some(corr_id),
                     task_id,
                     Some(dur_ms),
-                    Some(json!({ "method": method, "route": "native" })),
+                    Some(json!({ "method": method, "route": "native", "interaction_id": ix_id })),
                     Some(json!({ "type": "NativeControlPlaneError", "message": err })),
                 );
                 return Err(err);
             }
         }
     }
-    let mut guard = state
-        .0
-        .lock()
-        .map_err(|e| {
-            let msg = format!("engine lock poisoned: {e}");
-            eprintln!("============================================================");
-            eprintln!(" [FATAL] [Engine::{}] {}", method, msg);
-            eprintln!("============================================================");
-            msg
-        })?;
-    if guard.is_none() {
-        eprintln!("[Engine] No engine process — spawning for method '{}'", method);
-        *guard = Some(start_engine(&app)?);
-    }
-    if guard.as_ref().is_some_and(dev_engine_reload_required) {
-        eprintln!("[Engine] Dev source change detected — reloading engine for method '{}'", method);
-        *guard = Some(start_engine(&app)?);
-    }
-    let engine = guard.as_mut().ok_or_else(|| {
-        let msg = "engine unavailable after spawn attempt".to_string();
-        eprintln!("============================================================");
-        eprintln!(" [FATAL] [Engine::{}] {}", method, msg);
-        eprintln!("============================================================");
-        msg
-    })?;
-    let engine_pid = engine._child.id();
-    let engine_uptime_secs = engine.started_at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
-    engine.request_id += 1;
-    let req_id = engine.request_id;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": req_id,
-        "req_id": corr_id,
-        "method": method,
-        "params": params
-    });
-
-    // --- Write request to engine stdin ---
-    if let Err(e) = writeln!(engine.stdin, "{}", request).and_then(|_| engine.stdin.flush()) {
-        let elapsed = call_start.elapsed();
-        let exit_status = engine._child.try_wait().ok().flatten();
-        eprintln!("============================================================");
-        eprintln!(" [ENGINE PIPE FAILURE] method: '{}' (request #{})", method, req_id);
-        eprintln!(" Error:          {}", e);
-        eprintln!(" Error Kind:     {:?}", e.kind());
-        eprintln!(" Engine PID:     {}", engine_pid);
-        eprintln!(" Engine Uptime:  {}s", engine_uptime_secs);
-        eprintln!(" Elapsed:        {:.1}ms", elapsed.as_secs_f64() * 1000.0);
-        if let Some(status) = exit_status {
-            eprintln!(" Process Exited: {}", status);
-        } else {
-            eprintln!(" Process Status: still running (pipe broken despite live process)");
+    let (engine, spawned_now) = state.get_or_spawn(
+        || start_engine(&app),
+        dev_engine_reload_required,
+    )?;
+    if spawned_now {
+        if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+            let _ = cp.try_attach_store();
         }
-        eprintln!(" Params:         {}", serde_json::to_string(&params).unwrap_or_default());
-        eprintln!("============================================================");
-        shell_log(
-            &app,
-            "ERROR",
-            "shell",
-            "shell:ipc",
-            &format!("Engine pipe failure on '{method}': {e}"),
-            Some(corr_id),
-            task_id,
-            Some(elapsed.as_secs_f64() * 1000.0),
-            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "uptime_s": engine_uptime_secs })),
-            Some(json!({ "type": "EnginePipeFailure", "message": e.to_string() })),
-        );
-        *guard = None;
-        return Err(format!(
-            "engine communication failed: {e} (pid={engine_pid}, uptime={engine_uptime_secs}s, method={method}); will respawn on next request"
-        ));
     }
+    let engine_pid = engine.pid();
+    let engine_uptime_secs = engine.uptime_secs();
 
-    // --- Read response from engine stdout ---
-    let mut line = String::new();
-    if let Err(e) = engine.stdout.read_line(&mut line) {
-        let elapsed = call_start.elapsed();
-        let exit_status = engine._child.try_wait().ok().flatten();
-        eprintln!("============================================================");
-        eprintln!(" [ENGINE READ FAILURE] method: '{}' (request #{})", method, req_id);
-        eprintln!(" Error:          {}", e);
-        eprintln!(" Error Kind:     {:?}", e.kind());
-        eprintln!(" Engine PID:     {}", engine_pid);
-        eprintln!(" Engine Uptime:  {}s", engine_uptime_secs);
-        eprintln!(" Elapsed:        {:.1}ms", elapsed.as_secs_f64() * 1000.0);
-        if let Some(status) = exit_status {
-            eprintln!(" Process Exited: {}", status);
-        } else {
-            eprintln!(" Process Status: still running");
-        }
-        eprintln!(" Partial Read:   {:?}", if line.is_empty() { "(empty)" } else { &line });
-        eprintln!("============================================================");
-        shell_log(
-            &app,
-            "ERROR",
-            "shell",
-            "shell:ipc",
-            &format!("Engine read failure on '{method}': {e}"),
-            Some(corr_id),
-            task_id,
-            Some(elapsed.as_secs_f64() * 1000.0),
-            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "uptime_s": engine_uptime_secs })),
-            Some(json!({ "type": "EngineReadFailure", "message": e.to_string() })),
-        );
-        *guard = None;
-        return Err(format!(
-            "failed reading engine response: {e} (pid={engine_pid}, method={method}); will respawn on next request"
-        ));
-    }
-    if line.is_empty() {
-        let elapsed = call_start.elapsed();
-        let exit_status = engine._child.try_wait().ok().flatten();
-        eprintln!("============================================================");
-        eprintln!(" [ENGINE UNEXPECTED EXIT] method: '{}' (request #{})", method, req_id);
-        eprintln!(" Engine PID:     {}", engine_pid);
-        eprintln!(" Engine Uptime:  {}s", engine_uptime_secs);
-        eprintln!(" Elapsed:        {:.1}ms", elapsed.as_secs_f64() * 1000.0);
-        if let Some(status) = exit_status {
-            eprintln!(" Exit Status:    {}", status);
-        } else {
-            eprintln!(" Exit Status:    unknown (process vanished)");
-        }
-        eprintln!(" Params:         {}", serde_json::to_string(&params).unwrap_or_default());
-        eprintln!("============================================================");
-        shell_log(
-            &app,
-            "ERROR",
-            "shell",
-            "shell:ipc",
-            &format!("Engine exited unexpectedly on '{method}' (pid={engine_pid})"),
-            Some(corr_id),
-            task_id,
-            Some(elapsed.as_secs_f64() * 1000.0),
-            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "uptime_s": engine_uptime_secs, "exit_status": exit_status.map(|s| s.to_string()) })),
-            Some(json!({ "type": "EngineUnexpectedExit", "message": "empty stdout line" })),
-        );
-        *guard = None;
-        return Err(format!(
-            "engine exited unexpectedly (pid={engine_pid}, uptime={engine_uptime_secs}s, method={method}); will respawn on next request"
-        ));
-    }
-
-    // --- Parse JSON response ---
-    let response: Value = match serde_json::from_str(&line) {
-        Ok(v) => v,
-        Err(e) => {
+    let (req_id, response) = match engine.call(&method, &params, &corr_id, ix_id.as_deref()) {
+        Ok(res) => res,
+        Err(err) => {
             let elapsed = call_start.elapsed();
-            let preview = if line.len() > 500 { &line[..500] } else { &line };
-            eprintln!("============================================================");
-            eprintln!(" [ENGINE JSON PARSE FAILURE] method: '{}' (request #{})", method, req_id);
-            eprintln!(" Parse Error:    {}", e);
-            eprintln!(" Engine PID:     {}", engine_pid);
-            eprintln!(" Elapsed:        {:.1}ms", elapsed.as_secs_f64() * 1000.0);
-            eprintln!(" Raw Response:   {:?}", preview);
-            eprintln!(" Response Len:   {} bytes", line.len());
-            eprintln!("============================================================");
-            return Err(format!("engine returned invalid JSON for {method}: {e}"));
+            eprintln!("[ENGINE RPC TRANSPORT ERROR] method='{}' pid={} err={}", method, engine_pid, err);
+            shell_log(
+                &app,
+                "ERROR",
+                "shell",
+                "shell:ipc",
+                &format!("Engine RPC transport failure on '{method}': {err}"),
+                Some(corr_id),
+                task_id,
+                Some(elapsed.as_secs_f64() * 1000.0),
+                Some(json!({ "method": method, "engine_pid": engine_pid, "uptime_s": engine_uptime_secs, "interaction_id": ix_id, "python_woke": spawned_now })),
+                Some(json!({ "type": "EngineTransportError", "message": err })),
+            );
+            state.clear_if_dead(engine_pid);
+            return Err(err);
         }
     };
+
+    if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+        if !cp.is_store_ready() {
+            let _ = cp.try_attach_store();
+        }
+    }
 
     // --- Handle RPC error response ---
     if let Some(error) = response.get("error") {
@@ -739,32 +619,9 @@ fn engine_request_sync(
             .unwrap_or("engine error");
         let err_code = error.get("code").and_then(Value::as_i64);
         let err_type = error.get("type").and_then(Value::as_str);
-        let err_data = error.get("data");
         let traceback = error.get("traceback").and_then(Value::as_str);
 
-        eprintln!("============================================================");
-        eprintln!(" [ENGINE RPC ERROR] method: '{}' (request #{})", method, req_id);
-        eprintln!(" Error:          {}", err_msg);
-        if let Some(code) = err_code {
-            eprintln!(" Code:           {}", code);
-        }
-        if let Some(t) = err_type {
-            eprintln!(" Type:           {}", t);
-        }
-        if let Some(data) = err_data {
-            if let Ok(pretty) = serde_json::to_string_pretty(data) {
-                eprintln!(" Data:           {}", pretty);
-            }
-        }
-        eprintln!(" Engine PID:     {}", engine_pid);
-        eprintln!(" Elapsed:        {:.1}ms", elapsed.as_secs_f64() * 1000.0);
-        eprintln!(" Params:         {}", serde_json::to_string(&params).unwrap_or_default());
-        if let Some(tb) = traceback {
-            eprintln!("--- Traceback ---");
-            eprintln!("{}", tb);
-            eprintln!("--- End Traceback ---");
-        }
-        eprintln!("============================================================");
+        eprintln!("[ENGINE RPC ERROR] method='{}' (#{}) err='{}' pid={}", method, req_id, err_msg, engine_pid);
         shell_log(
             &app,
             "ERROR",
@@ -774,13 +631,13 @@ fn engine_request_sync(
             Some(corr_id),
             task_id,
             Some(elapsed.as_secs_f64() * 1000.0),
-            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "code": err_code })),
+            Some(json!({ "method": method, "rpc_id": req_id, "engine_pid": engine_pid, "code": err_code, "interaction_id": ix_id, "python_woke": spawned_now })),
             Some(json!({ "type": err_type.unwrap_or("RpcError"), "message": err_msg, "traceback": traceback })),
         );
         return Err(err_msg.into());
     }
     let dur_ms = call_start.elapsed().as_secs_f64() * 1000.0;
-    if (!is_noisy_poll_method(&method) && method != "log_event") || dur_ms > 250.0 {
+    if (!is_noisy_poll_method(&method) && method != "log_event") || dur_ms > 250.0 || spawned_now {
         shell_log(
             &app,
             if dur_ms > 250.0 { "WARN" } else { "INFO" },
@@ -790,11 +647,21 @@ fn engine_request_sync(
             Some(corr_id),
             task_id,
             Some(dur_ms),
-            Some(json!({ "method": method, "route": "python", "rpc_id": req_id })),
+            Some(json!({ "method": method, "route": "python", "rpc_id": req_id, "interaction_id": ix_id, "python_woke": spawned_now })),
             None,
         );
     }
-    Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    let mut result_val = response.get("result").cloned().unwrap_or(Value::Null);
+    // Keep live Rust CNL status authoritative in `ui_snapshot.health.cnl` even when Python answers.
+    if method == "ui_snapshot" {
+        if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+            if let Some(health) = result_val.get_mut("health").and_then(Value::as_object_mut) {
+                health.insert("cnl".into(), cp.cnl().status());
+                health.insert("engine_ready".into(), Value::Bool(true));
+            }
+        }
+    }
+    Ok(result_val)
 }
 
 #[tauri::command]
@@ -831,16 +698,14 @@ fn dev_log(
 }
 
 #[tauri::command]
-fn engine_restart(
-    state: tauri::State<'_, EngineState>,
-    app: tauri::AppHandle,
-) -> Result<bool, String> {
-    let mut guard = state
-        .0
-        .lock()
-        .map_err(|_| "engine lock poisoned".to_string())?;
-    *guard = Some(start_engine(&app)?);
-    Ok(true)
+async fn engine_restart(app: tauri::AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<EngineState>();
+        state.replace_with(|| start_engine(&app))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("engine_restart task failed: {e}"))?
 }
 
 fn resolve_workspace_root(app: &tauri::AppHandle) -> PathBuf {
@@ -848,9 +713,13 @@ fn resolve_workspace_root(app: &tauri::AppHandle) -> PathBuf {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()));
-    let manifest_workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(|p| p.to_path_buf());
+    let manifest_workspace = if cfg!(debug_assertions) {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .map(|p| p.to_path_buf())
+    } else {
+        None
+    };
     manifest_workspace
         .filter(|p| p.is_dir())
         .or_else(|| resource_dir.filter(|p| p.is_dir()))
@@ -977,34 +846,49 @@ fn browser_uninstall(
     native_host::uninstall(&root, should_unregister)
 }
 
-/// Applies a Windows backdrop material, falling back through the materials the
-/// running Windows build supports. Returns the material that actually applied,
-/// or "none" when the window stays opaque.
+/// Applies a Windows 11 22H2+ backdrop material, keeping Windows 10 cleanly opaque
+/// instead of falling back to legacy Blur. Syncs DWM immersive dark mode and restores
+/// Win11's 8px rounded corners after enabling Acrylic.
 fn apply_window_material(window: &tauri::WebviewWindow, material: &str) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        use tauri::utils::WindowEffect;
+        use tauri::utils::{WindowEffect, WindowEffectState};
         use tauri::window::EffectsBuilder;
-        if material == "none" {
+        let dark = WINDOW_DARK_MODE.load(Ordering::Acquire);
+        if let Some(hwnd) = win_dwm::window_hwnd(window) {
+            win_dwm::set_immersive_dark_mode(hwnd, dark);
+        }
+        if material == "none" || !win_dwm::supports_win11_backdrop() {
             window
                 .set_effects(EffectsBuilder::new().build())
                 .map_err(|error| error.to_string())?;
             return Ok("none".into());
         }
-        // Preferred material first, then the ones older Windows builds support.
-        let order: [&str; 3] = match material {
-            "acrylic" => ["acrylic", "mica", "blur"],
-            _ => ["mica", "acrylic", "blur"],
+        let order: [&str; 2] = match material {
+            "acrylic" => ["acrylic", "mica"],
+            _ => ["mica", "acrylic"],
         };
         let mut last_error = String::from("no supported window material");
         for name in order {
             let effect = match name {
                 "acrylic" => WindowEffect::Acrylic,
-                "blur" => WindowEffect::Blur,
                 _ => WindowEffect::Mica,
             };
-            match window.set_effects(EffectsBuilder::new().effect(effect).build()) {
-                Ok(()) => return Ok(name.into()),
+            match window.set_effects(
+                EffectsBuilder::new()
+                    .effect(effect)
+                    .state(WindowEffectState::Active)
+                    .build(),
+            ) {
+                Ok(()) => {
+                    if let Some(hwnd) = win_dwm::window_hwnd(window) {
+                        win_dwm::set_immersive_dark_mode(hwnd, dark);
+                        if name == "acrylic" {
+                            win_dwm::restore_system_corners(hwnd);
+                        }
+                    }
+                    return Ok(name.into());
+                }
                 Err(error) => last_error = error.to_string(),
             }
         }
@@ -1024,9 +908,88 @@ fn set_window_material(window: tauri::WebviewWindow, material: String) -> Result
 }
 
 #[tauri::command]
-fn window_action(window: tauri::WebviewWindow, action: String) -> Result<(), String> {
+fn set_window_theme_dark(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+    WINDOW_DARK_MODE.store(dark, Ordering::Release);
+    win_dwm::apply_dark_menu_theme(dark);
+    if let Some(hwnd) = win_dwm::window_hwnd(&window) {
+        win_dwm::set_immersive_dark_mode(hwnd, dark);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn copy_files_to_clipboard(paths: Vec<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        win_shell::copy_files_to_clipboard(&path_bufs)
+    })
+    .await
+    .map_err(|e| format!("copy_files_to_clipboard task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn reveal_files_in_folder(paths: Vec<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        win_shell::reveal_files_in_explorer(&path_bufs)
+    })
+    .await
+    .map_err(|e| format!("reveal_files_in_folder task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn who_locks_file(
+    path: String,
+    timeout_ms: Option<u64>,
+) -> Result<Vec<win_shell::LockHolder>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(win_shell::who_locks_path(Path::new(&path), timeout_ms.unwrap_or(3000)))
+    })
+    .await
+    .map_err(|e| format!("who_locks_file task failed: {e}"))?
+}
+
+#[tauri::command]
+fn set_taskbar_progress(
+    window: tauri::WebviewWindow,
+    state: String,
+    completed: Option<u64>,
+    total: Option<u64>,
+) -> Result<(), String> {
+    win_shell::set_taskbar_progress(&window, &state, completed.unwrap_or(0), total.unwrap_or(0))
+}
+
+#[tauri::command]
+fn set_keep_awake(
+    state: tauri::State<'_, win_shell::KeepAwakeController>,
+    active: bool,
+) -> bool {
+    state.set_active(active)
+}
+
+#[tauri::command]
+fn play_notification_sound(kind: Option<String>) {
+    win_shell::play_notification_sound(kind.as_deref().unwrap_or("default"));
+}
+
+#[tauri::command]
+fn is_quiet_mode_active() -> bool {
+    win_quiet::is_quiet_mode_active()
+}
+
+#[tauri::command]
+fn window_action(app: tauri::AppHandle, window: tauri::WebviewWindow, action: String) -> Result<(), String> {
     match action.as_str() {
-        "minimize" => window.minimize(),
+        "minimize" => {
+            let res = window.minimize();
+            win_shell::trim_working_set();
+            res
+        }
+        "hide" => {
+            let res = window.hide();
+            win_shell::trim_working_set();
+            res
+        }
         "toggle_maximize" => {
             if window.is_maximized().map_err(|error| error.to_string())? {
                 window.unmaximize()
@@ -1035,10 +998,23 @@ fn window_action(window: tauri::WebviewWindow, action: String) -> Result<(), Str
             }
         }
         "close" => window.close(),
-        "destroy" => window.destroy(),
+        "destroy" => {
+            if window.label() == "main" {
+                for (label, w) in app.webview_windows() {
+                    if label != "main" {
+                        let _ = w.destroy();
+                    }
+                }
+            }
+            window.destroy()
+        }
         "start_dragging" => window.start_dragging(),
         "show" => {
-            window.show().and_then(|_| window.unminimize()).and_then(|_| window.set_focus())
+            let res = window.show().and_then(|_| window.unminimize()).and_then(|_| window.set_focus());
+            if let Some(hwnd) = win_dwm::window_hwnd(&window) {
+                win_shell::bring_to_front(hwnd);
+            }
+            res
         }
         _ => return Err(format!("unknown window action: {action}")),
     }
@@ -1046,16 +1022,25 @@ fn window_action(window: tauri::WebviewWindow, action: String) -> Result<(), Str
 }
 
 #[tauri::command]
-fn pick_directory(title: Option<String>) -> Result<Option<String>, String> {
-    let dialog_title = title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Choose download directory");
-    Ok(rfd::FileDialog::new()
-        .set_title(dialog_title)
-        .pick_folder()
-        .map(|path| path.to_string_lossy().into_owned()))
+fn tray_available() -> bool {
+    TRAY_AVAILABLE.load(Ordering::Acquire)
+}
+
+#[tauri::command]
+async fn pick_directory(title: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Choose download directory");
+        Ok(rfd::FileDialog::new()
+            .set_title(dialog_title)
+            .pick_folder()
+            .map(|path| path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| format!("pick_directory task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1076,21 +1061,48 @@ async fn open_path(path: String) -> Result<(), String> {
 /// Trigger the OS "Open with…" application picker for a downloaded file.
 #[tauri::command]
 async fn open_with(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || shell_open::open_with_blocking(path))
-        .await
-        .map_err(|e| format!("open_with task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.starts_with("http://") || path.starts_with("https://") {
+            return Err("cannot open a URL with Open With".into());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            win_shell::open_with_dialog(Path::new(&path))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            shell_open::open_with_blocking(path)
+        }
+    })
+    .await
+    .map_err(|e| format!("open_with task failed: {e}"))?
 }
 
 /// Open the containing folder in the OS file manager, highlighting the file when possible.
 #[tauri::command]
 async fn reveal_in_folder(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || shell_open::reveal_in_folder_blocking(path))
-        .await
-        .map_err(|e| format!("reveal_in_folder task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            win_shell::reveal_files_in_explorer(&[PathBuf::from(path)])
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            shell_open::reveal_in_folder_blocking(path)
+        }
+    })
+    .await
+    .map_err(|e| format!("reveal_in_folder task failed: {e}"))?
 }
 
 #[tauri::command]
-fn check_python_environment(app: tauri::AppHandle) -> Result<Value, String> {
+async fn check_python_environment(app: tauri::AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || check_python_environment_blocking(&app))
+        .await
+        .map_err(|e| format!("check_python_environment task failed: {e}"))?
+}
+
+fn check_python_environment_blocking(app: &tauri::AppHandle) -> Result<Value, String> {
     let resource_dir = app.path().resource_dir().ok();
     let sidecar_name = if cfg!(target_os = "windows") {
         "transfer-engine.exe"
@@ -1250,35 +1262,69 @@ fn is_dev_logs_window_open(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn solve_multipart_captcha(
-    state: tauri::State<'_, EngineState>,
+async fn solve_multipart_captcha(
     app: tauri::AppHandle,
     group_id: String,
     host: String,
     page_url: String,
 ) -> Result<Value, String> {
-    engine_request_sync(
-        state,
-        app,
-        "solve_multipart_captcha".into(),
-        json!({
-            "group_id": group_id,
-            "host": host,
-            "page_url": page_url,
-        }),
-        None,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        engine_request_sync(
+            app.state::<EngineState>(),
+            app.clone(),
+            "solve_multipart_captcha".into(),
+            json!({
+                "group_id": group_id,
+                "host": host,
+                "page_url": page_url,
+            }),
+            None,
+            None,
+        )
+    })
+    .await
+    .map_err(|e| format!("solve_multipart_captcha task failed: {e}"))?
 }
 
 pub fn run() {
-    if !ensure_single_instance() {
-        return;
-    }
+    win_shell::suppress_critical_error_dialogs();
+    win_shell::leave_install_dir();
+    win_dwm::apply_dark_menu_theme(true);
+
+    let early_data_dir = win_instance::resolve_early_data_dir();
+    let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    let _instance_guard = match win_instance::acquire(&early_data_dir, &cli_args) {
+        win_instance::InstanceRole::Primary(guard) => guard,
+        win_instance::InstanceRole::Forwarded => return,
+    };
+
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(EngineState(Mutex::new(None)))
+        .manage(EngineState::new())
         .manage(tray::TrayState::default())
-        .setup(|app| {
+        .manage(win_shell::KeepAwakeController::default())
+        .setup(move |app| {
+            // Listen on the data-dir-scoped named pipe so second launches surface
+            // this instance cleanly and forward any CLI arguments/URLs.
+            let pipe_handle = app.handle().clone();
+            win_instance::serve(&early_data_dir, move |args| {
+                if let Some(win) = pipe_handle.get_webview_window("main") {
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                    if let Some(hwnd) = win_dwm::window_hwnd(&win) {
+                        win_shell::bring_to_front(hwnd);
+                    }
+                }
+                let urls: Vec<String> = args
+                    .iter()
+                    .filter(|a| a.starts_with("http://") || a.starts_with("https://"))
+                    .cloned()
+                    .collect();
+                if !args.is_empty() {
+                    let _ = pipe_handle.emit("mossdl:second-instance", json!({ "args": args, "urls": urls }));
+                }
+            });
             // Initialize native Rust Control Plane immediately (<50ms boot).
             // Python is NOT spawned eagerly when SQLite schema v8 is ready; it
             // spawns lazily on the first ForwardToPython RPC.
@@ -1297,25 +1343,75 @@ pub fn run() {
                     batch.urls.len(),
                     batch.protocol
                 );
+                if let Some(cp) = cnl_handle.try_state::<Arc<RustControlPlane>>() {
+                    if let Err(err) = cp.ingest_cnl_batch(&batch) {
+                        eprintln!("[ControlPlane] CNL batch persistence failed: {err}");
+                    }
+                }
                 if let Ok(payload) = serde_json::to_value(&batch) {
                     let _ = cnl_handle.emit("transfer:cnl_batch", payload);
                 }
             });
             let control_plane = Arc::new(RustControlPlane::new(cp_data_dir, emitter, on_cnl_batch));
             let needs_eager_python = control_plane.needs_eager_python();
+            let initial_settings = control_plane
+                .try_handle_native("ui_settings_get", &json!({}), false)
+                .ok()
+                .and_then(|d| match d {
+                    RouteDecision::Handled(v) => Some(v),
+                    _ => None,
+                });
+            let initial_acrylic = initial_settings
+                .as_ref()
+                .and_then(|v| v.get("appearance").and_then(|a| a.get("acrylic")).and_then(Value::as_bool))
+                .unwrap_or(false);
+            let initial_dark = initial_settings
+                .as_ref()
+                .and_then(|v| v.get("appearance"))
+                .map(|a| {
+                    let theme_name = a.get("themeName").and_then(Value::as_str).unwrap_or("");
+                    let color_mode = a.get("colorMode").and_then(Value::as_str).unwrap_or("");
+                    if theme_name.eq_ignore_ascii_case("daylight")
+                        || theme_name.eq_ignore_ascii_case("light")
+                    {
+                        false
+                    } else if (theme_name.is_empty() || theme_name.eq_ignore_ascii_case("system"))
+                        && color_mode.eq_ignore_ascii_case("light")
+                    {
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .unwrap_or(true);
+            WINDOW_DARK_MODE.store(initial_dark, Ordering::Release);
+            win_dwm::apply_dark_menu_theme(initial_dark);
             app.manage(control_plane);
             if needs_eager_python {
                 eprintln!("[ControlPlane] Store not ready — spawning Python engine eagerly for bootstrap/migration");
                 let boot_handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let state = boot_handle.state::<EngineState>();
-                    let lock_res = state.0.lock();
-                    if let Ok(mut guard) = lock_res {
-                        if guard.is_none() {
-                            match start_engine(&boot_handle) {
-                                Ok(proc) => *guard = Some(proc),
-                                Err(err) => eprintln!("[ControlPlane] Eager Python bootstrap failed: {err}"),
+                    match state.get_or_spawn(|| start_engine(&boot_handle), |_| false) {
+                        Ok(_) => {
+                            if let Some(cp) = boot_handle.try_state::<Arc<RustControlPlane>>() {
+                                let _ = cp.try_attach_store();
                             }
+                        }
+                        Err(err) => {
+                            eprintln!("[ControlPlane] Eager Python bootstrap failed: {err}");
+                            shell_log(
+                                &boot_handle,
+                                "ERROR",
+                                "control_plane",
+                                "cp:startup",
+                                &format!("Eager Python bootstrap failed: {err}"),
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(json!({ "type": "BootstrapError", "message": err })),
+                            );
                         }
                     }
                 });
@@ -1342,8 +1438,32 @@ pub fn run() {
                     .build()
                     .map_err(|e| format!("could not create main window: {e}"))?
             };
-            if let Err(e) = tray::create(app) {
-                eprintln!("[Tray] System tray unavailable (continuing without tray): {e}");
+            // Ensure closing the main window tears down any hidden secondary windows (e.g. dev-logs)
+            // and trim working set when minimizing or hiding to tray.
+            let exit_handle = app.handle().clone();
+            let trim_win = window.clone();
+            window.on_window_event(move |event| match event {
+                tauri::WindowEvent::Destroyed => {
+                    for (label, w) in exit_handle.webview_windows() {
+                        if label != "main" {
+                            let _ = w.destroy();
+                        }
+                    }
+                }
+                tauri::WindowEvent::Focused(true) => {
+                    TRIM_GENERATION.fetch_add(1, Ordering::AcqRel);
+                }
+                tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_) => {
+                    schedule_deferred_working_set_trim(&trim_win);
+                }
+                _ => {}
+            });
+            match tray::create(app) {
+                Ok(()) => TRAY_AVAILABLE.store(true, Ordering::Release),
+                Err(e) => {
+                    TRAY_AVAILABLE.store(false, Ordering::Release);
+                    eprintln!("[Tray] System tray unavailable (continuing without tray): {e}");
+                }
             }
             // Auto-register native messaging manifests for Chrome, Edge, Brave,
             // Chromium, Vivaldi, Opera, and Firefox idempotently on launch.
@@ -1362,9 +1482,8 @@ pub fn run() {
                 }
             });
             window.set_title("MossDL").map_err(|e| format!("could not set main window title: {e}"))?;
-            // Windows draws its own material behind the transparent window; the
-            // UI then tints it. Failure is never fatal: the app simply stays opaque.
-            let _ = apply_window_material(&window, "mica");
+            // Match persisted material preference immediately on boot to prevent a mica->acrylic flash.
+            let _ = apply_window_material(&window, if initial_acrylic { "acrylic" } else { "mica" });
             if let Ok(raw_url) = std::env::var("TRANSFER_DEV_URL") {
                 let parsed = Url::parse(&raw_url)
                     .map_err(|_| "TRANSFER_DEV_URL is malformed".to_string())?;
@@ -1386,6 +1505,7 @@ pub fn run() {
             solve_multipart_captcha,
             pick_directory,
             tray_set_labels,
+            tray_available,
             open_path,
             open_with,
             reveal_in_folder,
@@ -1395,6 +1515,14 @@ pub fn run() {
             browser_uninstall,
             window_action,
             set_window_material,
+            set_window_theme_dark,
+            copy_files_to_clipboard,
+            reveal_files_in_folder,
+            who_locks_file,
+            set_taskbar_progress,
+            set_keep_awake,
+            play_notification_sound,
+            is_quiet_mode_active,
             dev_log,
             check_python_environment,
             install_python_winget,
@@ -1403,6 +1531,13 @@ pub fn run() {
             toggle_dev_logs_window,
             is_dev_logs_window_open
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running MossDL");
+        .build(tauri::generate_context!())
+        .expect("error while building MossDL")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<EngineState>() {
+                    state.shutdown();
+                }
+            }
+        });
 }

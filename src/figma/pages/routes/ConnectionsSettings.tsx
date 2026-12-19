@@ -79,8 +79,14 @@ export function ConnectionsSettings({ settings, routes, onChange }: {
               <div className="cx-set-label">{t("routesExt.connectionForNewDownloads")}</div>
               <div className="cx-set-desc">{t("routesExt.connectionForNewDownloadsDesc")}</div>
             </div>
-            <select className="cx-select" value={settings.activeLocation} onChange={(e) => onChange("activeLocation", e.target.value)}>
-              {!usable.some((r) => r.id === settings.activeLocation) && <option value={settings.activeLocation}>{settings.activeLocation === "auto" ? t("routesExt.direct") : settings.activeLocation}</option>}
+            <select
+              className="cx-select"
+              value={settings.activeLocation === "auto" && usable.some((r) => r.id === "direct") ? "direct" : settings.activeLocation}
+              onChange={(e) => onChange("activeLocation", e.target.value)}
+            >
+              {settings.activeLocation !== "auto" && !usable.some((r) => r.id === settings.activeLocation) && (
+                <option value={settings.activeLocation}>{settings.activeLocation}</option>
+              )}
               {usable.map((r) => <option key={r.id} value={r.id}>{routeLabel(r)}</option>)}
             </select>
           </label>

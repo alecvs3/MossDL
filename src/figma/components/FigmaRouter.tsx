@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ExplorePage, type ExplorePageProps } from "../pages/explore/ExplorePage";
 import CollectionPlanReview from "../../components/CollectionPlanReview";
 import { DownloadsPage } from "../pages/DownloadsPage";
@@ -6,7 +6,23 @@ import { HistoryPage } from "../pages/HistoryPage";
 import { SettingsPage } from "../pages/SettingsPage";
 import { CaptchasPage } from "../pages/CaptchasPage";
 import { ConnectionsPage } from "../pages/routes/ConnectionsPage";
-import type { FigmaAppProps, DownloadWithHistory, SettingsTab } from "../types";
+import type { FigmaAppProps, DownloadWithHistory, Page, SettingsTab } from "../types";
+
+/**
+ * Keep-alive wrapper that skips reconciling hidden page subtrees on every
+ * 500ms download tick, while immediately re-rendering with fresh props the
+ * moment a tab becomes active (or transitions to hidden).
+ */
+const FrozenPane = React.memo(
+  function FrozenPane({ active, children }: { active: boolean; children: React.ReactNode }) {
+    return (
+      <div className="router-page" hidden={!active} aria-hidden={!active}>
+        {children}
+      </div>
+    );
+  },
+  (prev, next) => !prev.active && !next.active
+);
 
 export interface FigmaRouterProps extends FigmaAppProps {
   downloadViews: DownloadWithHistory[];
@@ -25,6 +41,7 @@ export interface FigmaRouterProps extends FigmaAppProps {
   openSettings: () => void;
   /** A page URL handed to Explore from elsewhere (e.g. the Add URL window). */
   exploreUrl?: string | null;
+  exploreUrlNonce?: number;
 }
 
 export function FigmaRouter(props: FigmaRouterProps) {
@@ -76,9 +93,32 @@ export function FigmaRouter(props: FigmaRouterProps) {
     onSaveSecret,
   } = props;
 
-  switch (page) {
-    case "downloads":
-      return (
+  const [visited, setVisited] = useState<Set<Page>>(() => new Set([page]));
+  useEffect(() => {
+    setVisited((prev) => (prev.has(page) ? prev : new Set([...prev, page])));
+  }, [page]);
+
+  const shouldRender = (target: Page) => page === target || visited.has(target);
+  const pane = (target: Page, node: React.ReactNode) => (
+    <FrozenPane key={target} active={page === target}>
+      {node}
+    </FrozenPane>
+  );
+
+  const captchaSolverProgress = useMemo(() => {
+    if (page !== "captchas") return new Map<string, string>();
+    return new Map(
+      downloadViews.flatMap((d) =>
+        d.detailedStatus && (d.stage === "captcha_solving" || d.user_challenge?.solver_active)
+          ? [[d.id, d.detailedStatus] as const]
+          : []
+      )
+    );
+  }, [page, downloadViews]);
+
+  return (
+    <>
+      {shouldRender("downloads") && pane("downloads", (
         <DownloadsPage
           rowSize={settings.rowSize}
           showSpeeds={settings.showSpeeds}
@@ -107,16 +147,17 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onCaptchaAutoSolveChange={(enabled) => changeSetting("captcha", "captchaAutoSolve", enabled)}
           onCaptchaSolve={onCaptchaSolve}
         />
-      );
+      ))}
 
-    case "explore":
-      return (
+      {shouldRender("explore") && pane("explore", (
         <ExplorePage
+          isActive={page === "explore"}
           downloads={downloadViews}
           captureBatches={captureBatches ?? []}
           linkEntries={linkEntries ?? []}
           defaultSavePath={defaultSavePath}
           initialUrl={props.exploreUrl}
+          initialUrlNonce={props.exploreUrlNonce}
           onAddUrl={onAddUrl as ExplorePageProps["onAddUrl"]}
           onCaptureImport={onCaptureImport}
           onDismissCaptureBatch={props.onDismissCaptureBatch}
@@ -128,14 +169,12 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onMediaPlan={onMediaPlan}
           onMediaImport={onMediaImport}
         />
-      );
+      ))}
 
-    case "captchas":
-      return (
+      {shouldRender("captchas") && pane("captchas", (
         <CaptchasPage
-          solverProgress={new Map(downloadViews.flatMap((d) =>
-            d.detailedStatus && (d.stage === "captcha_solving" || d.user_challenge?.solver_active)
-              ? [[d.id, d.detailedStatus] as const] : []))}
+          isActive={page === "captchas"}
+          solverProgress={captchaSolverProgress}
           captchaPending={captchaPending as any}
           onCaptchaSolve={onCaptchaSolve as any}
           onCaptchaSkip={onCaptchaSkip as any}
@@ -143,10 +182,9 @@ export function FigmaRouter(props: FigmaRouterProps) {
           autoSolve={settings.captchaAutoSolve ?? false}
           onAutoSolveChange={(enabled) => changeSetting("captcha", "captchaAutoSolve", enabled)}
         />
-      );
+      ))}
 
-    case "routes":
-      return (
+      {shouldRender("routes") && pane("routes", (
         <ConnectionsPage
           routes={routes ?? []}
           settings={{
@@ -157,10 +195,9 @@ export function FigmaRouter(props: FigmaRouterProps) {
           }}
           onSettingChange={(key, value) => changeSetting("routes", key, value)}
         />
-      );
+      ))}
 
-    case "collections":
-      return (
+      {shouldRender("collections") && pane("collections", (
         <CollectionPlanReview
           plans={collectionPlans as any}
           activePlan={activeCollection as any}
@@ -196,10 +233,9 @@ export function FigmaRouter(props: FigmaRouterProps) {
             })
           }
         />
-      );
+      ))}
 
-    case "history":
-      return (
+      {shouldRender("history") && pane("history", (
         <HistoryPage
           items={history}
           selectedIds={selectedHistoryIds}
@@ -210,10 +246,9 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onClear={onHistoryClear}
           packageSubfolder={settings.packageSubfolder ?? true}
         />
-      );
+      ))}
 
-    case "settings":
-      return (
+      {shouldRender("settings") && pane("settings", (
         <SettingsPage
           settings={settings}
           routes={routes as any}
@@ -225,9 +260,7 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onCaptchaSkip={onCaptchaSkip as any}
           onNavigate={onPageChange}
         />
-      );
-
-    default:
-      return null;
-  }
+      ))}
+    </>
+  );
 }

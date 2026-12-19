@@ -111,15 +111,27 @@ def scan_engine_contracts() -> List[Tuple[str, int, str, str, str]]:
     return all_violations
 
 
-def check_ui_rpc_parity() -> List[str]:
-    """Verify that all RPC methods invoked by UI (src/api.ts) have corresponding handlers in service.py."""
-    api_ts = ROOT / "src" / "api.ts"
-    service_py = ROOT / "engine" / "service.py"
-    if not api_ts.exists() or not service_py.exists():
-        return []
+def _extract_ui_rpc_methods() -> Set[str]:
+    """Extract all literal RPC method names passed to `engine(...)` across src/ (handles nested TS generics)."""
+    src_dir = ROOT / "src"
+    methods: Set[str] = set()
+    # Match `engine(` or `engine<...>(`, tolerating up to 2 levels of nested `<...>` generics.
+    pattern = re.compile(
+        r"\bengine(?:\s*<(?:[^<>]|<[^<>]*>)*>)?\s*\(\s*[\"']([a-zA-Z0-9_]+)[\"']"
+    )
+    for ts_file in list(src_dir.rglob("*.ts")) + list(src_dir.rglob("*.tsx")):
+        content = ts_file.read_text(encoding="utf-8", errors="replace")
+        methods.update(pattern.findall(content))
+    return methods
 
-    ui_content = api_ts.read_text(encoding="utf-8", errors="replace")
-    ui_methods = set(re.findall(r"engine(?:<[^>]+>)?\(\s*[\"']([a-zA-Z0-9_]+)[\"']", ui_content))
+
+def check_ui_rpc_parity() -> Tuple[List[str], int]:
+    """Verify that all RPC methods invoked by UI (src/**) have handlers in service.py or Rust router.rs."""
+    service_py = ROOT / "engine" / "service.py"
+    if not service_py.exists():
+        return [], 0
+
+    ui_methods = _extract_ui_rpc_methods()
 
     service_content = service_py.read_text(encoding="utf-8", errors="replace")
     handled_methods = set(re.findall(r"method\s*==\s*[\"']([a-zA-Z0-9_]+)[\"']", service_content))
@@ -136,7 +148,10 @@ def check_ui_rpc_parity() -> List[str]:
             handled_methods.add(m)
 
     missing = sorted(list(ui_methods - handled_methods))
-    return [f"UI calls '{m}' in src/api.ts but no handler exists in service.py or Rust router.rs" for m in missing]
+    return (
+        [f"UI calls '{m}' in src/ but no handler exists in service.py or Rust router.rs" for m in missing],
+        len(ui_methods),
+    )
 
 
 def scan_orphaned_boundary_methods() -> List[Tuple[str, str, str]]:
@@ -175,7 +190,7 @@ def scan_orphaned_boundary_methods() -> List[Tuple[str, str, str]]:
 
 def main() -> int:
     boundary_violations = scan_engine_contracts()
-    rpc_violations = check_ui_rpc_parity()
+    rpc_violations, rpc_count = check_ui_rpc_parity()
     orphan_violations = scan_orphaned_boundary_methods()
 
     failed = False
@@ -193,7 +208,7 @@ def main() -> int:
         for v in rpc_violations:
             print(f"  - {v}")
     else:
-        print("[CONTRACT_SCANNER] Passed: All 81 UI RPC methods in src/api.ts are handled in engine/service.py.")
+        print(f"[CONTRACT_SCANNER] Passed: All {rpc_count} UI RPC methods across src/ are handled in engine/service.py or Rust router.rs.")
 
     if orphan_violations:
         failed = True

@@ -122,6 +122,7 @@ def _redact_url_query_tokens(url_str: str) -> str:
 _DEFAULT_SESSION_ID = f"py-{os.getpid()}"
 _current_req_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("telemetry_req_id", default=None)
 _current_task_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("telemetry_task_id", default=None)
+_current_interaction_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("telemetry_interaction_id", default=None)
 
 
 def current_session_id() -> str:
@@ -130,10 +131,16 @@ def current_session_id() -> str:
 
 
 @contextmanager
-def bind_log_context(*, req_id: Optional[str] = None, task_id: Optional[str] = None):
+def bind_log_context(
+    *,
+    req_id: Optional[str] = None,
+    task_id: Optional[str] = None,
+    interaction_id: Optional[str] = None,
+):
     """Bind correlation IDs for all telemetry events recorded in this context."""
     tok_req = _current_req_id.set(req_id) if req_id is not None else None
     tok_task = _current_task_id.set(task_id) if task_id is not None else None
+    tok_ix = _current_interaction_id.set(interaction_id) if interaction_id is not None else None
     try:
         yield
     finally:
@@ -141,6 +148,8 @@ def bind_log_context(*, req_id: Optional[str] = None, task_id: Optional[str] = N
             _current_req_id.reset(tok_req)
         if tok_task is not None:
             _current_task_id.reset(tok_task)
+        if tok_ix is not None:
+            _current_interaction_id.reset(tok_ix)
 
 
 @dataclass(slots=True)
@@ -159,6 +168,7 @@ class LogEvent:
     session_id: Optional[str] = None
     req_id: Optional[str] = None
     task_id: Optional[str] = None
+    interaction_id: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -179,6 +189,8 @@ class LogEvent:
             payload["req_id"] = self.req_id
         if self.task_id:
             payload["task_id"] = self.task_id
+        if self.interaction_id:
+            payload["interaction_id"] = self.interaction_id
         return payload
 
 
@@ -265,6 +277,7 @@ class EngineTelemetryBus:
         tier: str = "engine",
         req_id: Optional[str] = None,
         task_id: Optional[str] = None,
+        interaction_id: Optional[str] = None,
     ) -> int:
         """Record a structured event into the ring buffer and rotating disk file."""
         level_normalized = level.upper() if level else "INFO"
@@ -281,10 +294,15 @@ class EngineTelemetryBus:
 
         eff_req_id = req_id or _current_req_id.get()
         eff_task_id = task_id or _current_task_id.get()
+        eff_interaction_id = interaction_id or _current_interaction_id.get()
         if not eff_task_id and isinstance(sanitized_context, dict):
             raw_tid = sanitized_context.get("task_id")
             if isinstance(raw_tid, str) and raw_tid:
                 eff_task_id = raw_tid
+        if not eff_interaction_id and isinstance(sanitized_context, dict):
+            raw_ix = sanitized_context.get("interaction_id")
+            if isinstance(raw_ix, str) and raw_ix:
+                eff_interaction_id = raw_ix
 
         with self._lock:
             self._seq_id += 1
@@ -304,6 +322,7 @@ class EngineTelemetryBus:
                 session_id=current_session_id(),
                 req_id=eff_req_id,
                 task_id=eff_task_id,
+                interaction_id=eff_interaction_id,
             )
 
             self._buffer.append(event)

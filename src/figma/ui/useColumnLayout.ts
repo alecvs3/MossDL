@@ -87,6 +87,31 @@ function resolveLayout(defs: ColumnDef[], state: ColumnState, viewport: TableVie
 }
 
 /**
+ * Returns an element's untruncated width even when `max-w-full overflow-hidden`
+ * clamps its own `scrollWidth` (e.g., `StatusBadge` pills with `.truncate` text).
+ */
+function naturalWidth(el: HTMLElement): number {
+  let width = el.scrollWidth;
+  const cs = getComputedStyle(el);
+  if (el.children.length === 0 || (cs.overflowX !== "hidden" && cs.overflowX !== "clip")) {
+    return width;
+  }
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  const borderX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+  const kids = Array.from(el.children) as HTMLElement[];
+  const isRowFlex = cs.display.includes("flex") && !cs.flexDirection.startsWith("column");
+  if (isRowFlex) {
+    const gap = parseFloat(cs.columnGap || cs.gap) || 0;
+    const inner = kids.reduce((sum, kid, idx) => sum + (idx > 0 ? gap : 0) + naturalWidth(kid), 0);
+    width = Math.max(width, inner + padX + borderX);
+  } else {
+    const inner = kids.reduce((max, kid) => Math.max(max, naturalWidth(kid)), 0);
+    width = Math.max(width, inner + padX + borderX);
+  }
+  return width;
+}
+
+/**
  * Measures the widest content in a column — both its header label and every
  * rendered body cell (`data-col="<id>"`) — like Windows File Explorer's
  * double-click auto-fit, so it works even on an empty table and never clips
@@ -105,7 +130,7 @@ function measureColumn(container: HTMLElement | null, id: string, sortable: bool
   const cells = container.querySelectorAll<HTMLElement>(`[data-col="${escaped}"]`);
   cells.forEach((cell) => {
     const content = cell.firstElementChild as HTMLElement | null;
-    const raw = content ? content.scrollWidth : cell.scrollWidth;
+    const raw = content ? naturalWidth(content) : cell.scrollWidth;
     if (raw > 0) widest = Math.max(widest, Math.ceil(raw) + FIT_CELL_PADDING);
   });
 
@@ -114,10 +139,12 @@ function measureColumn(container: HTMLElement | null, id: string, sortable: bool
 
 export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLayout {
   const [state, setState] = useState<ColumnState>(() => loadColumnState(storageKey, defs));
+  const [previewHidden, setPreviewHidden] = useState<string[] | null>(null);
   const [viewport, setViewport] = useState<TableViewport | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => saveColumnState(storageKey, state), [storageKey, state]);
+  useEffect(() => setPreviewHidden(null), [state]);
 
   const attachContainer = useCallback((el: HTMLDivElement | null) => {
     containerRef.current = el;
@@ -146,16 +173,35 @@ export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLa
     };
   }, []);
 
-  const rendered = useMemo(() => resolveLayout(defs, state, viewport), [defs, state, viewport]);
+  const effectiveState = useMemo(
+    () => (previewHidden ? { ...state, hidden: previewHidden } : state),
+    [state, previewHidden],
+  );
+  const rendered = useMemo(() => resolveLayout(defs, effectiveState, viewport), [defs, effectiveState, viewport]);
 
   const preview = useCallback((next: ColumnState | null, hold?: string) => {
     const el = containerRef.current;
     if (!el) return null;
-    const layout = next ? resolveLayout(defs, next, viewport, hold) : rendered;
+    if (!next) {
+      setPreviewHidden(null);
+      const baseLayout = resolveLayout(defs, state, viewport);
+      for (const [key, value] of Object.entries(baseLayout.variables)) el.style.setProperty(key, value);
+      el.toggleAttribute("data-overflows", baseLayout.overflows);
+      return null;
+    }
+    const layout = resolveLayout(defs, next, viewport, hold);
     for (const [key, value] of Object.entries(layout.variables)) el.style.setProperty(key, value);
     el.toggleAttribute("data-overflows", layout.overflows);
-    return next ? layout.renderedState : null;
-  }, [defs, rendered, viewport]);
+    const nextHidden = layout.renderedState.hidden;
+    setPreviewHidden((prev) => {
+      const current = prev ?? rendered.renderedState.hidden;
+      if (current.length === nextHidden.length && current.every((id, idx) => id === nextHidden[idx])) {
+        return prev;
+      }
+      return nextHidden;
+    });
+    return layout.renderedState;
+  }, [defs, rendered, state, viewport]);
 
   const fitColumn = useCallback((id: string) => {
     const def = defs.find((item) => item.id === id);

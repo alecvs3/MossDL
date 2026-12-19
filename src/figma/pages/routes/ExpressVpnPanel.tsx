@@ -4,7 +4,7 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  expressVpnConnect, expressVpnDisconnect, expressVpnInstall, expressVpnLogin, expressVpnLogout, getExpressVpnStatus,
+  expressVpnConnect, expressVpnDisconnect, expressVpnInstall, expressVpnLogin, expressVpnLogout, getExpressVpnStatus, openPath,
   type ExpressVpnStatus,
 } from "../../../api";
 import { Icon, ic } from "../../icons";
@@ -50,6 +50,18 @@ export function ExpressVpnPanel({ onAddSystemVpn }: { onAddSystemVpn?: (label: s
   };
 
   if (!st) {
+    if (error) {
+      return (
+        <div className="cx-account">
+          <div role="status" className="ui-verdict bad">{error}</div>
+          <div className="ui-inline wrap" style={{ marginTop: 8 }}>
+            <button type="button" className="ui-btn" disabled={busy} onClick={() => void refresh()}>
+              <Icon d={ic.refreshCw} size={12} /> {t("routesExt.recheckInstallation")}
+            </button>
+          </div>
+        </div>
+      );
+    }
     return <p className="ui-note"><Icon d={ic.refreshCw} size={13} /><span>{t("routesExt.checkingExpressVpn")}</span></p>;
   }
 
@@ -67,9 +79,13 @@ export function ExpressVpnPanel({ onAddSystemVpn }: { onAddSystemVpn?: (label: s
               <Icon d={ic.download} size={12} /> {st.install_label || t("routesExt.installExpressVpn")}
             </button>
           )}
-          <a href={st.install_url} target="_blank" rel="noreferrer noopener" className={st.can_auto_install ? "ui-btn" : "btn-accent ui-primary"} style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            className={st.can_auto_install ? "ui-btn" : "btn-accent ui-primary"}
+            onClick={() => void openPath(st.install_url).catch((e) => setError(e instanceof Error ? e.message : String(e)))}
+          >
             <Icon d={ic.externalLink} size={12} /> {t("routesExt.downloadExpressVpnApp")}
-          </a>
+          </button>
           <button type="button" className="ui-btn" disabled={busy} onClick={() => void refresh()}>
             <Icon d={ic.refreshCw} size={12} /> {t("routesExt.recheckInstallation")}
           </button>
@@ -84,7 +100,18 @@ export function ExpressVpnPanel({ onAddSystemVpn }: { onAddSystemVpn?: (label: s
       <div className="cx-account">
         <p className="ui-note">
           <Icon d={ic.shield} size={13} />
-          <span>{t("routesExt.expressVpnDetectedBefore")}<a href={st.setup_url} target="_blank" rel="noreferrer noopener" className="ui-link">{"expressvpn.com/setup"}</a>{t("routesExt.expressVpnDetectedAfter")}</span>
+          <span>
+            {t("routesExt.expressVpnDetectedBefore")}
+            <button
+              type="button"
+              className="ui-link"
+              style={{ background: "none", border: 0, padding: 0, cursor: "pointer" }}
+              onClick={() => void openPath(st.setup_url).catch((e) => setError(e instanceof Error ? e.message : String(e)))}
+            >
+              {"expressvpn.com/setup"}
+            </button>
+            {t("routesExt.expressVpnDetectedAfter")}
+          </span>
         </p>
         <div className="ui-inline" style={{ marginTop: 8 }}>
           <input className="ui-input mono" type="password" autoComplete="off" spellCheck={false}

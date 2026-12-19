@@ -13,11 +13,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::broadcast;
 use url::Url;
 
 pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_BACKUP_COUNT: usize = 3;
-pub const DEFAULT_RING_CAPACITY: usize = 1000;
+pub const DEFAULT_RING_CAPACITY: usize = 2000;
+const BROADCAST_CAPACITY: usize = 2048;
 
 const EXACT_SECRET_KEYS: &[&str] = &[
     "authorization", "cookie", "cookies", "password", "token", "tokens",
@@ -51,6 +53,8 @@ pub struct DevLogRecord {
     pub req_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interaction_id: Option<String>,
     pub context: Option<Value>,
     pub error: Option<Value>,
     pub duration_ms: Option<f64>,
@@ -67,7 +71,9 @@ struct SinkState {
 
 pub struct DevLogSink {
     session_id: String,
+    data_dir: PathBuf,
     log_path: PathBuf,
+    broadcaster: broadcast::Sender<DevLogRecord>,
     state: Mutex<SinkState>,
 }
 
@@ -108,9 +114,12 @@ impl DevLogSink {
         }
 
         let cap = ring_capacity.max(1);
+        let (broadcaster, _) = broadcast::channel(BROADCAST_CAPACITY);
         Self {
             session_id,
+            data_dir: data_dir.to_path_buf(),
             log_path,
+            broadcaster,
             state: Mutex::new(SinkState {
                 next_id: 0,
                 ring: VecDeque::with_capacity(cap),
@@ -126,8 +135,33 @@ impl DevLogSink {
         &self.session_id
     }
 
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     pub fn log_path(&self) -> &Path {
         &self.log_path
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<DevLogRecord> {
+        self.broadcaster.subscribe()
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        self.broadcaster.receiver_count()
+    }
+
+    pub fn ring_len(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).ring.len()
+    }
+
+    pub fn snapshot_since_ms(&self, cutoff_epoch_ms: u64) -> Vec<DevLogRecord> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.ring
+            .iter()
+            .filter(|e| e.epoch_ms >= cutoff_epoch_ms)
+            .cloned()
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -143,6 +177,39 @@ impl DevLogSink {
         context: Option<Value>,
         error: Option<Value>,
     ) -> u64 {
+        let inferred_ix = context
+            .as_ref()
+            .and_then(|v| v.get("interaction_id"))
+            .and_then(Value::as_str)
+            .map(String::from);
+        self.record_full(
+            level,
+            tier,
+            subsystem,
+            message,
+            req_id,
+            task_id,
+            inferred_ix,
+            duration_ms,
+            context,
+            error,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_full(
+        &self,
+        level: &str,
+        tier: &str,
+        subsystem: &str,
+        message: &str,
+        req_id: Option<String>,
+        task_id: Option<String>,
+        interaction_id: Option<String>,
+        duration_ms: Option<f64>,
+        context: Option<Value>,
+        error: Option<Value>,
+    ) -> u64 {
         let level_norm = normalize_level(level);
         let (timestamp, epoch_ms) = now_utc_iso_and_ms();
         let sanitized_msg = redact_string(message);
@@ -150,46 +217,52 @@ impl DevLogSink {
         let sanitized_err = error.map(|v| redact_value(&v));
         let rounded_dur = duration_ms.map(|d| (d * 100.0).round() / 100.0);
 
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.next_id += 1;
-        let id = st.next_id;
-        let rec = DevLogRecord {
-            id,
-            timestamp,
-            epoch_ms,
-            level: level_norm,
-            tier: tier.to_string(),
-            subsystem: if subsystem.is_empty() { "shell:core".to_string() } else { subsystem.to_string() },
-            message: sanitized_msg,
-            session_id: self.session_id.clone(),
-            req_id: req_id.filter(|s| !s.is_empty()),
-            task_id: task_id.filter(|s| !s.is_empty()),
-            context: sanitized_ctx,
-            error: sanitized_err,
-            duration_ms: rounded_dur,
-        };
+        let rec = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.next_id += 1;
+            let id = st.next_id;
+            let rec = DevLogRecord {
+                id,
+                timestamp,
+                epoch_ms,
+                level: level_norm,
+                tier: tier.to_string(),
+                subsystem: if subsystem.is_empty() { "shell:core".to_string() } else { subsystem.to_string() },
+                message: sanitized_msg,
+                session_id: self.session_id.clone(),
+                req_id: req_id.filter(|s| !s.is_empty()),
+                task_id: task_id.filter(|s| !s.is_empty()),
+                interaction_id: interaction_id.filter(|s| !s.is_empty()),
+                context: sanitized_ctx,
+                error: sanitized_err,
+                duration_ms: rounded_dur,
+            };
 
-        if st.ring.len() >= st.ring_capacity {
-            st.ring.pop_front();
-        }
-        st.ring.push_back(rec.clone());
+            if st.ring.len() >= st.ring_capacity {
+                st.ring.pop_front();
+            }
+            st.ring.push_back(rec.clone());
 
-        if let Ok(mut line) = serde_json::to_string(&rec) {
-            line.push('\n');
-            let bytes = line.as_bytes();
-            if st.current_bytes + bytes.len() as u64 > st.max_bytes {
-                rotate_files(&self.log_path, st.backup_count);
-                st.current_bytes = 0;
-            }
-            if let Some(parent) = self.log_path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(&self.log_path) {
-                if fh.write_all(bytes).is_ok() {
-                    st.current_bytes += bytes.len() as u64;
+            if let Ok(mut line) = serde_json::to_string(&rec) {
+                line.push('\n');
+                let bytes = line.as_bytes();
+                if st.current_bytes + bytes.len() as u64 > st.max_bytes {
+                    rotate_files(&self.log_path, st.backup_count);
+                    st.current_bytes = 0;
+                }
+                if let Some(parent) = self.log_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(&self.log_path) {
+                    if fh.write_all(bytes).is_ok() {
+                        st.current_bytes += bytes.len() as u64;
+                    }
                 }
             }
-        }
+            rec
+        };
+        let id = rec.id;
+        let _ = self.broadcaster.send(rec);
         id
     }
 
@@ -350,7 +423,7 @@ fn rotate_files(base: &Path, backup_count: usize) {
     }
 }
 
-fn now_utc_iso_and_ms() -> (String, u64) {
+pub(crate) fn now_utc_iso_and_ms() -> (String, u64) {
     let dur = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     (format_iso8601_utc(dur.as_secs()), dur.as_millis() as u64)
 }

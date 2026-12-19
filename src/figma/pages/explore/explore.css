@@ -53,13 +53,13 @@
 .dt-scroll:focus-visible .xp-row.focused { border-color: var(--accent-light); box-shadow: inset 0 0 0 1px var(--accent-light); }
 .xp-row .download-cell::after { display: none; }
 
-.xp-name { display: flex; align-items: center; gap: 7px; min-width: 0; width: 100%; height: 100%; }
+.xp-name { display: flex; align-items: center; gap: 7px; min-width: 0; width: 100%; height: 100%; overflow: hidden; }
 .xp-chev { width: 16px; height: 16px; display: grid; place-items: center; flex-shrink: 0; border-radius: 3px; color: var(--ink-40); transition: transform 0.1s; }
 .xp-chev:hover { background: var(--surface-10); color: var(--ink-90); }
 .xp-chev.open { transform: rotate(90deg); }
 .xp-chev.none { visibility: hidden; }
 .xp-ico { width: 18px; display: grid; place-items: center; flex-shrink: 0; color: var(--ink-50); }
-.xp-label { flex-shrink: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-80); }
+.xp-label { flex: 0 1 auto; min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-80); }
 .xp-sub { color: var(--ink-35); font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .xp-count-chip { flex-shrink: 0; font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 9px; background: var(--surface-08); color: var(--ink-60); }
 
@@ -72,9 +72,12 @@
 .xp-source.nested { margin-top: 2px; height: 34px; min-height: 34px; background: var(--surface-02); }
 .xp-source.nested .xp-label { font-size: 12.5px; font-weight: 600; }
 
-/* Groups: headings, not rows. */
+/* Groups: headings, not rows. Span across empty middle columns so category headers never clip. */
 .xp-group { height: 26px; min-height: 26px; }
+.xp-group .download-cell[data-col="name"] { grid-column: 2 / -1; }
+.xp-group .download-cell:not([data-col="select"]):not([data-col="name"]) { display: none; }
 .xp-group .xp-label { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-50); }
+.xp-sub { flex: 0 99 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Things to follow (buttons, mirrors, steps, folders). */
 .xp-button .xp-label, .xp-step .xp-label, .xp-folder .xp-label, .xp-link .xp-label { color: var(--ink-85); font-weight: 600; }

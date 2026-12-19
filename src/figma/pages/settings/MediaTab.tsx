@@ -45,7 +45,7 @@ export function MediaTab({
   }, [ffmpegPath, refreshCaps]);
 
   const set = (key: string, value: string | boolean) => onSettingChange?.("media", key, value);
-  const ffOk = caps?.ffmpeg_available ?? true;
+  const ffOk = caps ? Boolean(caps.ffmpeg_available) : false;
   const showBitrate = mode === "audio_only" && ["mp3", "m4a", "opus"].includes(audioFmt);
   const needsFfmpegSuffix = !ffOk ? t("settingsExt.mediaNeedsFfmpegSuffix") : "";
 

@@ -9,11 +9,27 @@ edition.workspace = true
 name = "archive-worker"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource.workspace = true
+
 [dependencies]
+bzip2.workspace = true
 flate2.workspace = true
 fs2.workspace = true
+lzma-rust2.workspace = true
+rarchive.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sevenz-rust2.workspace = true
 tar.workspace = true
 zip.workspace = true
+zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+oem_cp.workspace = true
+
+[dev-dependencies]
+crc32fast.workspace = true

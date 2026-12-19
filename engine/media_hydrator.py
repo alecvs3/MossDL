@@ -12,6 +12,8 @@ from __future__ import annotations
 import html as _html
 import json
 import re
+import threading
+import time
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -24,6 +26,41 @@ _UA = (
 )
 _SC_CLIENT_ID_CACHE: str | None = None
 _TRALBUM_RE = re.compile(r'data-tralbum="([^"]+)"', re.I)
+_SOLVED_HTML_LOCK = threading.Lock()
+_SOLVED_HTML_CACHE: dict[str, tuple[float, str]] = {}
+_SOLVED_HTML_TTL_SECS = 180.0
+
+
+def _norm_html_key(url: str) -> str:
+    return url.strip().rstrip("/")
+
+
+def cache_solved_html(url: str, html_text: str) -> None:
+    """Cache browser-solved page HTML briefly so hydrators skip redundant re-fetches."""
+    if not url or not html_text or len(html_text) < 200:
+        return
+    key = _norm_html_key(url)
+    now = time.monotonic()
+    with _SOLVED_HTML_LOCK:
+        if len(_SOLVED_HTML_CACHE) >= 16:
+            oldest = min(_SOLVED_HTML_CACHE, key=lambda k: _SOLVED_HTML_CACHE[k][0])
+            _SOLVED_HTML_CACHE.pop(oldest, None)
+        _SOLVED_HTML_CACHE[key] = (now, html_text)
+
+
+def get_cached_solved_html(url: str) -> str | None:
+    if not url:
+        return None
+    key = _norm_html_key(url)
+    now = time.monotonic()
+    with _SOLVED_HTML_LOCK:
+        entry = _SOLVED_HTML_CACHE.get(key)
+        if not entry:
+            return None
+        if now - entry[0] > _SOLVED_HTML_TTL_SECS:
+            _SOLVED_HTML_CACHE.pop(key, None)
+            return None
+        return entry[1]
 
 
 def _best_thumbnail(obj: dict[str, Any]) -> str | None:
@@ -139,24 +176,27 @@ def hydrate_bandcamp_album(
     cookies: dict[str, str] | None = None,
     user_agent: str | None = None,
 ) -> dict[str, Any] | None:
-    """Fetch a Bandcamp album page once (via curl_cffi) and parse all tracks from data-tralbum."""
+    """Fetch a Bandcamp album/track page (reusing solved browser HTML when available) and parse data-tralbum."""
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
     if not (host == "bandcamp.com" or host.endswith(".bandcamp.com")):
         return None
-    if "/album/" not in urllib.parse.urlsplit(url).path.lower():
+    path_low = urllib.parse.urlsplit(url).path.lower()
+    if "/album/" not in path_low and "/track/" not in path_low:
         return None
-    try:
-        from curl_cffi import requests as cffi_requests
-        headers = {"User-Agent": user_agent} if user_agent else None
-        resp = cffi_requests.get(url, proxies=route_http.curl_proxies(),
-            impersonate="chrome", timeout=timeout,
-            cookies=cookies or None, headers=headers,
-        )
-        if resp.status_code != 200:
+    body = get_cached_solved_html(url)
+    if not body or not _TRALBUM_RE.search(body):
+        try:
+            from curl_cffi import requests as cffi_requests
+            headers = {"User-Agent": user_agent} if user_agent else None
+            resp = cffi_requests.get(url, proxies=route_http.curl_proxies(),
+                impersonate="chrome", timeout=timeout,
+                cookies=cookies or None, headers=headers,
+            )
+            if resp.status_code != 200:
+                return None
+            body = resp.text
+        except Exception:
             return None
-        body = resp.text
-    except Exception:
-        return None
 
     match = _TRALBUM_RE.search(body)
     if not match:
@@ -186,11 +226,14 @@ def hydrate_bandcamp_album(
         dur = track.get("duration")
         duration = round(float(dur)) if isinstance(dur, (int, float)) and dur > 0 else None
         tnum = int(track.get("track_num") or idx)
-        has_stream = bool(isinstance(track.get("file"), dict) and any(track["file"].values()))
+        file_map = track.get("file") if isinstance(track.get("file"), dict) else {}
+        stream_url = next((str(v) for v in file_map.values() if isinstance(v, str) and v.startswith(("http://", "https://"))), None)
+        has_stream = bool(stream_url)
         entries.append({
             "id": str(track.get("track_id") or track.get("id") or idx),
             "title": title,
             "url": entry_url,
+            "stream_url": stream_url,
             "duration": duration,
             "track_number": tnum,
             "artist": str(track.get("artist") or artist or "").strip(),

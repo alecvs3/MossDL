@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { engine, openPath } from "../../api";
 
-type RarStatus = { available: boolean; path?: string };
+type RarStatus = {
+  available: boolean;
+  builtin?: boolean;
+  engine?: string;
+  seven_zip_available?: boolean;
+  path?: string;
+};
 
 export function ArchiveSetup() {
   const { t } = useTranslation();
@@ -33,12 +39,22 @@ export function ArchiveSetup() {
     return () => window.removeEventListener("focus", check);
   }, [check, status]);
 
+  const builtinReady = Boolean(status?.builtin && status?.available);
+
   return (
     <section className="setup-card setup-option flex-wrap">
       <div className="flex-1" aria-live="polite">
-        <strong title={status?.path}>7-Zip{status?.available && ` · ${t("settingsExt.mediaStatusReady")}`}</strong>
+        <strong title={status?.path}>
+          {builtinReady
+            ? `Built-in Archive Engine · ${t("settingsExt.mediaStatusReady")}`
+            : `7-Zip${status?.available ? ` · ${t("settingsExt.mediaStatusReady")}` : ""}`}
+        </strong>
         {checking ? <p>{t("common.checking")}</p> : status && (
-          <p>{t(status.available ? "mediaSetup.rarReady" : status.path ? "mediaSetup.rarInvalid" : "mediaSetup.rarMissing")}</p>
+          <p>
+            {builtinReady
+              ? t("mediaSetup.rarReady")
+              : t(status.available ? "mediaSetup.rarReady" : status.path ? "mediaSetup.rarInvalid" : "mediaSetup.rarMissing")}
+          </p>
         )}
         {error && <p className="setup-error" role="alert">{error}</p>}
       </div>

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getActiveInteractionId } from "./livewire/tracker";
 
 export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
 
@@ -115,6 +116,9 @@ export async function emitLog(
     const taskId = typeof context?.task_id === "string"
       ? context.task_id
       : (typeof context?.id === "string" ? context.id : undefined);
+    const interactionId = typeof context?.interaction_id === "string"
+      ? context.interaction_id
+      : (import.meta.env.DEV ? getActiveInteractionId() : undefined);
 
     const payload = {
       level: String(level).toUpperCase(),
@@ -126,6 +130,7 @@ export async function emitLog(
       tier: "ui",
       ...(reqId ? { req_id: reqId } : {}),
       ...(taskId ? { task_id: taskId } : {}),
+      ...(interactionId ? { interaction_id: interactionId } : {}),
     };
 
     // Route through engine_request("log_event"): handled natively by Rust Control Plane

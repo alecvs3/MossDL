@@ -108,6 +108,7 @@ def filter_events(
     subsystem: str | None = None,
     task_id: str | None = None,
     req_id: str | None = None,
+    interaction_id: str | None = None,
     since_epoch_ms: int | None = None,
     grep: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -130,6 +131,10 @@ def filter_events(
                 continue
         if req_id and ev.get("req_id") != req_id:
             continue
+        if interaction_id:
+            ev_ix = ev.get("interaction_id") or (ev.get("context") or {}).get("interaction_id") if isinstance(ev.get("context"), dict) else ev.get("interaction_id")
+            if ev_ix != interaction_id:
+                continue
         if since_epoch_ms is not None and int(ev.get("epoch_ms") or 0) < since_epoch_ms:
             continue
         if grep_l:
@@ -147,6 +152,8 @@ def format_event_line(ev: dict[str, Any]) -> str:
     sub = str(ev.get("subsystem") or "?")
     msg = str(ev.get("message") or "").replace("\n", " | ")
     tags: list[str] = []
+    if ev.get("interaction_id"):
+        tags.append(f"ix={ev['interaction_id']}")
     if ev.get("req_id"):
         tags.append(f"req={ev['req_id']}")
     if ev.get("task_id"):
@@ -204,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--subsystem", help="Subsystem prefix filter (e.g. shell:ipc, engine:rpc).")
     parser.add_argument("--task", help="Filter by task_id.")
     parser.add_argument("--req", help="Filter by req_id (e.g. ui-12).")
+    parser.add_argument("--ix", help="Filter by interaction_id (e.g. ix-42).")
     parser.add_argument("--since", help="Only events within duration (e.g. 30s, 5m, 1h).")
     parser.add_argument("--grep", help="Case-insensitive substring match on message/error.")
     parser.add_argument("--last", type=int, default=50, help="Show last N matching events (0 = all).")
@@ -237,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         subsystem=args.subsystem,
         task_id=args.task,
         req_id=args.req,
+        interaction_id=args.ix,
         since_epoch_ms=since_ms,
         grep=args.grep,
     )

@@ -37,7 +37,9 @@ export function useHotkeys(map: HotkeyMap, handlers: HotkeyHandlers, enabled = t
       event.preventDefault();
       handler();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // Listen on `document` (bubble phase) so page/element handlers run first AND app
+    // hotkeys run before `main.tsx`'s `window`-level browser-default suppressor.
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [enabled]);
 }

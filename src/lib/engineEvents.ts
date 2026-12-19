@@ -106,7 +106,20 @@ function applyArchivePayload(
     source: "archive",
     event: eventType,
   };
-  for (const key of ["operation", "state", "progress_bytes", "expected_size", "observed_size", "error", "job_id"]) {
+  for (const key of [
+    "operation",
+    "state",
+    "progress_bytes",
+    "expected_size",
+    "observed_size",
+    "extracted_bytes",
+    "total_bytes",
+    "extracted_files",
+    "total_files",
+    "speed_bps",
+    "error",
+    "job_id",
+  ]) {
     if (key in payload && payload[key] !== undefined && payload[key] !== null) detail[key] = payload[key];
   }
   const canAdvance =

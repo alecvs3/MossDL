@@ -27,19 +27,17 @@ class TestDomainStaggering(unittest.IsolatedAsyncioTestCase):
         self.temp_dir.cleanup()
 
     async def test_same_domain_resolution_is_staggered(self) -> None:
-        """Verify two tasks on the same host domain are staggered by at least 1.5 seconds."""
-        t1 = DownloadTask(
-            source_url="https://datanodes.to/abc1/file.part1.rar",
-            destination=str(self.data_dir),
-            display_name="file.part1.rar",
-        )
-        t2 = DownloadTask(
-            source_url="https://datanodes.to/abc2/file.part2.rar",
-            destination=str(self.data_dir),
-            display_name="file.part2.rar",
-        )
-        self.service.store.save(t1)
-        self.service.store.save(t2)
+        """Verify concurrent tasks on the same host domain are staggered (GCRA burst of 2, then >= 0.9s)."""
+        tasks = [
+            DownloadTask(
+                source_url=f"https://datanodes.to/abc{i}/file.part{i}.rar",
+                destination=str(self.data_dir),
+                display_name=f"file.part{i}.rar",
+            )
+            for i in range(1, 4)
+        ]
+        for t in tasks:
+            self.service.store.save(t)
 
         resolve_times: list[float] = []
 
@@ -49,18 +47,18 @@ class TestDomainStaggering(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(self.service.plugins, "resolve_chain", side_effect=mock_resolve), \
              patch.object(self.service.backend_selector, "select_for_items", side_effect=Exception("stop_after_resolve")):
-            control = self.service._controls.setdefault(t1.id, type("Control", (), {"pause": type("Event", (), {"is_set": lambda self: False})(), "cancel": type("Event", (), {"is_set": lambda self: False})()})())
+            control = self.service._controls.setdefault(tasks[0].id, type("Control", (), {"pause": type("Event", (), {"is_set": lambda self: False})(), "cancel": type("Event", (), {"is_set": lambda self: False})()})())
             # Run resolutions concurrently
             try:
-                await asyncio.gather(
-                    self.service._run_task_async(t1.id, {}, control, None),
-                    self.service._run_task_async(t2.id, {}, control, None),
-                )
+                await asyncio.gather(*(
+                    self.service._run_task_async(t.id, {}, control, None)
+                    for t in tasks
+                ))
             except Exception:
                 pass
 
-        self.assertEqual(len(resolve_times), 2)
-        diff = abs(resolve_times[1] - resolve_times[0])
+        self.assertEqual(len(resolve_times), 3)
+        diff = max(resolve_times) - min(resolve_times)
         self.assertGreaterEqual(diff, 0.9, f"Expected same-domain stagger >= 0.9s under Rust GCRA pacing, got {diff:.2f}s")
 
     async def test_different_domains_resolve_concurrently(self) -> None:

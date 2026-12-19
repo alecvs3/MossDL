@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const PAUSING: u8 = 1;
 pub const CANCELING: u8 = 2;
@@ -89,50 +89,90 @@ pub fn emit_serializable<T: serde::Serialize + ?Sized>(payload: &T) {
 /// an HTTP/2 ALPN client to multiplex over one TLS handshake.
 #[derive(Default)]
 pub struct ClientPool {
-    clients: Mutex<HashMap<Option<String>, Client>>,
-    h2_clients: Mutex<HashMap<Option<String>, Client>>,
+    clients: Mutex<HashMap<Option<String>, (Client, Instant)>>,
+    h2_clients: Mutex<HashMap<Option<String>, (Client, Instant)>>,
 }
 
 impl ClientPool {
     pub fn get(&self, proxy: Option<&str>) -> Result<Client, String> {
         let key = proxy.map(str::to_string);
-        if let Some(client) = self
+        if let Some((client, last_used)) = self
             .clients
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&key)
+            .get_mut(&key)
         {
+            *last_used = Instant::now();
             return Ok(client.clone());
         }
         let client = build_client(proxy)?;
         self.clients
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key, client.clone());
+            .insert(key, (client.clone(), Instant::now()));
         Ok(client)
     }
 
     pub fn get_h2(&self, proxy: Option<&str>) -> Result<Client, String> {
         let key = proxy.map(str::to_string);
-        if let Some(client) = self
+        if let Some((client, last_used)) = self
             .h2_clients
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&key)
+            .get_mut(&key)
         {
+            *last_used = Instant::now();
             return Ok(client.clone());
         }
         let client = build_client_inner(proxy, true)?;
         self.h2_clients
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key, client.clone());
+            .insert(key, (client.clone(), Instant::now()));
         Ok(client)
+    }
+
+    /// Drop idle proxy-keyed HTTP/1.1 clients and idle HTTP/2 clients while
+    /// keeping the default direct HTTP/1.1 client warm for instant starts.
+    pub fn prune_idle(&self, max_idle: Duration) -> usize {
+        let now = Instant::now();
+        let mut removed = 0usize;
+        let mut clients = self.clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = clients.len();
+        clients.retain(|key, (_, last_used)| key.is_none() || now.duration_since(*last_used) < max_idle);
+        removed += before.saturating_sub(clients.len());
+        drop(clients);
+
+        let mut h2 = self.h2_clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = h2.len();
+        h2.retain(|_, (_, last_used)| now.duration_since(*last_used) < max_idle);
+        removed += before.saturating_sub(h2.len());
+        removed
     }
 }
 
 pub fn build_client(proxy: Option<&str>) -> Result<Client, String> {
     build_client_inner(proxy, false)
+}
+
+/// Build a direct (non-proxied) client bound to a specific IP family for
+/// no-auth 401 fallback on IP-bound signed links (e.g., iCloud Drive shares).
+/// Refuses to run when a proxy is configured so VPN/proxy routes never leak.
+pub fn build_direct_ip_family_client(ipv6: bool) -> Result<Client, String> {
+    let local_ip: std::net::IpAddr = if ipv6 {
+        std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
+    } else {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+    };
+    Client::builder()
+        .user_agent("transfer-manager-rust-core/0.1")
+        .http1_only()
+        .tcp_nodelay(true)
+        .local_address(local_ip)
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 fn normalize_proxy_url(endpoint: &str) -> std::borrow::Cow<'_, str> {

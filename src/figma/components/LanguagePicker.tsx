@@ -65,16 +65,17 @@ export function LanguagePicker({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
         setOpen(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     requestAnimationFrame(() => searchRef.current?.focus());
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open]);
 
@@ -126,8 +127,19 @@ export function LanguagePicker({
         <div
           role="listbox"
           aria-label={t("language.label")}
-          className="absolute end-0 z-50 mt-1.5 w-[280px] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-1)] shadow-xl"
-          style={{ backdropFilter: "blur(16px)" }}
+          className="fixed z-[1400] mt-1.5 w-[280px] overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-menu)] shadow-2xl"
+          style={(() => {
+            const rect = containerRef.current?.getBoundingClientRect();
+            if (!rect) return { backdropFilter: "blur(16px)" };
+            const spaceBelow = window.innerHeight - rect.bottom - 12;
+            const openUp = spaceBelow < 260 && rect.top > 280;
+            const left = Math.max(8, Math.min(rect.right - 280, window.innerWidth - 288));
+            return {
+              backdropFilter: "blur(16px)",
+              left,
+              ...(openUp ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 4 }),
+            };
+          })()}
         >
           <div className="border-b border-[var(--border)] p-2">
             <input

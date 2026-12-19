@@ -35,10 +35,12 @@ import { useExploreDownload, type DownloadDeps } from "./useExploreDownload";
 import "./explore.css";
 
 export interface ExplorePageProps extends DownloadDeps {
+  isActive?: boolean;
   downloads: DownloadWithHistory[];
   captureBatches: CaptureBatch[];
   linkEntries: LinkGrabberEntry[];
   initialUrl?: string | null;
+  initialUrlNonce?: number;
   onDismissCaptureBatch?: (batchId: string) => void;
   onLinkAdd?: (text: string) => Promise<void>;
   onLinkBulkDelete?: (ids: string[]) => Promise<void>;
@@ -46,11 +48,13 @@ export interface ExplorePageProps extends DownloadDeps {
   onMediaImport?: (candidate: CaptureCandidate, url: string) => Promise<CaptureImportResult | Task>;
 }
 
-/** A direct file or file-host link rather than a page: judged by the path, never the host ("site.com" is a page). */
+const DOWNLOADABLE_FILE_EXT = /\.(?:zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|dmg|exe|msi|apk|deb|rpm|appimage|bin|cab|mp4|mkv|webm|avi|mov|m4v|flv|wmv|ts|m3u8|mp3|flac|wav|ogg|m4a|aac|opus|png|jpe?g|gif|webp|avif|bmp|svg|ico|tiff?|pdf|epub|mobi|cbz|cbr|docx?|xlsx?|pptx?|csv|txt|rtf|torrent|jar|whl|nupkg|pak|vpk|wad|rom|nsp|xci|cia|nds|gba|chd|pkg|r\d{2}|z\d{2}|001)$/i;
+
+/** A direct file or file-host link rather than a web page: excludes .html/.php/.aspx/versioned slugs. */
 const looksLikeFile = (url: string) => {
   let path = "";
   try { path = new URL(url).pathname; } catch { return false; }
-  return /\.[a-z0-9]{2,5}$/i.test(path) || detectProvider(url) !== "direct";
+  return DOWNLOADABLE_FILE_EXT.test(path) || detectProvider(url) !== "direct";
 };
 
 export function ExplorePage(props: ExplorePageProps) {
@@ -79,13 +83,34 @@ export function ExplorePage(props: ExplorePageProps) {
   }), [data.crawls, data.progress, data.resolutions, data.resolveErrors, data.resolving, data.terminalNodes, captureBatches, linkEntries]);
   const fresh = useFreshRows(tree);
   // "In Downloads" is the engine's task list, not a flag we keep ourselves.
-  const queuedUrls = useMemo(() => new Set(downloads.map((d) => d.url)), [downloads]);
+  const queuedByUrl = useMemo(() => {
+    const map = new Map<string, typeof downloads>();
+    for (const d of downloads) {
+      const list = map.get(d.url);
+      if (list) list.push(d);
+      else map.set(d.url, [d]);
+    }
+    return map;
+  }, [downloads]);
   const importedCaptures = useMemo(() => new Set(captureBatches.flatMap((b) => (b.state === "imported" ? [b.batch_id] : []))), [captureBatches]);
-  const queued = useCallback((n: ExploreNode) =>
-    Boolean(n.url && queuedUrls.has(n.url)) || (n.origin.kind === "capture" && importedCaptures.has(n.origin.batchId)), [queuedUrls, importedCaptures]);
+  const queued = useCallback((n: ExploreNode) => {
+    if (n.origin.kind === "capture" && importedCaptures.has(n.origin.batchId)) return true;
+    if (!n.url) return false;
+    const matches = queuedByUrl.get(n.url);
+    if (!matches?.length) return false;
+    const itemId = n.origin.kind === "matrix" ? n.origin.element.item_id : null;
+    if (itemId) {
+      return matches.some((d) => !d.selectedItemIds?.length || d.selectedItemIds.includes(itemId));
+    }
+    return true;
+  }, [queuedByUrl, importedCaptures]);
   const view = useMemo(() => applySearch(tree, {
     ...baseView,
-    probe: { queued, fresh: (n) => fresh.isNew(n.id), selected: (n) => selectedIds.has(n.id) },
+    probe: {
+      queued,
+      fresh: (n) => fresh.isNew(n.id),
+      selected: (n) => (isDownloadable(n) || isFollowableTarget(n)) && selectedIds.has(n.id),
+    },
     // `fresh` is new on every render; its count is what changes the answer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [tree, baseView, queued, selectedIds, fresh.count]);
@@ -115,16 +140,20 @@ export function ExplorePage(props: ExplorePageProps) {
   });
 
   const lastInitialUrlRef = useRef<string | null>(null);
+  const lastInitialKeyRef = useRef<string | null>(null);
   // A URL handed over from the Add URL window explores immediately.
   // When a local tutorial demo URL is cleared back to null, remove its crawl so Explore stays clean.
   useEffect(() => {
-    if (props.initialUrl && props.initialUrl !== lastInitialUrlRef.current) {
+    const requestKey = props.initialUrl ? `${props.initialUrl}#${props.initialUrlNonce ?? 0}` : "";
+    if (props.initialUrl && requestKey !== lastInitialKeyRef.current) {
       lastInitialUrlRef.current = props.initialUrl;
+      lastInitialKeyRef.current = requestKey;
       setUrl(props.initialUrl);
       exploreUrl(props.initialUrl);
     } else if (!props.initialUrl && lastInitialUrlRef.current?.includes("127.0.0.1:") && lastInitialUrlRef.current.endsWith("/explore")) {
       const demoUrl = lastInitialUrlRef.current;
       lastInitialUrlRef.current = null;
+      lastInitialKeyRef.current = null;
       setUrl((cur) => (cur === demoUrl ? "" : cur));
       for (const c of data.crawls) {
         if (c.url === demoUrl || (c.url.includes("127.0.0.1:") && c.url.endsWith("/explore"))) {
@@ -133,7 +162,7 @@ export function ExplorePage(props: ExplorePageProps) {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.initialUrl]);
+  }, [props.initialUrl, props.initialUrlNonce]);
 
   /* ── actions (all engine work goes through props / useExploreData) ── */
 
@@ -214,28 +243,30 @@ export function ExplorePage(props: ExplorePageProps) {
   const mediaEligible = (n: ExploreNode) =>
     Boolean(props.onMediaPlan && props.onMediaImport) && n.origin.kind === "capture" && isEligibleMediaCandidate(n.origin.candidate);
 
+  const bestTargetsFor = (n: ExploreNode): { files: ExploreNode[]; follows: ExploreNode[] } => {
+    let bestNode: ExploreNode | null = null;
+    walk([n], (child) => {
+      if (!bestNode && child !== n && child.best) bestNode = child;
+    });
+    const bestFiles = bestNode ? filesUnder(bestNode, view) : [];
+    if (bestFiles.length) return { files: bestFiles, follows: [] };
+    const fallbackFiles = filesUnder(n, view);
+    if (fallbackFiles.length) return { files: fallbackFiles, follows: [] };
+    const bestFollows = bestNode ? followablesUnder(bestNode, view) : [];
+    const allFollows = bestFollows.length ? bestFollows : followablesUnder(n, view);
+    return { files: [], follows: allFollows };
+  };
+
   const primary = (n: ExploreNode) => {
     if (isDownloadable(n)) {
       void download([n]);
     } else if (n.type === "site" || n.type === "source") {
-      // "Download best match" downloads the starred hoster mirror / best file
+      // "Download best match" downloads the starred package/mirror or best file
       // under this page rather than only toggling collapse.
-      let bestNode: ExploreNode | null = null;
-      walk([n], (child) => {
-        if (!bestNode && child !== n && child.best) bestNode = child;
-      });
-      const bestFiles = bestNode ? filesUnder(bestNode, view) : [];
+      const { files: bestFiles, follows: allFollows } = bestTargetsFor(n);
       if (bestFiles.length) void download(bestFiles);
-      else {
-        const fallback = filesUnder(n, view);
-        if (fallback.length) void download(fallback);
-        else {
-          const bestFollows = bestNode ? followablesUnder(bestNode, view) : [];
-          const allFollows = bestFollows.length ? bestFollows : followablesUnder(n, view);
-          if (allFollows.length) void download(allFollows, { includeLinks: true });
-          else toggleOpen(n);
-        }
-      }
+      else if (allFollows.length) void download(allFollows, { includeLinks: true });
+      else toggleOpen(n);
     } else if (n.followable) {
       void data.follow(n, false, activeAuth);
     } else if (n.children.length) {
@@ -249,10 +280,12 @@ export function ExplorePage(props: ExplorePageProps) {
   };
   const showMenu = (n: ExploreNode, x: number, y: number) => {
     setFocusedId(n.id);
+    const best = (n.type === "source" || n.type === "site") ? bestTargetsFor(n) : null;
     setMenu({ x, y, label: t("exploreExt.exploreActionsFor", { label: n.label }), items: exploreMenu(n, {
       actions, open: isOpen(n, view), check: checkState(n, selectedIds, view),
       files: filesUnder(n, view), followables: followablesUnder(n, view),
-      selection, followSelection, queued, mediaEligible,
+      selection, followSelection, bestTargets: best ? (best.files.length ? best.files : best.follows) : undefined,
+      queued, mediaEligible,
     }) });
   };
 
@@ -265,12 +298,18 @@ export function ExplorePage(props: ExplorePageProps) {
     const again = new Set(tree.filter((r) => r.url === target).map((r) => r.id));
     setView((v) => ({ ...v, removed: new Set([...[...v.removed].filter((id) => !again.has(id)), ...others.map((r) => r.id)]) }));
     if (others.length) {
-      // Previous runs are cleared for good once Undo expires.
+      // Only hide prior views (and drop ephemeral crawls after Undo expires); never delete
+      // browser captures or LinkGrabber entries just because the user explored a new URL.
       const hidden = new Set(others.map((r) => r.id));
       const sites = new Set(others.map((r) => (r.url ? siteOf(r.url) : r.id))).size;
-      const nodes = others.flatMap((r) => (r.type === "site" ? r.children : [r]));
-      toastUndo(t("exploreExt.exploreClearedSites", { count: sites }), () => discard(nodes),
-        () => setView((v) => ({ ...v, removed: new Set([...v.removed].filter((id) => !hidden.has(id))) })));
+      const crawlOnlyNodes = others
+        .flatMap((r) => (r.type === "site" ? r.children : [r]))
+        .filter((n) => n.origin.kind === "crawl");
+      toastUndo(
+        t("exploreExt.exploreClearedSites", { count: sites }),
+        () => { if (crawlOnlyNodes.length) discard(crawlOnlyNodes); },
+        () => setView((v) => ({ ...v, removed: new Set([...v.removed].filter((id) => !hidden.has(id))) })),
+      );
     }
     void data.explore(target, { headless: useBrowser, auth: activeAuth });
   };
@@ -299,8 +338,10 @@ export function ExplorePage(props: ExplorePageProps) {
   const onKeyDown = useExploreKeys({ rows, byId, view, selectedIds, focusedId, anchorId, setFocusedId, setAnchorId, setSelectedIds, selection: combinedSelection,
     toggleOpen, openAll, primary, download: (n) => void download(n, { includeLinks: true }), remove, copy, showMenu, focusQuery: () => queryRef.current?.select() });
 
-  // Ctrl+L / Ctrl+F reach the two inputs from anywhere on the page.
+  const isActive = props.isActive ?? true;
+  // Ctrl+L / Ctrl+F reach the two inputs from anywhere on the active Explore page.
   useEffect(() => {
+    if (!isActive) return;
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       if (e.key.toLowerCase() === "l") { e.preventDefault(); urlRef.current?.select(); }
@@ -308,7 +349,7 @@ export function ExplorePage(props: ExplorePageProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [isActive]);
 
   const search = (query: string) => setView((v) => ({ ...v, query, open: clearSearchOpen(v.open) }));
   const enterResults = () => {
@@ -477,6 +518,7 @@ export function ExplorePage(props: ExplorePageProps) {
                   row={row}
                   columns={columns}
                   check={checkState(n, selectedIds, view)}
+                  directlySelected={selectedIds.has(n.id)}
                   open={isOpen(n, view)}
                   focused={focusedId === n.id}
                   fresh={fresh.isNew(n.id)}
@@ -494,10 +536,7 @@ export function ExplorePage(props: ExplorePageProps) {
                   }}
                   onPrimary={() => {
                     if (n.type === "source" || n.type === "site") {
-                      const files = filesUnder(n, view);
-                      const pick = files.find((f) => f.best) ?? files[0];
-                      if (pick) actions.download([pick]);
-                      else primary(n);
+                      primary(n);
                     } else if (n.type === "folder") {
                       if (folderFiles.length) actions.download(folderFiles);
                       else if (folderFollows.length) actions.download(folderFollows, { includeLinks: true });

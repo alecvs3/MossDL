@@ -9,7 +9,9 @@ import { StatusBadge } from "../ui/StatusBadge";
 import { copyText } from "../ui/copyText";
 import { engine } from "../../api";
 import { canOpenDownloadedFile, resolveDownloadFilePath } from "../../lib/filePaths";
+import { cleanDisplayPath } from "../../lib/chartMath";
 import { openDownloadedFile, openDownloadedFileWith, revealDownloadedFile } from "../fileActions";
+import { TransferSpeedChart } from "./TransferSpeedChart";
 
 export function DownloadSheet({
   d,
@@ -62,38 +64,13 @@ export function DownloadSheet({
     setTimeout(() => setCopied(false), 1500);
   };
 
-  // Fixed viewBox coordinate space — SVG scales to fill width without distorting text
-  const VW = 400,
-    VH = 100,
-    PAD_L = 34,
-    PAD_B = 14,
-    PAD_R = 4,
-    PAD_T = 4;
-  const innerW = VW - PAD_L - PAD_R;
-  const innerH = VH - PAD_T - PAD_B;
-
   const history = d?.speedHistory ?? [];
-  const peakSpeed = Math.max(...history, 0);
-  // Ensure a sensible minimum scale floor (at least 10 MB/s) so moderate speeds
-  // don't appear artificially maxed out to the chart ceiling.
-  const maxVal = Math.max(peakSpeed * 1.2, 10);
-  const midVal = maxVal / 2;
-
-  const toX = (i: number) => PAD_L + (history.length < 2 ? innerW : (i / (history.length - 1)) * innerW);
-  const toY = (v: number) => PAD_T + innerH - (v / maxVal) * innerH;
-
-  const pts = history.map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(" ");
-  const fillPts =
-    history.length >= 2
-      ? `${toX(0).toFixed(1)},${(PAD_T + innerH).toFixed(1)} ${pts} ${toX(history.length - 1).toFixed(1)},${(
-          PAD_T + innerH
-        ).toFixed(1)}`
-      : "";
-
   const provider = d ? detectProvider(d.url, d.provider) : ("direct" as Provider);
   const p = d ? pct(d) : 0;
 
   const displayDone = d ? (d.size > 0 ? Math.min(d.downloaded, d.size) : d.downloaded) : 0;
+  const rawSavePath = d ? d.destination || defaultSavePath : "";
+  const shownSavePath = cleanDisplayPath(rawSavePath);
 
   return (
     <div className={`dl-sheet${open ? " dl-sheet-open" : ""}`} onClick={(e) => e.stopPropagation()}>
@@ -115,7 +92,7 @@ export function DownloadSheet({
 
       {/* header */}
       <div
-        className="flex items-center gap-2.5 px-4 pb-2.5 shrink-0"
+        className="relative flex items-center gap-2.5 px-4 pb-2.5 shrink-0"
         style={{ borderBottom: "1px solid var(--line-07)" }}
       >
         {d && <SiteIcon url={d.url} size={14} />}
@@ -193,6 +170,16 @@ export function DownloadSheet({
         >
           <Icon d={ic.close} size={12} />
         </button>
+        {/* Embedded 2px live progress hairline along the header bottom border */}
+        {d && (p > 0 || d.status === "completed") && (
+          <div className="dl-sheet-progress-track pointer-events-none">
+            <div
+              className="dl-sheet-progress-fill"
+              data-status={d.status}
+              style={{ width: `${d.status === "completed" ? 100 : p}%` }}
+            />
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto">
@@ -257,20 +244,20 @@ export function DownloadSheet({
           </div>
         )}
 
-        {/* ── Main body: info left + chart right ─────────────── */}
+        {/* ── Main body: info left + full-bleed chart right ─── */}
         {d && (
-          <div className="flex gap-0 px-4 pt-3 pb-2" style={{ minHeight: "120px" }}>
+          <div className="flex items-stretch gap-0" style={{ minHeight: "148px" }}>
             {/* Left: info grid */}
             <div
               style={{
                 display: "grid",
                 gridTemplateColumns: "auto 1fr",
-                gap: "3px 10px",
+                gap: "4px 10px",
                 alignItems: "center",
                 alignContent: "start",
                 flexShrink: 0,
-                width: "160px",
-                paddingRight: "12px",
+                width: "196px",
+                padding: "10px 14px 10px 16px",
               }}
             >
               <span
@@ -279,7 +266,7 @@ export function DownloadSheet({
                   color: "var(--ink-40)",
                   fontWeight: 600,
                   whiteSpace: "nowrap",
-                  letterSpacing: "0.04em",
+                  letterSpacing: "0.06em",
                   textTransform: "uppercase",
                   gridColumn: "1/-1",
                   marginBottom: "2px",
@@ -305,6 +292,7 @@ export function DownloadSheet({
                       fontSize: "10.5px",
                       color: "var(--ink-70)",
                       fontFamily: "'JetBrains Mono',monospace",
+                      fontVariantNumeric: "tabular-nums",
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",
@@ -332,7 +320,7 @@ export function DownloadSheet({
               </span>
               <div className="flex items-center gap-1 min-w-0">
                 <span
-                  title={d.destination || defaultSavePath}
+                  title={shownSavePath}
                   style={{
                     fontSize: "10px",
                     color: "var(--ink-50)",
@@ -342,7 +330,7 @@ export function DownloadSheet({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  {d.destination || defaultSavePath}
+                  {shownSavePath}
                 </span>
                 <button
                   type="button"
@@ -365,113 +353,11 @@ export function DownloadSheet({
               </div>
             </div>
 
-            {/* Right: speed chart fills remaining space */}
-            {history.length > 0 && (
-              <div
-                className="flex-1 flex flex-col min-w-0"
-                style={{ borderLeft: "1px solid var(--line-05)", paddingLeft: "12px" }}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span
-                    style={{
-                      fontSize: "10px",
-                      fontWeight: 600,
-                      color: "var(--ink-40)",
-                      letterSpacing: "0.07em",
-                      textTransform: "uppercase",
-                    }}
-                  >
-                    {t("shellExt.transferSpeed")}
-                  </span>
-                  <span style={{ fontSize: "10.5px", color: "var(--accent-light)", fontFamily: "'JetBrains Mono',monospace" }}>
-                    {history[history.length - 1].toFixed(2)}{" "}
-                    <span style={{ fontSize: "10px", opacity: 0.7 }}>{t("shellExt.unitMbPerSec")}</span>
-                  </span>
-                </div>
-                <svg
-                  width="100%"
-                  viewBox={`0 0 ${VW} ${VH}`}
-                  preserveAspectRatio="xMidYMid meet"
-                  style={{ display: "block", flex: 1 }}
-                >
-                  {/* grid lines — 0%, 50%, and 100% */}
-                  {[0, 0.5, 1.0].map((f) => (
-                    <line
-                      key={f}
-                      x1={PAD_L}
-                      y1={PAD_T + innerH * (1 - f)}
-                      x2={PAD_L + innerW}
-                      y2={PAD_T + innerH * (1 - f)}
-                      stroke="var(--line-07)"
-                      strokeWidth="0.5"
-                    />
-                  ))}
-                  {/* y-axis labels */}
-                  <text
-                    x={PAD_L - 3}
-                    y={PAD_T + innerH}
-                    textAnchor="end"
-                    fontSize="5"
-                    fill="var(--ink-40)"
-                    dominantBaseline="middle"
-                  >
-                    0
-                  </text>
-                  <text
-                    x={PAD_L - 3}
-                    y={PAD_T + innerH / 2}
-                    textAnchor="end"
-                    fontSize="5"
-                    fill="var(--ink-40)"
-                    dominantBaseline="middle"
-                  >
-                    {midVal.toFixed(1)}
-                  </text>
-                  <text
-                    x={PAD_L - 3}
-                    y={PAD_T + 3}
-                    textAnchor="end"
-                    fontSize="5"
-                    fill="var(--ink-40)"
-                    dominantBaseline="middle"
-                  >
-                    {maxVal.toFixed(0)}
-                  </text>
-                  <text
-                    x={PAD_L + innerW}
-                    y={PAD_T + innerH + 10}
-                    textAnchor="end"
-                    fontSize="4.5"
-                    fill="var(--ink-40)"
-                  >
-                    {t("shellExt.unitMbPerSec")}
-                  </text>
-                  {/* area fill */}
-                  {fillPts && <polygon points={fillPts} fill="url(#speedGrad)" opacity="0.3" />}
-                  {/* line */}
-                  {history.length >= 2 && (
-                    <polyline
-                      points={pts}
-                      fill="none"
-                      style={{ stroke: "var(--accent-light)" }}
-                      strokeWidth="1.5"
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                    />
-                  )}
-                  {/* endpoint dot */}
-                  {history.length >= 1 && (
-                    <circle cx={toX(history.length - 1)} cy={toY(history[history.length - 1])} r="2.5" style={{ fill: "var(--accent-light)" }} />
-                  )}
-                  <defs>
-                    <linearGradient id="speedGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" style={{ stopColor: "var(--accent-light)" }} />
-                      <stop offset="100%" stopOpacity="0" style={{ stopColor: "var(--accent-light)" }} />
-                    </linearGradient>
-                  </defs>
-                </svg>
-              </div>
-            )}
+            {/* Right: full-bleed interactive speed chart */}
+            <TransferSpeedChart
+              history={history}
+              isActive={d.status === "downloading"}
+            />
           </div>
         )}
 
@@ -584,7 +470,10 @@ export function DownloadSheet({
 
         {/* URL copy row */}
         {d && (
-          <div className="flex items-center gap-2 px-4 pb-3 pt-1">
+          <div
+            className="flex items-center gap-2 px-4 py-2"
+            style={{ borderTop: "1px solid var(--line-05)" }}
+          >
             <Icon d={ic.link} size={11} style={{ color: "var(--ink-35)", flexShrink: 0 }} />
             <span
               className="flex-1 truncate"

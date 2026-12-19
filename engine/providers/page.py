@@ -38,11 +38,19 @@ class PageProvider:
             parser.feed(body.decode(response.headers.get_content_charset() or "utf-8", errors="replace"))
         result: list[ResolvedItem] = []
         seen: set[str] = set()
-        source_host = urllib.parse.urlsplit(url).hostname
+        source_parsed = urllib.parse.urlsplit(url)
+        source_host = source_parsed.hostname
+        source_path = source_parsed.path or "/"
+        base_dir = source_path if source_path.endswith("/") else (source_path.rsplit("/", 1)[0] + "/")
         allowed_hosts = set((secrets or {}).get("allowed_hosts", "").split(",")) - {""}
         for raw in parser.links:
-            link = urllib.parse.urljoin(url, raw)
+            stripped = raw.strip()
+            if stripped in {"", ".", "./", "..", "../", "#"}:
+                continue
+            link = urllib.parse.urljoin(url, stripped)
             parsed = urllib.parse.urlsplit(link)
+            if stripped.startswith("..") and (not parsed.path.startswith(base_dir) or parsed.path == base_dir):
+                continue
             if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                 continue
             if allowed_hosts and parsed.hostname not in allowed_hosts:

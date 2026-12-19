@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { DownloadWithHistory } from "../types";
 import { Icon, ic } from "../icons";
 import { copyText } from "../ui/copyText";
+import { isPausablePart } from "../packageActions";
 import { canPerformTransferAction, getCommandState, normalizeTaskStatus } from "../commands";
 import { resolveTargetIds } from "../../lib/rangeSelection";
 
@@ -41,7 +42,7 @@ export function GlobalToolbar({
       .filter((d) => canPerformTransferAction(normalizeTaskStatus(d.status), "resume"))
       .map((d) => d.id);
     const pausableIds = scope
-      .filter((d) => canPerformTransferAction(normalizeTaskStatus(d.status), "pause"))
+      .filter((d) => isPausablePart(d) && canPerformTransferAction(normalizeTaskStatus(d.status), "pause"))
       .map((d) => d.id);
     const failed = scope.filter((d) => d.status === "error");
     const folderTarget = [...selected, ...downloads].find((d) => d.destination)?.destination;

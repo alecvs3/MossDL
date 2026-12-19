@@ -117,6 +117,20 @@ export function MenuBar({
     { id: "help", label: t("shellExt.menuHelp") },
   ];
 
+  useEffect(() => {
+    if (!open && !modalDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (modalDialog) setModalDialog(null);
+        else setOpen(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, modalDialog]);
+
   return (
     <>
       <div ref={barRef} className="menu-bar" data-tauri-drag-region="false" role="menubar">
@@ -143,14 +157,9 @@ export function MenuBar({
                   <>
                     <Item icon={ic.plus} label={t("nav.tray.addUrl")} kbd="Ctrl+N" onClick={onAddUrl} />
                     <Item
-                      icon={ic.fileDown}
-                      label={t("shellExt.openTorrentFile")}
-                      kbd="Ctrl+O"
-                      onClick={() => setPage("explore")}
-                    />
-                    <Item
                       icon={ic.clipboardList}
-                      label={t("shellExt.importDownloadList")}
+                      label={t("shellExt.explore")}
+                      kbd="Ctrl+2"
                       onClick={() => setPage("explore")}
                     />
                     <Sep />
@@ -167,7 +176,7 @@ export function MenuBar({
                       disabled={!resumeAllEnabled}
                     />
                     <Sep />
-                    <Item icon={ic.fileDown} label={t("shellExt.exportHistory")} onClick={() => setPage("history")} />
+                    <Item icon={ic.history} label={t("nav.history")} kbd="Ctrl+3" onClick={() => setPage("history")} />
                     <Sep />
                     <Item icon={ic.close} label={t("nav.tray.quit")} kbd="Alt+F4" onClick={onQuit} disabled={!onQuit} />
                   </>
@@ -226,7 +235,7 @@ export function MenuBar({
                       icon={ic.refreshCw}
                       label={t("shellExt.resetWizardStateRerun")}
                       onClick={() => {
-                        localStorage.removeItem("onboarding_complete");
+                        localStorage.removeItem("onboarding_dismissed");
                         onOpenSetupWizard?.();
                       }}
                       disabled={!onOpenSetupWizard}
@@ -272,8 +281,9 @@ export function MenuBar({
                     <Item
                       icon={ic.externalLink}
                       label={t("shellExt.documentation")}
-                      kbd="F1"
-                      onClick={() => setModalDialog("about")}
+                      onClick={() => void openPath("https://github.com/alecvs3/MossDL#readme").catch((error: unknown) =>
+                        window.alert(t("settingsExt.pluginOpenGithubError", { error: String(error) })),
+                      )}
                     />
                     <Item
                       icon={ic.alertTriangle}
@@ -288,7 +298,6 @@ export function MenuBar({
                     <Item
                       icon={ic.checkSquare}
                       label={t("shellExt.keyboardShortcuts")}
-                      kbd="Ctrl+/"
                       onClick={() => setModalDialog("shortcuts")}
                     />
                   </>
@@ -300,7 +309,16 @@ export function MenuBar({
       </div>
 
       {modalDialog === "about" && (
-        <div className="modal-overlay" onClick={() => setModalDialog(null)}>
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          data-interactive="true"
+          data-tauri-drag-region="false"
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={() => setModalDialog(null)}
+        >
           <div className="modal-panel" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
             <div
               className="flex items-center justify-between px-5 py-4 shrink-0"
@@ -370,7 +388,16 @@ export function MenuBar({
       )}
 
       {modalDialog === "shortcuts" && (
-        <div className="modal-overlay" onClick={() => setModalDialog(null)}>
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          data-interactive="true"
+          data-tauri-drag-region="false"
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={() => setModalDialog(null)}
+        >
           <div className="modal-panel" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
             <div
               className="flex items-center justify-between px-5 py-4 shrink-0"
@@ -391,10 +418,10 @@ export function MenuBar({
             <div className="px-5 py-3 space-y-2" style={{ fontSize: "12px" }}>
               {[
                 { key: "Ctrl + N", desc: t("shellExt.shortcutOpenAddUrl") },
+                { key: "Ctrl + F", desc: t("common.search") },
                 { key: "Ctrl + +", desc: t("shellExt.zoomIn") },
                 { key: "Ctrl + −", desc: t("shellExt.zoomOut") },
                 { key: "Ctrl + 0", desc: t("shellExt.resetZoom") },
-                { key: "F12", desc: t("shellExt.shortcutDevTools") },
                 { key: "Alt + F4", desc: t("shellExt.shortcutQuitApp") },
               ].map((s, i) => (
                 <div

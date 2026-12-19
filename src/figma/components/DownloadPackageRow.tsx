@@ -5,6 +5,7 @@ import { KindTile } from "../ui/KindTile";
 import type { DownloadWithHistory } from "../types";
 import {
   aggregatePackageStatus,
+  archiveProgress,
   fmtBytes,
   isArchiveDrivenStage,
   isGenuinelyDownloading,
@@ -110,6 +111,9 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
   const anyError = overallStatus === "error";
   const activeTask = sortedTasks.find((t) => isGenuinelyDownloading(t));
   const archiveTask = sortedTasks.find((t) => isArchiveDrivenStage(t) || t.rawState === "postprocessing");
+  const pkgExtracting = !!archiveTask && !activeTask;
+  const pkgArch = pkgExtracting ? archiveProgress(archiveTask) : null;
+  const headerBarPct = pkgExtracting && pkgArch && pkgArch.totalMB > 0 ? pkgArch.percent : aggregatePct;
   // An extraction that failed or waits for input: the reason is the package's status.
   const stoppedTask = sortedTasks.find((t) => stoppedExtraction(t));
   const packageComplete = sortedTasks.every((t) => t.status === "completed") && !archiveTask && !stoppedTask;
@@ -120,9 +124,10 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
   const canPause = sortedTasks.some(isRunningPart);
 
 
-  // Aggregate ETA: only meaningful while parts are genuinely downloading.
-  const etaText =
-    genuinelyDownloading && totalSpeed > 0 && progress.remainingMB > 0
+  // Aggregate ETA: live extraction ETA while extracting, download ETA while downloading.
+  const etaText = pkgExtracting
+    ? (pkgArch?.etaText ?? "—")
+    : genuinelyDownloading && totalSpeed > 0 && progress.remainingMB > 0
       ? (() => {
           const secs = Math.ceil(progress.remainingMB / totalSpeed);
           if (secs < 60) return `${secs}s`;
@@ -218,11 +223,20 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
           onContextMenu(e, sortedTasks[0], sortedTasks.map((t) => t.id));
         }}
       >
+        {pkgExtracting && (
+          <div
+            className="dl-row-accent"
+            style={{ background: "var(--archive-accent)", boxShadow: "0 0 4px var(--archive-glow)" }}
+          />
+        )}
         {/* Progress Fill Background */}
         <div className="dl-row-progress" style={{ height: "2px" }}>
           <div
-            className={`dl-row-progress-fill ${overallStatus === "downloading" ? "progress-shimmer" : ""}`}
-            style={{ width: `${aggregatePct}%` }}
+            className={`dl-row-progress-fill ${overallStatus === "downloading" || pkgExtracting ? "progress-shimmer" : ""}`}
+            style={{
+              width: `${headerBarPct}%`,
+              ...(pkgExtracting ? { background: "var(--archive-fill)", boxShadow: "0 0 4px var(--archive-glow)" } : {}),
+            }}
           />
         </div>
 
@@ -301,15 +315,31 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
             ),
             type: <TypeChip type="ARCHIVE" />,
             speed: showSpeeds ? (
-              <span style={{ fontSize: "9px", color: genuinelyDownloading ? "var(--success)" : "var(--ink-30)", fontFamily: "var(--font-mono)" }}>
-                {genuinelyDownloading ? `${fmtBytes(totalSpeed)}/s` : "—"}
+              <span
+                style={{
+                  fontSize: "9px",
+                  color: pkgExtracting
+                    ? (pkgArch && pkgArch.speedMBps > 0 ? "var(--archive-accent)" : "var(--ink-30)")
+                    : genuinelyDownloading
+                      ? "var(--success)"
+                      : "var(--ink-30)",
+                  fontFamily: "var(--font-mono)",
+                }}
+              >
+                {pkgExtracting
+                  ? (pkgArch && pkgArch.speedMBps > 0 ? `${fmtBytes(pkgArch.speedMBps)}/s` : "—")
+                  : genuinelyDownloading
+                    ? `${fmtBytes(totalSpeed)}/s`
+                    : "—"}
               </span>
             ) : null,
             eta: (
-              <span style={{ fontSize: "9px", color: "var(--ink-35)", fontFamily: "var(--font-mono)" }}>{etaText}</span>
+              <span style={{ fontSize: "9px", color: pkgExtracting ? "var(--archive-accent)" : "var(--ink-35)", fontFamily: "var(--font-mono)" }}>{etaText}</span>
             ),
-            pct: <ProgressCell percent={aggregatePct} tone={progressTone(overallStatus)} />,
-            size: <SizeCell done={totalSize * aggregatePct / 100} total={totalSize} showDone={overallStatus !== "completed" && aggregatePct > 0} />,
+            pct: <ProgressCell percent={headerBarPct} tone={pkgExtracting ? "archiving" : progressTone(overallStatus)} />,
+            size: pkgExtracting && pkgArch && pkgArch.totalMB > 0
+              ? <SizeCell done={pkgArch.extractedMB} total={pkgArch.totalMB} showDone />
+              : <SizeCell done={totalSize * aggregatePct / 100} total={totalSize} showDone={overallStatus !== "completed" && aggregatePct > 0} />,
             host: <HostCell url={sortedTasks[0]?.url} />,
             added: (
               <span className="truncate" style={{ fontSize: "9.5px", color: "var(--ink-35)", fontFamily: "var(--font-mono)" }}>

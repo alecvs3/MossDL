@@ -10,7 +10,7 @@
 <p><strong>English</strong> · <a href="docs/readme/es.md">Español</a> · <a href="docs/readme/fr.md">Français</a> · <a href="docs/readme/de.md">Deutsch</a> · <a href="docs/readme/pt-BR.md">Português (Brasil)</a> · <a href="docs/readme/zh-Hans.md">简体中文</a> · <a href="docs/readme/ja.md">日本語</a></p>
 <!-- /languages -->
 
-<p>Find files on a page, choose a connection, and manage your downloads on Windows, macOS, and Linux.</p>
+<p>Drop any link (87+ file hosts, cloud folders, media sites, or direct URLs) and pull it at full speed with our #1 benchmarked Rust engine. Free, open-source download manager for Windows, macOS, and Linux (also known as MossDownloader / MDL).</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download</strong></a> ·
@@ -25,6 +25,7 @@
   <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="Platforms: Windows, macOS, and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational">
   <a href="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alecvs3/MossDL/ci.yml?label=CI"></a>
+  <a href="https://github.com/alecvs3/MossDL/releases/latest"><img alt="VirusTotal release scans" src="https://img.shields.io/badge/VirusTotal-every%20release%20scanned-394eff"></a>
   <a href="https://discord.gg/EfgvaACc6m"><img alt="Join MossDL on Discord" src="https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&amp;logoColor=white"></a>
   <a href="https://github.com/alecvs3/MossDL/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alecvs3/MossDL?style=flat&amp;label=stars&amp;color=e3b341"></a>
   <a href="https://github.com/alecvs3/MossDL/releases"><img alt="GitHub release asset downloads" src="https://img.shields.io/github/downloads/alecvs3/MossDL/total?label=release%20downloads&amp;color=2ea44f"></a>
@@ -46,6 +47,9 @@
 > MossDL is early software (v0.4). Release installers are not code-signed yet, so Windows SmartScreen or macOS Gatekeeper will warn you the first time you run one. See [Install](#install) for SHA-256 verification.
 
 [Features](#features) · [Install](#install) · [Comparisons](#how-mossdl-compares) · [Contributing](#contributing) · [Request a site](#requesting-a-site)
+
+> [!IMPORTANT]
+> **Download MossDL only from [GitHub Releases](https://github.com/alecvs3/MossDL/releases), [mossdownloader.com](https://mossdownloader.com), the [Chrome Web Store](https://chromewebstore.google.com/detail/mossdl-capture/dknlgnaknfaoflbmobdknjfjdagieccm), or [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/mossdl-capture/).** Lookalike domains and third-party re-uploads are not affiliated with MossDL. Nobody from MossDL will ever ask you to paste a command into PowerShell, Terminal, or the Windows Run box (`Win+R`) to install, verify, or fix the app — any page or message that does is malware. Always verify installers against [`SHA256SUMS.txt`](https://github.com/alecvs3/MossDL/releases/latest) and the VirusTotal links in each release's notes.
 
 ## Features
 
@@ -75,7 +79,7 @@
 - **Hit a download quota?** MossDL can switch to the next healthy connection. You decide whether proxies, or your direct connection, are allowed in that rotation.
 
 ### Captchas, handled or handed back
-- **Off until you turn it on.** Automatic captcha solving needs your explicit opt-in in Settings.
+- **Your choice from setup.** Automatic captcha solving is opt-in during first-run setup and can be toggled or disabled anytime in Settings.
 - **Solvers in order:** local OCR for image captchas, an optional audio solver, [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) if you run it, or a 2Captcha / Anti-Captcha key of your own.
 - **Finish it in your own browser.** When a person is needed, MossDL opens the real page in your browser. The extension returns the answer tied to that one download, with a single-use ticket the site never sees.
 - **Captchas page.** See what's waiting, what was solved before, and which solvers are available.

@@ -11,7 +11,7 @@ import { useHotkeys } from "./hooks/useHotkeys";
 import { useTrayCommands } from "./hooks/useTrayCommands";
 import { isTypingTarget, parseHotkeyMap } from "../lib/hotkeys";
 import { splitPastedLinks } from "../lib/pageLinks";
-import { setWindowMaterial } from "../api";
+import { setWindowMaterial, setWindowThemeDark } from "../api";
 import { pruneSelection, resolveTargetIds } from "../lib/rangeSelection";
 import { nextZoom, DEFAULT_ZOOM } from "../lib/zoom";
 import { windowAction } from "../api";
@@ -122,6 +122,7 @@ export default function FigmaApp(props: FigmaAppProps) {
   const [desktopCtxMenu, setDesktopCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [dismissedCaptureBatches, setDismissedCaptureBatches] = useState<Set<string>>(() => new Set());
   const [exploreUrl, setExploreUrl] = useState<string | null>(null);
+  const [exploreUrlNonce, setExploreUrlNonce] = useState(0);
   const [capturedIntake, setCapturedIntake] = useState<{ url: string; batchId: string } | null>(null);
   const autoOpenedBatchesRef = useRef<Set<string>>(new Set());
 
@@ -131,7 +132,10 @@ export default function FigmaApp(props: FigmaAppProps) {
     tutorialCompletedSetting: tutorialCompleted,
     lastSeenTourVersionSetting: lastSeenTourVersion,
     onPageChange,
-    onSetExploreUrl: setExploreUrl,
+    onSetExploreUrl: (url, forceReload) => {
+      setExploreUrl(url);
+      if (forceReload) setExploreUrlNonce((n) => n + 1);
+    },
     onPersistTutorialState: (patch) => onPersistTutorialState?.(patch),
     onRefresh: onRefreshEngine,
   });
@@ -174,6 +178,25 @@ export default function FigmaApp(props: FigmaAppProps) {
     };
     window.addEventListener("contextmenu", suppress);
     return () => window.removeEventListener("contextmenu", suppress);
+  }, []);
+
+  // Gate infinite CSS animations when unfocused/hidden so WebView2 stops burning
+  // GPU compositor frames over transparent/blurred surfaces while idle.
+  useEffect(() => {
+    const syncActive = () => {
+      const active = !document.hidden && document.hasFocus();
+      document.documentElement.dataset.windowActive = active ? "true" : "false";
+    };
+    syncActive();
+    window.addEventListener("focus", syncActive);
+    window.addEventListener("blur", syncActive);
+    document.addEventListener("visibilitychange", syncActive);
+    return () => {
+      window.removeEventListener("focus", syncActive);
+      window.removeEventListener("blur", syncActive);
+      document.removeEventListener("visibilitychange", syncActive);
+      delete document.documentElement.dataset.windowActive;
+    };
   }, []);
 
   const pendingCaptureBatch = useMemo(() => {
@@ -221,11 +244,17 @@ export default function FigmaApp(props: FigmaAppProps) {
       .then((applied) => {
         if (!cancelled) document.documentElement.classList.toggle("window-glass", applied !== "none");
       })
-      .catch(() => {
+      .catch((error) => {
+        console.warn("[FigmaApp] setWindowMaterial failed", error);
         if (!cancelled) document.documentElement.classList.remove("window-glass");
       });
     return () => { cancelled = true; };
   }, [localSettings.acrylic]);
+
+  // Keep Windows DWM backdrop tinting and native tray/context menus matched to the active palette.
+  useEffect(() => {
+    void setWindowThemeDark(theme !== "daylight");
+  }, [theme]);
 
   // "Clear" removes finished downloads from the list; the files stay on disk.
   // It asks first unless the user turned the warning off.
@@ -266,12 +295,25 @@ export default function FigmaApp(props: FigmaAppProps) {
   };
 
   const addFromClipboard = () => {
+    if (!navigator.clipboard?.readText) {
+      requestAddUrl();
+      return;
+    }
     void navigator.clipboard
-      ?.readText()
-      .then((text) => {
+      .readText()
+      .then(async (text) => {
         const links = splitPastedLinks(text || "");
-        if (links.length) void onAddUrl?.(links[0]);
-        else requestAddUrl();
+        if (!links.length) {
+          requestAddUrl();
+          return;
+        }
+        for (let i = 0; i < links.length; i += 1) {
+          try {
+            await onAddUrl?.(links[i], undefined, undefined, undefined, undefined, undefined, i === links.length - 1);
+          } catch (error) {
+            console.warn("[FigmaApp] clipboard add failed", error);
+          }
+        }
       })
       // Without clipboard access the Add window is where a link gets pasted.
       .catch(() => requestAddUrl());
@@ -291,9 +333,10 @@ export default function FigmaApp(props: FigmaAppProps) {
     "add-url": requestAddUrl,
     "add-from-clipboard": addFromClipboard,
     "focus-search": () => {
-      const search = document.querySelector<HTMLInputElement>(
+      const candidates = document.querySelectorAll<HTMLInputElement>(
         'input[data-search-input], input[placeholder^="Filter"], input[placeholder^="Search"]'
       );
+      const search = Array.from(candidates).find((el) => !el.closest("[hidden]") && el.offsetParent !== null);
       search?.focus();
       search?.select();
     },
@@ -377,10 +420,13 @@ export default function FigmaApp(props: FigmaAppProps) {
         console.error("Could not quit the application", error)
       ),
   };
-  const downloadViews = useMemo(
-    () => downloads.map((item) => ({ ...item, selected: selectedDownloadIds.includes(item.id) })),
-    [downloads, selectedDownloadIds]
-  );
+  const downloadViews = useMemo(() => {
+    if (selectedDownloadIds.length === 0 && downloads.every((item) => !item.selected)) {
+      return downloads;
+    }
+    const selectedSet = new Set(selectedDownloadIds);
+    return downloads.map((item) => ({ ...item, selected: selectedSet.has(item.id) }));
+  }, [downloads, selectedDownloadIds]);
 
   // Derive whether a captcha solve is in progress — engine is source of truth
   const solvingCaptcha = useMemo(() => {
@@ -401,16 +447,8 @@ export default function FigmaApp(props: FigmaAppProps) {
         data-theme={theme}
         style={themeStyle}
       >
-        {/* mica noise layer */}
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            opacity: 0.04,
-            backgroundImage:
-              'url("data:image/svg+xml,%3Csvg viewBox=\'0 0 512 512\' xmlns=\'http://www.w3.org/2000/svg\'%3E%3Cfilter id=\'n\'%3E%3CfeTurbulence type=\'fractalNoise\' baseFrequency=\'0.75\' numOctaves=\'4\' stitchTiles=\'stitch\'/%3E%3C/filter%3E%3Crect width=\'100%25\' height=\'100%25\' filter=\'url(%23n)\'/%3E%3C/svg%3E")',
-            backgroundSize: "256px",
-          }}
-        />
+        {/* Smooth 8-bit grayscale micro-dither breaks up glass banding without runtime SVG filters. */}
+        <div className="shell-grain absolute inset-0 pointer-events-none" aria-hidden="true" />
         {/* The title bar's menus drop down over everything below, so its wrapper sits above them. */}
         <div className="shell-chrome-top" onContextMenu={handleSuppressContextMenu}>
           <TitleBar
@@ -526,6 +564,7 @@ export default function FigmaApp(props: FigmaAppProps) {
                 onRequestDelete={requestDelete}
                 openSettings={() => onPageChange("settings")}
                 exploreUrl={exploreUrl}
+                exploreUrlNonce={exploreUrlNonce}
               />
             </div>
             <DevLogDrawer

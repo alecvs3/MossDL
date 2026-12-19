@@ -3,6 +3,10 @@
 use crate::control_plane::store::RustTaskStore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+const PLUGINS_INDEX_JSON: &str = include_str!("../../../../../plugins/plugins_index.json");
 
 pub const ALL_SNAPSHOT_SECTIONS: &[&str] = &[
     "tasks",
@@ -85,7 +89,7 @@ pub fn build_ui_snapshot(
                 )?;
             }
             "settings" => {
-                let rev = format!("{}:{}", settings_rev, db_ver);
+                let rev = format!("rs:{}:{}", settings_rev, db_ver);
                 check_static_section(
                     "settings",
                     Value::String(rev),
@@ -118,8 +122,14 @@ pub fn build_ui_snapshot(
                 );
             }
             "providers" => {
-                // Provider catalog is populated once Python plugins load; return empty list while idle.
-                let data = json!([]);
+                let disabled: HashSet<String> = store
+                    .get_setting("disabled_plugins")?
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                let data = Value::Array(embedded_provider_catalog(&disabled));
                 check_hashed_section(
                     "providers",
                     data,
@@ -226,6 +236,61 @@ fn short_digest(val: &Value) -> String {
         let _ = write!(&mut hex, "{b:02x}");
     }
     hex
+}
+
+fn embedded_provider_catalog(disabled: &HashSet<String>) -> Vec<Value> {
+    static PARSED_INDEX: OnceLock<Vec<Value>> = OnceLock::new();
+    let base = PARSED_INDEX.get_or_init(|| {
+        let parsed: Value = serde_json::from_str(PLUGINS_INDEX_JSON).unwrap_or_else(|_| json!({}));
+        parsed
+            .get("plugins")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| {
+                let manifest = entry.get("manifest")?;
+                let id = manifest.get("id").and_then(Value::as_str)?;
+                let display_name = manifest
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id);
+                let category = manifest
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or("file-host");
+                let hosts = manifest.get("hosts").cloned().unwrap_or_else(|| json!([]));
+                let capabilities = manifest.get("capabilities").cloned().unwrap_or_else(|| json!({}));
+                let roles = manifest.get("roles").cloned().unwrap_or_else(|| json!([]));
+                let version = manifest.get("version").and_then(Value::as_str).unwrap_or("1.0.0");
+                Some(json!({
+                    "id": id,
+                    "display_name": display_name,
+                    "category": category,
+                    "hosts": hosts,
+                    "capabilities": capabilities,
+                    "roles": roles,
+                    "version": version,
+                    "enabled": true,
+                }))
+            })
+            .collect()
+    });
+    if disabled.is_empty() {
+        return base.clone();
+    }
+    base.iter()
+        .cloned()
+        .map(|mut item| {
+            if let Some(obj) = item.as_object_mut() {
+                let id = obj.get("id").and_then(Value::as_str).unwrap_or("");
+                if disabled.contains(id) {
+                    obj.insert("enabled".into(), Value::Bool(false));
+                }
+            }
+            item
+        })
+        .collect()
 }
 
 fn default_capabilities() -> Value {

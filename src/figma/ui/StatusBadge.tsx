@@ -74,7 +74,10 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
       const style = STAGE_STYLE[stage];
       c = style.c;
       bg = style.bg;
-      dot = style.dot;
+      const staleDownloading =
+        stage === "downloading" &&
+        (rawState === "paused" || rawState === "needs_user" || rawState === "failed" || rawState === "completed");
+      dot = style.dot && !staleDownloading;
       label = detailedStatus || stage;
     } else {
       switch (rawState) {
@@ -168,7 +171,7 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
       downloading: { c: "var(--accent-light)", bg: "rgba(0,120,212,0.18)", label: detailedStatus || "Downloading", dot: true },
       paused: { c: "var(--warning)", bg: "rgba(245,158,11,0.16)", label: "Paused", dot: false },
       queued: { c: "var(--ink-40)", bg: "var(--surface-08)", label: detailedStatus || "Starting", dot: false },
-      error: { c: "var(--danger)", bg: "rgba(239,68,68,0.16)", label: "Error", dot: false },
+      error: { c: "var(--danger)", bg: "rgba(239,68,68,0.16)", label: "Failed", dot: false },
       completed: { c: "var(--success)", bg: "rgba(20,174,92,0.14)", label: "Completed", dot: false },
       cancelled: { c: "var(--ink-35)", bg: "var(--surface-08)", label: "Cancelled", dot: false },
       failed: { c: "var(--danger)", bg: "rgba(239,68,68,0.16)", label: "Failed", dot: false },

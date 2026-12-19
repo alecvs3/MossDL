@@ -12,7 +12,16 @@ export function toggleSelection(selected: readonly string[], id: string): string
 }
 
 export function pruneSelection(selected: readonly string[], order: readonly string[]): string[] {
+  if (selected.length === 0) return selected as string[];
   const available = new Set(order);
+  let allPresent = true;
+  for (const id of selected) {
+    if (!available.has(id)) {
+      allPresent = false;
+      break;
+    }
+  }
+  if (allPresent) return selected as string[];
   return selected.filter((id) => available.has(id));
 }
 

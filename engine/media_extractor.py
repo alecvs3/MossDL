@@ -278,10 +278,14 @@ class MediaExtractor:
             "noplaylist": opts.get("mediaPlaylist") != "all",
             "socket_timeout": self.timeout,
             "proxy": route_http.active_proxy() or "",
-            # YouTube's default android_vr client now rejects open-ended ranges and
-            # cuts off past ~4 MiB with HTTP 403 without a PO token; prefer the
-            # android client first and fall back to yt-dlp's default list.
-            "extractor_args": {"youtube": {"player_client": ["android", "default"]}},
+            # Skip slow HLS m3u8 manifest fetches (~2s saved) and translated subtitle
+            # bloat; DASH HTTPS formats already include full 2160p/1080p/audio streams.
+            "extractor_args": {
+                "youtube": {
+                    "player_client": ["default"],
+                    "skip": ["hls", "translated_subs"],
+                }
+            },
         }
         if user_agent:
             ydl_opts["http_headers"] = {"User-Agent": user_agent}
@@ -359,6 +363,27 @@ class MediaExtractor:
         if bc is not None:
             bc["tree_items"] = entries_to_tree_items(bc["title"], bc["entries"], is_audio=True)
             return bc
+
+        # Fast-path YouTube single video (~500-800ms single GET vs ~6s in yt-dlp),
+        # while warming _INFO_CACHE in the background so clicking Download stays instant.
+        from .youtube_fast_inspect import hydrate_youtube_watch_fast
+        yt_fast = hydrate_youtube_watch_fast(
+            url, media_options=media_options, cookies=cookies, user_agent=user_agent
+        )
+        if yt_fast is not None:
+            if not cookies:
+                opts_warm = normalize_media_options(media_options)
+                def _warm_yt_cache() -> None:
+                    try:
+                        info = self._get_info(url, opts_warm, flat=True, timeout_override=8.0, user_agent=user_agent)
+                        if info:
+                            ck = (url, opts_warm.get("mediaPlaylist") == "all", str(opts_warm.get("mediaCookiesBrowser") or ""))
+                            _INFO_CACHE[ck] = (time.monotonic(), info)
+                    except Exception:
+                        pass
+                import threading
+                threading.Thread(target=_warm_yt_cache, name="yt-inspect-warm", daemon=True).start()
+            return yt_fast
 
         opts = normalize_media_options(media_options)
         is_audio_host = bool(lookup_url(url).get("audio_only"))
@@ -468,6 +493,40 @@ class MediaExtractor:
         self.last_error = None
         opts = normalize_media_options(media_options)
         track_meta = (media_options or {}).get("trackMetadata") if isinstance(media_options, dict) else None
+        # Bandcamp fast/cleared-HTML path: reuse browser-solved data-tralbum directly
+        # when yt-dlp would otherwise be blocked by Fastly's client challenge.
+        try:
+            from .media_hydrator import hydrate_bandcamp_album
+            bc = hydrate_bandcamp_album(url, cookies=cookies, user_agent=user_agent)
+            if bc and bc.get("entries"):
+                playable = [e for e in bc["entries"] if e.get("stream_url")]
+                if playable:
+                    chosen = playable[0]
+                    title = str(chosen.get("title") or bc.get("title") or "Track").strip()
+                    safe_name = re.sub(r'[<>:"/\\|?*]+', "_", title).strip(" .") or "track"
+                    return {
+                        "direct_url": chosen["stream_url"],
+                        "display_name": f"{safe_name}.mp3",
+                        "size": None,
+                        "headers": {"User-Agent": user_agent} if user_agent else {},
+                        "extractor": "bandcamp",
+                        "title": title,
+                        "uploader": str(bc.get("uploader") or ""),
+                        "entries": [
+                            {
+                                "direct_url": e["stream_url"],
+                                "display_name": f"{int(e.get('track_number') or idx):02d} - {re.sub(r'[<>:\"/\\\\|?*]+', '_', str(e.get('title') or f'Track {idx}')).strip(' .')}.mp3",
+                                "title": e.get("title"),
+                                "track_number": e.get("track_number"),
+                                "artist": e.get("artist") or bc.get("uploader"),
+                                "album": bc.get("title"),
+                                "thumbnail": e.get("thumbnail") or bc.get("thumbnail"),
+                            }
+                            for idx, e in enumerate(playable, 1)
+                        ] if len(playable) > 1 else None,
+                    }
+        except Exception:
+            pass
         try:
             info = self._get_info(url, opts, extra_opts, cookies=cookies, user_agent=user_agent)
             if not info:

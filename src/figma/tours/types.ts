@@ -13,11 +13,21 @@ export interface TourStep {
   route?: Page;
   /** Matches `[data-tour="<anchor>"]` in the DOM. Falls back to centered card if absent. */
   anchor?: string;
-  placement?: "top" | "bottom" | "left" | "right" | "center";
+  /**
+   * Card placement relative to the anchor:
+   * - `"center"`: centered modal card over a dimmed backdrop
+   * - `"dock"`: clean non-blocking corner card (leaves the active page unobstructed & interactive)
+   * - `"top" | "bottom" | "left" | "right"`: positioned next to the spotlighted anchor
+   */
+  placement?: "top" | "bottom" | "left" | "right" | "center" | "dock";
+  /** Horizontal alignment when placed `"top"` or `"bottom"`. Defaults to `"start"`. */
+  align?: "start" | "end";
+  /** Keep the full page bright and interactive (no dark spotlight cutout). */
+  interactive?: boolean;
   badgeKey?: string;
   titleKey: string;
   bodyKey: string;
-  /** Optional interactive button inside the card (e.g. launch a 2s Rust demo). */
+  /** Optional interactive button inside the card (e.g. launch a live demo). */
   action?: {
     kind: TourDemoAction;
     labelKey: string;

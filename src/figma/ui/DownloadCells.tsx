@@ -4,7 +4,7 @@ import React from "react";
 import { fmtBytes } from "../types";
 import { SiteIcon, hostOfUrl } from "./SiteIcon";
 
-export function ProgressCell({ percent, tone }: { percent: number; tone?: "active" | "paused" | "error" | "done" }) {
+export function ProgressCell({ percent, tone }: { percent: number; tone?: "active" | "archiving" | "paused" | "error" | "done" }) {
   const p = Math.max(0, Math.min(100, Math.round(percent)));
   return (
     <span className="dl-progress-cell" title={`${p}%`}>

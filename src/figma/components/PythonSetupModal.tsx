@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../icons";
 import { installPythonWinget, checkPythonEnvironment, openPath } from "../../api";
@@ -16,6 +16,19 @@ export function PythonSetupModal({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [installedVersion, setInstalledVersion] = useState<string | null>(null);
+  const pollIntervalRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (pollIntervalRef.current !== null) {
+        window.clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!onDismiss) return;
@@ -37,28 +50,39 @@ export function PythonSetupModal({
       await installPythonWinget();
       setStatusMessage(t("shellExt.pythonInstallLaunched"));
       let attempts = 0;
+      if (pollIntervalRef.current !== null) window.clearInterval(pollIntervalRef.current);
       const interval = window.setInterval(async () => {
+        if (!mountedRef.current) {
+          window.clearInterval(interval);
+          return;
+        }
         attempts++;
         try {
           const res = await checkPythonEnvironment();
+          if (!mountedRef.current) return;
           if (res.installed) {
             window.clearInterval(interval);
+            pollIntervalRef.current = null;
             setInstalling(false);
             setInstalledVersion(res.version);
             setStatusMessage(t("shellExt.pythonDetectedSuccess", { version: res.version || "3" }));
             setTimeout(() => {
-              onSuccess?.();
+              if (mountedRef.current) onSuccess?.();
             }, 1500);
           }
-        } catch {
-          // Keep polling
+        } catch (err) {
+          console.warn("[PythonSetupModal] environment poll failed", err);
         }
         if (attempts > 30) {
           window.clearInterval(interval);
-          setInstalling(false);
-          setStatusMessage(t("shellExt.pythonInstallerDispatched"));
+          pollIntervalRef.current = null;
+          if (mountedRef.current) {
+            setInstalling(false);
+            setStatusMessage(t("shellExt.pythonInstallerDispatched"));
+          }
         }
       }, 3000);
+      pollIntervalRef.current = interval;
     } catch (err) {
       setInstalling(false);
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -94,7 +118,12 @@ export function PythonSetupModal({
         if (onDismiss && e.target === e.currentTarget) onDismiss();
       }}
     >
-      <div className="modal-panel" style={{ maxWidth: 520, border: "1px solid var(--line-12)", boxShadow: "0 24px 60px rgba(0,0,0,0.6)" }}>
+      <div
+        className="modal-panel"
+        role="dialog"
+        aria-modal="true"
+        style={{ maxWidth: 520, border: "1px solid var(--line-12)", boxShadow: "0 24px 60px rgba(0,0,0,0.6)" }}
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-5 shrink-0" style={{ borderBottom: "1px solid var(--line-07)" }}>
           <div className="flex items-center gap-3">

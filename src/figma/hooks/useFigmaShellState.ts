@@ -96,6 +96,7 @@ export function useFigmaShellState(settings: AppSettings) {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey)) return;
+      if (document.querySelector("[aria-modal='true']")) return;
       if (event.key === "+" || event.key === "=") {
         event.preventDefault();
         setZoom((value: number) => nextZoom(value, 10));
@@ -145,6 +146,33 @@ export function useFigmaShellState(settings: AppSettings) {
   // the string "var(--accent)", and `--accent: var(--accent)` is a cycle that
   // makes every var(--accent) below the shell resolve to nothing.
   const customAccent = /^#|^rgb|^hsl/i.test(localSettings.colorAccent ?? "") ? localSettings.colorAccent : null;
+  const resolvedFontFamily = (() => {
+    const raw = (localSettings.fontFamily ?? "").trim();
+    if (!raw || raw === "system-ui" || raw === "sans-serif" || raw === "serif" || raw === "monospace") {
+      return raw ? `${raw}, 'Segoe UI Variable Text', 'Segoe UI', sans-serif` : "var(--font-ui)";
+    }
+    return `'${raw.replace(/'/g, "")}', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif`;
+  })();
+
+  // Mirror accent and font tokens onto :root so top-layer <dialog> and sibling modals inherit them.
+  useEffect(() => {
+    const rootStyle = document.documentElement.style;
+    if (customAccent) {
+      rootStyle.setProperty("--accent", customAccent);
+      rootStyle.setProperty("--accent-light", `color-mix(in srgb, ${customAccent} 78%, white)`);
+      rootStyle.setProperty("--accent-soft", `color-mix(in srgb, ${customAccent} 16%, transparent)`);
+      rootStyle.setProperty("--accent-line", `color-mix(in srgb, ${customAccent} 32%, transparent)`);
+      rootStyle.setProperty("--accent-glow", `color-mix(in srgb, ${customAccent} 75%, transparent)`);
+    } else {
+      rootStyle.removeProperty("--accent");
+      rootStyle.removeProperty("--accent-light");
+      rootStyle.removeProperty("--accent-soft");
+      rootStyle.removeProperty("--accent-line");
+      rootStyle.removeProperty("--accent-glow");
+    }
+    rootStyle.setProperty("--font-family", resolvedFontFamily);
+  }, [customAccent, resolvedFontFamily]);
+
   const themeStyle = {
     ...(customAccent
       ? {
@@ -156,9 +184,7 @@ export function useFigmaShellState(settings: AppSettings) {
         }
       : {}),
     "--app-zoom": `${effectiveZoom / 100}`,
-    "--font-family": localSettings.fontFamily
-      ? `'${localSettings.fontFamily}', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif`
-      : "var(--font-ui)",
+    "--font-family": resolvedFontFamily,
   } as React.CSSProperties;
 
 

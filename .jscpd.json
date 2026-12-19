@@ -11,7 +11,9 @@
     "**/src-tauri/target/**",
     "**/.test-artifacts/**",
     "**/hars/**",
-    "**/plugins/**/manifest.jsonc"
+    "**/plugins/**/manifest.jsonc",
+    "**/tests/canary/vcr/cassettes/**",
+    "**/tests/canary/traces/**"
   ],
   "absolute": true
 }

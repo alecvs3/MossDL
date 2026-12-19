@@ -1,0 +1,94 @@
+{
+  "$comment": "Canonical Single Source of Truth for MossDL UI settings across Rust (control-plane), Python (engine), and TypeScript (src/figma/settingsSchema.ts).",
+  "sections": {
+    "general": {
+      "autoStart": { "type": "boolean", "default": true },
+      "systemTray": { "type": "boolean", "default": true },
+      "startWithWindows": { "type": "boolean", "default": false, "capability": "autostart" },
+      "clearOnExit": { "type": "boolean", "default": false },
+      "clearOnStartup": { "type": "boolean", "default": false },
+      "confirmClear": { "type": "boolean", "default": true },
+      "hotkeys": { "type": "string", "default": "" },
+      "savePath": { "type": "string", "default": "" },
+      "maxConcurrent": { "type": "number", "default": 6, "min": 1, "max": 64 },
+      "clipboardWatcher": { "type": "boolean", "default": false, "capability": "clipboard" },
+      "clickNLoad": { "type": "boolean", "default": false },
+      "retryFailed": { "type": "boolean", "default": true },
+      "retryCount": { "type": "number", "default": 3, "min": 0, "max": 20 },
+      "onboardingCompleted": { "type": "boolean", "default": false },
+      "tutorialCompleted": { "type": "boolean", "default": false },
+      "lastSeenTourVersion": { "type": "string", "default": "" },
+      "autoExtractArchives": { "type": "boolean", "default": true },
+      "packageSubfolder": { "type": "boolean", "default": true },
+      "deleteArchivesAfterExtract": { "type": "boolean", "default": true },
+      "hostControl": { "type": "string", "default": "rust", "enum": ["python", "shadow", "rust"] }
+    },
+    "media": {
+      "mediaMode": { "type": "string", "default": "video_audio" },
+      "mediaMaxResolution": { "type": "string", "default": "best" },
+      "mediaContainer": { "type": "string", "default": "auto" },
+      "mediaAudioFormat": { "type": "string", "default": "best" },
+      "mediaAudioBitrate": { "type": "string", "default": "192" },
+      "mediaSubtitles": { "type": "string", "default": "off" },
+      "mediaSubtitleLang": { "type": "string", "default": "en" },
+      "mediaEmbedMetadata": { "type": "boolean", "default": true },
+      "mediaPlaylist": { "type": "string", "default": "single" },
+      "mediaFfmpegPath": { "type": "string", "default": "" },
+      "mediaCookiesBrowser": { "type": "string", "default": "" }
+    },
+    "network": {
+      "speedLimit": { "type": "boolean", "default": false, "capability": "bandwidth" },
+      "speedLimitVal": { "type": "number", "default": 10, "min": 0, "max": 102400, "capability": "bandwidth" },
+      "proxy": { "type": "boolean", "default": false },
+      "proxyAddr": { "type": "string", "default": "" },
+      "connectionsPerFile": { "type": "number", "default": 8, "min": 1, "max": 32 },
+      "timeoutSeconds": { "type": "number", "default": 30, "min": 1, "max": 3600 },
+      "adblock": { "type": "boolean", "default": true },
+      "adblockFullLists": { "type": "boolean", "default": true }
+    },
+    "appearance": {
+      "acrylic": { "type": "boolean", "default": false },
+      "rowSize": { "type": "string", "default": "medium" },
+      "showSpeeds": { "type": "boolean", "default": true },
+      "colorAccent": { "type": "string", "default": "var(--accent)" },
+      "themeName": { "type": "string", "default": "midnight" },
+      "colorMode": { "type": "string", "default": "Dark" },
+      "language": { "type": "string", "default": "English (US)" },
+      "uiScale": { "type": "string", "default": "Auto" },
+      "autoFullscreenScale": { "type": "boolean", "default": true },
+      "fontFamily": { "type": "string", "default": "system-ui" }
+    },
+    "notifications": {
+      "notifComplete": { "type": "boolean", "default": true, "capability": "notifications" },
+      "notifFailed": { "type": "boolean", "default": true, "capability": "notifications" },
+      "notifPause": { "type": "boolean", "default": false, "capability": "notifications" },
+      "notifSound": { "type": "boolean", "default": true, "capability": "notifications" },
+      "soundPreset": { "type": "string", "default": "Windows Notify", "capability": "notifications" }
+    },
+    "captcha": {
+      "captchaAcknowledged": { "type": "boolean", "default": false, "capability": "captcha" },
+      "captchaMaster": { "type": "boolean", "default": false, "capability": "captcha" },
+      "captchaAutoSkip": { "type": "boolean", "default": true, "capability": "captcha" },
+      "captchaAutoSkipSecs": { "type": "number", "default": 30, "min": 0, "max": 3600, "capability": "captcha" },
+      "captchaSound": { "type": "boolean", "default": false, "capability": "captcha" },
+      "captchaAudio": { "type": "boolean", "default": true, "capability": "captcha" },
+      "captchaHcaptcha": { "type": "boolean", "default": true, "capability": "captcha" },
+      "captchaRecaptcha": { "type": "boolean", "default": true, "capability": "captcha" },
+      "captchaPositional": { "type": "boolean", "default": false, "capability": "captcha" },
+      "captcha2captcha": { "type": "boolean", "default": false, "capability": "captcha" },
+      "captchaFlare": { "type": "boolean", "default": false, "capability": "captcha" },
+      "captchaFlareEndpoint": { "type": "string", "default": "http://127.0.0.1:8191", "capability": "captcha" },
+      "captchaAutoOpenManual": { "type": "boolean", "default": false, "capability": "captcha" },
+      "captchaShowAutoBanner": { "type": "boolean", "default": true, "capability": "captcha" },
+      "captchaAutoSolve": { "type": "boolean", "default": false, "capability": "captcha" },
+      "captchaAutoSolveExplore": { "type": "boolean", "default": true, "capability": "captcha" }
+    },
+    "routes": {
+      "routeType": { "type": "string", "default": "Direct", "capability": "routes" },
+      "activeLocation": { "type": "string", "default": "direct", "capability": "routes" },
+      "autoSwitchOnQuota": { "type": "boolean", "default": true, "capability": "routes" },
+      "switchIncludesProxies": { "type": "boolean", "default": true, "capability": "routes" },
+      "allowDirectFallback": { "type": "boolean", "default": true, "capability": "routes" }
+    }
+  }
+}

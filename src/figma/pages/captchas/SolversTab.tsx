@@ -127,11 +127,28 @@ export function SolversTab() {
   }, [t]);
   useEffect(() => {
     void load();
-    preloadClearcoteStatus({ force: true }).then(setClearcote, (e: unknown) => void emitLog("WARNING", "ui:captchas", "Clearcote status failed", {}, e));
-    preloadCamoufoxStatus({ force: true }).then(setCamoufox, (e: unknown) => void emitLog("WARNING", "ui:captchas", "Camoufox status failed", {}, e));
+    preloadClearcoteStatus({ force: true }).then(
+      setClearcote,
+      (e: unknown) => {
+        void emitLog("WARNING", "ui:captchas", "Clearcote status failed", {}, e);
+        setClearcote((prev) => prev ?? ({ installed: false, path: null, version: null, verified: false, error: message(e) } as unknown as ClearcoteStatus));
+      },
+    );
+    preloadCamoufoxStatus({ force: true }).then(
+      setCamoufox,
+      (e: unknown) => {
+        void emitLog("WARNING", "ui:captchas", "Camoufox status failed", {}, e);
+        setCamoufox((prev) => prev ?? ({ installed: false, path: null, version: null, verified: false, error: message(e) } as unknown as CamoufoxStatus));
+      },
+    );
     // A network probe with its own timeout, off the page-switch path.
-    checkFlareSolverrHealth().then((r) => { setFlare(r); setEndpoint(r.endpoint); },
-      (e: unknown) => void emitLog("WARNING", "ui:captchas", "FlareSolverr probe failed", {}, e));
+    checkFlareSolverrHealth().then(
+      (r) => { setFlare(r); setEndpoint(r.endpoint); },
+      (e: unknown) => {
+        void emitLog("WARNING", "ui:captchas", "FlareSolverr probe failed", {}, e);
+        setFlare((prev) => prev ?? { available: false, endpoint: "http://127.0.0.1:8191" });
+      },
+    );
   }, [load]);
 
   const { install: clearcoteInstall, start: startClearcote } = useClearcoteInstall((done) => {
@@ -168,8 +185,14 @@ export function SolversTab() {
     if (state.items.camoufox.status) setCamoufox(state.items.camoufox.status);
   });
 
-  const effectiveClearcoteInstall = batch.running || batch.items.clearcote.error ? batch.items.clearcote : clearcoteInstall;
-  const effectiveCamoufoxInstall = batch.running || batch.items.camoufox.error ? batch.items.camoufox : camoufoxInstall;
+  const effectiveClearcoteInstall =
+    batch.running || (!clearcoteInstall.running && !clearcoteInstall.error && batch.items.clearcote.error)
+      ? batch.items.clearcote
+      : clearcoteInstall;
+  const effectiveCamoufoxInstall =
+    batch.running || (!camoufoxInstall.running && !camoufoxInstall.error && batch.items.camoufox.error)
+      ? batch.items.camoufox
+      : camoufoxInstall;
 
   const installBoth = () => {
     if (!batch.running) void startBatch(["node", "clearcote", "camoufox"]);

@@ -81,6 +81,9 @@ fn show_main_window(app: &AppHandle) {
     if let Err(error) = window.show().and_then(|_| window.unminimize()).and_then(|_| window.set_focus()) {
         eprintln!("[Tray] Could not show the window: {error}");
     }
+    if let Some(hwnd) = crate::win_dwm::window_hwnd(&window) {
+        crate::win_shell::bring_to_front(hwnd);
+    }
 }
 
 fn run_action(app: &AppHandle, id: &str) {
@@ -94,7 +97,7 @@ fn run_action(app: &AppHandle, id: &str) {
             // Engine calls block on its reply; never do that on the event loop.
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Err(error) = engine_request_sync(app.state::<EngineState>(), app.clone(), method.into(), json!({}), None) {
+                if let Err(error) = engine_request_sync(app.state::<EngineState>(), app.clone(), method.into(), json!({}), None, None) {
                     eprintln!("[Tray] {method} failed: {error}");
                 }
             });

@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
@@ -12,6 +12,8 @@ pub const CURRENT_SCHEMA_VERSION: i64 = 8;
 
 /// States owned by an active transfer worker; Rust refuses to mutate these directly.
 pub const ACTIVE_TASK_STATES: &[&str] = &[
+    "pending_probe",
+    "running",
     "resolving",
     "preflight",
     "downloading",
@@ -19,6 +21,10 @@ pub const ACTIVE_TASK_STATES: &[&str] = &[
     "postprocessing",
     "retrying",
 ];
+
+const TERMINAL_TASK_STATES: &[&str] = &["completed", "canceled"];
+
+const SETTINGS_SCHEMA_JSON: &str = include_str!("../../../../../engine/settings_schema.json");
 
 const IDLE_TARGET_STATES: &[&str] = &[
     "queued",
@@ -47,8 +53,6 @@ const ACCOUNT_SECRET_KEYS: &[&str] = &[
     "access_token",
     "refresh_token",
 ];
-
-const HOST_CONTROL_MODES: &[&str] = &["python", "shadow", "rust"];
 
 /// Indicates whether the SQLite DB is ready for direct Rust control-plane reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,10 +83,31 @@ impl RustTaskStore {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|e| format!("failed to read user_version: {e}"))?;
         if version < CURRENT_SCHEMA_VERSION {
-            Ok(SchemaStatus::NeedsMigration { version })
-        } else {
-            Ok(SchemaStatus::Ready { version })
+            return Ok(SchemaStatus::NeedsMigration { version });
+        } else if version > CURRENT_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported future schema version {version} (expected {CURRENT_SCHEMA_VERSION})"
+            ));
         }
+        Ok(SchemaStatus::Ready { version })
+    }
+
+    /// Create a one-time downgrade-safe snapshot (`<db>.schema-v<version>.bak`)
+    /// before Python runs a forward schema migration. Never overwrites an existing
+    /// snapshot and never runs during steady-state writes (anti-ransomware safe).
+    pub fn snapshot_before_migration(db_path: impl AsRef<Path>, from_version: i64) -> Result<Option<PathBuf>, String> {
+        let src = db_path.as_ref();
+        if !src.is_file() {
+            return Ok(None);
+        }
+        let stem = src.file_name().and_then(|n| n.to_str()).unwrap_or("downloads.sqlite3");
+        let bak = src.with_file_name(format!("{stem}.schema-v{from_version}.bak"));
+        if bak.exists() {
+            return Ok(Some(bak));
+        }
+        std::fs::copy(src, &bak)
+            .map_err(|e| format!("failed to snapshot {} -> {}: {e}", src.display(), bak.display()))?;
+        Ok(Some(bak))
     }
 
     /// Open a SQLite store with WAL, busy_timeout=5000, and foreign_keys=ON.
@@ -149,10 +174,13 @@ impl RustTaskStore {
             });
         }
         if version < CURRENT_SCHEMA_VERSION {
-            Ok(SchemaStatus::NeedsMigration { version })
-        } else {
-            Ok(SchemaStatus::Ready { version })
+            return Ok(SchemaStatus::NeedsMigration { version });
+        } else if version > CURRENT_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported future schema version {version} (expected {CURRENT_SCHEMA_VERSION})"
+            ));
         }
+        Ok(SchemaStatus::Ready { version })
     }
 
     pub fn db_data_version(&self) -> Result<i64, String> {
@@ -191,6 +219,60 @@ impl RustTaskStore {
         Ok(self.data_dir.join("downloads").to_string_lossy().to_string())
     }
 
+    pub fn validate_download_directory(&self) -> Result<Value, String> {
+        let raw = self.get_download_directory()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(json!({ "valid": false, "path": "", "error": "directory is empty", "free_bytes": Value::Null }));
+        }
+        let path = PathBuf::from(trimmed);
+        let candidate = if path.is_absolute() {
+            path
+        } else {
+            self.data_dir.join(path)
+        };
+        let resolved = candidate.canonicalize().unwrap_or(candidate);
+        if resolved.exists() && !resolved.is_dir() {
+            return Ok(json!({
+                "valid": false,
+                "path": resolved.to_string_lossy(),
+                "error": "path is not a directory",
+                "free_bytes": Value::Null,
+            }));
+        }
+        let check_dir = if resolved.exists() {
+            resolved.clone()
+        } else if let Some(parent) = resolved.parent() {
+            if !parent.exists() {
+                return Ok(json!({
+                    "valid": false,
+                    "path": resolved.to_string_lossy(),
+                    "error": "directory and parent do not exist",
+                    "free_bytes": Value::Null,
+                }));
+            }
+            parent.to_path_buf()
+        } else {
+            resolved.clone()
+        };
+        let writable = std::fs::metadata(&check_dir)
+            .map(|m| !m.permissions().readonly())
+            .unwrap_or(false);
+        if !writable {
+            return Ok(json!({
+                "valid": false,
+                "path": resolved.to_string_lossy(),
+                "error": "directory is not writable",
+                "free_bytes": Value::Null,
+            }));
+        }
+        Ok(json!({
+            "valid": true,
+            "path": resolved.to_string_lossy(),
+            "free_bytes": Value::Null,
+        }))
+    }
+
     pub fn get_settings(&self) -> Result<Value, String> {
         let mut defaults = ui_setting_defaults();
         if let Some(Value::Object(stored)) = self.get_setting("ui_settings")? {
@@ -200,7 +282,9 @@ impl RustTaskStore {
                         (sec_val.as_object_mut(), stored.get(section).and_then(Value::as_object))
                     {
                         for (k, v) in src {
-                            dst.insert(k.clone(), v.clone());
+                            if dst.contains_key(k) {
+                                dst.insert(k.clone(), v.clone());
+                            }
                         }
                     }
                 }
@@ -360,19 +444,23 @@ impl RustTaskStore {
             .map_err(|e| format!("list_links failed: {e}"))?;
         let rows = stmt
             .query_map([], |r| {
+                let url: String = r.get(1)?;
+                let title: Option<String> = r.get(7)?;
+                let file_kind = classify_file_kind(&url, title.as_deref());
                 Ok(json!({
                     "id": r.get::<_, String>(0)?,
-                    "url": r.get::<_, String>(1)?,
+                    "url": url,
                     "normalized_url": r.get::<_, String>(2)?,
                     "source": r.get::<_, String>(3)?,
                     "source_context": r.get::<_, Option<String>>(4)?,
                     "state": r.get::<_, String>(5)?,
                     "provider_id": r.get::<_, Option<String>>(6)?,
-                    "title": r.get::<_, Option<String>>(7)?,
+                    "title": title,
                     "error": r.get::<_, Option<String>>(8)?,
                     "selected": r.get::<_, i64>(9)? != 0,
                     "created_at": r.get::<_, f64>(10)?,
                     "updated_at": r.get::<_, f64>(11)?,
+                    "file_kind": file_kind,
                 }))
             })
             .map_err(|e| format!("list_links query failed: {e}"))?;
@@ -426,7 +514,111 @@ impl RustTaskStore {
                 Ok(val)
             })
             .map_err(|e| format!("list_route_profiles query failed: {e}"))?;
+        let mut list = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        if !list.iter().any(|r| r.get("id").and_then(Value::as_str) == Some("direct")) {
+            list.insert(
+                0,
+                json!({
+                    "id": "direct",
+                    "kind": "direct",
+                    "label": "Direct",
+                    "enabled": true,
+                    "healthy": true,
+                }),
+            );
+        }
+        Ok(list)
+    }
+
+    pub fn list_events_since(&self, after_id: i64, limit: usize) -> Result<Vec<Value>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let clamped = limit.clamp(1, 2000) as i64;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, event_type, task_id, payload_json, dedupe_key, created_at, published_at
+                 FROM event_outbox WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
+            )
+            .map_err(|e| format!("list_events_since failed: {e}"))?;
+        let rows = stmt
+            .query_map(params![after_id, clamped], |r| {
+                let payload_json: String = r.get(3)?;
+                let payload = parse_json_or(&payload_json, json!({}));
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "event_type": r.get::<_, String>(1)?,
+                    "task_id": r.get::<_, Option<String>>(2)?,
+                    "payload_json": payload_json,
+                    "payload": payload,
+                    "dedupe_key": r.get::<_, Option<String>>(4)?,
+                    "created_at": r.get::<_, f64>(5)?,
+                    "published_at": r.get::<_, Option<f64>>(6)?,
+                }))
+            })
+            .map_err(|e| format!("list_events_since query failed: {e}"))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Persist a Click'N'Load batch directly into `link_grabber` and emit `CnlBatchReceived`
+    /// into `event_outbox` so batches are never lost whether or not Python is running.
+    pub fn ingest_cnl_batch(
+        &self,
+        urls: &[String],
+        package: Option<&str>,
+        source_url: Option<&str>,
+        passwords: &[String],
+    ) -> Result<usize, String> {
+        if urls.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = now_secs();
+        let mut inserted = 0usize;
+        let mut added_ids = Vec::new();
+        let context_json = json!({
+            "package": package,
+            "source_url": source_url,
+            "passwords": passwords,
+        })
+        .to_string();
+        for (idx, raw_url) in urls.iter().enumerate() {
+            let trimmed = raw_url.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized = trimmed.to_string();
+            let id = format!("cnl-{}-{idx}", (now * 1000.0) as u64);
+            let changed = tx
+                .execute(
+                    "INSERT OR IGNORE INTO link_grabber
+                     (id, url, normalized_url, source, source_context, state, title, selected, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, 'clicknload', ?4, 'pending', ?5, 1, ?6, ?6)",
+                    params![&id, trimmed, &normalized, &context_json, package, now],
+                )
+                .map_err(|e| format!("ingest_cnl_batch insert failed: {e}"))?;
+            if changed > 0 {
+                inserted += 1;
+                added_ids.push(id);
+            }
+        }
+        let payload = json!({
+            "source": "clicknload",
+            "package": package,
+            "source_url": source_url,
+            "count": urls.len(),
+            "added": inserted,
+            "entry_ids": added_ids,
+        });
+        let _ = tx.execute(
+            "INSERT INTO event_outbox (event_type, task_id, payload_json, created_at)
+             VALUES ('CnlBatchReceived', NULL, ?1, ?2)",
+            params![payload.to_string(), now],
+        );
+        tx.commit().map_err(|e| format!("ingest_cnl_batch commit failed: {e}"))?;
+        if inserted > 0 {
+            self.links_rev.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(inserted)
     }
 
     pub fn list_bandwidth_profiles(&self) -> Result<Vec<Value>, String> {
@@ -527,14 +719,16 @@ impl RustTaskStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
-    /// Delete one or more idle tasks; refuses the entire batch if any task is active.
-    pub fn delete_idle_tasks(&self, task_ids: &[String]) -> Result<usize, String> {
+    /// Delete one or more idle tasks and return `(deleted_ids, skipped)`.
+    /// Cancels active `archive_jobs` instead of hard-deleting them (preserving archive history).
+    pub fn delete_idle_tasks_detailed(&self, task_ids: &[String]) -> Result<(Vec<String>, Vec<Value>), String> {
         if task_ids.is_empty() {
-            return Ok(0);
+            return Ok((Vec::new(), Vec::new()));
         }
         let mut conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         let tx = conn.transaction().map_err(|e| format!("begin tx failed: {e}"))?;
         let mut targets: Vec<(String, Option<String>)> = Vec::new();
+        let mut skipped: Vec<Value> = Vec::new();
         for id in task_ids {
             let row: Option<(String, String)> = tx
                 .query_row("SELECT state, source_url FROM tasks WHERE id=?1", [id], |r| {
@@ -542,16 +736,23 @@ impl RustTaskStore {
                 })
                 .optional()
                 .map_err(|e| format!("task lookup failed: {e}"))?;
-            if let Some((state, source_url)) = row {
-                ensure_idle_state(id, &state)?;
-                targets.push((id.clone(), Some(source_url)));
+            match row {
+                Some((state, source_url)) => {
+                    ensure_idle_state(id, &state)?;
+                    targets.push((id.clone(), Some(source_url)));
+                }
+                None => {
+                    skipped.push(json!({ "id": id, "reason": "task not found" }));
+                }
             }
         }
-        let mut deleted = 0usize;
+        let now = now_secs();
+        let mut deleted_ids: Vec<String> = Vec::new();
         for (id, source_url) in targets {
             tx.execute(
-                "DELETE FROM archive_jobs WHERE task_id=?1 AND state IN ('queued','running','needs_user')",
-                [&id],
+                "UPDATE archive_jobs SET state='canceled', updated_at=?1
+                 WHERE task_id=?2 AND state IN ('queued','running','needs_user','verifying','extracting','cleanup_pending')",
+                params![now, &id],
             )
             .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM event_outbox WHERE task_id=?1", [&id])
@@ -562,13 +763,21 @@ impl RustTaskStore {
                 tx.execute("DELETE FROM resolution_cache WHERE source_url=?1", [&url])
                     .map_err(|e| e.to_string())?;
             }
-            deleted += tx.execute("DELETE FROM tasks WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
+            if tx.execute("DELETE FROM tasks WHERE id=?1", [&id]).map_err(|e| e.to_string())? > 0 {
+                deleted_ids.push(id);
+            }
         }
         tx.commit().map_err(|e| format!("commit failed: {e}"))?;
-        if deleted > 0 {
+        if !deleted_ids.is_empty() {
             self.tasks_rev.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(deleted)
+        Ok((deleted_ids, skipped))
+    }
+
+    /// Delete one or more idle tasks; refuses the entire batch if any task is active.
+    pub fn delete_idle_tasks(&self, task_ids: &[String]) -> Result<usize, String> {
+        let (deleted_ids, _) = self.delete_idle_tasks_detailed(task_ids)?;
+        Ok(deleted_ids.len())
     }
 
     /// Rename an idle task's `display_name`; refuses active tasks.
@@ -590,26 +799,58 @@ impl RustTaskStore {
             .map_err(|e| e.to_string())
     }
 
-    /// Change an idle task's `state` to another idle state; refuses active tasks.
-    pub fn set_idle_task_status(&self, task_id: &str, new_state: &str) -> Result<Value, String> {
+    /// Change an idle task's `state` to another idle state; refuses active or terminal tasks
+    /// and enforces optional `expected_revision` optimistic concurrency.
+    pub fn set_idle_task_status_checked(
+        &self,
+        task_id: &str,
+        new_state: &str,
+        expected_revision: Option<i64>,
+    ) -> Result<Value, String> {
         if !IDLE_TARGET_STATES.contains(&new_state) {
             return Err(format!("state '{new_state}' is not a valid idle target state"));
         }
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
-        let state: String = conn
-            .query_row("SELECT state FROM tasks WHERE id=?1", [task_id], |r| r.get(0))
+        let (state, revision): (String, i64) = conn
+            .query_row("SELECT state, revision FROM tasks WHERE id=?1", [task_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("task not found: {task_id}"))?;
+        if let Some(exp) = expected_revision {
+            if revision != exp {
+                return Err(format!("revision conflict for task {task_id}: expected {exp}, got {revision}"));
+            }
+        }
         ensure_idle_state(task_id, &state)?;
+        if TERMINAL_TASK_STATES.contains(&state.as_str()) {
+            return Err(format!("cannot transition terminal task '{task_id}' from '{state}' to '{new_state}'"));
+        }
+        let now = now_secs();
         conn.execute(
             "UPDATE tasks SET state=?1, revision=revision+1, updated_at=?2 WHERE id=?3",
-            params![new_state, now_secs(), task_id],
+            params![new_state, now, task_id],
         )
         .map_err(|e| format!("set_idle_task_status failed: {e}"))?;
+        let event_type = if new_state == "paused" { "TaskPaused" } else { "TaskUpdated" };
+        let _ = conn.execute(
+            "INSERT INTO event_outbox (event_type, task_id, payload_json, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                event_type,
+                task_id,
+                json!({ "task_id": task_id, "state": new_state, "from_state": state }).to_string(),
+                now
+            ],
+        );
         self.tasks_rev.fetch_add(1, Ordering::Relaxed);
         conn.query_row("SELECT * FROM tasks WHERE id=?1", [task_id], row_to_task_public)
             .map_err(|e| e.to_string())
+    }
+
+    pub fn set_idle_task_status(&self, task_id: &str, new_state: &str) -> Result<Value, String> {
+        self.set_idle_task_status_checked(task_id, new_state, None)
     }
 
     /// Run startup crash-recovery, disk reconciliation, and optional clear-on-startup.
@@ -650,10 +891,12 @@ impl RustTaskStore {
                 rusqlite::params![&p_multi, &p_video],
             )
             .unwrap_or(0);
-        let _ = tx.execute(
-            "DELETE FROM linkgrabber_entries WHERE url LIKE ?1 OR url LIKE ?2 OR url LIKE ?3",
-            rusqlite::params![&p_multi, &p_video, &p_explore],
-        );
+        removed += tx
+            .execute(
+                "DELETE FROM link_grabber WHERE url LIKE ?1 OR url LIKE ?2 OR url LIKE ?3",
+                rusqlite::params![&p_multi, &p_video, &p_explore],
+            )
+            .unwrap_or(0);
         let _ = tx.execute(
             "DELETE FROM resolution_cache WHERE source_url LIKE ?1 OR source_url LIKE ?2",
             rusqlite::params![&p_multi, &p_video],
@@ -779,78 +1022,86 @@ fn sanitize_resolved_item(mut item: Value) -> Value {
     item
 }
 
-fn validate_setting_value(section: &str, key: &str, existing: &Value, value: &Value) -> Result<(), String> {
-    if existing.is_boolean() && !value.is_boolean() {
-        return Err(format!("{section}.{key} must be boolean"));
-    }
-    if existing.is_number() && !value.is_number() {
-        return Err(format!("{section}.{key} must be numeric"));
-    }
-    if let Some(num) = value.as_f64() {
-        let bounds = match key {
-            "maxConcurrent" => Some((1.0, 64.0)),
-            "retryCount" => Some((0.0, 20.0)),
-            "speedLimitVal" => Some((0.0, 102400.0)),
-            "connectionsPerFile" => Some((1.0, 32.0)),
-            "timeoutSeconds" => Some((1.0, 3600.0)),
-            "captchaAutoSkipSecs" => Some((0.0, 3600.0)),
-            _ => None,
-        };
-        if let Some((min, max)) = bounds {
-            if num < min || num > max {
-                return Err(format!("{section}.{key} must be between {min} and {max}"));
+fn parsed_settings_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        serde_json::from_str(SETTINGS_SCHEMA_JSON)
+            .expect("embedded engine/settings_schema.json must be valid JSON")
+    })
+}
+
+fn validate_setting_value(section: &str, key: &str, _existing: &Value, value: &Value) -> Result<(), String> {
+    let spec = parsed_settings_schema()
+        .get("sections")
+        .and_then(|s| s.get(section))
+        .and_then(|s| s.get(key))
+        .ok_or_else(|| format!("unknown UI setting: {section}.{key}"))?;
+    match spec.get("type").and_then(Value::as_str).unwrap_or("string") {
+        "boolean" => {
+            if !value.is_boolean() {
+                return Err(format!("{section}.{key} must be boolean"));
             }
         }
-    }
-    if key == "hostControl" {
-        let mode = value.as_str().unwrap_or("");
-        if !HOST_CONTROL_MODES.contains(&mode) {
-            return Err(format!("{section}.{key} must be one of python, shadow, rust"));
+        "number" => {
+            let num = value
+                .as_f64()
+                .ok_or_else(|| format!("{section}.{key} must be numeric"))?;
+            if let (Some(min), Some(max)) = (
+                spec.get("min").and_then(Value::as_f64),
+                spec.get("max").and_then(Value::as_f64),
+            ) {
+                if num < min || num > max {
+                    return Err(format!("{section}.{key} must be between {min} and {max}"));
+                }
+            }
         }
+        "string" => {
+            let text = value
+                .as_str()
+                .ok_or_else(|| format!("{section}.{key} must be string"))?;
+            if let Some(allowed) = spec.get("enum").and_then(Value::as_array) {
+                let ok = allowed.iter().any(|item| item.as_str() == Some(text));
+                if !ok {
+                    let labels: Vec<&str> = allowed.iter().filter_map(Value::as_str).collect();
+                    return Err(format!("{section}.{key} must be one of {}", labels.join(", ")));
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
 
-/// Exact defaults matching `EngineService._ui_setting_defaults()`.
+/// Exact defaults loaded from the canonical `engine/settings_schema.json`.
 pub fn ui_setting_defaults() -> Value {
-    json!({
-        "general": {
-            "autoStart": true, "systemTray": true, "startWithWindows": false,
-            "clearOnExit": false, "clearOnStartup": false, "confirmClear": true, "hotkeys": "", "savePath": "",
-            "maxConcurrent": 6, "clipboardWatcher": false, "clickNLoad": false,
-            "retryFailed": true, "retryCount": 3, "onboardingCompleted": false,
-            "tutorialCompleted": false, "lastSeenTourVersion": "",
-            "autoExtractArchives": true, "packageSubfolder": true, "deleteArchivesAfterExtract": true,
-            "hostControl": "shadow"
-        },
-        "network": {
-            "speedLimit": false, "speedLimitVal": 10, "proxy": false, "proxyAddr": "",
-            "connectionsPerFile": 8, "timeoutSeconds": 30,
-            "adblock": true, "adblockFullLists": true
-        },
-        "appearance": {
-            "acrylic": true, "rowSize": "medium", "showSpeeds": true,
-            "colorAccent": "#0078D4", "themeName": "midnight",
-            "colorMode": "Dark", "language": "English (US)", "uiScale": "Auto",
-            "autoFullscreenScale": true
-        },
-        "notifications": {
-            "notifComplete": true, "notifFailed": true, "notifPause": false,
-            "notifSound": true, "soundPreset": "Windows Notify"
-        },
-        "captcha": {
-            "captchaAcknowledged": false, "captchaMaster": false, "captchaAutoSkip": true,
-            "captchaAutoSkipSecs": 30, "captchaSound": false, "captchaAudio": true,
-            "captchaHcaptcha": true, "captchaRecaptcha": true, "captchaPositional": false,
-            "captcha2captcha": false, "captchaFlare": false,
-            "captchaFlareEndpoint": "http://127.0.0.1:8191",
-            "captchaAutoOpenManual": false, "captchaShowAutoBanner": true,
-            "captchaAutoSolve": false, "captchaAutoSolveExplore": true
-        },
-        "routes": {
-            "routeType": "Direct", "activeLocation": "auto",
-            "autoSwitchOnQuota": true, "switchIncludesProxies": true,
-            "allowDirectFallback": true
+    let mut out = Map::new();
+    if let Some(sections) = parsed_settings_schema().get("sections").and_then(Value::as_object) {
+        for (sec_name, fields) in sections {
+            let mut sec_obj = Map::new();
+            if let Some(field_map) = fields.as_object() {
+                for (key, spec) in field_map {
+                    if let Some(default_val) = spec.get("default") {
+                        sec_obj.insert(key.clone(), default_val.clone());
+                    }
+                }
+            }
+            out.insert(sec_name.clone(), Value::Object(sec_obj));
         }
-    })
+    }
+    Value::Object(out)
+}
+
+fn classify_file_kind(url: &str, title: Option<&str>) -> &'static str {
+    let probe = title.filter(|t| !t.is_empty()).unwrap_or(url);
+    let lower = probe.split('?').next().unwrap_or(probe).to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    match ext {
+        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "iso" => "archive",
+        "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" | "flv" => "video",
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => "audio",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "svg" => "image",
+        "pdf" | "epub" | "txt" | "md" | "doc" | "docx" | "csv" => "document",
+        "exe" | "msi" | "dmg" | "appimage" | "deb" | "rpm" | "apk" => "installer",
+        _ => "other",
+    }
 }

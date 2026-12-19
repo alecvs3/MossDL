@@ -38,13 +38,20 @@ function writeCompletedIds(ids: string[]) {
   } catch {}
 }
 
+function isDemoDownloadUrl(url: string): boolean {
+  return (
+    url.includes("/files/MossDL-Showcase-Pack.") ||
+    url.includes("/media/MossDL-4K-Tour-Clip.mp4")
+  );
+}
+
 export interface UseTourControllerArgs {
   downloads: Download[];
   onboardingCompleted: boolean;
   tutorialCompletedSetting?: boolean;
   lastSeenTourVersionSetting?: string;
   onPageChange: (page: Page) => void;
-  onSetExploreUrl: (url: string | null) => void;
+  onSetExploreUrl: (url: string | null, forceReload?: boolean) => void;
   onPersistTutorialState: (patch: { tutorialCompleted?: boolean; lastSeenTourVersion?: string }) => void;
   onRefresh?: () => void;
 }
@@ -71,9 +78,25 @@ export function useTourController({
     error: null,
   });
 
+  // Keep volatile callbacks & lists in refs so live download ticks never re-trigger
+  // step navigation or restart auto-run demos.
+  const downloadsRef = useRef(downloads);
+  const onPageChangeRef = useRef(onPageChange);
+  const onSetExploreUrlRef = useRef(onSetExploreUrl);
+  const onRefreshRef = useRef(onRefresh);
+  const tRef = useRef(t);
+  downloadsRef.current = downloads;
+  onPageChangeRef.current = onPageChange;
+  onSetExploreUrlRef.current = onSetExploreUrl;
+  onRefreshRef.current = onRefresh;
+  tRef.current = t;
+
   const demoSessionRef = useRef<TutorialDemoSession | null>(null);
   const demoTaskIdsRef = useRef<Set<string>>(new Set());
+  const demoEpochRef = useRef(0);
   const autoRanStepRef = useRef<string | null>(null);
+  const lastNavigatedStepRef = useRef<string | null>(null);
+  const ranActionsRef = useRef<Record<string, boolean>>({});
 
   const activeTour: TourDefinition | null = activeTourId ? ALL_TOURS[activeTourId] ?? null : null;
 
@@ -103,49 +126,46 @@ export function useTourController({
     return findPendingReleaseTour(APP_VERSION, effectiveLastSeenVersion, completedIds);
   }, [onboardingCompleted, activeTourId, bannerDismissed, effectiveLastSeenVersion, completedIds]);
 
-  const cleanupDemo = useCallback(async () => {
+  const removeDemoTasks = useCallback(async () => {
     const ids = new Set<string>(demoTaskIdsRef.current);
-    // Also catch any active download whose URL points at our local demo server.
-    for (const d of downloads) {
-      if (
-        d.url.includes("/files/MossDL-Showcase-Pack.") ||
-        d.url.includes("/media/MossDL-4K-Tour-Clip.mp4")
-      ) {
+    for (const d of downloadsRef.current) {
+      if (isDemoDownloadUrl(d.url)) {
         ids.add(d.id);
       }
     }
     const idList = Array.from(ids);
     demoTaskIdsRef.current.clear();
-    demoSessionRef.current = null;
-    onSetExploreUrl(null);
-
-    if (idList.length > 0) {
-      try {
-        await deleteTasks(idList, true);
-      } catch (err) {
-        void emitLog("WARNING", "ui:tour", "Failed to delete demo tasks", { count: idList.length }, err);
-      }
-      try {
-        await clearHistory(idList);
-      } catch (err) {
-        void emitLog("WARNING", "ui:tour", "Failed to clear demo history", { count: idList.length }, err);
-      }
+    if (idList.length === 0) return;
+    try {
+      await deleteTasks(idList, true);
+    } catch (err) {
+      void emitLog("WARNING", "ui:tour", "Failed to delete demo tasks", { count: idList.length }, err);
     }
+    try {
+      await clearHistory(idList);
+    } catch (err) {
+      void emitLog("WARNING", "ui:tour", "Failed to clear demo history", { count: idList.length }, err);
+    }
+  }, []);
 
+  const cleanupDemo = useCallback(async () => {
+    demoSessionRef.current = null;
+    onSetExploreUrlRef.current(null);
+    await removeDemoTasks();
     try {
       await tutorialDemoStop();
     } catch (err) {
       void emitLog("WARNING", "ui:tour", "Failed to stop tutorial demo server", {}, err);
     }
-
-    onRefresh?.();
-  }, [downloads, onRefresh, onSetExploreUrl]);
+    onRefreshRef.current?.();
+  }, [removeDemoTasks]);
 
   // Ensure demo server and temp files are cleaned up on unmount.
   useEffect(() => {
     return () => {
+      demoEpochRef.current += 1;
       if (demoSessionRef.current?.running || demoTaskIdsRef.current.size > 0) {
-        void tutorialDemoStop().catch(() => {});
+        void tutorialDemoStop().catch((err) => console.warn("[Tour] demo stop on unmount failed", err));
       }
     };
   }, []);
@@ -161,58 +181,91 @@ export function useTourController({
 
   const runDemoAction = useCallback(
     async (action: TourDemoAction) => {
+      const epoch = demoEpochRef.current;
       setDemoState((prev) => ({ ...prev, busy: true, error: null }));
       try {
         const session = await ensureDemoSession();
+        if (epoch !== demoEpochRef.current) {
+          void tutorialDemoStop().catch((err) => console.warn("[Tour] aborted demo stop failed", err));
+          return;
+        }
         if (action === "start-multipart-demo") {
+          // Clear any previous demo package first so Replay stays clean instead of duplicating.
+          await removeDemoTasks();
+          if (epoch !== demoEpochRef.current) return;
+
           const urls = session.multipart_urls ?? [];
           const dest = session.demo_dir || "";
           setDemoState((prev) => ({
             ...prev,
-            statusText: t("tours.onboarding.multipart.statusRunning"),
+            statusText: tRef.current("tours.onboarding.multipart.statusRunning"),
           }));
-          onPageChange("downloads");
+          onPageChangeRef.current("downloads");
           for (const url of urls) {
-            const task = await addTask(url, dest);
+            if (epoch !== demoEpochRef.current) break;
+            const task = await addTask(url, dest, undefined, undefined, undefined, false);
+            if (epoch !== demoEpochRef.current) {
+              if (task?.id) {
+                void deleteTasks([task.id], true).catch((err) =>
+                  console.warn("[Tour] cleanup aborted task failed", err),
+                );
+              }
+              return;
+            }
             if (task?.id) demoTaskIdsRef.current.add(task.id);
           }
-          onRefresh?.();
-          setDemoState((prev) => ({
+          if (epoch !== demoEpochRef.current) return;
+          onRefreshRef.current?.();
+          ranActionsRef.current = { ...ranActionsRef.current, [action]: true };
+          setDemoState({
             busy: false,
-            ranActions: { ...prev.ranActions, [action]: true },
-            statusText: t("tours.onboarding.multipart.statusDone"),
+            ranActions: ranActionsRef.current,
+            statusText: tRef.current("tours.onboarding.multipart.statusDone"),
             error: null,
-          }));
+          });
           return;
         }
 
         if (action === "explore-demo-page") {
           if (!session.explore_url) throw new Error("Demo explore URL unavailable");
-          onPageChange("explore");
-          onSetExploreUrl(session.explore_url);
-          setDemoState((prev) => ({
+          if (epoch !== demoEpochRef.current) return;
+          const isReplay = Boolean(ranActionsRef.current[action]);
+          onPageChangeRef.current("explore");
+          onSetExploreUrlRef.current(session.explore_url, isReplay);
+          ranActionsRef.current = { ...ranActionsRef.current, [action]: true };
+          setDemoState({
             busy: false,
-            ranActions: { ...prev.ranActions, [action]: true },
-            statusText: t("tours.onboarding.explore.statusDone"),
+            ranActions: ranActionsRef.current,
+            statusText: tRef.current("tours.onboarding.explore.statusDone"),
             error: null,
-          }));
+          });
           return;
         }
 
         if (action === "download-demo-video") {
           if (!session.video_url) throw new Error("Demo video URL unavailable");
-          onPageChange("downloads");
-          const task = await addTask(session.video_url, session.demo_dir || "");
+          onPageChangeRef.current("downloads");
+          const task = await addTask(session.video_url, session.demo_dir || "", undefined, undefined, undefined, false);
+          if (epoch !== demoEpochRef.current) {
+            if (task?.id) {
+              void deleteTasks([task.id], true).catch((err) =>
+                console.warn("[Tour] cleanup aborted video task failed", err),
+              );
+            }
+            return;
+          }
           if (task?.id) demoTaskIdsRef.current.add(task.id);
-          onRefresh?.();
-          setDemoState((prev) => ({
+          onRefreshRef.current?.();
+          ranActionsRef.current = { ...ranActionsRef.current, [action]: true };
+          setDemoState({
             busy: false,
-            ranActions: { ...prev.ranActions, [action]: true },
-            statusText: t("tours.onboarding.multipart.statusDone"),
+            ranActions: ranActionsRef.current,
+            statusText: tRef.current("tours.onboarding.multipart.statusDone"),
             error: null,
-          }));
+          });
         }
       } catch (err) {
+        if (epoch !== demoEpochRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
         void emitLog("WARNING", "ui:tour", "Tutorial demo action failed", { action }, err);
         setDemoState((prev) => ({
@@ -222,23 +275,32 @@ export function useTourController({
         }));
       }
     },
-    [ensureDemoSession, onPageChange, onRefresh, onSetExploreUrl, t],
+    [ensureDemoSession, removeDemoTasks],
   );
 
-  // Navigate to the step's route and optionally auto-run its demo action once.
+  // Navigate to the step's route and trigger autoRun strictly once per step transition.
   useEffect(() => {
-    if (!activeTour) return;
-    const step = activeTour.steps[stepIndex];
-    if (!step) return;
-    if (step.route) {
-      onPageChange(step.route);
+    if (!activeTourId) {
+      lastNavigatedStepRef.current = null;
+      return;
     }
-    const stepKey = `${activeTour.id}:${step.id}`;
-    if (step.autoRun && autoRanStepRef.current !== stepKey && !demoState.ranActions[step.autoRun]) {
+    const tour = ALL_TOURS[activeTourId];
+    const step = tour?.steps[stepIndex];
+    if (!tour || !step) return;
+
+    const stepKey = `${tour.id}:${step.id}`;
+    if (lastNavigatedStepRef.current === stepKey) return;
+    lastNavigatedStepRef.current = stepKey;
+
+    setDemoState((prev) => (prev.statusText || prev.error ? { ...prev, statusText: null, error: null } : prev));
+    if (step.route) {
+      onPageChangeRef.current(step.route);
+    }
+    if (step.autoRun && autoRanStepRef.current !== stepKey && !ranActionsRef.current[step.autoRun]) {
       autoRanStepRef.current = stepKey;
       void runDemoAction(step.autoRun);
     }
-  }, [activeTour, stepIndex, onPageChange, runDemoAction, demoState.ranActions]);
+  }, [activeTourId, stepIndex, runDemoAction]);
 
   const markTourFinished = useCallback(
     (tour: TourDefinition) => {
@@ -273,20 +335,26 @@ export function useTourController({
     const def = ALL_TOURS[tourId];
     if (!def) return;
     autoRanStepRef.current = null;
+    lastNavigatedStepRef.current = null;
+    ranActionsRef.current = {};
     setDemoState({ busy: false, ranActions: {}, statusText: null, error: null });
     setStepIndex(0);
     setActiveTourId(def.id);
     if (def.steps[0]?.route) {
-      onPageChange(def.steps[0].route);
+      lastNavigatedStepRef.current = `${def.id}:${def.steps[0].id}`;
+      onPageChangeRef.current(def.steps[0].route);
     }
-  }, [onPageChange]);
+  }, []);
 
   const closeTour = useCallback(
     async (chainToTourId?: string) => {
+      demoEpochRef.current += 1;
       const current = activeTour;
       setActiveTourId(null);
       setStepIndex(0);
       autoRanStepRef.current = null;
+      lastNavigatedStepRef.current = null;
+      ranActionsRef.current = {};
       setDemoState({ busy: false, ranActions: {}, statusText: null, error: null });
 
       if (current) {

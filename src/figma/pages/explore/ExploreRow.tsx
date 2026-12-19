@@ -41,12 +41,13 @@ export function ago(ms?: number): string {
 }
 
 export function ExploreRow({
-  row, columns, check, open, focused, fresh, queued, summary, onToggleOpen, onCheck, onPrimary, onMenu,
+  row, columns, check, directlySelected, open, focused, fresh, queued, summary, onToggleOpen, onCheck, onPrimary, onMenu,
   canDownloadFolder,
 }: {
   row: Row;
   columns: ColumnLayout;
   check: CheckState;
+  directlySelected?: boolean;
   open: boolean;
   focused: boolean;
   queued: boolean;
@@ -63,9 +64,12 @@ export function ExploreRow({
   const { t } = useTranslation();
   const n = row.node;
   const header = n.type === "site" || n.type === "source";
-  // A page under its site's header is named by its path; the site is already said.
+  // Prefer a real folder/page title over the URL path; fall back to path only when untitled.
+  const normLabel = n.label.trim().toLowerCase().replace(/^www\./, "");
+  const hasRealTitle = Boolean(normLabel && normLabel !== (n.host || "").toLowerCase() && n.label !== n.url);
   const pathLabel = n.type === "source" && row.depth > 0 && n.sub ? n.sub.replace(/^[^/]+\//, "/") : null;
-  const title = pathLabel ?? n.label;
+  const title = hasRealTitle ? n.label : (pathLabel ?? n.label);
+  const rowSelected = check === "on" && (directlySelected ?? true);
   const hasKids = n.children.length > 0 || Boolean(n.busy);
   const canFollow = Boolean(n.followable && n.type !== "file");
   const canDownload = n.type === "file" && Boolean(n.url);
@@ -100,11 +104,11 @@ export function ExploreRow({
   return (
     <div
       id={`xr-${n.id}`}
-      className={`dt-row xp-row xp-${n.type}${check === "on" ? " selected" : ""}${focused ? " focused" : ""}${n.low ? " low" : ""}${n.best ? " best" : ""}${fresh ? " fresh" : ""}${open ? " open" : ""}${row.depth ? " nested" : ""}`}
+      className={`dt-row xp-row xp-${n.type}${rowSelected ? " selected" : ""}${focused ? " focused" : ""}${n.low ? " low" : ""}${n.best ? " best" : ""}${fresh ? " fresh" : ""}${open ? " open" : ""}${row.depth ? " nested" : ""}`}
       role="row"
       aria-level={row.depth + 1}
       aria-expanded={hasKids ? open : undefined}
-      aria-selected={check === "on"}
+      aria-selected={rowSelected}
       aria-label={label}
       data-row-id={n.id}
     >
@@ -143,7 +147,7 @@ export function ExploreRow({
               {n.via && n.type === "source" && <span className={`xp-tag${n.via === "Captured" ? " info" : ""}`}>{n.via}</span>}
               {queued && <span className="xp-tag ok"><Icon d={ic.check} size={9} /> {t("exploreExt.rowInDownloads")}</span>}
               {n.tag && <span className={`xp-tag ${n.tag.tone}`} title={n.tag.text}>{n.tag.text}</span>}
-              {n.sub && !pathLabel && <span className="xp-sub" title={n.sub}>{n.sub}</span>}
+              {n.sub && title !== pathLabel && <span className="xp-sub" title={n.sub}>{n.sub}</span>}
               {n.busy && <><span className="xp-spin" aria-hidden="true" /><span className="xp-sub">{n.busy}</span></>}
               {!n.busy && n.followable && n.type !== "file" && <span className="xp-hint">{t("exploreExt.rowDoubleClickFollow")}</span>}
               {!n.busy && !n.followable && n.terminalReason && n.type !== "file" && !header && <span className="xp-hint">{n.terminalReason}</span>}

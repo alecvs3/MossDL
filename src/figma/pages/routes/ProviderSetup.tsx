@@ -244,7 +244,13 @@ export function ProviderSetup({ provider, custom, onImport, onAddSystemVpn, onAd
                       <Icon d={ic.refreshCw} size={12} /> {scanning ? t("routesExt.scanning") : t("routesExt.scanSystemVpnAdapters")}
                     </button>
                     <button type="button" className="ui-btn" disabled={busy || !onAddSystemVpn}
-                      onClick={async () => { if (!onAddSystemVpn) return; setBusy(true); try { await onAddSystemVpn(`${name} (System VPN)`); } finally { setBusy(false); } }}>
+                      onClick={async () => {
+                        if (!onAddSystemVpn) return;
+                        setBusy(true);
+                        try { await onAddSystemVpn(`${name} (System VPN)`); }
+                        catch (e) { setCheck({ ok: false, text: e instanceof Error ? e.message : String(e) }); }
+                        finally { setBusy(false); }
+                      }}>
                       <Icon d={ic.plus} size={12} /> {t("routesExt.addProviderSystemVpn", { name })}
                     </button>
                   </div>
@@ -260,7 +266,13 @@ export function ProviderSetup({ provider, custom, onImport, onAddSystemVpn, onAd
                                 <b>{a.name}</b> <span style={{ opacity: 0.65, fontSize: 11 }}>{a.description}</span>
                               </span>
                               <button type="button" className="ui-btn" disabled={busy || !onAddSystemVpn}
-                                onClick={async () => { if (!onAddSystemVpn) return; setBusy(true); try { await onAddSystemVpn(a.name); } finally { setBusy(false); } }}>
+                                onClick={async () => {
+                                  if (!onAddSystemVpn) return;
+                                  setBusy(true);
+                                  try { await onAddSystemVpn(a.name); }
+                                  catch (e) { setCheck({ ok: false, text: e instanceof Error ? e.message : String(e) }); }
+                                  finally { setBusy(false); }
+                                }}>
                                 {t("routesExt.useAdapter")}
                               </button>
                             </div>
@@ -302,12 +314,19 @@ export function ProviderSetup({ provider, custom, onImport, onAddSystemVpn, onAd
               <div className="ui-inline">
                 <input className="ui-input" value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("routesExt.locationNamePlaceholder")} aria-label={t("routesExt.locationName")} />
                 <button type="button" className="btn-accent ui-primary" disabled={!check?.ok || !location.trim() || busy}
-                  onClick={async () => { setBusy(true); try { await onImport(conf, location.trim()); setConf(""); setLocation(""); setCheck(null); } finally { setBusy(false); } }}>
+                  onClick={async () => {
+                    setBusy(true);
+                    try { await onImport(conf, location.trim()); setConf(""); setLocation(""); setCheck(null); }
+                    catch (e) { setCheck({ ok: false, text: e instanceof Error ? e.message : String(e) }); }
+                    finally { setBusy(false); }
+                  }}>
                   {t("routesExt.import")}
                 </button>
               </div>
-              <div role="status" aria-live="polite" className={`ui-verdict${check ? (check.ok ? " ok" : " bad") : ""}`}>{check?.text}</div>
             </>
+          )}
+          {check && (
+            <div role="status" aria-live="polite" className={`ui-verdict ${check.ok ? "ok" : "bad"}`}>{check.text}</div>
           )}
         </section>
       </div>

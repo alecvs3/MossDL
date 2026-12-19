@@ -182,9 +182,11 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
   else if (state === "verifying") detailedStatus = tr("downloads.status.verifying", "Verifying");
   else if (state === "postprocessing") detailedStatus = tr("downloads.status.extracting", "Extracting");
   else if (state === "needs_user") {
-    detailedStatus = task.user_challenge?.solver_error
-      ? tr("downloads.status.failed", "CAPTCHA Solver Failed")
-      : (task.user_action === "captcha" || task.user_action === "turnstile" || task.user_challenge) ? tr("downloads.status.captcha", "CAPTCHA") : tr("downloads.status.waiting", "Needs User");
+    detailedStatus = task.user_action === "quota"
+      ? tr("downloads.status.quotaReached", "Quota Reached")
+      : task.user_challenge?.solver_error
+        ? tr("downloads.status.failed", "CAPTCHA Solver Failed")
+        : (task.user_action === "captcha" || task.user_action === "turnstile" || task.user_challenge) ? tr("downloads.status.captcha", "CAPTCHA") : tr("downloads.status.waiting", "Needs User");
   } else if (state === "retrying") detailedStatus = tr("common.retry", "Retrying");
   else if (state === "paused") detailedStatus = tr("downloads.status.paused", "Paused");
   else if (state === "completed") detailedStatus = tr("downloads.status.completed", "Completed");
@@ -229,6 +231,7 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
     packageKey: task.package_key ?? null,
     packagePartNumber: task.package_part_number ?? null,
     packagePartCount: task.package_part_count ?? null,
+    selectedItemIds: task.selected_item_ids ?? null,
   };
 }
 

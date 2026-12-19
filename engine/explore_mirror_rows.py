@@ -40,7 +40,7 @@ _DISPATCH_ENDPOINT_RE = re.compile(
 )
 _GATE_BRAND_LABEL_RE = re.compile(
     r"\b(?:bstlar|boostellar|boostylink|linkvertise|lootlabs|lootlinks|ouo\.io|work\.ink|adfoc\.us|"
-    r"modsfire|modsbase|modsfile|sharemods|mediafire|pixeldrain|gofile|simfileshare|uploadhaven|megaup)\b",
+    r"modsfire|modsbase|modsfile|sharemods|mediafire|pixeldrain|gofile|datanodes|fuckingfast|buzzheavier|filekeeper|simfileshare|uploadhaven|megaup)\b",
     re.I,
 )
 _PLATFORM_INSTALLER_RE = re.compile(

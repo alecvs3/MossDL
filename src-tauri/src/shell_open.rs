@@ -358,6 +358,7 @@ pub(crate) fn open_path_blocking(path: String) -> Result<(), String> {
 }
 
 /// Trigger the OS "Open with…" application picker for a downloaded file.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn open_with_blocking(path: String) -> Result<(), String> {
     if path.starts_with("http://") || path.starts_with("https://") {
         return Err("cannot open a URL with Open With".into());

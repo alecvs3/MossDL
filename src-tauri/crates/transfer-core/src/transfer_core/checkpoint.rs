@@ -12,6 +12,8 @@ pub struct Journal {
     schema: u32,
     size: u64,
     identity: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    alt_validators: Vec<String>,
     created_ns: u128,
     ranges: Vec<(u64, u64)>, // half-open, sorted and coalesced
     #[serde(skip)]
@@ -36,17 +38,41 @@ impl Journal {
                         ok
                     });
                     let aligned_size = size.div_ceil(4096) * 4096;
-                    if old.schema == 1 && old.identity == identity && old.size == size
-                        && old.created_ns == created_ns && valid
-                        && file.metadata().map(|m| m.len() == size || m.len() == aligned_size).unwrap_or(false) {
+                    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+                    let len_ok = file_len == size || file_len == aligned_size;
+                    let id_ok = old.matches_validator(&identity);
+                    if old.schema == 1 && id_ok && old.size == size
+                        && old.created_ns == created_ns && valid && len_ok {
                         old.path = path;
                         return old;
                     }
+                    eprintln!(
+                        "[RESUME_INVALIDATED] schema={} id_ok={} size_ok={} created_ok={} valid={} len_ok={} (file_len={} size={})",
+                        old.schema, id_ok, old.size == size, old.created_ns == created_ns, valid, len_ok, file_len, size
+                    );
+                } else {
+                    eprintln!("[RESUME_INVALIDATED] corrupt checkpoint JSON");
                 }
-                eprintln!("[RESUME_INVALIDATED] incompatible checkpoint or partial file");
             }
         }
-        Self { schema: 1, size, identity, created_ns, ranges: vec![], path }
+        Self { schema: 1, size, identity, alt_validators: vec![], created_ns, ranges: vec![], path }
+    }
+
+    /// Record an alternate verified CDN `Last-Modified` validator (after byte-sample proof).
+    #[allow(dead_code)]
+    pub fn record_alt_validator(&mut self, validator: String) {
+        if !validator.is_empty()
+            && validator != self.identity
+            && !self.alt_validators.iter().any(|v| v == &validator)
+        {
+            self.alt_validators.push(validator);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn matches_validator(&self, validator: &str) -> bool {
+        !validator.is_empty()
+            && (self.identity == validator || self.alt_validators.iter().any(|v| v == validator))
     }
 
     pub fn record(&mut self, start: u64, len: u64) -> Result<(), String> {
@@ -194,7 +220,7 @@ impl FlushBudget {
 mod tests {
     use super::*;
     fn empty() -> Journal {
-        Journal { schema: 1, size: 100, identity: "v1".into(), created_ns: 1,
+        Journal { schema: 1, size: 100, identity: "v1".into(), alt_validators: vec![], created_ns: 1,
                   ranges: vec![], path: PathBuf::new() }
     }
     #[test]

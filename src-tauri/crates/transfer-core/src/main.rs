@@ -32,10 +32,16 @@ mod explore_ranker;
 mod telemetry_sink;
 #[path = "transfer_core/hosts.rs"]
 mod hosts;
+#[path = "transfer_core/http_guards.rs"]
+mod http_guards;
 #[path = "transfer_core/limiter.rs"]
 mod limiter;
 #[path = "transfer_core/mega.rs"]
 mod mega;
+#[path = "transfer_core/mem.rs"]
+mod mem;
+#[path = "transfer_core/mirrors.rs"]
+mod mirrors;
 #[path = "transfer_core/orchestrator/mod.rs"]
 mod orchestrator;
 #[path = "transfer_core/pace.rs"]
@@ -50,14 +56,24 @@ mod range_policy;
 mod ranges;
 #[path = "transfer_core/refusals.rs"]
 mod refusals;
+#[path = "transfer_core/remote_zip.rs"]
+mod remote_zip;
+#[path = "transfer_core/repair.rs"]
+mod repair;
 #[path = "transfer_core/retry.rs"]
 mod retry;
 #[path = "transfer_core/scheduler.rs"]
 mod scheduler;
 #[path = "transfer_core/session.rs"]
 mod session;
+#[path = "transfer_core/storage.rs"]
+mod storage;
 #[path = "transfer_core/tunnel/mod.rs"]
 mod tunnel;
+#[path = "transfer_core/validator_check.rs"]
+mod validator_check;
+#[path = "transfer_core/wanted.rs"]
+mod wanted;
 #[path = "transfer_core/writer.rs"]
 mod writer;
 
@@ -200,6 +216,15 @@ struct DownloadParams {
     /// can find it while many run in one process.
     #[serde(default)]
     transfer_id: Option<String>,
+    /// Write Windows Mark-of-the-Web (`Zone.Identifier` ADS) on completion (defaults to `true`).
+    #[serde(default)]
+    mark_of_the_web: Option<bool>,
+    /// Optional referring page URL recorded in `Zone.Identifier` (`ReferrerUrl=`).
+    #[serde(default)]
+    referrer_url: Option<String>,
+    /// When `true`, skip clamping `max_segments` on HDD/USB/Network storage.
+    #[serde(default)]
+    storage_concurrency_override: bool,
     #[serde(skip)]
     skip_probe_active: bool,
     #[serde(skip)]
@@ -276,6 +301,11 @@ struct Probe {
     /// Populated when the server rejected an open-ended or oversized probe with
     /// HTTP 403 but accepted a bounded `Range: bytes=0-<cap-1>` request.
     discovered_max_range_bytes: Option<u64>,
+    /// Server-announced digest headers (`Repr-Digest`, `Digest`, `Content-MD5`, `x-goog-hash`).
+    /// Non-authoritative hints: mismatch warns without failing the download.
+    server_digests: Vec<http_guards::ServerDigest>,
+    /// Unexpected compressed `Content-Encoding` reported by the origin (if any).
+    content_encoding: Option<String>,
 }
 
 const SKIP_PROBE_FALLBACK_PREFIX: &str = "SKIP_PROBE_FALLBACK:";
@@ -454,6 +484,8 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
     let mut attempt = 0;
     let mut probe_cap = params.max_range_bytes.filter(|&n| n > 0);
     let mut discovered_cap: Option<u64> = None;
+    let mut probe_headers = request_headers.clone();
+    let mut sec_fetch_tried = false;
     let response = loop {
         params.check_control()?;
         let range_header = match probe_cap {
@@ -462,11 +494,62 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
         };
         let request = client
             .get(&params.url)
-            .headers(request_headers.clone())
-            .header(reqwest::header::RANGE, range_header)
+            .headers(probe_headers.clone())
+            .header(reqwest::header::RANGE, range_header.clone())
             .send();
         let sent = params.interruptible(request).await?;
         match sent {
+            Ok(response)
+                if response.status() == StatusCode::UNAUTHORIZED
+                    && params.proxy.is_none()
+                    && !http_guards::has_explicit_auth(&params.url, &probe_headers) =>
+            {
+                let try_v6 = response
+                    .remote_addr()
+                    .map(|addr| addr.is_ipv4())
+                    .unwrap_or(false);
+                eprintln!(
+                    "[IP_FAMILY_RETRY] no-auth HTTP 401 on probe; retrying once via {}",
+                    if try_v6 { "IPv6" } else { "IPv4" }
+                );
+                if let Ok(alt_client) = session::build_direct_ip_family_client(try_v6) {
+                    let alt_req = alt_client
+                        .get(&params.url)
+                        .headers(probe_headers.clone())
+                        .header(reqwest::header::RANGE, range_header)
+                        .send();
+                    if let Ok(Ok(alt_resp)) = params.interruptible(alt_req).await {
+                        if alt_resp.status().is_success() || alt_resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+                            break alt_resp;
+                        }
+                    }
+                }
+                break response;
+            }
+            Ok(response) if response.status() == StatusCode::FORBIDDEN && !sec_fetch_tried => {
+                sec_fetch_tried = true;
+                let mut updated = probe_headers.clone();
+                if http_guards::apply_sec_fetch_headers(&mut updated) {
+                    eprintln!("[SEC_FETCH_RETRY] HTTP 403 on probe; retrying once with coherent browser Sec-Fetch-* headers");
+                    probe_headers = updated;
+                    continue;
+                }
+                if probe_cap.is_none_or(|cap| cap > BOUNDED_PROBE_FALLBACK_BYTES) {
+                    eprintln!(
+                        "[PROBE_BOUNDED_FALLBACK] HTTP 403 on probe (cap={probe_cap:?}); retrying bounded {BOUNDED_PROBE_FALLBACK_BYTES}B"
+                    );
+                    probe_cap = Some(BOUNDED_PROBE_FALLBACK_BYTES);
+                    discovered_cap = Some(BOUNDED_PROBE_FALLBACK_BYTES);
+                    continue;
+                }
+                if attempt < params.max_retries {
+                    eprintln!("[PROBE_REFUSED] attempt {attempt}: HTTP {}", response.status());
+                    attempt += 1;
+                    params.interruptible(sleep_retry(Some(&response), &mut backoff)).await?;
+                } else {
+                    break response;
+                }
+            }
             Ok(response)
                 if response.status() == StatusCode::FORBIDDEN
                     && probe_cap.is_none_or(|cap| cap > BOUNDED_PROBE_FALLBACK_BYTES) =>
@@ -479,9 +562,10 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
                 continue;
             }
             Ok(response)
-                if (response.status() == StatusCode::TOO_MANY_REQUESTS
-                    || response.status() == StatusCode::FORBIDDEN
-                    || response.status().is_server_error())
+                if response.status().as_u16() != 509
+                    && (response.status() == StatusCode::TOO_MANY_REQUESTS
+                        || response.status() == StatusCode::FORBIDDEN
+                        || response.status().is_server_error())
                     && attempt < params.max_retries =>
             {
                 eprintln!("[PROBE_REFUSED] attempt {attempt}: HTTP {}", response.status());
@@ -502,7 +586,15 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
         // `bytes=0-` is unsatisfiable only for an empty object; Content-Range
         // then reads `bytes */0`. The caller reports the empty file.
         let size = content_range_total(response.headers()).or(params.size);
-        return Ok(Probe { size, ranges: false, validator: None, stream: None, discovered_max_range_bytes: None });
+        return Ok(Probe {
+            size,
+            ranges: false,
+            validator: None,
+            stream: None,
+            discovered_max_range_bytes: None,
+            server_digests: Vec::new(),
+            content_encoding: None,
+        });
     }
     if !status.is_success() {
         return Err(structured_error(response, params).await);
@@ -523,12 +615,22 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
         .or_else(|| response.headers().get(reqwest::header::LAST_MODIFIED))
         .and_then(|v| v.to_str().ok())
         .map(|v| v.to_string());
+    let server_digests = http_guards::parse_server_digests(response.headers());
+    if !server_digests.is_empty() {
+        eprintln!("[SERVER_DIGEST_HINT] parsed {} server-announced digest header(s)", server_digests.len());
+    }
+    let content_encoding = http_guards::unexpected_content_encoding(response.headers());
+    if let Some(ref enc) = content_encoding {
+        eprintln!("[UNEXPECTED_CONTENT_ENCODING] origin returned Content-Encoding: {enc} on file transfer; raw byte-range resume disabled");
+    }
     Ok(Probe {
         size,
-        ranges,
+        ranges: ranges && content_encoding.is_none(),
         validator,
         stream: Some(response),
         discovered_max_range_bytes: if ranges { discovered_cap } else { None },
+        server_digests,
+        content_encoding,
     })
 }
 
@@ -543,9 +645,19 @@ fn content_range_total(headers: &HeaderMap) -> Option<u64> {
 
 /// Structured, retryable transport classification shared with the Python engine.
 fn transport_signal_code(status: StatusCode, headers: &HeaderMap) -> String {
-    let retry_after = parse_retry_after(headers).unwrap_or(0.0);
+    let retry_after = parse_retry_after(headers)
+        .or_else(|| {
+            headers
+                .get("x-mega-time-left")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0)
+        })
+        .unwrap_or(0.0);
     let code = status.as_u16();
-    let category = if code == 429 || code == 403 || code == 509 {
+    let category = if code == 509 {
+        "QUOTA"
+    } else if code == 429 || code == 403 {
         "THROTTLED"
     } else if status.is_server_error() || code == 408 || code == 425 {
         "RETRYABLE"
@@ -823,6 +935,9 @@ async fn download_range(
                 Err(error) => return Err(give_up(describe_error(&error))),
             }
         };
+        if response.status().as_u16() == 509 {
+            return Err(structured_error(response, &params).await);
+        }
         if response.status() == StatusCode::TOO_MANY_REQUESTS
             || response.status() == StatusCode::FORBIDDEN
             || response.status().is_server_error()
@@ -1084,6 +1199,25 @@ struct SingleOutcome {
     html_checked: bool,
 }
 
+fn finalize_completed_file(part: &Path, destination: &Path, params: &DownloadParams) -> Result<(), String> {
+    storage::clear_readonly_if_exists(destination);
+    checkpoint::replace(part, destination)?;
+    if params.mark_of_the_web.unwrap_or(true) {
+        let referrer = params.referrer_url.as_deref().or_else(|| {
+            params
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("referer"))
+                .map(|(_, v)| v.as_str())
+        });
+        if let Err(err) = storage::write_zone_identifier(destination, Some(&params.url), referrer) {
+            eprintln!("[MOTW_WRITE_FAILED] {}: {err}", destination.display());
+        }
+    }
+    storage::notify_explorer_dir_updated(destination);
+    Ok(())
+}
+
 async fn download_single(
     client: &Client,
     params: &DownloadParams,
@@ -1127,6 +1261,9 @@ async fn download_single(
                 Err(error) => return Err(describe_error(&error)),
             }
         };
+        if response.status().as_u16() == 509 {
+            return Err(structured_error(response, params).await);
+        }
         if response.status() == StatusCode::TOO_MANY_REQUESTS
             || response.status() == StatusCode::FORBIDDEN
             || response.status().is_server_error()
@@ -1317,7 +1454,7 @@ async fn download_single(
             }
             (String::new(), None, None)
         };
-        checkpoint::replace(&part, destination)?;
+        finalize_completed_file(&part, destination, params)?;
         return Ok(SingleOutcome {
             bytes: total,
             sha256,
@@ -1364,7 +1501,46 @@ async fn download(
     if let Some(value) = params.checksum.as_deref() {
         checksum::split(value)?;
     }
-    let destination = safe_destination(&params.root, &params.relative_path)?;
+    let destination = storage::long_path(&safe_destination(&params.root, &params.relative_path)?);
+    let disk_kind = storage::detect_disk_kind(&destination);
+    let disk_cap = storage::recommended_max_connections(disk_kind);
+    range_policy::decision(
+        params.transfer_id(),
+        "storage_disk_detected",
+        serde_json::json!({
+            "disk_kind": disk_kind.as_str(),
+            "recommended_max_connections": disk_cap,
+            "requested_segments": params.max_segments,
+            "override": params.storage_concurrency_override,
+        }),
+    );
+    if let Some(limit) = disk_cap {
+        if params.max_segments > limit {
+            if params.storage_concurrency_override {
+                range_policy::decision(
+                    params.transfer_id(),
+                    "storage_concurrency_override",
+                    serde_json::json!({
+                        "disk_kind": disk_kind.as_str(),
+                        "requested_segments": params.max_segments,
+                        "recommended_max_connections": limit,
+                    }),
+                );
+            } else {
+                let requested = params.max_segments;
+                params.max_segments = limit;
+                range_policy::decision(
+                    params.transfer_id(),
+                    "storage_concurrency_clamped",
+                    serde_json::json!({
+                        "disk_kind": disk_kind.as_str(),
+                        "requested_segments": requested,
+                        "clamped_segments": limit,
+                    }),
+                );
+            }
+        }
+    }
     // Segmented downloads write to a ".part" sibling and are atomically promoted
     // to the final path only after every range completes and the payload is
     // verified. This prevents a cancelled/preallocated sparse file from ever
@@ -1467,6 +1643,8 @@ async fn download(
                     validator: None,
                     stream: None,
                     discovered_max_range_bytes: None,
+                    server_digests: Vec::new(),
+                    content_encoding: None,
                 }
             }
             SkipProbeDecision::Disqualified { reason } => {
@@ -1499,6 +1677,25 @@ async fn download(
         // The transport probe is authoritative. Provider page metadata is often a
         // rounded display value (for example 2 GiB for a 2,000 MiB object).
         params.size = probe.size.or(params.size);
+        let server_digests = probe.server_digests;
+        if !server_digests.is_empty() {
+            range_policy::decision(
+                params.transfer_id(),
+                "server_digest_hints",
+                serde_json::json!({
+                    "count": server_digests.len(),
+                    "headers": server_digests.iter().map(|d| d.header).collect::<Vec<_>>(),
+                    "authoritative": server_digests.iter().any(|d| d.origin.is_authoritative()),
+                }),
+            );
+        }
+        if let Some(ref enc) = probe.content_encoding {
+            range_policy::decision(
+                params.transfer_id(),
+                "unexpected_content_encoding",
+                serde_json::json!({ "encoding": enc, "ranges_disabled": true }),
+            );
+        }
         if let Some(size) = probe.size {
             if size == 0 {
                 return Err("remote file is empty".into());
@@ -1607,8 +1804,13 @@ async fn download(
         let cap = link.cap();
         let (dest_file, unbuffered, allocated_size) =
             writer::open_part_file(&part_path, size, params.transfer_id())?;
-        let identity = probe.validator.as_ref().filter(|v| !v.starts_with("W/"))
-            .or(params.checksum.as_ref()).map(|v| format!("{size}:{v}")).unwrap_or_default();
+        let identity = probe
+            .validator
+            .as_ref()
+            .filter(|v| !v.starts_with("W/"))
+            .or(params.checksum.as_ref())
+            .map(|v| format!("{size}:{v}"))
+            .unwrap_or_else(|| format!("{size}:{}", params.relative_path));
         let journal = checkpoint::Journal::open(journal_path.clone(), &dest_file, size, identity);
         let preexisting_journal = journal.completed() > 0;
         let remaining = size.saturating_sub(journal.completed());
@@ -1782,6 +1984,17 @@ async fn download(
             if !checksum::matches(params.checksum.as_deref(), &comparable) {
                 return Err("download checksum mismatch".into());
             }
+            for hint in &server_digests {
+                if hint.algorithm == checksum::Algorithm::Sha256
+                    && !sha256.eq_ignore_ascii_case(&hint.hex)
+                    && !hint.origin.is_authoritative()
+                {
+                    eprintln!(
+                        "[SERVER_DIGEST_MISMATCH] non-authoritative {} ({}) disagreed with computed sha256",
+                        hint.header, hint.algorithm.name()
+                    );
+                }
+            }
             (bytes, sha256, algo, Some(comparable))
         } else {
             let bytes = fs::metadata(&part_path)
@@ -1795,7 +2008,7 @@ async fn download(
             }
             (bytes, String::new(), None, None)
         };
-        checkpoint::replace(&part_path, &destination)?;
+        finalize_completed_file(&part_path, &destination, &params)?;
         if journal_written || preexisting_journal {
             if let Err(error) = fs::remove_file(&journal_path).await {
                 if error.kind() != io::ErrorKind::NotFound {
@@ -1934,6 +2147,7 @@ async fn async_main() {
     let _ = pool.get(None);
     let registry = Arc::new(session::Registry::default());
     let mut running = tokio::task::JoinSet::new();
+    let mut idle_purge_deadline: Option<tokio::time::Instant> = None;
     let shared = Arc::new(Shared::default());
     let tunnels = Arc::new(tunnel::Tunnels::default());
     let blocker = Arc::new(adblock::Blocker::default());
@@ -1966,6 +2180,21 @@ async fn async_main() {
                 if let Some(Err(error)) = joined {
                     eprintln!("[CORE_TASK_JOIN_FAILED] {error}");
                 }
+                if running.is_empty() {
+                    idle_purge_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(10));
+                }
+                continue;
+            }
+            _ = async {
+                if let Some(deadline) = idle_purge_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if idle_purge_deadline.is_some() && running.is_empty() => {
+                idle_purge_deadline = None;
+                pool.prune_idle(Duration::from_secs(300));
+                mem::collect_idle();
                 continue;
             }
         };
@@ -2107,6 +2336,76 @@ async fn async_main() {
                 session::emit(&match result {
                     Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
                     Err(message) => error_response(request.id, "DOM_SCORE_FAILED", &message),
+                });
+            }
+            "remote_zip_list" => {
+                let url = request.params.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let proxy = request.params.get("proxy").and_then(|v| v.as_str()).map(str::to_string);
+                let hdrs_map: HashMap<String, String> = request
+                    .params
+                    .get("headers")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let id = request.id;
+                let pool = pool.clone();
+                running.spawn(async move {
+                    let res = async {
+                        let client = pool.get(proxy.as_deref())?;
+                        let hdrs = headers(&hdrs_map)?;
+                        remote_zip::list_remote_zip(&client, &url, &hdrs).await
+                    }
+                    .await;
+                    session::emit(&match res {
+                        Ok(listing) => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": listing}),
+                        Err(message) => error_response(id, "REMOTE_ZIP_FAILED", &message),
+                    });
+                });
+            }
+            "prepare_repair" => {
+                let final_path = request.params.get("final_path").and_then(|v| v.as_str()).unwrap_or("");
+                let part_path = request.params.get("part_path").and_then(|v| v.as_str()).unwrap_or("");
+                let journal_path = request.params.get("journal_path").and_then(|v| v.as_str()).unwrap_or("");
+                let identity = request.params.get("identity").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let spans: Vec<(u64, u64)> = request
+                    .params
+                    .get("damaged_spans")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let result = repair::prepare_file_for_repair(
+                    Path::new(final_path),
+                    Path::new(part_path),
+                    Path::new(journal_path),
+                    identity,
+                    &spans,
+                );
+                session::emit(&match result {
+                    Ok(missing_spans) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": {"missing_spans": missing_spans}}),
+                    Err(message) => error_response(request.id, "REPAIR_FAILED", &message),
+                });
+            }
+            "verify_mirror" => {
+                let mirror_url = request.params.get("mirror_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let part_path = PathBuf::from(request.params.get("part_path").and_then(|v| v.as_str()).unwrap_or(""));
+                let expected_size = request.params.get("expected_size").and_then(|v| v.as_u64()).unwrap_or(0);
+                let proxy = request.params.get("proxy").and_then(|v| v.as_str()).map(str::to_string);
+                let hdrs_map: HashMap<String, String> = request
+                    .params
+                    .get("headers")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let id = request.id;
+                let pool = pool.clone();
+                running.spawn(async move {
+                    let res = async {
+                        let client = pool.get(proxy.as_deref())?;
+                        let hdrs = headers(&hdrs_map)?;
+                        mirrors::verify_mirror(&client, &mirror_url, &hdrs, &part_path, expected_size).await
+                    }
+                    .await;
+                    session::emit(&match res {
+                        Ok(valid) => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"valid": valid}}),
+                        Err(message) => error_response(id, "VERIFY_MIRROR_FAILED", &message),
+                    });
                 });
             }
             other => {

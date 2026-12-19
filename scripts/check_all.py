@@ -105,6 +105,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
     )
     contract_scanner = CheckSpec("contract-scanner", [python, "scripts/contract_scanner.py"], timeout=60)
     i18n_integrity = CheckSpec("i18n-integrity", [python, "scripts/i18n_verify.py"], timeout=30)
+    ui_guardrails = CheckSpec("ui-static-guardrails", [python, "scripts/ui_static_guardrails.py"], timeout=30)
     duplication = CheckSpec("duplication-check", [npm, "run", "bloat:dups"], timeout=120)
     dead_py = CheckSpec(
         "dead-code-python",
@@ -163,6 +164,16 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
         ],
         timeout=py_timeout,
     )
+    vcr_suite = CheckSpec(
+        "vcr-suite",
+        [python, "-m", "unittest", "tests.canary.vcr.test_vcr_all_plugins"],
+        timeout=60,
+    )
+    chaos_lab = CheckSpec(
+        "chaos-lab",
+        [python, "-m", "unittest", "tests.chaos.test_chaos_suite"],
+        timeout=120,
+    )
     provider_health = CheckSpec(
         "provider-health",
         [python, "scripts/import_cyberdrop_plugins.py", "check"] + (["--live"] if args.live else []),
@@ -181,14 +192,23 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
             touched_rust = any(p.startswith("src-tauri/") for p in changed)
             touched_ext = any(p.startswith("browser_extension/") for p in changed)
             touched_shared = any(p in {"package.json", "tsconfig.json"} or p.startswith("scripts/") for p in changed)
+            touched_vcr = any(
+                p.startswith(("tests/canary/vcr/", "plugins/", "engine/providers/"))
+                for p in changed
+            )
+            touched_chaos = any(
+                p.startswith(("tests/chaos/", "src-tauri/crates/transfer-core/")) or p == "engine/service.py"
+                for p in changed
+            )
 
             if touched_shared:
-                touched_py = touched_fe = touched_rust = True
+                touched_py = touched_fe = touched_rust = touched_vcr = touched_chaos = True
 
             if touched_py:
                 changed_test_mods = [
                     p for p in changed
                     if p.startswith("tests/") and Path(p).name.startswith("test_") and p.endswith(".py")
+                    and not p.startswith(("tests/canary/vcr/", "tests/chaos/"))
                     and (ROOT / p).is_file()
                 ]
                 touched_engine = any(p.startswith("engine/") for p in changed)
@@ -201,8 +221,12 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
                     ))
                 else:
                     selected.append(py_tests)
+            if touched_vcr:
+                selected.append(vcr_suite)
+            if touched_chaos:
+                selected.append(chaos_lab)
             if touched_fe:
-                selected.extend([i18n_integrity, fe_typecheck, fe_tests])
+                selected.extend([i18n_integrity, ui_guardrails, fe_typecheck, fe_tests])
             if touched_ext:
                 selected.append(ext_bundle_freshness)
                 if has_ext_deps:
@@ -213,7 +237,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
                 return selected
 
     if profile == "fast":
-        checks = [root_hygiene, i18n_integrity, contract_scanner, ext_bundle_freshness, fe_typecheck, fe_tests, py_tests, rust_check]
+        checks = [root_hygiene, i18n_integrity, ui_guardrails, contract_scanner, ext_bundle_freshness, fe_typecheck, fe_tests, vcr_suite, py_tests, rust_check]
         if has_ext_deps:
             checks.append(ext_tests)
         return checks
@@ -221,11 +245,14 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
     checks = [
         root_hygiene,
         i18n_integrity,
+        ui_guardrails,
         duplication,
         dead_py,
         contract_scanner,
         ext_bundle_freshness,
         dead_fe,
+        vcr_suite,
+        chaos_lab,
         py_tests,
         fe_tests,
         fe_build,

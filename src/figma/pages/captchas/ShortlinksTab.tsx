@@ -52,15 +52,24 @@ export function ShortlinksTab({ onAddUrl }: { onAddUrl?: (url: string) => void }
           <div className="cp-chain">
             <div className="cp-chain-final">
               <div className="grow">
-                <span className="ui-chip ok" style={{ display: "inline-block", marginBottom: 4 }}>
-                  {result.hops.length === 1
-                    ? t("routesExt.reachedAfterHopsOne", { count: result.hops.length })
-                    : t("routesExt.reachedAfterHopsOther", { count: result.hops.length })}
+                <span
+                  className={`ui-chip ${result.error || result.captcha ? "bad" : "ok"}`}
+                  style={{ display: "inline-block", marginBottom: 4 }}
+                >
+                  {result.error
+                    ? result.error
+                    : result.captcha
+                      ? t("routesExt.captchaSuffix").trim() || "CAPTCHA required"
+                      : result.hops.length === 1
+                        ? t("routesExt.reachedAfterHopsOne", { count: result.hops.length })
+                        : t("routesExt.reachedAfterHopsOther", { count: result.hops.length })}
                 </span>
                 <div className="u" title={result.final_url}>{result.final_url}</div>
               </div>
               <button type="button" className="ui-btn sm" onClick={() => copyText(result.final_url, t("routesExt.link"))}><Icon d={ic.copy} size={11} /> {t("routesExt.copy")}</button>
-              {onAddUrl && <button type="button" className="btn-accent ui-primary" onClick={() => onAddUrl(result.final_url)}><Icon d={ic.plus} size={11} /> {t("routesExt.download")}</button>}
+              {onAddUrl && !result.error && !result.captcha && (
+                <button type="button" className="btn-accent ui-primary" onClick={() => onAddUrl(result.final_url)}><Icon d={ic.plus} size={11} /> {t("routesExt.download")}</button>
+              )}
             </div>
             {result.hops.map((hop) => (
               <div key={hop.hop_number} className="cp-hop">

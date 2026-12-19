@@ -186,11 +186,15 @@
       "installChrome": "Install for Chrome / Edge / Brave",
       "installFirefox": "Install for Firefox",
       "openGuide": "Open setup guide",
-      "linkError": "Could not open the link in your browser."
+      "linkError": "Could not open the link in your browser.",
+      "openLinkError": "Could not open the link in your browser."
     },
     "footer": {
       "finish": "Finish setup",
       "skipForNow": "Skip for now"
+    },
+    "solver": {
+      "verifyError": "Could not verify {{name}} status."
     }
   },
   "downloads": {
@@ -416,6 +420,22 @@
     "amber": {
       "name": "Amber",
       "description": "Warm charcoal with golden accents"
+    },
+    "evergreen": {
+      "name": "Evergreen",
+      "description": "Deep forest tones with emerald accents"
+    },
+    "graphite": {
+      "name": "Graphite",
+      "description": "Neutral charcoal studio palette"
+    },
+    "indigo": {
+      "name": "Indigo",
+      "description": "Rich twilight blue workspace"
+    },
+    "system": {
+      "name": "Match system",
+      "description": "Follows your operating system light or dark theme"
     }
   },
   "errors": {
@@ -452,37 +472,37 @@
     "onboarding": {
       "title": "Quickstart Tour",
       "badge": "Quickstart",
-      "liveDemoBadge": "Live Rust Demo",
-      "advancedHint": "Want to explore VPN routing, auto IP rotation, and stealth solvers?",
+      "liveDemoBadge": "Live Demo",
+      "advancedHint": "Want to learn about VPN routing, automatic IP rotation, and CAPTCHA solvers?",
       "advancedBtn": "Advanced Tour",
       "welcome": {
         "title": "Welcome to MossDL",
-        "body": "Let's take a fast, hands-on 30-second tour of Downloads and Explore using our local Rust engine. You can skip or press Esc anytime — all demo files and entries are automatically cleaned up when you exit."
+        "body": "Take a quick, hands-on tour of Downloads and Explore using a safe local demo. Nothing touches external sites, and you can press Esc to exit anytime — every demo item is cleaned up automatically."
       },
       "multipart": {
-        "title": "Live 2-Second Multipart Download",
-        "body": "MossDL automatically groups multi-part archives (part01–part03) into one package and streams them with multi-connection Rust I/O. Watch the live speed, progress, and try pausing or right-clicking the package.",
-        "runBtn": "Run 2s Multipart Demo",
-        "runningBtn": "Streaming demo…",
-        "replayBtn": "Replay Multipart Demo",
-        "statusRunning": "Streaming 3-part showcase pack via local Rust engine…",
-        "statusDone": "Live demo active! Watch the package row and sparkline."
+        "title": "Watch a Live Multipart Download",
+        "body": "We've started a 3-part sample pack right behind this card. MossDL automatically groups part01–part03 into one expandable package. Try expanding it, pausing, or right-clicking the row to inspect options.",
+        "runBtn": "Start Sample Download",
+        "runningBtn": "Starting demo…",
+        "replayBtn": "Replay Sample Download",
+        "statusRunning": "Starting a 3-part sample package from the local demo server…",
+        "statusDone": "Demo running — expand the package row to see all 3 parts stream together."
       },
       "toolbar": {
-        "title": "Instant Queue & Column Controls",
-        "body": "Use Add URL (Ctrl+N) to paste direct links, YouTube videos, or hoster folders. Pause/Resume everything from the toolbar, or click the Explorer-style column headers to sort and filter your queue."
+        "title": "Add Links & Control Your Queue",
+        "body": "Click Add URL (or press Ctrl+N) to paste direct links, video pages, or file-host folders. Use the buttons right here to pause, resume, remove, or open your download folder."
       },
       "explore": {
-        "title": "Explore Pages, Multipart Packs & YouTube",
-        "body": "Paste any webpage into Explore to crawl its downloadable files into one sortable tree. Here's an instant local showcase page containing both a 3-part archive pack and a 4K YouTube sample link.",
-        "runBtn": "Load Showcase in Explore",
-        "runningBtn": "Exploring showcase…",
+        "title": "Explore Pages for Downloadable Files",
+        "body": "Paste any webpage into the address bar above to gather its downloadable files into one sortable tree. A local showcase page with a 3-part pack and a sample video link is loading right below.",
+        "runBtn": "Load Showcase Page",
+        "runningBtn": "Loading showcase…",
         "replayBtn": "Reload Showcase Page",
-        "statusDone": "Showcase page loaded in Explore — expand the tree to inspect multipart files and the YouTube link."
+        "statusDone": "Showcase link sent to Explore — wait a moment for the tree to appear, then expand it to browse links."
       },
       "finish": {
-        "title": "You're Ready to Go",
-        "body": "All sample tasks, history entries, and temporary files are wiped automatically as soon as you finish. You can replay this tour or check release highlights anytime from the Help menu."
+        "title": "You're All Set",
+        "body": "All sample downloads, history entries, and temporary demo files are removed automatically when you finish. You can replay this tour or check release highlights anytime from the Help menu."
       }
     },
     "advanced": {
@@ -524,6 +544,7 @@
     }
   },
   "settingsExt": {
+    "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "accentDefault": "Theme default accent",
     "accentGreen": "Green accent",
     "accentOrange": "Orange accent",
@@ -833,7 +854,9 @@
     "updateNow": "Update now",
     "updating": "Updating…",
     "useProxyServer": "Use proxy server",
-    "useProxyServerSub": "Route downloads through a proxy"
+    "useProxyServerSub": "Route downloads through a proxy",
+    "autoExtractArchives": "Automatically extract archives",
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Acceleration:",
@@ -1170,6 +1193,12 @@
     "toolbarStopSelected": "Stop Selected",
     "transferActions": "Transfer actions",
     "transferSpeed": "Transfer Speed",
+    "chartPeak": "Peak",
+    "chartAvg": "Avg",
+    "chartAvgShort": "AVG",
+    "chartNow": "Now",
+    "chartVsAvg": "vs avg",
+    "chartWaiting": "Waiting for transfer data…",
     "triggerTestDiagnosticError": "Trigger Test Diagnostic Error",
     "unitMbPerSec": "MB/s",
     "updateAvailable": "MossDL {{version}} is available.",
@@ -1865,5 +1894,25 @@
     "withLogin": "with login",
     "working": "Working",
     "yourConnections": "Your connections"
+  },
+  "settingsPortability": {
+    "sectionTitle": "Backup & Cleanup",
+    "exportImportLabel": "Export or import settings",
+    "exportImportSub": "Copy non-secret settings as JSON text or preview changes before applying.",
+    "copySettings": "Copy JSON",
+    "importSettings": "Import JSON",
+    "copied": "Settings copied to clipboard (secrets excluded).",
+    "pastePlaceholder": "Paste exported MossDL settings JSON here...",
+    "previewChanges": "Preview changes",
+    "applySelected": "Apply {{count}} of {{total}}",
+    "appliedCount": "Applied {{count}} setting changes.",
+    "noChanges": "No differences found.",
+    "execWarning": "(executable path)",
+    "deleteMissingLabel": "Delete missing downloads",
+    "deleteMissingSub": "Remove completed list entries whose files were moved or deleted (skips unplugged drives).",
+    "scanMissing": "Scan missing",
+    "confirmDeleteMissing": "Remove {{count}} missing",
+    "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
+    "removedMissing": "Removed {{count}} missing entries from the list."
   }
 }

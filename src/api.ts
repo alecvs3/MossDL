@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ProviderTreeItem } from "./treePicker";
+import { getActiveInteractionId, noteLiveWireIpc } from "./lib/livewire/tracker";
 
 export type { ProviderTreeItem } from "./treePicker";
 
@@ -227,6 +228,15 @@ export async function setWindowMaterial(material: "mica" | "acrylic" | "none"): 
     return await invoke<string>("set_window_material", { material });
   } catch {
     return "none";
+  }
+}
+
+/** Sync Windows DWM immersive dark mode and native menu theme with the active app palette. */
+export async function setWindowThemeDark(dark: boolean): Promise<void> {
+  try {
+    await invoke("set_window_theme_dark", { dark });
+  } catch {
+    // Non-Windows or non-Tauri preview environments ignore DWM theme sync.
   }
 }
 
@@ -493,18 +503,70 @@ export function getEngineFailureLog(): readonly EngineFailureRecord[] {
   return _engineFailureLog;
 }
 
+const DEDUPABLE_READ_METHODS = new Set([
+  "media_capabilities",
+  "media_preview",
+  "route_health",
+  "capture_review_list",
+  "cnl_get_status",
+  "browser_sessions_list",
+  "routes_list",
+  "vpn_get_default",
+  "camoufox_install_progress",
+  "list_events",
+  "ui_settings_get",
+]);
+const _inFlightReadRpc = new Map<string, Promise<unknown>>();
+
 export async function engine<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  if (DEDUPABLE_READ_METHODS.has(method)) {
+    let dedupeKey: string | null = null;
+    try {
+      dedupeKey = `${method}|${JSON.stringify(params)}`;
+    } catch {
+      dedupeKey = null;
+    }
+    if (dedupeKey) {
+      const existing = _inFlightReadRpc.get(dedupeKey);
+      if (existing) {
+        return existing as Promise<T>;
+      }
+      const promise = _engineDispatch<T>(method, params).finally(() => {
+        _inFlightReadRpc.delete(dedupeKey!);
+      });
+      _inFlightReadRpc.set(dedupeKey, promise);
+      return promise;
+    }
+  }
+  return _engineDispatch<T>(method, params);
+}
+
+async function _engineDispatch<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const reqId = ++reqCounter;
   const corrReqId = `ui-${reqId}`;
+  const interactionId = import.meta.env.DEV ? getActiveInteractionId() : undefined;
   const start = performance.now();
   console.log(`%c[Engine Request #${reqId}] ${method}`, "color: #4da6f5; font-weight: bold;", params);
   try {
-    const result = await invoke<T>("engine_request", { method, params, reqId: corrReqId });
-    const elapsed = (performance.now() - start).toFixed(1);
+    const result = await invoke<T>("engine_request", {
+      method,
+      params,
+      reqId: corrReqId,
+      ...(interactionId ? { interactionId } : {}),
+    });
+    const elapsedMs = performance.now() - start;
+    const elapsed = elapsedMs.toFixed(1);
+    if (import.meta.env.DEV) {
+      noteLiveWireIpc(method, params, elapsedMs, true, interactionId);
+    }
     console.log(`%c✓ [Engine #${reqId}] ${method} (${elapsed}ms)`, "color: #34d399;", result);
     return result;
   } catch (err: unknown) {
-    const elapsed = (performance.now() - start).toFixed(1);
+    const elapsedMs = performance.now() - start;
+    const elapsed = elapsedMs.toFixed(1);
+    if (import.meta.env.DEV) {
+      noteLiveWireIpc(method, params, elapsedMs, false, interactionId);
+    }
     const errorStr = typeof err === "string"
       ? err
       : (err && typeof err === "object" && "message" in err
@@ -1857,6 +1919,8 @@ export type MatrixElement = {
   media_extractor?: string | null;
   /** Canonical source URL (preferred over expiring CDN URLs when queuing). */
   source_url?: string | null;
+  /** Provider-scoped item identifier (used as `selected_item_ids` when queuing one item from a folder). */
+  item_id?: string | null;
   /** Nested folder path segments for structured collections (albums, galleries, S3, feeds). */
   group_path?: string[];
   /** Optional duration in seconds for media items. */
@@ -1879,6 +1943,7 @@ export type ExploreAuthPayload = {
 
 export type CrawlPageMatrixResponse = {
   url: string;
+  verification_url?: string;
   title: string;
   favicon?: string;
   total_elements: number;
@@ -2068,4 +2133,147 @@ export async function tutorialDemoStatus(): Promise<TutorialDemoSession> {
 
 export async function tutorialDemoStop(): Promise<TutorialDemoSession> {
   return engine<TutorialDemoSession>("tutorial_demo_stop", {});
+}
+
+// ---------------------------------------------------------------------------
+// Missing-file cleanup, Quiet Mode, Settings Export/Import, Grabbers, Bundles
+// ---------------------------------------------------------------------------
+
+export type MissingTasksResult = { missing_ids: string[]; checked: number };
+export type DeleteMissingResult = {
+  affected_ids: string[];
+  skipped: Array<{ id: string; reason: string }>;
+  deleted_count: number;
+};
+
+export async function findMissingTasks(): Promise<MissingTasksResult> {
+  return engine<MissingTasksResult>("find_missing_tasks", {});
+}
+
+export async function deleteMissingTasks(ids?: string[]): Promise<DeleteMissingResult> {
+  return engine<DeleteMissingResult>("delete_missing_tasks", ids ? { ids } : {});
+}
+
+export async function isQuietModeActive(): Promise<boolean> {
+  return invoke<boolean>("is_quiet_mode_active");
+}
+
+export type SettingDiffEntry = {
+  section: string;
+  key: string;
+  current_value: unknown;
+  incoming_value: unknown;
+  default_checked: boolean;
+  warning: string | null;
+};
+
+export type SettingsExportResult = {
+  bundle: { format: string; version: number; settings: Record<string, Record<string, unknown>> };
+  text: string;
+};
+
+export async function settingsExport(): Promise<SettingsExportResult> {
+  return engine<SettingsExportResult>("settings_export", {});
+}
+
+export async function settingsImportPreview(rawTextOrBundle: string | Record<string, unknown>): Promise<{
+  diffs: SettingDiffEntry[];
+  unknown_sections: string[];
+}> {
+  const payload = typeof rawTextOrBundle === "string" ? { text: rawTextOrBundle } : { bundle: rawTextOrBundle };
+  return engine("settings_import_preview", payload);
+}
+
+export async function settingsImportApply(
+  rawTextOrBundle: string | Record<string, unknown>,
+  selected?: Array<{ section: string; key: string }>,
+): Promise<{ settings: Record<string, unknown>; changed: unknown; revision: number; applied_count: number }> {
+  const payload: Record<string, unknown> =
+    typeof rawTextOrBundle === "string" ? { text: rawTextOrBundle } : { bundle: rawTextOrBundle };
+  if (selected) payload.selected = selected;
+  return engine("settings_import_apply", payload);
+}
+
+export async function importLinksFromText(
+  text: string,
+  existingUrls?: string[],
+): Promise<
+  | { kind: "ef2"; entries: Array<{ url: string; filename: string | null; referer: string | null; user_agent: string | null }> }
+  | { kind: "shortcut" | "text"; urls: string[] }
+> {
+  return engine("import_links_from_text", existingUrls ? { text, existing_urls: existingUrls } : { text });
+}
+
+export type GrabbedAsset = {
+  name: string;
+  relative_path: string;
+  url: string;
+  size: number | null;
+  sha256: string | null;
+};
+
+export async function expandGrabberUrl(url: string): Promise<{
+  source: "github_release" | "huggingface";
+  assets: GrabbedAsset[];
+  skipped?: number;
+}> {
+  return engine("grabber_expand_url", { url });
+}
+
+export async function exportUnfinishedBundle(
+  taskId: string,
+  bundlePath: string,
+  partPath?: string,
+  journalPath?: string,
+): Promise<{ bundle_path: string }> {
+  return engine("export_unfinished_bundle", {
+    task_id: taskId,
+    bundle_path: bundlePath,
+    ...(partPath ? { part_path: partPath } : {}),
+    ...(journalPath ? { journal_path: journalPath } : {}),
+  });
+}
+
+export async function importUnfinishedBundle(
+  bundlePath: string,
+  filename: string,
+  destination?: string,
+): Promise<{ part_path: string; journal_path: string; metadata: Record<string, unknown> }> {
+  return engine("import_unfinished_bundle", {
+    bundle_path: bundlePath,
+    filename,
+    ...(destination ? { destination } : {}),
+  });
+}
+
+export type Aria2ServerStatus = {
+  running: boolean;
+  host: string;
+  port: number;
+  allow_origin_all: boolean;
+  error?: string | null;
+};
+
+export async function aria2Status(): Promise<Aria2ServerStatus> {
+  return engine<Aria2ServerStatus>("aria2_status", {});
+}
+
+export async function aria2Start(options: {
+  secret: string;
+  host?: string;
+  port?: number;
+  allow_origin_all?: boolean;
+}): Promise<Aria2ServerStatus> {
+  return engine<Aria2ServerStatus>("aria2_start", options);
+}
+
+export async function aria2Stop(): Promise<Aria2ServerStatus> {
+  return engine<Aria2ServerStatus>("aria2_stop", {});
+}
+
+export async function debridUnlock(
+  url: string,
+  providerId?: string,
+): Promise<{ unlocked: boolean; provider_id: string; filename: string | null; size: number | null; host: string | null; masked_url: string }> {
+  return engine("debrid_unlock", providerId ? { url, provider_id: providerId } : { url });
 }

@@ -348,28 +348,42 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
 
     let folderNode: ExploreNode;
     if (mirrorList.length === 1) {
-      // Single hoster: keep direct part children under the package folder.
+      // Single hoster: keep direct part children under the package folder in ascending part order.
       const only = mirrorList[0];
+      const sortedParts = [...only.children].sort((a, b) => {
+        const pa = a.origin.kind === "matrix" && a.origin.element.multipart_part ? a.origin.element.multipart_part : Number.POSITIVE_INFINITY;
+        const pb = b.origin.kind === "matrix" && b.origin.element.multipart_part ? b.origin.element.multipart_part : Number.POSITIVE_INFINITY;
+        if (pa !== pb) return pa - pb;
+        return a.label.localeCompare(b.label);
+      });
       folderNode = node(`${crawl.id}/pkg:${payload.key}`, "folder", payload.label, { kind: "none" }, {
         kind: payload.kind,
         host: only.host,
         sub: partCount(only),
         match: only.maxMatch,
         best: only.hasBest && !payload.optional,
-        children: only.children,
+        openByDefault: !payload.optional,
+        children: sortedParts,
       });
     } else {
       // Multi-hoster Option A: Payload folder -> one subfolder per file hoster!
-      const mirrorFolders = mirrorList.map((m) =>
-        node(`${crawl.id}/pkg:${payload.key}/${m.host}`, "folder", m.host, { kind: "none" }, {
+      const mirrorFolders = mirrorList.map((m) => {
+        const sortedParts = [...m.children].sort((a, b) => {
+          const pa = a.origin.kind === "matrix" && a.origin.element.multipart_part ? a.origin.element.multipart_part : Number.POSITIVE_INFINITY;
+          const pb = b.origin.kind === "matrix" && b.origin.element.multipart_part ? b.origin.element.multipart_part : Number.POSITIVE_INFINITY;
+          if (pa !== pb) return pa - pb;
+          return a.label.localeCompare(b.label);
+        });
+        return node(`${crawl.id}/pkg:${payload.key}/${m.host}`, "folder", m.host, { kind: "none" }, {
           kind: payload.kind,
           host: m.host,
           sub: partCount(m),
           match: m.maxMatch,
           best: m.hasBest && !payload.optional,
           tag: m.hasBest && !payload.optional ? { tone: "ok", text: "recommended mirror" } : undefined,
-          children: m.children,
-        }));
+          children: sortedParts,
+        });
+      });
       const topMirror = mirrorList[0];
       folderNode = node(`${crawl.id}/pkg:${payload.key}`, "folder", payload.label, { kind: "none" }, {
         kind: payload.kind,

@@ -442,7 +442,7 @@ export function HistoryPage({
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0">
+    <div className="relative flex flex-col h-full min-h-0">
       <div
         className="flex items-center gap-3 pl-5 pr-4 py-2.5 shrink-0"
         style={{ borderBottom: "1px solid var(--line-07)" }}
@@ -482,6 +482,7 @@ export function HistoryPage({
               <Icon d={ic.search} size={11} />
             </div>
             <input
+              data-search-input="true"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t("exploreExt.historySearchPlaceholder")}
