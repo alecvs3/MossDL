@@ -15,6 +15,7 @@ PLUGINS_INDEX = REPO_ROOT / "plugins" / "plugins_index.json"
 CONTROL_PLANE = REPO_ROOT / "src-tauri" / "crates" / "control-plane" / "src" / "control_plane"
 PLUGIN_MATCHER_RS = CONTROL_PLANE / "plugin_matcher.rs"
 DIRECT_URL_RS = CONTROL_PLANE / "direct_url.rs"
+DIRECT_META_RS = CONTROL_PLANE / "direct_meta.rs"
 
 
 class TestDirectUrlFastpath(unittest.TestCase):
@@ -92,6 +93,8 @@ class TestDirectUrlFastpath(unittest.TestCase):
             self.assertIn(symbol, matcher_src)
 
         direct_src = DIRECT_URL_RS.read_text(encoding="utf-8")
+        self.assertIn('include!("direct_meta.rs")', direct_src)
+        direct_src += DIRECT_META_RS.read_text(encoding="utf-8")
         for symbol in (
             "pub struct DirectProbeMeta",
             "pub enum DirectFastPathDecision",

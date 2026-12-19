@@ -55,15 +55,14 @@ fn direct_lifecycle_without_python() {
     drop(create_v8_db(&dir.join("downloads.sqlite3")));
     let cp =
         RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {}));
-    cp.set_transfer_core(
-        std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(format!("transfer-core{}", std::env::consts::EXE_SUFFIX)),
-    );
+    let executable = std::env::current_exe().unwrap();
+    let helper_name = format!("transfer-core{}", std::env::consts::EXE_SUFFIX);
+    let helper = executable
+        .ancestors()
+        .map(|directory| directory.join(&helper_name))
+        .find(|candidate| candidate.is_file())
+        .expect("build transfer-core in the test target directory first");
+    cp.set_transfer_core(helper);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/test.bin", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
