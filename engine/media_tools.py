@@ -129,7 +129,7 @@ def _ffmpeg_candidates(custom_path: str):
 
 
 @lru_cache(maxsize=16)
-def _verified_version(path: str, mtime_ns: int, size: int) -> str:
+def _verified_version(path: str, _mtime_ns: int, _size: int) -> str:
     # Cache successes only. A repaired shim should work on the next check.
     version = ffmpeg_version(path)
     if not version:
