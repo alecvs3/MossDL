@@ -210,6 +210,7 @@ class VCRReplaySession:
     def _install_offline_patches(self) -> None:
         assert self.matcher is not None
         matcher = self.matcher
+        from engine.browser_solver import solver_daemon
 
         def fake_http_request(method: str, url: str, **kwargs: Any) -> Any:
             vcr_resp = matcher.match(method, url, _body_to_str(kwargs.get("data"), kwargs.get("json_data")))
@@ -238,6 +239,9 @@ class VCRReplaySession:
         self._stack.enter_context(patch.object(urllib.request.OpenerDirector, "open", new=lambda _s, req, data=None, **_kw: dispatch_urllib(*_extract_urllib_req(req, data))))
         self._stack.enter_context(patch.object(socket, "create_connection", side_effect=blocked_socket))
         self._stack.enter_context(patch("time.sleep", side_effect=lambda *_a, **_kw: None))
+        self._stack.enter_context(patch.object(solver_daemon, "solve_challenge_sync", return_value={
+            "success": False, "error": "Offline VCR does not run browser solvers",
+        }))
         try:
             from curl_cffi import requests as curl_requests
             self._stack.enter_context(patch.object(curl_requests, "request", side_effect=fake_curl_request))

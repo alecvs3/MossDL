@@ -1543,6 +1543,11 @@ pub fn run() {
                 on_cnl_batch,
                 Some(rt_handle),
             ));
+            let name = if cfg!(windows) { "transfer-core.exe" } else { "transfer-core" };
+            if let Some(path) = resolve_helper_binary(app.path().resource_dir().ok().as_ref(),
+                &resolve_workspace_root(app.handle()), "transfer-core", name) {
+                control_plane.set_transfer_core(path);
+            }
             let needs_eager_python = control_plane.needs_eager_python();
             let initial_settings = control_plane
                 .try_handle_native("ui_settings_get", &json!({}), false)

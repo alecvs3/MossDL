@@ -6,19 +6,9 @@ use reqwest::header::{
     RANGE,
 };
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::path::Path;
 use url::Url;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DirectProbeMeta {
-    pub final_url: String,
-    pub filename: String,
-    pub size: Option<u64>,
-    pub accept_ranges: bool,
-    pub content_type: Option<String>,
-}
+include!("direct_meta.rs");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DirectFastPathDecision {
@@ -85,23 +75,6 @@ pub async fn probe_direct_url(client: &reqwest::Client, url: &str) -> DirectFast
         size,
         accept_ranges,
         content_type,
-    })
-}
-
-pub fn build_transfer_core_download_params(
-    task_id: &str,
-    meta: &DirectProbeMeta,
-    destination_dir: &Path,
-) -> serde_json::Value {
-    json!({
-        "url": meta.final_url,
-        "root": destination_dir.to_string_lossy(),
-        "relative_path": meta.filename,
-        "headers": {},
-        "size": meta.size,
-        "known_size": meta.size,
-        "known_accept_ranges": meta.accept_ranges,
-        "transfer_id": task_id,
     })
 }
 

@@ -6,6 +6,11 @@ pub mod aria2_server;
 pub mod dev_log;
 #[cfg(feature = "direct-http")]
 pub mod direct_url;
+#[cfg(not(feature = "direct-http"))]
+#[path = "direct_meta.rs"]
+pub mod direct_url;
+mod direct_transfer;
+mod core_session;
 pub mod disk_ledger;
 pub mod events;
 pub mod livewire;

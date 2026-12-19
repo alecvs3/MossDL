@@ -1,5 +1,8 @@
 //! Native Rust SQLite TaskStore matching `engine/db.py` schema version 8.
 
+#[path = "direct_store.rs"]
+mod direct_store;
+
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};

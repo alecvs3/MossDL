@@ -212,6 +212,7 @@ class EngineTests(unittest.TestCase):
     def test_completed_task_cannot_be_restarted_or_resumed(self):
         service = EngineService(self.artifacts / "terminal-state")
         try:
+            service.dispatch("ui_settings_update", {"settings": {"general": {"autoStart": False}}})
             task = service.dispatch("add_task", {
                 "url": "https://example.test/completed.bin",
                 "destination": str(self.artifacts / "terminal-state-download"),

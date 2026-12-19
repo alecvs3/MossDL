@@ -167,6 +167,8 @@ impl TransformSpec {
 
 #[derive(Deserialize, Clone)]
 struct DownloadParams {
+    #[serde(default)]
+    no_clobber: bool,
     url: String,
     root: String,
     relative_path: String,
@@ -1202,8 +1204,29 @@ struct SingleOutcome {
 }
 
 fn finalize_completed_file(part: &Path, destination: &Path, params: &DownloadParams) -> Result<(), String> {
-    storage::clear_readonly_if_exists(destination);
-    checkpoint::replace(part, destination)?;
+    if params.no_clobber {
+        // Atomic create-if-absent even when another process wins the race.
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            #[link(name = "kernel32")]
+            extern "system" { fn MoveFileW(from: *const u16, to: *const u16) -> i32; }
+            let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+            // SAFETY: both buffers are NUL-terminated and live through the synchronous call.
+            if unsafe { MoveFileW(wide(part).as_ptr(), wide(destination).as_ptr()) } == 0 {
+                return Err(format!("cannot publish download: {}", std::io::Error::last_os_error()));
+            }
+        }
+        #[cfg(not(windows))]
+        std::fs::hard_link(part, destination).map_err(|e| format!("cannot publish download: {e}"))?;
+        #[cfg(not(windows))]
+        if let Err(error) = std::fs::remove_file(part) {
+            eprintln!("[PART_CLEANUP_FAILED] {error}");
+        }
+    } else {
+        storage::clear_readonly_if_exists(destination);
+        checkpoint::replace(part, destination)?;
+    }
     if params.mark_of_the_web.unwrap_or(true) {
         let referrer = params.referrer_url.as_deref().or_else(|| {
             params
@@ -1504,6 +1527,12 @@ async fn download(
         checksum::split(value)?;
     }
     let destination = storage::long_path(&safe_destination(&params.root, &params.relative_path)?);
+    if params.no_clobber && http_guards::is_windows_reserved_name(&params.relative_path) {
+        return Err("reserved destination filename".into());
+    }
+    if params.no_clobber && destination.symlink_metadata().is_ok() {
+        return Err("destination already exists".into());
+    }
     let disk_kind = storage::detect_disk_kind(&destination);
     let disk_cap = storage::recommended_max_connections(disk_kind);
     range_policy::decision(
@@ -2129,6 +2158,9 @@ async fn tunnel_request(
     }
 }
 
+#[path = "../../control-plane/src/control_plane/direct_url.rs"]
+mod direct_url;
+
 fn main() {
     let worker_threads = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -2259,6 +2291,24 @@ async fn async_main() {
                 session::emit(&match result {
                     Ok(widths) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": {"widths": widths}}),
                     Err(message) => error_response(request.id, "INVALID_PARAMS", &message),
+                });
+            }
+            "probe" => {
+                let pool = pool.clone();
+                running.spawn(async move {
+                    let result = async {
+                        let url = request.params["url"].as_str().ok_or("missing url")?;
+                        let client = pool.get(None)?;
+                        match tokio::time::timeout(Duration::from_secs(12),
+                            direct_url::probe_direct_url(&client, url)).await.map_err(|_| "probe timeout")? {
+                            direct_url::DirectFastPathDecision::Ready(meta) => Ok(meta),
+                            direct_url::DirectFastPathDecision::EscalateToPython { reason } => Err(reason),
+                        }
+                    }.await;
+                    session::emit(&match result {
+                        Ok(meta) => serde_json::json!({"jsonrpc":"2.0","id":request.id,"result":meta}),
+                        Err(reason) => error_response(request.id, "PROBE_FAILED", &reason),
+                    });
                 });
             }
             "download" => {

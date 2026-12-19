@@ -245,15 +245,22 @@ def run_multipart_package_chaos(test: unittest.TestCase) -> None:
                                          checksum=f"sha256:{sha256_hex(blob)}", direct_url=url)]
 
                 set_direct_resolver(service, _resolve)
-                task_ids = [
-                    service.dispatch("add_task", {
+                def add_part(idx: int) -> str:
+                    return service.dispatch("add_task", {
                         "url": f"{hoster.base_url}/pkg/ChaosPack.zip.{idx:03d}",
                         "destination": str(dest_dir), "display_name": f"ChaosPack.zip.{idx:03d}",
                         "package_part_count": 4,
                     })["id"]
-                    for idx in range(1, 5)
-                ]
-                for tid in task_ids:
+
+                # Exercise reuse of established host clearance. Distinct parts
+                # challenged while the first solve is still in flight may each
+                # legitimately request a file-specific token.
+                first_id = add_part(1)
+                service.dispatch("download_task", {"id": first_id})
+                wait_until(lambda: service.get_host_session("127.0.0.1").get("cf_clearance") == "chaos-clear",
+                           msg="First part did not establish shared host clearance")
+                task_ids = [first_id, *(add_part(idx) for idx in range(2, 5))]
+                for tid in task_ids[1:]:
                     service.dispatch("download_task", {"id": tid})
                 for tid in task_ids:
                     test.assertEqual(wait_task_states(service, tid, {"completed", "failed"}, timeout=20.0).state, "completed")

@@ -633,7 +633,11 @@ class EngineService:
                         context={"cleared_count": cleared_count},
                     )
             for task in self.store.list():
-                if task.state in {"queued", "pending_probe", "resolving", "preflight", "downloading", "verifying",
+                # Rust reconciles interrupted native tasks before this lazy engine starts.
+                if self._managed_by_rust and task.backend == "rust-direct" and task.state == "downloading":
+                    telemetry_bus.record(level="INFO", subsystem="engine:boot",
+                                         message="Preserving active Rust download", context={"task_id": task.id})
+                elif task.state in {"queued", "pending_probe", "resolving", "preflight", "downloading", "verifying",
                                   "postprocessing", "retrying"}:
                     # Nothing starts on its own after a relaunch: unfinished downloads
                     # come back paused with their progress (partial file, segment

@@ -25,14 +25,15 @@ pub enum RouteDecision {
 pub struct RustControlPlane {
     data_dir: PathBuf,
     _instance_lock: Option<EngineInstanceLock>,
-    store: RwLock<Option<RustTaskStore>>,
+    store: RwLock<Option<Arc<RustTaskStore>>>,
+    direct: super::direct_transfer::RustDirectTransferHost,
     cnl: CnlServer,
     aria2: Aria2Server,
     tutorial_demo: TutorialDemoServer,
     events: Arc<ControlPlaneEventHub>,
     dev_log: Arc<DevLogSink>,
     livewire: Option<Arc<LiveWireHub>>,
-    disk_ledger: DiskLedger,
+    disk_ledger: Arc<DiskLedger>,
 }
 
 impl RustControlPlane {
@@ -171,15 +172,20 @@ impl RustControlPlane {
         Self {
             data_dir,
             _instance_lock: instance_lock,
-            store: RwLock::new(store),
+            store: RwLock::new(store.map(Arc::new)),
+            direct: Default::default(),
             cnl,
             aria2,
             tutorial_demo,
             events: Arc::new(ControlPlaneEventHub::new(emitter)),
             dev_log,
             livewire,
-            disk_ledger: DiskLedger::with_default_margin(),
+            disk_ledger: Arc::new(DiskLedger::with_default_margin()),
         }
+    }
+
+    pub fn set_transfer_core(&self, path: PathBuf) {
+        self.direct.path.set(path).expect("transfer-core configured twice");
     }
 
     pub fn data_dir(&self) -> &Path { &self.data_dir }
@@ -202,7 +208,7 @@ impl RustControlPlane {
             if let Ok(st) = RustTaskStore::open(&db_path) {
                 let enable_cnl = cnl_enabled_in_store(&st);
                 if let Ok(mut guard) = self.store.write() {
-                    *guard = Some(st);
+                    *guard = Some(Arc::new(st));
                 }
                 if enable_cnl {
                     let _ = self.cnl.start();
@@ -260,6 +266,15 @@ impl RustControlPlane {
             }
             _ => {}
         }
+        if self.direct.path.get().is_some() && matches!(method,
+            "download_task" | "resume_task" | "pause_task" | "retry_task" | "cancel_task" | "delete_task") {
+            let guard = self.store.read().map_err(|_| "store poisoned")?;
+            if let Some(store) = guard.as_ref() {
+                if let Some(decision) = self.direct.control(store, &self.events, &self.disk_ledger, method, params)? {
+                    return Ok(decision);
+                }
+            }
+        }
         if python_running {
             if matches!(method, "update_settings" | "ui_settings_update") {
                 self.sync_cnl_from_patch(params.get("settings").unwrap_or(params));
@@ -302,6 +317,9 @@ impl RustControlPlane {
         };
 
         match method {
+            "intake_analyze" | "inspect_url" | "add_task" if self.direct.path.get().is_some() => {
+                self.direct.intake(store, method, params)
+            }
             "ui_snapshot" => Ok(RouteDecision::Handled(snapshot::build_ui_snapshot(store, params, self.cnl.status(), true)?)),
             "api_info" => Ok(RouteDecision::Handled(native_api_info())),
             "list_events" => {
@@ -558,7 +576,7 @@ impl RustControlPlane {
                     .store
                     .read()
                     .ok()
-                    .and_then(|g| g.as_ref().map(cnl_enabled_in_store))
+                    .and_then(|g| g.as_deref().map(cnl_enabled_in_store))
                     .unwrap_or(true);
                 Some(if enabled { self.cnl.start() } else { self.cnl.status() })
             }

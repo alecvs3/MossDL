@@ -1,0 +1,98 @@
+//! One long-lived transfer-core process. Replies may arrive out of order.
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
+};
+
+type Pending = Arc<Mutex<HashMap<String, Sender<Value>>>>;
+pub(super) struct CoreSession {
+    child: Child,
+    pending: Pending,
+    next: u64,
+}
+
+impl CoreSession {
+    pub fn spawn(path: &Path) -> Result<Self, String> {
+        let mut command = Command::new(path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        let pending: Pending = Default::default();
+        let replies = pending.clone();
+        std::thread::spawn(move || {
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    eprintln!("[DIRECT_CORE_INVALID_FRAME]");
+                    break;
+                };
+                let mut map = replies.lock().unwrap();
+                if msg["method"] == "progress" {
+                    if let Some(tx) = msg["params"]["transfer_id"]
+                        .as_str()
+                        .and_then(|id| map.get(id))
+                    {
+                        let _ = tx.send(msg);
+                    }
+                } else if let Some(tx) = msg["id"].as_str().and_then(|id| map.remove(id)) {
+                    let _ = tx.send(msg);
+                }
+            }
+            replies.lock().unwrap().clear();
+        });
+        Ok(Self {
+            child,
+            pending,
+            next: 0,
+        })
+    }
+    pub fn exited(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
+    pub fn request(&mut self, method: &str, params: Value) -> Result<Receiver<Value>, String> {
+        self.next += 1;
+        let id = if method == "download" {
+            params["transfer_id"]
+                .as_str()
+                .ok_or("missing transfer id")?
+                .to_owned()
+        } else {
+            format!("rpc-{}", self.next)
+        };
+        let (tx, rx) = mpsc::channel();
+        let mut pending = self.pending.lock().unwrap();
+        if pending.contains_key(&id) {
+            return Err("transfer already active".into());
+        }
+        pending.insert(id.clone(), tx);
+        // The reader must be able to drain stdout even if the stdin pipe fills.
+        drop(pending);
+        let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        if let Err(e) = writeln!(self.child.stdin.as_mut().unwrap(), "{request}") {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(e.to_string());
+        }
+        Ok(rx)
+    }
+}
+impl Drop for CoreSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

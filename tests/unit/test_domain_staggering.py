@@ -21,6 +21,8 @@ class TestDomainStaggering(unittest.IsolatedAsyncioTestCase):
         self.temp_dir = TemporaryDirectory()
         self.data_dir = Path(self.temp_dir.name)
         self.service = EngineService(self.data_dir)
+        # The test drives resolution itself. Disable automatic dispatcher admission.
+        self.service.dispatch("ui_settings_update", {"settings": {"general": {"autoStart": False}}})
 
     async def asyncTearDown(self) -> None:
         self.service.close()

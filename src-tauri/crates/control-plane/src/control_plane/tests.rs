@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[path = "direct_tests.rs"]
+mod direct_tests;
+
 fn temp_test_dir(label: &str) -> PathBuf {
     let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -54,6 +57,7 @@ fn create_v8_db(db_path: &PathBuf) -> Connection {
           created_at REAL NOT NULL DEFAULT 1700000000.0,
           updated_at REAL NOT NULL DEFAULT 1700000000.0
         );
+        CREATE TABLE download_history(task_id TEXT PRIMARY KEY, finished_at REAL NOT NULL, record_json TEXT NOT NULL);
         CREATE TABLE queues (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
           paused INTEGER NOT NULL DEFAULT 0, max_active INTEGER, start_hour INTEGER,
