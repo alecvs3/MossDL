@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -97,14 +98,21 @@ def collect_github() -> dict[str, Any]:
     """Fetch GitHub repo stats, 14-day traffic, stargazer history, and release installers."""
     try:
         repo = _gh_api()
-        views = _gh_api("/traffic/views")
-        clones = _gh_api("/traffic/clones")
-        referrers = _gh_api("/traffic/popular/referrers")
-        paths = _gh_api("/traffic/popular/paths")
         pages = _gh_api("/releases?per_page=100", paginate=True)
         releases_raw = [rel for page in pages for rel in page]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         return _empty_github(str(exc))
+
+    try:
+        views = _gh_api("/traffic/views")
+        clones = _gh_api("/traffic/clones")
+        referrers = _gh_api("/traffic/popular/referrers")
+        paths = _gh_api("/traffic/popular/paths")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        logging.warning("Repository traffic unavailable, retaining public metrics: %s", exc)
+        # D1 traffic fields are NOT NULL. Reserve -1 for unavailable counts.
+        views = clones = {"count": -1, "uniques": -1}
+        referrers = paths = []
 
     try:
         star_pages = _gh_api(

@@ -186,10 +186,16 @@ def write_snapshot_to_d1(
         snapshot["ext_zips"], snapshot["amo_daily_users"], snapshot["amo_weekly_dls"],
     ]
 
+    # A limited CI rerun must preserve traffic from a complete same-day snapshot.
+    updates = ", ".join(
+        f"{col} = CASE WHEN excluded.{col} < 0 THEN {col} ELSE excluded.{col} END"
+        for col in snap_cols.split(", ")[1:]
+    )
+    conflict = f"ON CONFLICT(day) DO UPDATE SET {updates}"
     if token:
         _d1_rest_execute(
-            f"INSERT OR REPLACE INTO github_daily_snapshots ({snap_cols}) "
-            f"VALUES ({', '.join('?' for _ in snap_vals)})",
+            f"INSERT INTO github_daily_snapshots ({snap_cols}) "
+            f"VALUES ({', '.join('?' for _ in snap_vals)}) {conflict}",
             snap_vals,
             token,
         )
@@ -202,7 +208,7 @@ def write_snapshot_to_d1(
         return "rest"
 
     val_sql = ", ".join(_sql_quote(v) if isinstance(v, str) else str(int(v)) for v in snap_vals)
-    statements = [f"INSERT OR REPLACE INTO github_daily_snapshots ({snap_cols}) VALUES ({val_sql});"]
+    statements = [f"INSERT INTO github_daily_snapshots ({snap_cols}) VALUES ({val_sql}) {conflict};"]
     for ref in referrers:
         statements.append(
             "INSERT OR REPLACE INTO github_referrers_daily (day, referrer, views, uniques) "
