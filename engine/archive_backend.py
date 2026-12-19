@@ -63,8 +63,6 @@ def find_archive_worker() -> Path | None:
     worker_name = "archive-worker.exe" if os.name == "nt" else "archive-worker"
     candidates.extend(
         [
-            Path.cwd() / "src-tauri" / "target" / "release" / worker_name,
-            Path.cwd() / "src-tauri" / "target" / "debug" / worker_name,
             Path(__file__).resolve().parents[1] / "src-tauri" / "target" / "release" / worker_name,
             Path(__file__).resolve().parents[1] / "src-tauri" / "target" / "debug" / worker_name,
         ]

@@ -10,6 +10,7 @@ import os
 import platform
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,12 +23,37 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from . import route_http
+from .archive_backend import find_archive_worker
+from .platform import run_subprocess
 from .component_download import download_verified
 from .ffmpeg_wheels import WHEELS
 from .media_tools import ffmpeg_version, ytdlp_version
 
 log = logging.getLogger(__name__)
 PACKAGES = ("yt-dlp", "yt-dlp-ejs", "gallery-dl")
+
+
+def _rar_status():
+    """Ask the extraction worker which executable it will use, including user overrides."""
+    worker = find_archive_worker()
+    if not worker:
+        raise RuntimeError("Archive worker unavailable")
+    result = run_subprocess([str(worker), "--seven-zip-path"], capture_output=True, host_env=True,
+                            encoding="utf-8", timeout=5, check=True)
+    path = json.loads(result.stdout)
+    if not path:
+        return {"available": False}
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        raise ValueError("Invalid 7-Zip path from archive worker")
+    try:
+        info = run_subprocess([path, "i"], host_env=True, capture_output=True, timeout=5, check=True)
+        formats = set(re.findall(rb"\bRar5?\b", info.stdout))
+        if formats == {b"Rar", b"Rar5"}:
+            return {"available": True, "path": path}
+        log.warning("7-Zip lacks RAR support", extra={"candidate": path})
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("7-Zip check failed: %s", exc, extra={"candidate": path})
+    return {"available": False, "path": path}
 
 
 def _installed(name):
@@ -131,6 +157,8 @@ class MediaComponents:
             self.request({"action": "update"})
 
     def request(self, params):
+        if params.get("action") == "rar_status":
+            return _rar_status()
         with self.lock:
             action = params.get("action", "status")
             if action == "auto":

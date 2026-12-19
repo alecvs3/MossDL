@@ -5,10 +5,11 @@ from __future__ import annotations
 import datetime
 import importlib.metadata
 import importlib.util
+import logging
 import os
 import re
-import shutil
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -100,48 +101,76 @@ def normalize_media_options(raw: dict[str, Any] | None, defaults: dict[str, Any]
     return result
 
 
-def find_ffmpeg(custom_path: str = "") -> str | None:
-    """Locate a usable ffmpeg binary (custom path first, then PATH / common dirs)."""
-    candidates: list[str] = []
-    if custom_path:
-        p = Path(custom_path.strip().strip('"'))
-        if p.is_dir():
-            candidates.append(str(p / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")))
-        else:
-            candidates.append(str(p))
+def _ffmpeg_candidates(custom_path: str):
+    name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    if raw := custom_path.strip().strip('"'):
+        custom = Path(raw).expanduser()
+        yield custom / name if custom.is_dir() else custom
     if root := os.environ.get("MOSSDL_MEDIA_DIR"):
-        candidates.append(str(Path(root) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")))
-    found = shutil.which("ffmpeg")
-    if found:
-        candidates.append(found)
+        yield Path(root) / name
+    # Skip empty and relative PATH entries. Never probe the launch directory implicitly.
+    for entry in os.get_exec_path():
+        folder = Path(entry.strip('"'))
+        if folder.is_absolute():
+            yield folder / name
     if os.name == "nt":
-        for extra in (
-            Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
-            Path("C:/ffmpeg/bin/ffmpeg.exe"),
-            Path("C:/ProgramData/chocolatey/bin/ffmpeg.exe"),
-        ):
-            if extra.is_file():
-                candidates.append(str(extra))
-    for cand in candidates:
-        if cand and Path(cand).is_file():
-            return str(Path(cand).resolve())
-    return None
+        if local := os.environ.get("LOCALAPPDATA"):
+            yield Path(local) / "Microsoft/WinGet/Links" / name
+        if home := os.environ.get("USERPROFILE"):
+            yield Path(home) / "scoop/shims" / name
+        yield Path(os.environ.get("ProgramData", "C:/ProgramData")) / "chocolatey/bin" / name
+        yield Path("C:/ffmpeg/bin") / name
+        for key in ("ProgramFiles", "ProgramFiles(x86)"):
+            if base := os.environ.get(key):
+                yield Path(base) / "FFmpeg/bin" / name
+    else:
+        for folder in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/opt/local/bin"):
+            yield Path(folder) / name
+
+
+@lru_cache(maxsize=16)
+def _verified_version(path: str, mtime_ns: int, size: int) -> str:
+    # Cache successes only. A repaired shim should work on the next check.
+    version = ffmpeg_version(path)
+    if not version:
+        raise ValueError("FFmpeg version check failed")
+    return version
+
+
+def _discover_ffmpeg(custom_path: str) -> tuple[str | None, str | None]:
+    seen = set()
+    for candidate in _ffmpeg_candidates(custom_path):
+        try:
+            if candidate not in seen and candidate.is_file():
+                seen.add(candidate)
+                path = candidate.resolve(strict=True)
+                stat = path.stat()
+                return str(path), _verified_version(str(path), stat.st_mtime_ns, stat.st_size)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logging.getLogger(__name__).warning("FFmpeg candidate rejected: %s (%s)", candidate, exc,
+                                                extra={"candidate": str(candidate), "reason": str(exc)})
+    return None, None
+
+
+def find_ffmpeg(custom_path: str = "") -> str | None:
+    return _discover_ffmpeg(custom_path)[0]
 
 
 def ffmpeg_version(ffmpeg_path: str) -> str | None:
     try:
         proc = run_subprocess(
             [ffmpeg_path, "-version"],
+            host_env=True,
             capture_output=True,
-            text=True,
+            text=True, errors="replace",
             timeout=5,
         )
         first = (proc.stdout or "").splitlines()[:1]
         if first and proc.returncode == 0:
             m = re.search(r"ffmpeg version\s+([^\s]+)", first[0], re.I)
             return m.group(1) if m else None
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.getLogger(__name__).warning("FFmpeg probe failed: %s", exc)
     return None
 
 
@@ -175,8 +204,7 @@ def media_capabilities(custom_ffmpeg_path: str = "") -> dict[str, Any]:
     """Return local media capabilities without touching the network."""
     yt_ver = ytdlp_version()
     yt_age = _ytdlp_age_days(yt_ver)
-    ff_path = find_ffmpeg(custom_ffmpeg_path)
-    ff_ver = ffmpeg_version(ff_path) if ff_path else None
+    ff_path, ff_ver = _discover_ffmpeg(custom_ffmpeg_path)
     has_ff = bool(ff_path)
     return {
         "gallery_dl_available": importlib.util.find_spec("gallery_dl") is not None,
@@ -264,6 +292,7 @@ def run_media_postprocess(
     try:
         run_subprocess(
             cmd,
+            host_env=True,
             check=True,
             capture_output=True,
             text=True,
@@ -342,7 +371,7 @@ def run_hls_download(
     cmd.append(str(tmp_out))
 
     try:
-        run_subprocess(cmd, check=True, capture_output=True, text=True)
+        run_subprocess(cmd, host_env=True, check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
         if tmp_out.exists():
             try:

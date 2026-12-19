@@ -61,10 +61,41 @@ class MediaComponentsTests(unittest.TestCase):
             self.assertEqual(binary.read_bytes(), b"old")
             self.manager._ffmpeg()
         self.assertEqual(binary.read_bytes(), b"new")
-        self.assertEqual(find_ffmpeg(), str(binary))
         custom = self.root / "custom"
         custom.touch()
-        self.assertEqual(find_ffmpeg(str(custom)), str(custom))
+        with patch("engine.media_tools.ffmpeg_version", return_value="9"):
+            self.assertEqual(find_ffmpeg(), str(binary))
+            self.assertEqual(find_ffmpeg(str(custom)), str(custom))
+
+    def test_invalid_binary_falls_through_and_all_invalid_means_missing(self):
+        from engine.media_tools import media_capabilities
+        bad, good = self.root / "bad", self.root / "good"
+        bad.touch()
+        good.touch()
+        with patch("engine.media_tools._ffmpeg_candidates", return_value=[bad, good]), patch(
+            "engine.media_tools.ffmpeg_version", side_effect=[None, "9"]
+        ):
+            self.assertEqual(find_ffmpeg(), str(good))
+        with patch("engine.media_tools._ffmpeg_candidates", return_value=[bad]):
+            caps = media_capabilities()
+            self.assertFalse(caps["ffmpeg_available"])
+            self.assertFalse(caps["supports_dash_mux"])
+
+    def test_rar_requires_worker_discovery_and_both_decoders(self):
+        result = media.subprocess.CompletedProcess
+        path = str(self.root / "7z")
+        def check():
+            return self.manager.request({"action": "rar_status"})["available"]
+        with patch.object(media, "find_archive_worker", return_value=self.root / "worker"), patch.object(
+            media, "run_subprocess", side_effect=[
+                result([], 0, "null"),
+                result([], 0, json.dumps(path)), result([], 0, b"Rar"),
+                result([], 0, json.dumps(path)), result([], 0, b"Rar Rar5"),
+            ]
+        ):
+            self.assertFalse(check())
+            self.assertFalse(check())
+            self.assertTrue(check())
 
     def test_damaged_update_falls_back(self):
         wheel = self.root / "gallery_dl-999-py3-none-any.whl"

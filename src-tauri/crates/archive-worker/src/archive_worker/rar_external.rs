@@ -50,7 +50,7 @@ pub fn seven_zip() -> Option<PathBuf> {
         } else {
             &["7zz", "7z", "7za"]
         };
-        for dir in std::env::split_paths(&path) {
+        for dir in std::env::split_paths(&path).filter(|dir| dir.is_absolute()) {
             for bin in names {
                 candidates.push(dir.join(bin));
             }

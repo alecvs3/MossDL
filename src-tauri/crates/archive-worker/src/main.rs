@@ -1058,6 +1058,10 @@ fn response_err(id: serde_json::Value, message: String) -> RpcResponse {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--seven-zip-path")) {
+        println!("{}", serde_json::json!(rar_external::seven_zip()));
+        return;
+    }
     let stdin = io::stdin();
     let output = Arc::new(Mutex::new(io::stdout()));
     let cancellations: Arc<Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>> =

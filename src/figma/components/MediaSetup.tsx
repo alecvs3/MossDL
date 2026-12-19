@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { engine, getMediaCapabilities, type MediaCapabilities } from "../../api";
+import { ArchiveSetup } from "./ArchiveSetup";
 import { Toggle } from "../ui/SettingsControls";
 
 type Status = {
@@ -79,6 +80,7 @@ export function MediaSetup({ caps, refresh, compact = false }: {
         {tools && !tools.ffmpeg_available && <button className="btn-accent ui-primary" type="button"
           disabled={busy || !status} onClick={() => void request("ffmpeg")}>{t(status?.action === "ffmpeg" && status.error ? "common.retry" : "mediaSetup.install")}</button>}
       </section>}
+      {!compact && <ArchiveSetup />}
       {!compact && <section className="setup-card setup-option">
         <div><strong>{t("mediaSetup.auto")}</strong><p>{t("mediaSetup.autoSub")}</p></div>
         {status && <Toggle label={t("mediaSetup.auto")} on={status.auto} disabled={busy}
