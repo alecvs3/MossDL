@@ -19,8 +19,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from seo_analytics import CLOUDFLARE_ACCOUNT_ID, D1_DATABASE, DEFAULT_OUTPUT_DIR, WEBSITE_DIR  # noqa: E402
-from seo_analytics.collect import collect_github  # noqa: E402
-from seo_analytics.extensions import collect_extension_stats  # noqa: E402
+from seo_analytics.github import collect_github  # noqa: E402
+from seo_analytics.firefox import fetch_firefox_amo  # noqa: E402
 from seo_analytics.snapshots import compute_github_deltas  # noqa: E402
 
 D1_DATABASE_ID = "61b789c6-9bae-419c-b8ea-ebf2019e3e48"
@@ -221,7 +221,8 @@ def run_cli(argv: list[str] | None = None) -> int:
     gh = collect_github()
     if not gh.get("available"):
         print(f"Warning: GitHub API unavailable ({gh.get('error', 'unknown error')})", file=sys.stderr)
-    ext = collect_extension_stats()
+        return 1
+    ext = {"firefox_amo": fetch_firefox_amo()}
     snapshot, referrers = build_snapshot_row(gh, ext)
     history = upsert_history_jsonl(snapshot, referrers, history_path=args.history_path)
     deltas = compute_github_deltas(history)
