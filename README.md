@@ -32,6 +32,8 @@
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/brand/demo-poster.png">
+  <source media="(max-width: 768px) and (prefers-color-scheme: light)" srcset="docs/brand/demo-light-mobile.webp">
+  <source media="(max-width: 768px)" srcset="docs/brand/demo-dark-mobile.webp">
   <source type="image/avif" media="(prefers-color-scheme: light)" srcset="docs/brand/demo-light.avif">
   <source type="image/avif" media="(prefers-color-scheme: dark)" srcset="docs/brand/demo-dark.avif">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/demo-light.gif">
