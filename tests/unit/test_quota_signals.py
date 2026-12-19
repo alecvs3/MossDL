@@ -14,6 +14,9 @@ class QuotaSignals(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.service = EngineService(temp.name)
         self.addCleanup(self.service.close)
+        # These tests invoke _run_task_async directly; pause the background pump
+        # so it cannot race on queued tasks and record a second route attempt.
+        self.service._engine_paused = True
         self.task = DownloadTask("https://storage.test/file.zip", temp.name, size=100)
         self.service.store.save(self.task)
 
