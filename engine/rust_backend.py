@@ -23,6 +23,10 @@ ROUTE_KINDS = ("direct", "system_vpn", "wireguard", "http_proxy", "socks5", "doc
 SUPPORTED_TRANSFORMS = frozenset({"mega-ctr"})
 
 
+class HlsUnsupportedError(RuntimeError):
+    """Raised when transfer-core declines an HLS playlist so the engine can fall back to FFmpeg."""
+
+
 def signal_from_core_error(message: str) -> TransportSignal | None:
     """Parse a structured transfer-core error string into a transport signal.
 
@@ -372,3 +376,67 @@ class RustTransferBackend:
         if progress and last_reported_bytes != actual_bytes:
             progress(actual_bytes)
         return path
+
+    def download_hls(
+        self,
+        url: str,
+        root: Path,
+        relative_path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        route_profile: dict | None = None,
+        max_segments: int | None = None,
+        preferred_bandwidth: int | None = None,
+        progress: Callable[[int], None] | None = None,
+        control=None,
+    ) -> tuple[Path, dict]:
+        """Download a VOD HLS playlist concurrently via transfer-core with full route/pause/cancel support."""
+        if control and control.cancel.is_set():
+            raise DownloadCanceled("transfer canceled")
+        root_path = Path(root).resolve()
+        params = {
+            "url": url,
+            "root": str(root_path),
+            "relative_path": relative_path,
+            "headers": dict(headers or {}),
+            "proxy": self.route_proxy(route_profile),
+            "max_segments": max(1, int(max_segments or self.max_segments)),
+            "max_retries": self.max_retries,
+            "bandwidth_bytes_per_second": self.bandwidth_rate,
+            "preferred_bandwidth": preferred_bandwidth,
+        }
+        transfer_id, inbox = rust_session.session().start_download(params, method="hls_download")
+        register_wakeup = getattr(control, "register_wakeup", None) if control is not None else None
+        try:
+            response = rust_session.wait_for_result(
+                inbox,
+                progress=progress,
+                should_pause=lambda: bool(control and control.pause.is_set()),
+                should_cancel=lambda: bool(control and control.cancel.is_set()),
+                request_stop=lambda cancel: rust_session.session().stop(transfer_id, cancel=cancel),
+                register_wakeup=register_wakeup,
+            )
+        finally:
+            rust_session.session().finish(transfer_id)
+        if not response:
+            raise RuntimeError(rust_session.session().stderr_tail().strip()
+                               or "Rust transfer-core returned no response for HLS download")
+        error = response.get("error") or {}
+        code = error.get("code")
+        message = error.get("message", "Rust HLS transfer failed")
+        if code == "PAUSED":
+            raise DownloadPaused("transfer paused")
+        if code == "CANCELED":
+            raise DownloadCanceled("transfer canceled")
+        if code == "HLS_UNSUPPORTED":
+            raise HlsUnsupportedError(message)
+        if error:
+            signal = signal_from_core_error(message)
+            if signal is not None:
+                raise TransportSignalError(signal, message)
+            raise RuntimeError(message)
+        result = response.get("result") or {}
+        out_path = Path(result.get("path", ""))
+        if not out_path.is_file():
+            raise RuntimeError("Rust transfer-core reported a missing HLS output")
+        return out_path, result

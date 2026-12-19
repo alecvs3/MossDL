@@ -9,7 +9,7 @@ use crate::control_plane::aria2_rpc::{self, AuthLimiter};
 use crate::control_plane::store::RustTaskStore;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,7 @@ pub struct Aria2Config {
 struct InnerState {
     running: bool,
     bound_port: u16,
+    bound_addr: Option<SocketAddr>,
     host: String,
     allow_origin_all: bool,
     error: Option<String>,
@@ -52,6 +53,7 @@ impl Aria2Server {
             state: Mutex::new(InnerState {
                 running: false,
                 bound_port: 0,
+                bound_addr: None,
                 host: DEFAULT_ARIA2_HOST.to_string(),
                 allow_origin_all: false,
                 error: None,
@@ -92,8 +94,8 @@ impl Aria2Server {
             s.error = Some(msg.clone());
             msg
         })?;
-        let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
-        let _ = listener.set_nonblocking(true);
+        let local_addr = listener.local_addr().ok();
+        let bound_port = local_addr.map(|a| a.port()).unwrap_or(cfg.port);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop_flag);
@@ -102,30 +104,37 @@ impl Aria2Server {
         let secret = cfg.secret.clone();
         let allow_origin_all = cfg.allow_origin_all;
 
-        let handle = std::thread::spawn(move || {
-            while !stop_clone.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((stream, peer)) => {
-                        let _ = handle_connection(
-                            stream,
-                            &peer.ip().to_string(),
-                            &db_path,
-                            &secret,
-                            allow_origin_all,
-                            &limiter,
-                        );
+        let handle = std::thread::Builder::new()
+            .name("aria2-rpc-server".into())
+            .spawn(move || {
+                let mut cached_store: Option<RustTaskStore> = None;
+                while !stop_clone.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, peer)) => {
+                            if stop_clone.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let _ = handle_connection(
+                                stream,
+                                &peer.ip().to_string(),
+                                &db_path,
+                                &mut cached_store,
+                                &secret,
+                                allow_origin_all,
+                                &limiter,
+                            );
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(25));
-                    }
-                    Err(_) => break,
                 }
-            }
-        });
+            })
+            .map_err(|e| format!("failed to spawn aria2 server thread: {e}"))?;
 
         s.running = true;
         s.host = cfg.host;
         s.bound_port = bound_port;
+        s.bound_addr = local_addr;
         s.allow_origin_all = allow_origin_all;
         s.error = None;
         s.stop_flag = Some(stop_flag);
@@ -140,14 +149,23 @@ impl Aria2Server {
     }
 
     pub fn stop(&self) -> Value {
-        let (flag, handle) = {
+        let (flag, bound_addr, handle) = {
             let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
             s.running = false;
             s.bound_port = 0;
-            (s.stop_flag.take(), s.handle.take())
+            (s.stop_flag.take(), s.bound_addr.take(), s.handle.take())
         };
         if let Some(f) = flag {
             f.store(true, Ordering::Release);
+        }
+        if let Some(addr) = bound_addr {
+            // Wake blocking `listener.accept()` immediately without polling.
+            let wake_addr = if addr.ip().is_unspecified() {
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port())
+            } else {
+                addr
+            };
+            let _ = TcpStream::connect_timeout(&wake_addr, Duration::from_millis(200));
         }
         if let Some(h) = handle {
             let _ = h.join();
@@ -166,6 +184,7 @@ fn handle_connection(
     mut stream: TcpStream,
     peer_ip: &str,
     db_path: &PathBuf,
+    cached_store: &mut Option<RustTaskStore>,
     secret: &str,
     allow_origin_all: bool,
     limiter: &AuthLimiter,
@@ -233,9 +252,19 @@ fn handle_connection(
         }
     };
 
-    let tasks = RustTaskStore::open(db_path)
-        .and_then(|s| s.list_tasks())
-        .unwrap_or_default();
+    let tasks = if let Some(ref store) = cached_store {
+        store.list_tasks().unwrap_or_default()
+    } else if let Ok(store) = RustTaskStore::open(db_path) {
+        match store.list_tasks() {
+            Ok(list) => {
+                *cached_store = Some(store);
+                list
+            }
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
 
     let (status_line, response_val) = match parsed {
         Value::Array(items) => {

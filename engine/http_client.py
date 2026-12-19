@@ -22,12 +22,27 @@ from http.client import HTTPMessage
 from io import BytesIO
 from typing import Any, Callable, Iterator, List, Optional, Union
 
-try:
-    from curl_cffi import requests as curl_requests
-    _HAVE_CURL_CFFI = True
-except ImportError:
-    curl_requests = None
-    _HAVE_CURL_CFFI = False
+curl_requests: Any = None
+_HAVE_CURL_CFFI: Optional[bool] = None
+_CURL_IMPORT_LOCK = threading.Lock()
+
+
+def _ensure_curl_cffi() -> bool:
+    """Lazily import curl_cffi on first HTTP request to keep Python boot fast."""
+    global curl_requests, _HAVE_CURL_CFFI
+    if _HAVE_CURL_CFFI is not None:
+        return _HAVE_CURL_CFFI
+    with _CURL_IMPORT_LOCK:
+        if _HAVE_CURL_CFFI is not None:
+            return _HAVE_CURL_CFFI
+        try:
+            from curl_cffi import requests as _curl_requests
+            curl_requests = _curl_requests
+            _HAVE_CURL_CFFI = True
+        except ImportError:
+            curl_requests = None
+            _HAVE_CURL_CFFI = False
+        return _HAVE_CURL_CFFI
 
 from . import route_http
 from .stream_executor import StreamExecutor
@@ -169,6 +184,7 @@ clearance_cache = ClearanceCache()
 # else keeps sharing the default one.
 _SESSION_POOL: "collections.OrderedDict[tuple[str, str], Any]" = collections.OrderedDict()
 _SESSION_LOCK = threading.Lock()
+_SHARED_STREAM_EXECUTOR: Optional[StreamExecutor] = None
 
 _SHARED_SESSION_KEY = ""
 
@@ -178,10 +194,23 @@ _SHARED_SESSION_KEY = ""
 _MAX_KEYED_SESSIONS = 64
 
 
+def _get_stream_executor_locked() -> StreamExecutor:
+    global _SHARED_STREAM_EXECUTOR
+    if _SHARED_STREAM_EXECUTOR is None:
+        _SHARED_STREAM_EXECUTOR = StreamExecutor(max_workers=16, thread_name_prefix="curl-stream")
+    return _SHARED_STREAM_EXECUTOR
+
+
 def _get_session(impersonate: str, session_key: str = _SHARED_SESSION_KEY) -> Any:
-    if not _HAVE_CURL_CFFI:
+    if not _ensure_curl_cffi():
         return None
-    pool_key = (impersonate, session_key or _SHARED_SESSION_KEY)
+    # curl_cffi.requests.Session wraps a libcurl easy handle / cookie jar that
+    # is NOT thread-safe under concurrent perform() calls (causes Windows
+    # 0xc0000374 heap corruption). Scope the default shared pool per-thread so
+    # sequential multi-step plugin flows on a worker still share TCP/TLS and
+    # cookies, while concurrent workers never collide on the same handle.
+    effective_key = session_key or f"__tid:{threading.get_ident()}"
+    pool_key = (impersonate, effective_key)
     with _SESSION_LOCK:
         session = _SESSION_POOL.get(pool_key)
         if session is None:
@@ -189,11 +218,26 @@ def _get_session(impersonate: str, session_key: str = _SHARED_SESSION_KEY) -> An
                 session = curl_requests.Session(impersonate=impersonate)
             except Exception:
                 session = curl_requests.Session()
-            session._executor = StreamExecutor()
+            session._executor = _get_stream_executor_locked()
             _SESSION_POOL[pool_key] = session
         _SESSION_POOL.move_to_end(pool_key)
         _evict_keyed_sessions_locked()
         return session
+
+
+def _new_stream_session(impersonate: str, base_session: Any) -> Any:
+    """Create a dedicated curl_cffi Session for stream=True so background curl.perform() never collides with pooled requests."""
+    try:
+        sess = curl_requests.Session(impersonate=impersonate)
+    except Exception:
+        sess = curl_requests.Session()
+    sess._executor = _get_stream_executor_locked()
+    try:
+        if base_session is not None and getattr(base_session, "cookies", None):
+            sess.cookies.update(base_session.cookies)
+    except Exception:
+        pass
+    return sess
 
 
 def _evict_keyed_sessions_locked() -> None:
@@ -227,6 +271,7 @@ def drop_session(session_key: str) -> None:
 
 def close_sessions() -> None:
     """Close the persistent session pool (idempotent; used on engine shutdown)."""
+    global _SHARED_STREAM_EXECUTOR
     with _SESSION_LOCK:
         for session in _SESSION_POOL.values():
             try:
@@ -234,6 +279,13 @@ def close_sessions() -> None:
             except Exception:
                 pass
         _SESSION_POOL.clear()
+        executor = _SHARED_STREAM_EXECUTOR
+        _SHARED_STREAM_EXECUTOR = None
+    if executor is not None:
+        try:
+            executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
 
 
 class HttpResponseAdapter:
@@ -385,12 +437,13 @@ def request(
 
     t0 = time.perf_counter()
 
-    if _HAVE_CURL_CFFI:
+    if _ensure_curl_cffi():
         try:
             session = _get_session(impersonate, session_key)
             if session is None:
                 raise RuntimeError("curl_cffi session unavailable")
-            resp = session.request(
+            exec_session = _new_stream_session(impersonate, session) if stream else session
+            resp = exec_session.request(
                 method=method,
                 url=url,
                 data=data if json_data is None else None,

@@ -274,11 +274,15 @@ def run_multipart_package_chaos(test: unittest.TestCase) -> None:
                     and e["payload"]["user_challenge"].get("waiting_storage_slot")
                     for e in events
                 ))
-                out_dir = dest_dir / "ChaosPack" / "extracted"
+                package_dir = Path(jobs[0]["output_directory"])
+                test.assertEqual(package_dir.parent.resolve(), dest_dir.resolve())
+                test.assertEqual(package_dir.name.casefold(), "chaospack")
+                out_dir = package_dir / "extracted"
                 test.assertEqual((out_dir / "hello.txt").read_bytes(), hello_bytes)
                 test.assertEqual(sha256_hex((out_dir / "data.bin").read_bytes()), sha256_hex(bin_bytes))
                 for idx in range(1, 5):
                     test.assertFalse((dest_dir / f"ChaosPack.zip.{idx:03d}").exists())
+                    test.assertFalse((package_dir / f"ChaosPack.zip.{idx:03d}").exists())
                 assert_zero_orphans(dest_dir)
             finally:
                 solver_daemon.solve_challenge_sync = orig_sync  # type: ignore[assignment]

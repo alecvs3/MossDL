@@ -1,6 +1,7 @@
 pub use mossdl_control_plane::{cnl, control_plane};
 use mossdl_control_plane::control_plane::events::EventEmitter;
 use mossdl_control_plane::control_plane::router::{RouteDecision, RustControlPlane};
+use mossdl_control_plane::control_plane::store::RustTaskStore;
 use mossdl_native_host as native_host;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{path::BaseDirectory, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
@@ -25,9 +26,166 @@ use rpc_bridge::{EngineProcess, EngineState};
 
 static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static WINDOW_DARK_MODE: AtomicBool = AtomicBool::new(true);
+static MAIN_WINDOW_SHOWN_ONCE: AtomicBool = AtomicBool::new(false);
 static TRIM_GENERATION: AtomicU64 = AtomicU64::new(0);
 static TRIM_THREAD_ACTIVE: AtomicBool = AtomicBool::new(false);
-const TRIM_IDLE_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+const TRIM_IDLE_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+
+static LAST_PYTHON_RPC_SECS: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_PYTHON_RPCS: AtomicU64 = AtomicU64::new(0);
+const DEFAULT_PYTHON_IDLE_SLEEP_SECS: u64 = 300;
+const PYTHON_IDLE_CHECK_INTERVAL_SECS: u64 = 60;
+
+fn epoch_secs_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn touch_last_python_rpc() {
+    LAST_PYTHON_RPC_SECS.store(epoch_secs_now(), Ordering::Release);
+}
+
+fn parse_idle_sleep_secs(raw: Option<&str>) -> u64 {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(val) => val.parse::<u64>().unwrap_or(DEFAULT_PYTHON_IDLE_SLEEP_SECS),
+        None => DEFAULT_PYTHON_IDLE_SLEEP_SECS,
+    }
+}
+
+fn python_idle_sleep_threshold_secs() -> u64 {
+    let raw = std::env::var("MOSSDL_PYTHON_IDLE_SLEEP_SECS").ok();
+    parse_idle_sleep_secs(raw.as_deref())
+}
+
+struct ActivePythonRpcGuard;
+
+impl ActivePythonRpcGuard {
+    fn enter() -> Self {
+        ACTIVE_PYTHON_RPCS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ActivePythonRpcGuard {
+    fn drop(&mut self) {
+        ACTIVE_PYTHON_RPCS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn is_idle_task_state(state: &str) -> bool {
+    matches!(state, "completed" | "canceled" | "failed" | "paused")
+}
+
+fn is_idle_archive_state(state: &str) -> bool {
+    matches!(state, "completed" | "canceled" | "failed" | "needs_user")
+}
+
+/// Returns `true` if SQLite contains any non-terminal/active download task or archive job
+/// (or if the store cannot be inspected, failing safe so Python is never put to sleep
+/// during active work).
+fn control_plane_has_active_work(cp: &RustControlPlane) -> bool {
+    let db_path = cp.data_dir().join("downloads.sqlite3");
+    let Ok(store) = RustTaskStore::open(&db_path) else {
+        return true;
+    };
+    match store.list_tasks() {
+        Ok(tasks) => {
+            if tasks.iter().any(|task| {
+                let state = task.get("state").and_then(Value::as_str).unwrap_or("");
+                !is_idle_task_state(state)
+            }) {
+                return true;
+            }
+        }
+        Err(_) => return true,
+    }
+    match store.list_archive_jobs(None) {
+        Ok(jobs) => jobs.iter().any(|job| {
+            let state = job.get("state").and_then(Value::as_str).unwrap_or("");
+            !is_idle_archive_state(state)
+        }),
+        Err(_) => true,
+    }
+}
+
+fn spawn_python_idle_reaper(app: tauri::AppHandle) {
+    let threshold = python_idle_sleep_threshold_secs();
+    if threshold == 0 {
+        return;
+    }
+    let check_interval =
+        std::time::Duration::from_secs(PYTHON_IDLE_CHECK_INTERVAL_SECS.min(threshold.max(1)));
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                std::thread::sleep(check_interval);
+            })
+            .await;
+
+            let app_check = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let state = app_check.state::<EngineState>();
+                if !state.is_running() {
+                    return;
+                }
+                if ACTIVE_PYTHON_RPCS.load(Ordering::Acquire) > 0 {
+                    touch_last_python_rpc();
+                    return;
+                }
+                let now = epoch_secs_now();
+                let last = LAST_PYTHON_RPC_SECS.load(Ordering::Acquire);
+                if last == 0 {
+                    touch_last_python_rpc();
+                    return;
+                }
+                let idle_secs = now.saturating_sub(last);
+                if idle_secs < threshold {
+                    return;
+                }
+                let Some(cp) = app_check.try_state::<Arc<RustControlPlane>>() else {
+                    return;
+                };
+                if !cp.is_store_ready() && !cp.try_attach_store() {
+                    return;
+                }
+                if control_plane_has_active_work(&cp) {
+                    touch_last_python_rpc();
+                    return;
+                }
+                // Re-verify no RPC raced in while we inspected SQLite.
+                if ACTIVE_PYTHON_RPCS.load(Ordering::Acquire) > 0 || !state.is_running() {
+                    return;
+                }
+                let final_idle = epoch_secs_now().saturating_sub(LAST_PYTHON_RPC_SECS.load(Ordering::Acquire));
+                if final_idle < threshold {
+                    return;
+                }
+                state.shutdown();
+                eprintln!(
+                    "[Engine] Idle Python engine put to sleep after {final_idle}s; control returned to Rust Control Plane"
+                );
+                shell_log(
+                    &app_check,
+                    "INFO",
+                    "shell",
+                    "shell:engine",
+                    "Idle Python engine put to sleep; control returned to Rust Control Plane",
+                    None,
+                    None,
+                    None,
+                    Some(json!({
+                        "idle_secs": final_idle,
+                        "threshold_secs": threshold,
+                    })),
+                    None,
+                );
+            })
+            .await;
+        }
+    });
+}
 
 fn is_window_tucked_away(window: &tauri::WebviewWindow) -> bool {
     let hidden = !window.is_visible().unwrap_or(true);
@@ -58,6 +216,11 @@ fn schedule_deferred_working_set_trim(window: &tauri::WebviewWindow) {
                 continue;
             }
             win_shell::trim_working_set();
+            if MAIN_WINDOW_SHOWN_ONCE.load(Ordering::Acquire)
+                && !trim_win.is_visible().unwrap_or(true)
+            {
+                win_shell::suspend_webview_for_tray(&trim_win);
+            }
             TRIM_THREAD_ACTIVE.store(false, Ordering::Release);
             return;
         }
@@ -574,6 +737,9 @@ fn engine_request_sync(
         || start_engine(&app),
         dev_engine_reload_required,
     )?;
+    if spawned_now || !is_noisy_poll_method(&method) {
+        touch_last_python_rpc();
+    }
     if spawned_now {
         if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
             let _ = cp.try_attach_store();
@@ -582,8 +748,14 @@ fn engine_request_sync(
     let engine_pid = engine.pid();
     let engine_uptime_secs = engine.uptime_secs();
 
+    let _active_rpc_guard = ActivePythonRpcGuard::enter();
     let (req_id, response) = match engine.call(&method, &params, &corr_id, ix_id.as_deref()) {
-        Ok(res) => res,
+        Ok(res) => {
+            if !is_noisy_poll_method(&method) {
+                touch_last_python_rpc();
+            }
+            res
+        }
         Err(err) => {
             let elapsed = call_start.elapsed();
             eprintln!("[ENGINE RPC TRANSPORT ERROR] method='{}' pid={} err={}", method, engine_pid, err);
@@ -702,6 +874,7 @@ async fn engine_restart(app: tauri::AppHandle) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<EngineState>();
         state.replace_with(|| start_engine(&app))?;
+        touch_last_python_rpc();
         Ok(true)
     })
     .await
@@ -987,7 +1160,12 @@ fn window_action(app: tauri::AppHandle, window: tauri::WebviewWindow, action: St
         }
         "hide" => {
             let res = window.hide();
-            win_shell::trim_working_set();
+            if window.label() == "main" {
+                win_shell::trim_working_set();
+                if MAIN_WINDOW_SHOWN_ONCE.load(Ordering::Acquire) {
+                    win_shell::suspend_webview_for_tray(&window);
+                }
+            }
             res
         }
         "toggle_maximize" => {
@@ -1010,6 +1188,10 @@ fn window_action(app: tauri::AppHandle, window: tauri::WebviewWindow, action: St
         }
         "start_dragging" => window.start_dragging(),
         "show" => {
+            if window.label() == "main" {
+                MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
+                win_shell::resume_webview_if_suspended(&window);
+            }
             let res = window.show().and_then(|_| window.unminimize()).and_then(|_| window.set_focus());
             if let Some(hwnd) = win_dwm::window_hwnd(&window) {
                 win_shell::bring_to_front(hwnd);
@@ -1309,6 +1491,8 @@ pub fn run() {
             let pipe_handle = app.handle().clone();
             win_instance::serve(&early_data_dir, move |args| {
                 if let Some(win) = pipe_handle.get_webview_window("main") {
+                    MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
+                    win_shell::resume_webview_if_suspended(&win);
                     let _ = win.unminimize();
                     let _ = win.show();
                     let _ = win.set_focus();
@@ -1352,7 +1536,13 @@ pub fn run() {
                     let _ = cnl_handle.emit("transfer:cnl_batch", payload);
                 }
             });
-            let control_plane = Arc::new(RustControlPlane::new(cp_data_dir, emitter, on_cnl_batch));
+            let rt_handle = tauri::async_runtime::handle().inner().clone();
+            let control_plane = Arc::new(RustControlPlane::new_with_runtime(
+                cp_data_dir,
+                emitter,
+                on_cnl_batch,
+                Some(rt_handle),
+            ));
             let needs_eager_python = control_plane.needs_eager_python();
             let initial_settings = control_plane
                 .try_handle_native("ui_settings_get", &json!({}), false)
@@ -1387,6 +1577,7 @@ pub fn run() {
             WINDOW_DARK_MODE.store(initial_dark, Ordering::Release);
             win_dwm::apply_dark_menu_theme(initial_dark);
             app.manage(control_plane);
+            spawn_python_idle_reaper(app.handle().clone());
             if needs_eager_python {
                 eprintln!("[ControlPlane] Store not ready — spawning Python engine eagerly for bootstrap/migration");
                 let boot_handle = app.handle().clone();
@@ -1394,6 +1585,7 @@ pub fn run() {
                     let state = boot_handle.state::<EngineState>();
                     match state.get_or_spawn(|| start_engine(&boot_handle), |_| false) {
                         Ok(_) => {
+                            touch_last_python_rpc();
                             if let Some(cp) = boot_handle.try_state::<Arc<RustControlPlane>>() {
                                 let _ = cp.try_attach_store();
                             }
@@ -1451,9 +1643,17 @@ pub fn run() {
                     }
                 }
                 tauri::WindowEvent::Focused(true) => {
+                    MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
                     TRIM_GENERATION.fetch_add(1, Ordering::AcqRel);
+                    win_shell::resume_webview_if_suspended(&trim_win);
                 }
-                tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_) => {
+                tauri::WindowEvent::Resized(_) => {
+                    if trim_win.is_visible().unwrap_or(false) && win_shell::is_webview_suspended() {
+                        win_shell::resume_webview_if_suspended(&trim_win);
+                    }
+                    schedule_deferred_working_set_trim(&trim_win);
+                }
+                tauri::WindowEvent::Focused(false) => {
                     schedule_deferred_working_set_trim(&trim_win);
                 }
                 _ => {}
@@ -1540,4 +1740,67 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_task_state_classification_blocks_all_active_states() {
+        for idle in ["completed", "canceled", "failed", "paused"] {
+            assert!(is_idle_task_state(idle), "expected '{idle}' to be idle");
+        }
+        for active in [
+            "queued",
+            "pending_probe",
+            "running",
+            "resolving",
+            "preflight",
+            "downloading",
+            "verifying",
+            "postprocessing",
+            "extracting",
+            "retrying",
+            "hoster_wait_timer",
+            "captcha_required",
+            "needs_user",
+        ] {
+            assert!(!is_idle_task_state(active), "expected '{active}' to block Python auto-sleep");
+        }
+    }
+
+    #[test]
+    fn idle_archive_state_classification_blocks_active_jobs() {
+        for idle in ["completed", "canceled", "failed", "needs_user"] {
+            assert!(is_idle_archive_state(idle), "expected archive '{idle}' to be idle");
+        }
+        for active in ["queued", "running", "extracting", "verifying", "cleanup_pending"] {
+            assert!(!is_idle_archive_state(active), "expected archive '{active}' to block Python auto-sleep");
+        }
+    }
+
+    #[test]
+    fn parse_idle_sleep_secs_defaults_and_disables() {
+        assert_eq!(parse_idle_sleep_secs(None), DEFAULT_PYTHON_IDLE_SLEEP_SECS);
+        assert_eq!(parse_idle_sleep_secs(Some("")), DEFAULT_PYTHON_IDLE_SLEEP_SECS);
+        assert_eq!(parse_idle_sleep_secs(Some("invalid")), DEFAULT_PYTHON_IDLE_SLEEP_SECS);
+        assert_eq!(parse_idle_sleep_secs(Some("0")), 0);
+        assert_eq!(parse_idle_sleep_secs(Some(" 120 ")), 120);
+    }
+
+    #[test]
+    fn active_python_rpc_guard_tracks_inflight_count() {
+        let base = ACTIVE_PYTHON_RPCS.load(Ordering::Acquire);
+        {
+            let _g1 = ActivePythonRpcGuard::enter();
+            assert_eq!(ACTIVE_PYTHON_RPCS.load(Ordering::Acquire), base + 1);
+            {
+                let _g2 = ActivePythonRpcGuard::enter();
+                assert_eq!(ACTIVE_PYTHON_RPCS.load(Ordering::Acquire), base + 2);
+            }
+            assert_eq!(ACTIVE_PYTHON_RPCS.load(Ordering::Acquire), base + 1);
+        }
+        assert_eq!(ACTIVE_PYTHON_RPCS.load(Ordering::Acquire), base);
+    }
 }

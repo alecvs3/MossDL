@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
 
@@ -399,6 +400,292 @@ pub fn trim_working_set() {
         unsafe {
             let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
         }
+    }
+}
+
+/// Tracks whether the main WebView2 is currently hidden to the system tray and
+/// eligible for (or already in) `ICoreWebView2_3::TrySuspend` hibernation.
+static WEBVIEW_HIDDEN_FOR_TRAY: AtomicBool = AtomicBool::new(false);
+static WEBVIEW_SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` if the main WebView2 is currently suspended or pending tray hibernation.
+pub fn is_webview_suspended() -> bool {
+    WEBVIEW_SUSPENDED.load(Ordering::Acquire) || WEBVIEW_HIDDEN_FOR_TRAY.load(Ordering::Acquire)
+}
+
+#[cfg(windows)]
+mod webview2_hibernate {
+    use super::{WEBVIEW_HIDDEN_FOR_TRAY, WEBVIEW_SUSPENDED};
+    use core::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    use windows_sys::core::GUID;
+
+    const S_OK: i32 = 0;
+    const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
+    const E_POINTER: i32 = 0x8000_4003u32 as i32;
+
+    // IUnknown: {00000000-0000-0000-C000-000000000046}
+    const IID_IUNKNOWN: GUID = GUID {
+        data1: 0x0000_0000,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+
+    // ICoreWebView2_3: {A0D6DF20-3B92-416D-AA0C-437A9C727857}
+    const IID_ICOREWEBVIEW2_3: GUID = GUID {
+        data1: 0xa0d6_df20,
+        data2: 0x3b92,
+        data3: 0x416d,
+        data4: [0xaa, 0x0c, 0x43, 0x7a, 0x9c, 0x72, 0x78, 0x57],
+    };
+
+    // ICoreWebView2TrySuspendCompletedHandler: {00F206A7-9D17-4605-91F6-4E8E4DE192E3}
+    const IID_TRY_SUSPEND_HANDLER: GUID = GUID {
+        data1: 0x00f2_06a7,
+        data2: 0x9d17,
+        data3: 0x4605,
+        data4: [0x91, 0xf6, 0x4e, 0x8e, 0x4d, 0xe1, 0x92, 0xe3],
+    };
+
+    // Binary-stable COM vtable indices for ICoreWebView2_3:
+    //   IUnknown (3) + ICoreWebView2 (58) + ICoreWebView2_2 (7) = 68.
+    const VTBL_QUERY_INTERFACE: usize = 0;
+    const VTBL_RELEASE: usize = 2;
+    const VTBL_TRY_SUSPEND: usize = 68;
+    const VTBL_RESUME: usize = 69;
+
+    type QueryInterfaceFn =
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32;
+    type AddRefFn = unsafe extern "system" fn(*mut c_void) -> u32;
+    type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+    type TrySuspendFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
+    type ResumeFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type TrySuspendInvokeFn = unsafe extern "system" fn(*mut c_void, i32, i32) -> i32;
+
+    #[repr(C)]
+    struct TrySuspendHandlerVtbl {
+        query_interface: QueryInterfaceFn,
+        add_ref: AddRefFn,
+        release: ReleaseFn,
+        invoke: TrySuspendInvokeFn,
+    }
+
+    #[repr(C)]
+    struct StaticTrySuspendHandler {
+        vtbl: *const TrySuspendHandlerVtbl,
+    }
+
+    unsafe impl Sync for StaticTrySuspendHandler {}
+
+    #[inline]
+    fn guid_eq(a: &GUID, b: &GUID) -> bool {
+        a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+    }
+
+    unsafe extern "system" fn handler_qi(
+        this: *mut c_void,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> i32 {
+        if ppv.is_null() {
+            return E_POINTER;
+        }
+        if !riid.is_null() && (guid_eq(&*riid, &IID_IUNKNOWN) || guid_eq(&*riid, &IID_TRY_SUSPEND_HANDLER)) {
+            *ppv = this;
+            return S_OK;
+        }
+        *ppv = core::ptr::null_mut();
+        E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn handler_add_ref(_this: *mut c_void) -> u32 {
+        1
+    }
+
+    unsafe extern "system" fn handler_release(_this: *mut c_void) -> u32 {
+        1
+    }
+
+    unsafe extern "system" fn handler_invoke(
+        _this: *mut c_void,
+        error_code: i32,
+        is_successful: i32,
+    ) -> i32 {
+        if error_code >= 0 && is_successful != 0 {
+            if WEBVIEW_HIDDEN_FOR_TRAY.load(Ordering::Acquire) {
+                WEBVIEW_SUSPENDED.store(true, Ordering::Release);
+            }
+        } else if error_code < 0 {
+            eprintln!(
+                "[WebView2] TrySuspend failed (hr=0x{:08x}, ok={})",
+                error_code as u32, is_successful
+            );
+        }
+        S_OK
+    }
+
+    static HANDLER_VTBL: TrySuspendHandlerVtbl = TrySuspendHandlerVtbl {
+        query_interface: handler_qi,
+        add_ref: handler_add_ref,
+        release: handler_release,
+        invoke: handler_invoke,
+    };
+
+    static STATIC_HANDLER: StaticTrySuspendHandler = StaticTrySuspendHandler {
+        vtbl: &HANDLER_VTBL,
+    };
+
+    struct ComReleaseGuard(*mut c_void);
+
+    impl Drop for ComReleaseGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let vtbl = *(self.0 as *const *const *const c_void);
+                    if !vtbl.is_null() {
+                        let release: ReleaseFn = core::mem::transmute(*vtbl.add(VTBL_RELEASE));
+                        release(self.0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Query `ICoreWebView2_3` from a raw `ICoreWebView2` COM interface pointer.
+    unsafe fn query_webview2_3(core_ptr: *mut c_void) -> Result<ComReleaseGuard, i32> {
+        if core_ptr.is_null() {
+            return Err(E_POINTER);
+        }
+        let vtbl = *(core_ptr as *const *const *const c_void);
+        if vtbl.is_null() {
+            return Err(E_POINTER);
+        }
+        let qi: QueryInterfaceFn = core::mem::transmute(*vtbl.add(VTBL_QUERY_INTERFACE));
+        let mut out: *mut c_void = core::ptr::null_mut();
+        let hr = qi(core_ptr, &IID_ICOREWEBVIEW2_3, &mut out);
+        if hr < 0 || out.is_null() {
+            Err(hr)
+        } else {
+            Ok(ComReleaseGuard(out))
+        }
+    }
+
+    /// Invoke `ICoreWebView2_3::TrySuspend` on a `PlatformWebview` after marking
+    /// the controller invisible. Safe no-op if the window was shown in the meantime.
+    pub fn suspend(wv: tauri::webview::PlatformWebview) {
+        if !WEBVIEW_HIDDEN_FOR_TRAY.load(Ordering::Acquire) {
+            return;
+        }
+        let controller = wv.controller();
+        if let Err(err) = unsafe { controller.SetIsVisible(false) } {
+            eprintln!("[WebView2] SetIsVisible(false) failed before TrySuspend: {err}");
+            return;
+        }
+        let core = match unsafe { controller.CoreWebView2() } {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("[WebView2] CoreWebView2() unavailable for TrySuspend: {err}");
+                let _ = unsafe { controller.SetIsVisible(true) };
+                return;
+            }
+        };
+        if core::mem::size_of_val(&core) != core::mem::size_of::<*mut c_void>() {
+            let _ = unsafe { controller.SetIsVisible(true) };
+            return;
+        }
+        let core_ptr = unsafe { core::ptr::read((&raw const core).cast::<*mut c_void>()) };
+        let wv3 = match unsafe { query_webview2_3(core_ptr) } {
+            Ok(guard) => guard,
+            Err(hr) => {
+                eprintln!("[WebView2] ICoreWebView2_3 unavailable (hr=0x{:08x})", hr as u32);
+                let _ = unsafe { controller.SetIsVisible(true) };
+                return;
+            }
+        };
+        let hr = unsafe {
+            let vtbl = *(wv3.0 as *const *const *const c_void);
+            let try_suspend: TrySuspendFn = core::mem::transmute(*vtbl.add(VTBL_TRY_SUSPEND));
+            let handler_ptr = (&raw const STATIC_HANDLER) as *mut c_void;
+            try_suspend(wv3.0, handler_ptr)
+        };
+        if hr < 0 {
+            eprintln!("[WebView2] ICoreWebView2_3::TrySuspend call failed (hr=0x{:08x})", hr as u32);
+            let _ = unsafe { controller.SetIsVisible(true) };
+        }
+    }
+
+    /// Mark the WebView2 controller visible again and invoke `ICoreWebView2_3::Resume()`.
+    pub fn resume(wv: tauri::webview::PlatformWebview) {
+        let controller = wv.controller();
+        if let Err(err) = unsafe { controller.SetIsVisible(true) } {
+            eprintln!("[WebView2] SetIsVisible(true) failed during Resume: {err}");
+        }
+        let core = match unsafe { controller.CoreWebView2() } {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("[WebView2] CoreWebView2() unavailable for Resume: {err}");
+                return;
+            }
+        };
+        if core::mem::size_of_val(&core) != core::mem::size_of::<*mut c_void>() {
+            return;
+        }
+        let core_ptr = unsafe { core::ptr::read((&raw const core).cast::<*mut c_void>()) };
+        let Ok(wv3) = (unsafe { query_webview2_3(core_ptr) }) else {
+            return;
+        };
+        let hr = unsafe {
+            let vtbl = *(wv3.0 as *const *const *const c_void);
+            let resume_fn: ResumeFn = core::mem::transmute(*vtbl.add(VTBL_RESUME));
+            resume_fn(wv3.0)
+        };
+        if hr < 0 {
+            eprintln!("[WebView2] ICoreWebView2_3::Resume failed (hr=0x{:08x})", hr as u32);
+        }
+    }
+}
+
+/// Hibernate the WebView2 renderer (`ICoreWebView2_3::TrySuspend`) when the main
+/// window is hidden to the system tray. Never suspends a visible window.
+pub fn suspend_webview_for_tray(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        if window.is_visible().unwrap_or(true) {
+            return;
+        }
+        if WEBVIEW_SUSPENDED.load(Ordering::Acquire) {
+            return;
+        }
+        WEBVIEW_HIDDEN_FOR_TRAY.store(true, Ordering::Release);
+        if let Err(err) = window.with_webview(webview2_hibernate::suspend) {
+            WEBVIEW_HIDDEN_FOR_TRAY.store(false, Ordering::Release);
+            eprintln!("[WebView2] Failed to schedule TrySuspend: {err}");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
+}
+
+/// Immediately wake a tray-hibernated WebView2 (`SetIsVisible(true)` + `ICoreWebView2_3::Resume`)
+/// before or as the main window is restored.
+pub fn resume_webview_if_suspended(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let was_hibernated = WEBVIEW_HIDDEN_FOR_TRAY.swap(false, Ordering::AcqRel)
+            | WEBVIEW_SUSPENDED.swap(false, Ordering::AcqRel);
+        if !was_hibernated {
+            return;
+        }
+        if let Err(err) = window.with_webview(webview2_hibernate::resume) {
+            eprintln!("[WebView2] Failed to schedule Resume: {err}");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
     }
 }
 

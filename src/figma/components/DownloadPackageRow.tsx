@@ -19,6 +19,7 @@ import { Icon, ic } from "../icons";
 import { StatusBadge } from "../ui/StatusBadge";
 import { isFailedPart, isPausablePart, isResumablePart, isRunningPart } from "../packageActions";
 import { TypeChip } from "../ui/TypeChip";
+import { isSameDownloadData } from "./DownloadRow";
 
 interface DownloadPackageRowProps {
   packageName: string;
@@ -53,7 +54,29 @@ interface DownloadPackageRowProps {
   onToggleCollapsed?: () => void;
 }
 
-export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
+function arePackageRowPropsEqual(prev: DownloadPackageRowProps, next: DownloadPackageRowProps): boolean {
+  if (
+    prev.packageName !== next.packageName ||
+    prev.collapsed !== next.collapsed ||
+    prev.showSpeeds !== next.showSpeeds ||
+    prev.columns !== next.columns ||
+    prev.tasks.length !== next.tasks.length
+  ) {
+    return false;
+  }
+  const prevSel = new Set(prev.selectedIds);
+  const nextSel = new Set(next.selectedIds);
+  for (let i = 0; i < prev.tasks.length; i += 1) {
+    const a = prev.tasks[i];
+    const b = next.tasks[i];
+    if (!isSameDownloadData(a, b)) return false;
+    if (prevSel.has(a.id) !== nextSel.has(b.id)) return false;
+    if ((prev.focusedId === a.id) !== (next.focusedId === b.id)) return false;
+  }
+  return true;
+}
+
+export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(({
   packageName,
   tasks,
   selectedIds,
@@ -566,4 +589,4 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = ({
       )}
     </div>
   );
-};
+}, arePackageRowPropsEqual);

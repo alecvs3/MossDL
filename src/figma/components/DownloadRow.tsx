@@ -52,7 +52,66 @@ interface Props {
 
 const mono = { fontFamily: "var(--font-mono)", whiteSpace: "nowrap" } as const;
 
-export function DownloadRow({
+function sameShallowRecord(a?: Record<string, unknown>, b?: Record<string, unknown>): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+export function isSameDownloadData(a: DownloadWithHistory, b: DownloadWithHistory): boolean {
+  if (a === b) return true;
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.status === b.status &&
+    a.rawState === b.rawState &&
+    a.stage === b.stage &&
+    a.detailedStatus === b.detailedStatus &&
+    a.downloaded === b.downloaded &&
+    a.size === b.size &&
+    a.speed === b.speed &&
+    a.eta === b.eta &&
+    Boolean(a.selected) === Boolean(b.selected) &&
+    a.url === b.url &&
+    a.provider === b.provider &&
+    a.destination === b.destination &&
+    a.added === b.added &&
+    a.type === b.type &&
+    a.category === b.category &&
+    a.error === b.error &&
+    a.pausedReason === b.pausedReason &&
+    a.waitUntil === b.waitUntil &&
+    a.waitCode === b.waitCode &&
+    a.stageEnteredAt === b.stageEnteredAt &&
+    a.speedHistory === b.speedHistory &&
+    sameShallowRecord(
+      a.stageDetail as Record<string, unknown> | undefined,
+      b.stageDetail as Record<string, unknown> | undefined
+    )
+  );
+}
+
+function areDownloadRowPropsEqual(prev: Props, next: Props): boolean {
+  return (
+    prev.size === next.size &&
+    prev.columns === next.columns &&
+    prev.showSpeeds === next.showSpeeds &&
+    prev.focused === next.focused &&
+    Boolean(prev.rename) === Boolean(next.rename) &&
+    prev.rename?.value === next.rename?.value &&
+    Boolean(prev.onOpenFile) === Boolean(next.onOpenFile) &&
+    Boolean(prev.onRevealFolder) === Boolean(next.onRevealFolder) &&
+    isSameDownloadData(prev.d, next.d)
+  );
+}
+
+export const DownloadRow = React.memo(function DownloadRow({
   d, size, columns, showSpeeds, focused, rename,
   onClick, onDoubleClick, onContextMenu, onSelect, onToggle, onRestart, onOpenFile, onRevealFolder, onRemove,
 }: Props) {
@@ -242,4 +301,4 @@ export function DownloadRow({
       />
     </div>
   );
-}
+}, areDownloadRowPropsEqual);

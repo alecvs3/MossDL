@@ -287,18 +287,7 @@ class KoofrProvider(HostedProvider):
         return parts[-1] if parts else ""
 
     @classmethod
-    def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        cid = cls._cid(url)
-        info = _json(f"https://app.koofr.net/api/v2/public/links/{cid}", secrets)
-        if info.get("type") == "file":
-            fname = info.get("name", cid)
-            direct = f"https://app.koofr.net/content/links/{cid}/files/get/{urllib.parse.quote(fname)}"
-            return [cls._item(url, cid, fname, direct, info.get("size"), metadata={"type": "file"})]
-        return [item for item in cls.enumerate(url, secrets) if (item.metadata or {}).get("type") == "file"]
-
-    @classmethod
-    def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        cid = cls._cid(url)
+    def _enumerate_dir(cls, url: str, cid: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         items: list[ResolvedItem] = []
 
         def walk(path: str = "/"):
@@ -311,14 +300,42 @@ class KoofrProvider(HostedProvider):
                     items.append(cls._item(url, f"folder:{fpath}", fname, None, metadata={"type": "folder", "mode": "tree"}))
                     walk(fpath)
                 else:
-                    direct = f"https://app.koofr.net/content/links/{cid}/files/get/{urllib.parse.quote(fname)}?path={urllib.parse.quote(fpath)}"
-                    items.append(cls._item(url, fpath, fname, direct, file_node.get("size"), relative=fpath.lstrip("/"),
-                                           metadata={"type": "file", "mode": "tree"}))
+                    direct = f"https://app.koofr.net/content/links/{cid}/files/get/{urllib.parse.quote(fname)}?path={urllib.parse.quote(fpath)}&force"
+                    item = cls._item(url, fpath, fname, direct, file_node.get("size"), relative=fpath.lstrip("/"),
+                                     metadata={"type": "file", "mode": "tree"})
+                    item.headers = {"Referer": f"https://app.koofr.net/links/{cid}"}
+                    items.append(item)
 
         try:
             walk("/")
         except Exception:
             pass
+        return items
+
+    @classmethod
+    def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        cid = cls._cid(url)
+        info = _json(f"https://app.koofr.net/api/v2/public/links/{cid}", secrets)
+        if info.get("isOnline") is False:
+            raise ProviderMappedError("Koofr link is offline or removed", "not_found", 404)
+        file_info = info.get("file") if isinstance(info.get("file"), dict) else {}
+        node_type = file_info.get("type") or info.get("type")
+        if node_type == "file":
+            fname = file_info.get("name") or info.get("name") or cid
+            size = file_info.get("size") if file_info.get("size") is not None else info.get("size")
+            direct = f"https://app.koofr.net/content/links/{cid}/files/get/{urllib.parse.quote(fname)}?path=%2F&force"
+            item = cls._item(url, cid, fname, direct, size, metadata={"type": "file"})
+            item.headers = {"Referer": f"https://app.koofr.net/links/{cid}"}
+            return [item]
+        items = [item for item in cls._enumerate_dir(url, cid, secrets) if (item.metadata or {}).get("type") == "file"]
+        if items:
+            return items
+        raise ProviderUnavailable("Koofr link contains no downloadable files")
+
+    @classmethod
+    def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        cid = cls._cid(url)
+        items = cls._enumerate_dir(url, cid, secrets)
         return items or cls.resolve(url, secrets)
 
 
@@ -352,28 +369,150 @@ class FileditchProvider(HostedProvider):
 # 5 & 6. YetiShare Base (Iceyfile, Cyberfile)
 # ---------------------------------------------------------------------------
 class YetiShareBaseProvider(HostedProvider):
+    @staticmethod
+    def _cookie_header(headers: Any) -> str:
+        if headers is None:
+            return ""
+        raw_cookies: list[str] = []
+        if hasattr(headers, "get_all"):
+            raw_cookies = headers.get_all("Set-Cookie") or []
+        elif hasattr(headers, "items"):
+            raw_cookies = [v for k, v in headers.items() if k.lower() == "set-cookie"]
+        return "; ".join(c.split(";", 1)[0].strip() for c in raw_cookies if c)
+
+    @classmethod
+    def _resolve_file_id(
+        cls,
+        url: str,
+        origin: str,
+        file_id: str,
+        referer: str,
+        cookie_hdr: str,
+        secrets: dict[str, Any] | None = None,
+    ) -> ResolvedItem | None:
+        ajax_headers = {"X-Requested-With": "XMLHttpRequest", "Referer": referer}
+        if cookie_hdr:
+            ajax_headers["Cookie"] = cookie_hdr
+        try:
+            data = _post_json(
+                f"{origin}/account/ajax/file_details",
+                data={"u": str(file_id)},
+                headers=ajax_headers,
+                secrets=secrets,
+            )
+        except Exception:
+            return None
+        details_html = str(data.get("html") or "")
+        tok_match = (
+            re.search(r"""openUrl\(\s*['"](https?://[^'"]+download_token=[^'"]+)['"]""", details_html, re.I)
+            or re.search(r"""(https?://[^"'\s<>\\]+download_token=[^"'\s<>\\]+)""", details_html, re.I)
+        )
+        if not tok_match:
+            return None
+        direct = html.unescape(tok_match.group(1)).replace("\\/", "/")
+        fname = urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]) or f"file-{file_id}"
+        item = cls._item(url, str(file_id), fname, direct, metadata={"type": "file"})
+        item.headers = {"Referer": referer}
+        return item
+
+    @classmethod
+    def _load_folder_files(
+        cls,
+        url: str,
+        origin: str,
+        node_id: str,
+        referer: str,
+        cookie_hdr: str,
+        secrets: dict[str, Any] | None = None,
+    ) -> tuple[list[ResolvedItem], bool]:
+        ajax_headers = {"X-Requested-With": "XMLHttpRequest", "Referer": referer}
+        if cookie_hdr:
+            ajax_headers["Cookie"] = cookie_hdr
+        data = _post_json(
+            f"{origin}/account/ajax/load_files",
+            data={
+                "pageType": "folder",
+                "nodeId": str(node_id),
+                "pageStart": "1",
+                "perPage": "0",
+                "filterOrderBy": "",
+            },
+            headers=ajax_headers,
+            secrets=secrets,
+        )
+        folder_html = str(data.get("html") or "")
+        fids: list[str] = []
+        seen: set[str] = set()
+        for pat in (r'fileId=["\']?(\d+)["\']?', r"showFileInformation\((\d+)\)"):
+            for m in re.finditer(pat, folder_html, re.I):
+                fid = m.group(1)
+                if fid not in seen:
+                    seen.add(fid)
+                    fids.append(fid)
+        items: list[ResolvedItem] = []
+        for fid in fids:
+            resolved = cls._resolve_file_id(url, origin, fid, referer, cookie_hdr, secrets)
+            if resolved:
+                items.append(resolved)
+        is_empty = (
+            not items
+            and (
+                "no-results-wrapper" in folder_html
+                or "No files found within this folder" in folder_html
+                or bool(re.search(r'id=["\']rspFolderTotalFiles["\'][^>]*value=["\']0["\']', folder_html))
+            )
+        )
+        return items, is_empty
+
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, headers = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        # Check download token onclick or button
-        match = re.search(r'''(?:href|onclick)=["']([^"']*(?:download_token|file_details)[^"']*)["']''', text, re.I)
+        parsed = urllib.parse.urlsplit(final)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        cookie_hdr = cls._cookie_header(headers)
+
+        # YetiShare folder page: loadImages('folder', '<nodeId>', ...)
+        folder_m = re.search(r"""loadImages\(\s*['"]folder['"]\s*,\s*['"]?(\d+)['"]?""", text)
+        if folder_m:
+            items, is_empty = cls._load_folder_files(url, origin, folder_m.group(1), final, cookie_hdr, secrets)
+            if items:
+                return items
+            if is_empty:
+                raise ProviderMappedError(f"{cls.id}: Folder is empty or files were removed", "not_found", 404)
+
+        # YetiShare single file page: showFileInformation(<file_id>)
+        fid_m = re.search(r"showFileInformation\((\d+)\)", text)
+        if fid_m:
+            resolved = cls._resolve_file_id(url, origin, fid_m.group(1), final, cookie_hdr, secrets)
+            if resolved:
+                return [resolved]
+
+        # Direct download_token link in page
+        match = re.search(r'''href=["']([^"']*download_token=[^"']*)["']''', text, re.I)
         if match:
             candidate = urllib.parse.urljoin(final, html.unescape(match.group(1)))
-            fname = headers.get_filename() or urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] or "download"
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, candidate, metadata={"type": "file"})]
+            fname = headers.get_filename() or urllib.parse.urlsplit(candidate).path.rsplit("/", 1)[-1] or "download"
+            return [cls._item(url, parsed.path, fname, candidate, metadata={"type": "file"})]
 
-        # Check generic download link in page
-        for link in _links(body, final):
-            if "download" in link.lower() and not link.endswith((".css", ".js")):
-                fname = urllib.parse.urlsplit(link).path.rsplit("/", 1)[-1]
-                return [cls._item(url, urllib.parse.urlsplit(final).path, fname, link, metadata={"type": "file"})]
         raise ProviderUnavailable(f"{cls.id} download link could not be located")
 
     @classmethod
     def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        body, final, _ = _fetch(url, secrets)
+        body, final, headers = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
+        parsed = urllib.parse.urlsplit(final)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        cookie_hdr = cls._cookie_header(headers)
+
+        folder_m = re.search(r"""loadImages\(\s*['"]folder['"]\s*,\s*['"]?(\d+)['"]?""", text)
+        if folder_m:
+            items, is_empty = cls._load_folder_files(url, origin, folder_m.group(1), final, cookie_hdr, secrets)
+            if items:
+                return items
+            if is_empty:
+                raise ProviderMappedError(f"{cls.id}: Folder is empty or files were removed", "not_found", 404)
+
         items: list[ResolvedItem] = []
         for m in re.finditer(r'class=["\'][^"\']*fileItem[^"\']*["\'][^>]*fileid=["\']([^"\']+)["\']', text):
             fid = m.group(1)
@@ -471,17 +610,80 @@ class BunkrProvider(HostedProvider):
     hosts = ("bunkr.cr", "bunkr.site", "bunkr.ph", "bunkr.is", "bunkr.black", "bunkr.media", "bunkr.red", "bunkr.ws")
 
     @classmethod
-    def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        if "/a/" in url:
-            return [item for item in cls.enumerate(url, secrets) if (item.metadata or {}).get("type") == "file"]
+    def _resolve_bunkr_file_id(
+        cls,
+        file_id: str,
+        dl_host: str = "dl.bunkr.cr",
+        secrets: dict[str, Any] | None = None,
+    ) -> tuple[str, str | None] | None:
+        try:
+            meta = _post_json(
+                f"https://{dl_host}/api/_001_v2",
+                json_body={"id": str(file_id)},
+                headers={"Referer": f"https://{dl_host}/file/{file_id}", "Origin": f"https://{dl_host}"},
+                secrets=secrets,
+            )
+        except Exception:
+            return None
+
+        if meta.get("mediafiles") and meta.get("path"):
+            raw = str(meta["mediafiles"]).rstrip("/") + "/" + str(meta["path"]).lstrip("/")
+            p = urllib.parse.urlsplit(raw)
+            decoded_path = urllib.parse.unquote(p.path)
+            sign_url = "https://glb-apisign.cdn.cr/sign?path=" + urllib.parse.quote(decoded_path, safe="")
+            sig = _json(sign_url, secrets)
+            token = sig.get("token")
+            ex = sig.get("ex")
+            if token and ex is not None:
+                qs = urllib.parse.parse_qsl(p.query)
+                original = meta.get("original")
+                if original:
+                    qs.append(("n", str(original)))
+                qs.append(("token", str(token)))
+                qs.append(("ex", str(ex)))
+                signed = urllib.parse.urlunsplit((
+                    p.scheme,
+                    p.netloc,
+                    urllib.parse.quote(decoded_path, safe="/"),
+                    urllib.parse.urlencode(qs),
+                    "",
+                ))
+                return signed, str(original) if original else None
+
+        if meta.get("encrypted") and meta.get("url") and meta.get("timestamp"):
+            key = f"SECRET_KEY_{int(meta['timestamp']) // 3600}".encode("utf-8")
+            raw_bytes = base64.b64decode(meta["url"])
+            dec = bytes(raw_bytes[i] ^ key[i % len(key)] for i in range(len(raw_bytes))).decode("utf-8")
+            p = urllib.parse.urlsplit(dec)
+            enc = urllib.parse.urlunsplit((p.scheme, p.netloc, urllib.parse.quote(p.path, safe="/%"), p.query, p.fragment))
+            return enc, None
+        return None
+
+    @classmethod
+    def _resolve_single_file(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
+
+        dl_link = re.search(r'https?://(dl\.bunkr\.[a-z0-9.-]+)/file/(\d+)', text, re.I)
+        fid_attr = re.search(r'data-file-id=["\'](\d+)["\']', text)
+        if dl_link or fid_attr:
+            dl_host = dl_link.group(1) if dl_link else "dl.bunkr.cr"
+            file_id = dl_link.group(2) if dl_link else fid_attr.group(1)
+            resolved = cls._resolve_bunkr_file_id(file_id, dl_host, secrets)
+            if resolved:
+                direct, orig_name = resolved
+                fname = orig_name or urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]) or f"bunkr-{file_id}"
+                item = cls._item(url, str(file_id), fname, direct, metadata={"type": "file"})
+                item.headers = {"Referer": f"https://{dl_host}/"}
+                return [item]
+
         dl = re.search(r'href=["\']([^"\']+)["\'][^>]*class=["\'][^"\']*ic-download-01[^"\']*["\']', text) or \
              re.search(r'class=["\'][^"\']*ic-download-01[^"\']*["\'][^>]*href=["\']([^"\']+)["\']', text)
         if dl:
             direct = html.unescape(dl.group(1))
-            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+            if direct != "#":
+                fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
+                return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
         # Check video/source
         src = re.search(r'<source[^>]+src=["\']([^"\']+)["\']', text)
         if src:
@@ -489,6 +691,25 @@ class BunkrProvider(HostedProvider):
             fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
             return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
         raise ProviderUnavailable("Bunkr file download link not found")
+
+    @classmethod
+    def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        if "/a/" in url:
+            children = [item for item in cls.enumerate(url, secrets) if (item.metadata or {}).get("type") == "file"]
+            resolved_items: list[ResolvedItem] = []
+            for child in children:
+                cand = child.direct_url or ""
+                if cand and re.search(r"/(?:v|f|d|i)/", urllib.parse.urlsplit(cand).path):
+                    try:
+                        resolved_items.extend(cls._resolve_single_file(cand, secrets))
+                        continue
+                    except Exception:
+                        pass
+                resolved_items.append(child)
+            if resolved_items:
+                return resolved_items
+            raise ProviderUnavailable("Bunkr album contains no downloadable files")
+        return cls._resolve_single_file(url, secrets)
 
     @classmethod
     def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
@@ -507,11 +728,16 @@ class BunkrProvider(HostedProvider):
                 return items
             except Exception:
                 pass
+        seen: set[str] = set()
         for m in re.finditer(r'href=["\'](/(?:v|f|d|i)/[^"\']+)["\']', text):
-            child_url = urllib.parse.urljoin(final, m.group(1))
-            fname = child_url.rsplit("/", 1)[-1]
+            raw_path = html.unescape(m.group(1))
+            child_url = urllib.parse.urljoin(final, raw_path)
+            if child_url in seen:
+                continue
+            seen.add(child_url)
+            fname = urllib.parse.unquote(urllib.parse.urlsplit(child_url).path.rsplit("/", 1)[-1])
             items.append(cls._item(url, child_url, fname, child_url, metadata={"type": "file", "mode": "tree"}))
-        return items or cls.resolve(url, secrets)
+        return items or cls._resolve_single_file(url, secrets)
 
 
 # ---------------------------------------------------------------------------
@@ -729,6 +955,32 @@ class BoxProvider(HostedProvider):
             direct = html.unescape(dl.group(1))
             fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
             return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+
+        psd_match = re.search(r"Box\.postStreamData\s*=\s*(\{.*?\});", text)
+        if psd_match:
+            try:
+                psd = json.loads(psd_match.group(1))
+                shared_item = psd.get("/app-api/enduserapp/shared-item") or {}
+                shared_name = shared_item.get("sharedName")
+                item_id = shared_item.get("itemID")
+                item_type = shared_item.get("itemType") or "file"
+                if shared_name and item_id and item_type == "file":
+                    item_blob = psd.get(f"/app-api/enduserapp/item/f_{item_id}") or {}
+                    meta_items = item_blob.get("items") or []
+                    meta = meta_items[0] if meta_items and isinstance(meta_items[0], dict) else {}
+                    fname = meta.get("name") or f"box_{item_id}"
+                    size = meta.get("itemSize")
+                    parsed = urllib.parse.urlsplit(final)
+                    host = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "https://app.box.com"
+                    direct = (
+                        f"{host}/index.php?rm=box_download_shared_file"
+                        f"&shared_name={urllib.parse.quote(str(shared_name))}&file_id=f_{item_id}"
+                    )
+                    item = cls._item(url, f"f_{item_id}", fname, direct, size, metadata={"type": "file"})
+                    item.headers = {"Referer": final}
+                    return [item]
+            except Exception:
+                pass
         raise ProviderUnavailable("Box direct download link not found")
 
 
@@ -812,16 +1064,48 @@ class ImgBoxProvider(HostedProvider):
 class ImageBamProvider(HostedProvider):
     id, hosts = "imagebam", ("imagebam.com",)
 
+    @staticmethod
+    def _extract_image(text: str) -> str | None:
+        m = (
+            re.search(r'<img[^>]+class=["\'][^"\']*main-image[^"\']*["\'][^>]*src=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'<img[^>]+src=["\']([^"\']+)["\'][^>]*class=["\'][^"\']*main-image[^"\']*["\']', text, re.I)
+            or re.search(r'class=["\'][^"\']*main-image[^"\']*["\'][^>]*src=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'content=["\']([^"\']+)["\'][^>]*property=["\']og:image["\']', text, re.I)
+        )
+        return html.unescape(m.group(1)) if m else None
+
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        m = re.search(r'class=["\'][^"\']*main-image[^"\']*["\'][^>]*src=["\']([^"\']+)["\']', text) or \
-            re.search(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', text)
-        if m:
-            direct = html.unescape(m.group(1))
-            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
+        direct = cls._extract_image(text)
+        if not direct and any(tok in text for tok in ('data-shown="inter"', "sfw_inter", "nsfw_inter")):
+            merged_cookies = dict((secrets or {}).get("cookies") or {})
+            merged_cookies.setdefault("sfw_inter", "1")
+            merged_cookies.setdefault("nsfw_inter", "1")
+            body, final, _ = _fetch(final, {**(secrets or {}), "cookies": merged_cookies, "referer": final})
+            text = body.decode("utf-8", "replace")
+            direct = cls._extract_image(text)
+        if direct:
+            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or "image.jpg"
             return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+
+        # Gallery pages list thumbnails at thumbs<N>.imagebam.com/.../<ID>_t.<ext>
+        gallery_items: list[ResolvedItem] = []
+        seen: set[str] = set()
+        for m in re.finditer(r"https?://thumbs(\d+)\.imagebam\.com/([^\"'\s<>\]\[]+?)_t(\.[A-Za-z0-9]+)", text, re.I):
+            full_url = f"https://images{m.group(1)}.imagebam.com/{m.group(2)}{m.group(3)}"
+            if full_url in seen:
+                continue
+            seen.add(full_url)
+            fname = urllib.parse.urlsplit(full_url).path.rsplit("/", 1)[-1] or "image.jpg"
+            gallery_items.append(cls._item(url, urllib.parse.urlsplit(full_url).path, fname, full_url, metadata={"type": "file"}))
+        if gallery_items:
+            return gallery_items
+
+        if "Service update" in text and "extended downtime" in text:
+            raise ProviderUnavailable("ImageBam is currently experiencing a hosting outage (Service update)")
         raise ProviderUnavailable("ImageBam image not found")
 
 
@@ -831,16 +1115,47 @@ class ImageBamProvider(HostedProvider):
 class ImxToProvider(HostedProvider):
     id, hosts = "imx_to", ("imx.to",)
 
+    @staticmethod
+    def _extract_image(text: str) -> tuple[str | None, str | None]:
+        for pat in (
+            r'<img[^>]+class=["\'][^"\']*centred[^"\']*["\'][^>]*src=["\']([^"\']+)["\']',
+            r'<img[^>]+src=["\']([^"\']+)["\'][^>]*class=["\'][^"\']*centred[^"\']*["\']',
+            r'class=["\'][^"\']*centred[^"\']*["\'][^>]*src=["\']([^"\']+)["\']',
+            r'<img[^>]+src=["\'](https?://(?:image|i)\.imx\.to/[^"\']+)["\']',
+            r'src=["\']([^"\']*(?:imx\.to/upload|imx\.to/i/)[^"\']+)["\']',
+        ):
+            m = re.search(pat, text, re.I)
+            if m:
+                direct = html.unescape(m.group(1))
+                alt_m = re.search(r'alt=["\']([^"\']+)["\']', m.group(0), re.I)
+                alt_name = html.unescape(alt_m.group(1)).strip() if alt_m else None
+                return direct, alt_name
+        return None, None
+
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        body, final, _ = _fetch(url, secrets)
+        body, final, resp_headers = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        m = re.search(r'class=["\'][^"\']*centred[^"\']*["\'][^>]*src=["\']([^"\']+)["\']', text) or \
-            re.search(r'src=["\']([^"\']*(?:imx\.to/upload|imx\.to/i/)[^"\']+)["\']', text)
-        if m:
-            direct = html.unescape(m.group(1))
-            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+        direct, alt_name = cls._extract_image(text)
+        if not direct and ("imgContinue" in text or "imgToken" in text):
+            form_data: dict[str, str] = {"imgContinue": "Continue to your image"}
+            tok_m = re.search(r'name=["\']imgToken["\'][^>]*value=["\']([^"\']+)["\']', text, re.I)
+            if tok_m:
+                form_data["imgToken"] = tok_m.group(1)
+            if 'name="imgJs"' in text or "name='imgJs'" in text:
+                form_data["imgJs"] = ""
+            post_headers: dict[str, str] = {"Referer": final}
+            cookie_hdr = YetiShareBaseProvider._cookie_header(resp_headers)
+            if cookie_hdr:
+                post_headers["Cookie"] = cookie_hdr
+            post_body, final, _ = _post(final, data=form_data, headers=post_headers, secrets=secrets)
+            text = post_body.decode("utf-8", "replace")
+            direct, alt_name = cls._extract_image(text)
+        if direct:
+            fname = (alt_name if alt_name and "." in alt_name else None) or urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or "image.jpg"
+            item = cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})
+            item.headers = {"Referer": final}
+            return [item]
         raise ProviderUnavailable("Imx.to image not found")
 
 
@@ -850,16 +1165,38 @@ class ImxToProvider(HostedProvider):
 class ImageVenueProvider(HostedProvider):
     id, hosts = "imagevenue", ("imagevenue.com",)
 
+    @staticmethod
+    def _extract_image(text: str) -> str | None:
+        m = (
+            re.search(r'<img[^>]+id=["\']main-image["\'][^>]*src=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'<img[^>]+src=["\']([^"\']+)["\'][^>]*id=["\']main-image["\']', text, re.I)
+            or re.search(r'id=["\']main-image["\'][^>]*src=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'<img[^>]+data-toggle=["\']full["\'][^>]*src=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'<img[^>]+src=["\']([^"\']+)["\'][^>]*data-toggle=["\']full["\']', text, re.I)
+            or re.search(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'content=["\']([^"\']+)["\'][^>]*property=["\']og:image["\']', text, re.I)
+        )
+        return html.unescape(m.group(1)) if m else None
+
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        body, final, _ = _fetch(url, secrets)
+        body, final, resp_headers = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        m = re.search(r'id=["\']main-image["\'][^>]*src=["\']([^"\']+)["\']', text) or \
-            re.search(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', text)
-        if m:
-            direct = html.unescape(m.group(1))
-            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
+        direct = cls._extract_image(text)
+        if not direct and "Continue to ImageVenue" in text:
+            cookie_hdr = YetiShareBaseProvider._cookie_header(resp_headers)
+            retry_secrets = {**(secrets or {}), "referer": final}
+            if cookie_hdr:
+                existing = str(retry_secrets.get("cookie") or "").strip("; ")
+                retry_secrets["cookie"] = f"{existing}; {cookie_hdr}" if existing else cookie_hdr
+            body, final, _ = _fetch(final, retry_secrets)
+            text = body.decode("utf-8", "replace")
+            direct = cls._extract_image(text)
+        if direct:
+            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or "image.jpg"
             return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+        if "Service update" in text and "extended downtime" in text:
+            raise ProviderUnavailable("ImageVenue is currently experiencing a hosting outage (Service update)")
         raise ProviderUnavailable("ImageVenue image not found")
 
 
@@ -997,6 +1334,43 @@ class WhypItProvider(HostedProvider):
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        parsed = urllib.parse.urlsplit(url)
+        parts = [p for p in parsed.path.split("/") if p]
+        api_candidates: list[str] = []
+        if len(parts) >= 2 and parts[0] == "tracks":
+            track_ref = parts[1]
+            if track_ref.isdigit():
+                token = ""
+                if len(parts) >= 3 and "-" in parts[2]:
+                    token = parts[2].rsplit("-", 1)[-1]
+                if token:
+                    api_candidates.append(f"https://api.whyp.it/api/tracks/{track_ref}?token={urllib.parse.quote(token)}")
+                api_candidates.append(f"https://api.whyp.it/api/tracks/{track_ref}")
+            else:
+                pub_id = track_ref.rsplit("-", 1)[-1] if "-" in track_ref else track_ref
+                api_candidates.append(f"https://api.whyp.it/api/tracks/{urllib.parse.quote(pub_id)}")
+
+        for api_url in api_candidates:
+            try:
+                data = _json(api_url, secrets)
+                track = data.get("track") if isinstance(data.get("track"), dict) else data
+                lossless = track.get("lossless_url")
+                lossy = track.get("lossy_url") or track.get("audio_url")
+                direct = lossless or lossy
+                if direct:
+                    ext = ""
+                    raw_path = urllib.parse.urlsplit(direct).path
+                    if "." in raw_path.rsplit("/", 1)[-1]:
+                        ext = "." + raw_path.rsplit(".", 1)[-1]
+                    title = str(track.get("title") or track.get("slug") or parts[-1]).strip()
+                    fname = title if (ext and title.lower().endswith(ext.lower())) else f"{title}{ext}"
+                    size = track.get("lossless_size") if lossless else track.get("lossy_size")
+                    item = cls._item(url, str(track.get("id") or parts[-1]), fname, direct, size, metadata={"type": "file"})
+                    item.headers = {"Referer": "https://whyp.it/", "Origin": "https://whyp.it"}
+                    return [item]
+            except Exception:
+                continue
+
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
         m = re.search(r'audio_url\s*[:=]\s*["\']([^"\']+)["\']', text) or \
@@ -1078,13 +1452,30 @@ class DoodstreamProvider(HostedProvider):
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        m = re.search(r'/pass_md5/[^"\']+', text)
+        m = re.search(r'/pass_md5/[^"\'\s]+', text)
+        if not m:
+            iframe_m = re.search(r'<iframe[^>]+src=["\'](/e/[^"\']+)["\']', text, re.I)
+            if iframe_m:
+                embed_url = urllib.parse.urljoin(final, html.unescape(iframe_m.group(1)))
+                body, final, _ = _fetch(embed_url, {**(secrets or {}), "referer": final})
+                text = body.decode("utf-8", "replace")
+                m = re.search(r'/pass_md5/[^"\'\s]+', text)
         if m:
-            pass_url = urllib.parse.urljoin(final, m.group(0))
+            pass_path = m.group(0)
+            pass_url = urllib.parse.urljoin(final, pass_path)
             pass_body, _, _ = _fetch(pass_url, {**(secrets or {}), "referer": final})
-            direct = pass_body.decode("utf-8", "replace").strip() + "z" * 10
-            fname = urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] or "video.mp4"
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+            base_direct = pass_body.decode("utf-8", "replace").strip()
+            tok_m = re.search(r'\?token=([^&"\'\s]+)', text)
+            token = tok_m.group(1) if tok_m else pass_path.rsplit("/", 1)[-1]
+            expiry = int(time.time() * 1000)
+            direct = f"{base_direct}{'z' * 10}?token={token}&expiry={expiry}" if token else f"{base_direct}{'z' * 10}"
+            parsed_final = urllib.parse.urlsplit(final)
+            fname = parsed_final.path.rsplit("/", 1)[-1] or "video.mp4"
+            if "." not in fname:
+                fname = f"{fname}.mp4"
+            item = cls._item(url, parsed_final.path, fname, direct, metadata={"type": "file"})
+            item.headers = {"Referer": f"{parsed_final.scheme}://{parsed_final.netloc}/"}
+            return [item]
         raise ProviderUnavailable("Doodstream stream link not found")
 
 
@@ -1094,18 +1485,59 @@ class DoodstreamProvider(HostedProvider):
 class StreamtapeProvider(HostedProvider):
     id, hosts = "streamtape", ("streamtape.com", "streamtape.to", "streamtape.net", "streamta.pe")
 
+    @staticmethod
+    def _eval_js_concat(expr: str) -> str | None:
+        parts: list[str] = []
+        for seg in expr.split("+"):
+            seg = seg.strip()
+            sm = re.match(r"""^\(?['"]([^'"]*)['"]\)?((?:\.substr(?:ing)?\(\d+(?:\s*,\s*\d+)?\))*)$""", seg)
+            if not sm:
+                return None
+            val = sm.group(1)
+            for sub in re.finditer(r"\.substr(?:ing)?\((\d+)(?:\s*,\s*(\d+))?\)", sm.group(2)):
+                start = int(sub.group(1))
+                end = int(sub.group(2)) if sub.group(2) is not None else None
+                val = val[start:end] if end is not None else val[start:]
+            parts.append(val)
+        return "".join(parts) if parts else None
+
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        m = re.search(r'id=["\']videolink["\'][^>]*>([^<]+)<', text)
-        if m:
-            raw = m.group(1).strip()
-            tok_match = re.search(r"""document\.getElementById\(['"]videolink['"]\)\.innerHTML\s*=\s*.*?['"]&token=([^'"]+)['"]""", text)
-            token = tok_match.group(1) if tok_match else ""
-            direct = "https:" + raw + (f"&token={token}" if token and "&token=" not in raw else "")
-            fname = urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] or "video.mp4"
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+        direct: str | None = None
+
+        for elem_id in ("norobotlink", "robotlink"):
+            js_m = re.search(
+                rf"""document\.getElementById\(['"]{elem_id}['"]\)\.innerHTML\s*=\s*([^;\n]+)""",
+                text,
+            )
+            if js_m:
+                evaluated = cls._eval_js_concat(js_m.group(1).strip())
+                if evaluated and "get_video" in evaluated:
+                    raw = evaluated.lstrip("/")
+                    direct = f"https://{raw}" if not evaluated.startswith("http") else evaluated
+                    if "&stream=" not in direct:
+                        direct += "&stream=1"
+                    break
+
+        if not direct:
+            m = re.search(r'id=["\']videolink["\'][^>]*>([^<]+)<', text)
+            if m:
+                raw = m.group(1).strip()
+                tok_match = re.search(r"""document\.getElementById\(['"]videolink['"]\)\.innerHTML\s*=\s*.*?['"]&token=([^'"]+)['"]""", text)
+                token = tok_match.group(1) if tok_match else ""
+                direct = "https:" + raw + (f"&token={token}" if token and "&token=" not in raw else "")
+
+        if direct:
+            parsed_final = urllib.parse.urlsplit(final)
+            fname = urllib.parse.unquote(parsed_final.path.rsplit("/", 1)[-1]) or "video.mp4"
+            if "." not in fname:
+                og_m = re.search(r'name=["\']og:title["\'][^>]*content=["\']([^"\']+)["\']', text, re.I)
+                fname = html.unescape(og_m.group(1)).strip() if og_m else f"{fname}.mp4"
+            item = cls._item(url, parsed_final.path, fname, direct, metadata={"type": "file"})
+            item.headers = {"Referer": final}
+            return [item]
         raise ProviderUnavailable("Streamtape media link not found")
 
 
@@ -1115,10 +1547,55 @@ class StreamtapeProvider(HostedProvider):
 class VoeProvider(HostedProvider):
     id, hosts = "voe", ("voe.sx",)
 
+    @staticmethod
+    def _decode_voe_payload(raw: str) -> dict[str, Any] | None:
+        try:
+            s = "".join(
+                chr((ord(c) - 65 + 13) % 26 + 65) if "A" <= c <= "Z"
+                else chr((ord(c) - 97 + 13) % 26 + 97) if "a" <= c <= "z"
+                else c
+                for c in raw
+            )
+            for tok in ("@$", "^^", "~@", "%?", "*~", "!!", "#&"):
+                s = s.replace(tok, "")
+            s = base64.b64decode(s).decode("utf-8", "replace")
+            s = "".join(chr(ord(c) - 3) for c in s)
+            s = s[::-1]
+            decoded = base64.b64decode(s).decode("utf-8", "replace")
+            val = json.loads(decoded)
+            return val if isinstance(val, dict) else None
+        except Exception:
+            return None
+
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
+
+        # Follow VOE's JS redirect to its rotating worker domain
+        redir = re.search(r"""window\.location\.href\s*=\s*['"](https?://[^'"]+)['"]""", text)
+        if redir and "application/json" not in text and '"hls"' not in text and "'hls'" not in text:
+            body, final, _ = _fetch(redir.group(1), {**(secrets or {}), "referer": final})
+            text = body.decode("utf-8", "replace")
+
+        # Decode obfuscated JSON payload script
+        for jm in re.finditer(r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>', text, re.S | re.I):
+            try:
+                arr = json.loads(jm.group(1).strip())
+            except Exception:
+                continue
+            if isinstance(arr, list) and arr and isinstance(arr[0], str):
+                data = cls._decode_voe_payload(arr[0])
+                if data:
+                    direct = data.get("direct_access_url") or data.get("source")
+                    if isinstance(direct, str) and direct.startswith("http"):
+                        title = str(data.get("title") or "").strip()
+                        ext = ".m3u8" if ".m3u8" in direct else ".mp4"
+                        fname = (f"{_safe_name(title)}{ext}" if title and not title.lower().endswith(ext) else _safe_name(title)) if title else (urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] + ext)
+                        item = cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})
+                        item.headers = {"Referer": final}
+                        return [item]
+
         m = re.search(r'["\']hls["\']\s*:\s*["\']([^"\']+)["\']', text) or \
             re.search(r'["\']mp4["\']\s*:\s*["\']([^"\']+)["\']', text)
         if m:
@@ -1910,13 +2387,47 @@ class SendNowProvider(HostedProvider):
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        from .. import http_client
+
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        dl = re.search(r'href=["\']([^"\']*(?:download|file)[^"\']+)["\']', text, re.I)
+        assert_file_online(text, "SendNow")
+
+        form_data: dict[str, str] = {}
+        for m in re.finditer(r'<input[^>]+type=["\']hidden["\'][^>]*>', text, re.I):
+            tag = m.group(0)
+            nm = re.search(r'name=["\']([^"\']+)["\']', tag, re.I)
+            vm = re.search(r'value=["\']([^"\']*)["\']', tag, re.I)
+            if nm:
+                form_data[nm.group(1)] = html.unescape(vm.group(1)) if vm else ""
+
+        if form_data.get("op") in ("download2", "download1") and form_data.get("id"):
+            req_headers = _headers(secrets)
+            req_headers["Referer"] = final
+            try:
+                resp = http_client.post(final, data=form_data, headers=req_headers, timeout=20.0, allow_redirects=False)
+                loc = resp.headers.get("Location") if resp.status in (301, 302, 303, 307, 308) else None
+                if loc:
+                    direct = urllib.parse.urljoin(final, loc)
+                    fname = urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]) or "download"
+                    item = cls._item(url, form_data["id"], fname, direct, metadata={"type": "file"})
+                    item.headers = {"Referer": final}
+                    return [item]
+                post_text = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+                cdn = re.search(r'href=["\'](https?://[^"\']+/d/[^"\']+)["\']', post_text, re.I)
+                if cdn:
+                    direct = html.unescape(cdn.group(1))
+                    fname = urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]) or "download"
+                    return [cls._item(url, form_data["id"], fname, direct, metadata={"type": "file"})]
+            except Exception:
+                pass
+
+        dl = re.search(r'href=["\'](https?://[^"\']*(?:/d/|download)[^"\']+)["\']', text, re.I)
         if dl:
-            direct = urllib.parse.urljoin(final, html.unescape(dl.group(1)))
-            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
+            direct = html.unescape(dl.group(1))
+            if urllib.parse.urlsplit(direct).path != urllib.parse.urlsplit(final).path:
+                fname = urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]) or "download"
+                return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
         raise ProviderUnavailable("SendNow download link not found")
 
 
@@ -1971,15 +2482,26 @@ class BandcampProvider(HostedProvider):
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
+        if "<title>Client Challenge</title>" in text or "/_fs-ch-" in text:
+            raise NeedsUser("Bandcamp requires interactive browser verification (Client Challenge)", "captcha")
         m = re.search(r'data-tralbum=["\']([^"\']+)["\']', text)
         if m:
             tralbum = json.loads(html.unescape(m.group(1)))
-            trackinfo = tralbum.get("trackinfo", [{}])[0]
-            fileinfo = trackinfo.get("file", {})
-            direct = fileinfo.get("mp3-128") or next(iter(fileinfo.values()), None)
-            if direct:
-                fname = trackinfo.get("title") or "track.mp3"
-                return [cls._item(url, str(trackinfo.get("id", "track")), fname, direct, metadata={"type": "file"})]
+            items: list[ResolvedItem] = []
+            for idx, trackinfo in enumerate(tralbum.get("trackinfo") or []):
+                if not isinstance(trackinfo, dict):
+                    continue
+                fileinfo = trackinfo.get("file") or {}
+                if not isinstance(fileinfo, dict):
+                    continue
+                direct = fileinfo.get("mp3-128") or next(iter(fileinfo.values()), None)
+                if direct:
+                    fname = str(trackinfo.get("title") or f"track_{idx + 1}").strip()
+                    if not fname.lower().endswith(".mp3"):
+                        fname += ".mp3"
+                    items.append(cls._item(url, str(trackinfo.get("id", f"track-{idx + 1}")), fname, direct, metadata={"type": "file"}))
+            if items:
+                return items
         raise ProviderUnavailable("Bandcamp track not found")
 
 
@@ -1993,13 +2515,21 @@ class ViprProvider(HostedProvider):
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        m = re.search(r'<source[^>]+src=["\']([^"\']+)["\']', text) or \
-            re.search(r'property=["\']og:video["\'][^>]*content=["\']([^"\']+)["\']', text)
+        m = (
+            re.search(r'<source[^>]+src=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'property=["\']og:video["\'][^>]*content=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'<img[^>]+class=["\'][^"\']*\bpic\b[^"\']*["\'][^>]*src=["\']([^"\']+)["\']', text, re.I)
+            or re.search(r'<img[^>]+src=["\']([^"\']+)["\'][^>]*class=["\'][^"\']*\bpic\b[^"\']*["\']', text, re.I)
+            or re.search(r'<img[^>]+src=["\'](https?://[^"\']*vipr\.im/i/[^"\']+)["\']', text, re.I)
+            or re.search(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', text, re.I)
+        )
         if m:
             direct = html.unescape(m.group(1))
-            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
-            return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
-        raise ProviderUnavailable("Vipr video not found")
+            fname = urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]) or "vipr-media"
+            item = cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})
+            item.headers = {"Referer": final}
+            return [item]
+        raise ProviderUnavailable("Vipr media not found")
 
 
 # ---------------------------------------------------------------------------
@@ -2287,18 +2817,48 @@ class TwitterProvider(HostedProvider):
         parts = [p for p in parsed.path.split("/") if p]
         status_id = parts[2] if len(parts) >= 3 and parts[1] == "status" else parts[-1]
         data = _json(f"https://api.fxtwitter.com/2/status/{status_id}", secrets)
-        tweet = data.get("tweet", {})
-        media = tweet.get("media", {})
-        items = []
-        for vid in media.get("videos", []):
+        tweet = data.get("status") or data.get("tweet") or {}
+        media = tweet.get("media") or {}
+        items: list[ResolvedItem] = []
+        seen: set[str] = set()
+
+        def _add_video(vid: dict[str, Any], idx: int) -> None:
             direct = vid.get("url")
-            if direct:
-                items.append(cls._item(url, f"vid:{status_id}", f"{status_id}.mp4", direct, metadata={"type": "file"}))
-        for photo in media.get("photos", []):
+            if not direct and isinstance(vid.get("formats"), list):
+                mp4s = [f for f in vid["formats"] if isinstance(f, dict) and f.get("container") == "mp4" and f.get("url")]
+                if mp4s:
+                    mp4s.sort(key=lambda f: int(f.get("bitrate") or 0), reverse=True)
+                    direct = mp4s[0]["url"]
+            if direct and direct not in seen:
+                seen.add(direct)
+                vid_id = str(vid.get("id") or f"{status_id}_{idx}")
+                fname = f"{status_id}.mp4" if idx == 0 else f"{status_id}_{idx + 1}.mp4"
+                items.append(cls._item(url, f"vid:{vid_id}", fname, direct, metadata={"type": "file"}))
+
+        def _add_photo(photo: dict[str, Any]) -> None:
             direct = photo.get("url")
-            if direct:
+            if direct and direct not in seen:
+                seen.add(direct)
                 fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or f"{status_id}.jpg"
                 items.append(cls._item(url, f"photo:{fname}", fname, direct, metadata={"type": "file"}))
+
+        vid_idx = 0
+        for vid in media.get("videos") or []:
+            if isinstance(vid, dict):
+                _add_video(vid, vid_idx)
+                vid_idx += 1
+        for photo in media.get("photos") or []:
+            if isinstance(photo, dict):
+                _add_photo(photo)
+        for entry in media.get("all") or []:
+            if not isinstance(entry, dict):
+                continue
+            mtype = str(entry.get("type") or "").lower()
+            if mtype in ("video", "gif"):
+                _add_video(entry, vid_idx)
+                vid_idx += 1
+            elif mtype == "photo":
+                _add_photo(entry)
         if items:
             return items
         raise ProviderUnavailable("Twitter media not found in tweet")
@@ -2340,9 +2900,28 @@ class PinterestProvider(HostedProvider):
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         body, final, _ = _fetch(url, secrets)
         text = body.decode("utf-8", "replace")
-        og = re.search(r'property=["\']og:(?:video|image)["\'][^>]*content=["\']([^"\']+)["\']', text)
-        if og:
-            direct = html.unescape(og.group(1))
+        direct: str | None = None
+        for prop in ("og:video", "og:image"):
+            for tag_m in re.finditer(r"<meta\b[^>]+>", text, re.I):
+                tag = tag_m.group(0)
+                if re.search(rf'''(?:property|name)=["']{re.escape(prop)}["']''', tag, re.I):
+                    cm = re.search(r'''content=["']([^"']+)["']''', tag, re.I)
+                    if cm:
+                        direct = html.unescape(cm.group(1))
+                        break
+            if direct:
+                break
+        if direct:
+            # Prefer full-resolution original if the same pinimg hash appears under /originals/
+            hash_m = re.search(r"i\.pinimg\.com/\d+x/([0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]+)\.", direct, re.I)
+            if hash_m:
+                orig_m = re.search(
+                    rf"https://i\.pinimg\.com/originals/{re.escape(hash_m.group(1))}\.[a-z0-9]+",
+                    text,
+                    re.I,
+                )
+                if orig_m:
+                    direct = orig_m.group(0)
             fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
             return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
         raise ProviderUnavailable("Pinterest pin media not found")

@@ -25,6 +25,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      build_only:
+        description: Build and test installers without drafting a release
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -246,6 +251,9 @@ jobs:
           New-Item -ItemType Directory -Force upload | Out-Null
           $installers = if (Test-Path signed) { "signed" } else { "${{ steps.out.outputs.dir }}" }
           Get-ChildItem "$installers/*.exe", "$installers/*.msi" | Copy-Item -Destination upload
+          if (!(Get-ChildItem upload/*.exe) -or !(Get-ChildItem upload/*.msi)) {
+            throw "Both NSIS and MSI installers are required."
+          }
           Get-ChildItem "${{ steps.out.outputs.dir }}/*.sig", "${{ steps.out.outputs.dir }}/latest.json" -ErrorAction SilentlyContinue |
             Copy-Item -Destination upload
           Get-ChildItem "${{ steps.out.outputs.dir }}/browser-extension/*.zip" -ErrorAction SilentlyContinue |
@@ -336,6 +344,12 @@ jobs:
         run: |
           mkdir -p upload-linux
           find src-tauri/target/release/bundle -type f \( -name "*.AppImage" -o -name "*.AppImage.sig" -o -name "*.deb" -o -name "*.rpm" \) -exec cp {} upload-linux/ \;
+          for extension in AppImage deb rpm; do
+            if ! compgen -G "upload-linux/*.$extension" > /dev/null; then
+              echo "::error::Missing Linux $extension installer"
+              exit 1
+            fi
+          done
           ls -la upload-linux
 
       - name: Upload Linux release bundle
@@ -408,6 +422,10 @@ jobs:
         run: |
           mkdir -p upload-macos
           find src-tauri/target/release/bundle -type f -name "*.dmg" -exec cp {} upload-macos/ \;
+          if ! compgen -G 'upload-macos/*.dmg' > /dev/null; then
+            echo "::error::Missing macOS ${{ matrix.arch }} DMG"
+            exit 1
+          fi
           for f in $(find src-tauri/target/release/bundle -type f \( -name "*.app.tar.gz" -o -name "*.app.tar.gz.sig" \)); do
             base=$(basename "$f")
             case "$base" in
@@ -428,7 +446,7 @@ jobs:
     # Builds start right away, alongside verify-ci; nothing is published
     # unless CI passed on main for this commit.
     needs: [verify-ci, build, build-linux, build-macos]
-    if: github.event_name != 'release'
+    if: github.event_name != 'release' && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -445,6 +463,14 @@ jobs:
         run: |
           version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Release tag $GITHUB_REF_NAME does not match application version $version"
+            exit 1
+          fi
+          notes="docs/RELEASE_NOTES_$version.md"
+          if [ -f "$notes" ]; then
+            echo "notes=$notes" >> "$GITHUB_OUTPUT"
+          fi
           (cd artifacts && sha256sum * > SHA256SUMS.txt)
           ls -la artifacts
 
@@ -455,7 +481,8 @@ jobs:
           name: MossDL ${{ steps.meta.outputs.version }}
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.meta.outputs.version) }}
           files: artifacts/*
-          generate_release_notes: true
+          body_path: ${{ steps.meta.outputs.notes }}
+          generate_release_notes: ${{ steps.meta.outputs.notes == '' }}
 
   winget:
     if: github.event_name == 'release' && !github.event.release.prerelease

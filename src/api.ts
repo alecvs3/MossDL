@@ -546,7 +546,9 @@ async function _engineDispatch<T>(method: string, params: Record<string, unknown
   const corrReqId = `ui-${reqId}`;
   const interactionId = import.meta.env.DEV ? getActiveInteractionId() : undefined;
   const start = performance.now();
-  console.log(`%c[Engine Request #${reqId}] ${method}`, "color: #4da6f5; font-weight: bold;", params);
+  if (import.meta.env.DEV) {
+    console.log(`%c[Engine Request #${reqId}] ${method}`, "color: #4da6f5; font-weight: bold;", params);
+  }
   try {
     const result = await invoke<T>("engine_request", {
       method,
@@ -555,11 +557,10 @@ async function _engineDispatch<T>(method: string, params: Record<string, unknown
       ...(interactionId ? { interactionId } : {}),
     });
     const elapsedMs = performance.now() - start;
-    const elapsed = elapsedMs.toFixed(1);
     if (import.meta.env.DEV) {
       noteLiveWireIpc(method, params, elapsedMs, true, interactionId);
+      console.log(`%c✓ [Engine #${reqId}] ${method} (${elapsedMs.toFixed(1)}ms)`, "color: #34d399;", result);
     }
-    console.log(`%c✓ [Engine #${reqId}] ${method} (${elapsed}ms)`, "color: #34d399;", result);
     return result;
   } catch (err: unknown) {
     const elapsedMs = performance.now() - start;

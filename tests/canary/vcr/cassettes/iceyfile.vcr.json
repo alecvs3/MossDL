@@ -1,1 +1,55 @@
-{"schema_version":1,"plugin_id":"iceyfile","operation":"resolve","input_url":"https://iceyfile.com/abc123","match_urls":["https://iceyfile.com/abc123"],"source":"contract_fixture","recorded_at":"2026-12-19T00:00:00Z","interactions":[{"request":{"method":"GET","url":"https://iceyfile.com/abc123","body_contains":null},"response":{"status":200,"url":"https://iceyfile.com/abc123","headers":{"content-type":"text/html; charset=utf-8"},"body_text":"<a href=\"https://iceyfile.com/download_token/abc123/sample.zip\">DL</a>","body_b64":null}}],"expected":{"outcome":"items","min_items":1,"item_checks":{"provider":"iceyfile","require_direct_url_or_meta":true}}}
+{
+  "schema_version": 1,
+  "plugin_id": "iceyfile",
+  "operation": "resolve",
+  "input_url": "https://iceyfile.com/abc123",
+  "match_urls": [
+    "https://iceyfile.com/abc123"
+  ],
+  "params": {
+    "url": "https://iceyfile.com/abc123"
+  },
+  "source": "contract_fixture",
+  "recorded_at": "2026-12-19T19:16:00Z",
+  "expected": {
+    "outcome": "items",
+    "min_items": 1,
+    "item_checks": {
+      "provider": "iceyfile"
+    }
+  },
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://iceyfile.com/abc123",
+        "body_contains": null
+      },
+      "response": {
+        "status": 200,
+        "url": "https://iceyfile.com/abc123",
+        "headers": {
+          "content-type": "text/html; charset=utf-8"
+        },
+        "body_text": "<html><head><title>sample.mp4</title></head><body><script>showFileInformation(12345);</script></body></html>",
+        "body_b64": null
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://iceyfile.com/account/ajax/file_details",
+        "body_contains": null
+      },
+      "response": {
+        "status": 200,
+        "url": "https://iceyfile.com/account/ajax/file_details",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body_text": "{\"page_title\": \"sample.mp4\", \"html\": \"<button onclick=\\\"openUrl('https://iceyfile.com/abc123?download_token=abc123token')\\\">Download</button>\"}",
+        "body_b64": null
+      }
+    }
+  ]
+}

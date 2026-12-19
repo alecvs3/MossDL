@@ -237,6 +237,7 @@ class VCRReplaySession:
         self._stack.enter_context(patch.object(urllib.request, "urlopen", side_effect=lambda req, *_a, **_kw: dispatch_urllib(*_extract_urllib_req(req))))
         self._stack.enter_context(patch.object(urllib.request.OpenerDirector, "open", new=lambda _s, req, data=None, **_kw: dispatch_urllib(*_extract_urllib_req(req, data))))
         self._stack.enter_context(patch.object(socket, "create_connection", side_effect=blocked_socket))
+        self._stack.enter_context(patch("time.sleep", side_effect=lambda *_a, **_kw: None))
         try:
             from curl_cffi import requests as curl_requests
             self._stack.enter_context(patch.object(curl_requests, "request", side_effect=fake_curl_request))

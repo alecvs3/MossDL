@@ -22,19 +22,19 @@ impl BufferBudget {
     pub fn for_total_ram(total_bytes: Option<u64>) -> Self {
         match total_bytes {
             Some(bytes) if bytes <= 8 * GIB => Self {
-                hold_max: 64 * MIB,
-                download_hold_max: 32 * MIB,
+                hold_max: 48 * MIB,
+                download_hold_max: 24 * MIB,
                 spare_max: 6,
             },
             Some(bytes) if bytes > 16 * GIB => Self {
-                hold_max: 256 * MIB,
-                download_hold_max: 128 * MIB,
-                spare_max: 24,
+                hold_max: 96 * MIB,
+                download_hold_max: 48 * MIB,
+                spare_max: 10,
             },
             _ => Self {
-                hold_max: 128 * MIB,
-                download_hold_max: 64 * MIB,
-                spare_max: 12,
+                hold_max: 64 * MIB,
+                download_hold_max: 32 * MIB,
+                spare_max: 8,
             },
         }
     }
@@ -90,21 +90,21 @@ mod tests {
     #[test]
     fn buffer_budget_scales_with_system_ram() {
         let low = BufferBudget::for_total_ram(Some(8 * GIB));
-        assert_eq!(low.hold_max, 64 * MIB);
-        assert_eq!(low.download_hold_max, 32 * MIB);
+        assert_eq!(low.hold_max, 48 * MIB);
+        assert_eq!(low.download_hold_max, 24 * MIB);
         assert_eq!(low.spare_max, 6);
 
         let mid = BufferBudget::for_total_ram(Some(16 * GIB));
-        assert_eq!(mid.hold_max, 128 * MIB);
-        assert_eq!(mid.download_hold_max, 64 * MIB);
-        assert_eq!(mid.spare_max, 12);
+        assert_eq!(mid.hold_max, 64 * MIB);
+        assert_eq!(mid.download_hold_max, 32 * MIB);
+        assert_eq!(mid.spare_max, 8);
 
         assert_eq!(BufferBudget::for_total_ram(None), mid);
 
         let high = BufferBudget::for_total_ram(Some(32 * GIB));
-        assert_eq!(high.hold_max, 256 * MIB);
-        assert_eq!(high.download_hold_max, 128 * MIB);
-        assert_eq!(high.spare_max, 24);
+        assert_eq!(high.hold_max, 96 * MIB);
+        assert_eq!(high.download_hold_max, 48 * MIB);
+        assert_eq!(high.spare_max, 10);
     }
 
     #[test]

@@ -81,21 +81,18 @@ def hydrate_youtube_watch_fast(
     except Exception:
         return None
 
-    proxy = route_http.active_proxy() or None
-    proxies = {"http": proxy, "https": proxy} if proxy else None
+    proxies = route_http.curl_proxies()
     headers = {"Accept-Language": "en-US,en;q=0.9"}
     if user_agent:
         headers["User-Agent"] = user_agent
 
     watch_url = f"https://www.youtube.com/watch?v={vid}"
     try:
-        resp = cffi_requests.get(
-            watch_url,
+        resp = cffi_requests.get(watch_url, proxies=proxies,
             impersonate="chrome",
             timeout=timeout,
             headers=headers,
             cookies=cookies or None,
-            proxies=proxies,
         )
         if resp.status_code != 200 or not resp.text:
             return None

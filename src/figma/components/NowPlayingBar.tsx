@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { SiteIcon } from "../ui/SiteIcon";
 import { createPortal } from "react-dom";
@@ -10,7 +10,7 @@ import { partitionMultiPartItems } from "../../lib/multipart";
 import { canPerformTransferAction, normalizeTaskStatus } from "../commands";
 import { isPausablePart, isResumablePart, isRunningPart } from "../packageActions";
 
-export function NowPlayingBar({
+export const NowPlayingBar = React.memo(function NowPlayingBar({
   downloads,
   onTaskAction,
   onBulkAction,
@@ -32,15 +32,26 @@ export function NowPlayingBar({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const timeoutRef = useRef<number | null>(null);
 
-  const active = downloads.filter((d) => ["downloading", "paused", "queued"].includes(d.status));
-  const defaultFocused =
-    [...active].reverse().find((d) => d.status === "downloading") ??
-    active[active.length - 1] ??
-    null;
+  const active = useMemo(
+    () => downloads.filter((d) => ["downloading", "paused", "queued"].includes(d.status)),
+    [downloads]
+  );
+  const defaultFocused = useMemo(
+    () => [...active].reverse().find((d) => d.status === "downloading") ?? active[active.length - 1] ?? null,
+    [active]
+  );
   const focused =
     recentlyStopped ??
     (focusId ? active.find((d) => d.id === focusId) : null) ??
     defaultFocused;
+
+  const focusedId = focused?.id ?? null;
+  const focusedPackage = useMemo(() => {
+    if (!focusedId) return undefined;
+    return partitionMultiPartItems(downloads).packages.find((pkg) =>
+      pkg.items.some((t) => t.id === focusedId)
+    );
+  }, [downloads, focusedId]);
 
   useEffect(() => {
     if (focusId && !active.find((d) => d.id === focusId) && !recentlyStopped) {
@@ -85,9 +96,6 @@ export function NowPlayingBar({
   const provider = detectProvider(focused.url, focused.provider);
   const canExpand = active.length > 1;
   const commandStatus = normalizeTaskStatus(focused.status);
-  const focusedPackage = partitionMultiPartItems(downloads).packages.find((pkg) =>
-    pkg.items.some((t) => t.id === focused.id)
-  );
   const packagePeers = focusedPackage ? focusedPackage.items : [focused];
   const pausablePeers = packagePeers.filter(isPausablePart);
   const resumablePeers = packagePeers.filter(isResumablePart);
@@ -436,4 +444,4 @@ export function NowPlayingBar({
       )}
     </div>
   );
-}
+});

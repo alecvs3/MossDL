@@ -4,6 +4,7 @@
 pub mod aria2_rpc;
 pub mod aria2_server;
 pub mod dev_log;
+#[cfg(feature = "direct-http")]
 pub mod direct_url;
 pub mod disk_ledger;
 pub mod events;
@@ -12,6 +13,7 @@ pub mod lock;
 pub mod mcp_tools;
 pub mod missing;
 pub mod plugin_matcher;
+#[cfg(feature = "direct-http")]
 pub mod recipe;
 pub mod recovery;
 pub mod router;

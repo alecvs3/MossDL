@@ -498,6 +498,17 @@ pub fn run_disk_writer(
     total_size: u64,
     transfer_id: Option<String>,
 ) -> Result<bool, String> {
+    // Declared first so it drops last — after `rx`, `drained`, `coalesce_buf`,
+    // and any recycled `SparePool` buffers are freed — returning this blocking
+    // thread's mimalloc segments to the OS before it parks in tokio's pool.
+    struct WriterCollectGuard;
+    impl Drop for WriterCollectGuard {
+        fn drop(&mut self) {
+            crate::mem::collect_idle();
+        }
+    }
+    let _collect_on_exit = WriterCollectGuard;
+
     let started_at = Instant::now();
     let mut flusher: Option<LazyFlusher> = None;
     let mut journal_written = false;

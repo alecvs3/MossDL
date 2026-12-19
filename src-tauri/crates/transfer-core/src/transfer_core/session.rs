@@ -195,8 +195,8 @@ fn build_client_inner(proxy: Option<&str>, allow_h2: bool) -> Result<Client, Str
     if allow_h2 {
         builder = builder
             .http2_adaptive_window(true)
-            .http2_initial_stream_window_size(Some(4 * 1024 * 1024))
-            .http2_initial_connection_window_size(Some(16 * 1024 * 1024));
+            .http2_initial_stream_window_size(Some(2 * 1024 * 1024))
+            .http2_initial_connection_window_size(Some(8 * 1024 * 1024));
     } else {
         builder = builder.http1_only();
     }

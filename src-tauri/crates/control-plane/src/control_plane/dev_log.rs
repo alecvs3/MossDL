@@ -5,21 +5,29 @@
 //! prevent Windows file-lock rotation races with Python's `engine.jsonl`) and emits
 //! `<data_dir>/logs/session.json` so query tools can correlate across tiers.
 
+use crate::control_plane::livewire::is_livewire_enabled;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use url::Url;
 
+#[cfg(debug_assertions)]
+pub const DEFAULT_MAX_BYTES: u64 = 50 * 1024 * 1024;
+#[cfg(not(debug_assertions))]
 pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_BACKUP_COUNT: usize = 3;
 pub const DEFAULT_RING_CAPACITY: usize = 2000;
 const BROADCAST_CAPACITY: usize = 2048;
+const RELEASE_IDLE_RING_CAPACITY: usize = 64;
+const RELEASE_IDLE_BROADCAST_CAPACITY: usize = 64;
+const FLUSH_LINE_INTERVAL: usize = 16;
+const FLUSH_TIME_INTERVAL: Duration = Duration::from_secs(2);
 
 const EXACT_SECRET_KEYS: &[&str] = &[
     "authorization", "cookie", "cookies", "password", "token", "tokens",
@@ -67,6 +75,9 @@ struct SinkState {
     current_bytes: u64,
     max_bytes: u64,
     backup_count: usize,
+    writer: Option<BufWriter<File>>,
+    unflushed_lines: usize,
+    last_flush: Instant,
 }
 
 pub struct DevLogSink {
@@ -114,7 +125,10 @@ impl DevLogSink {
         }
 
         let cap = ring_capacity.max(1);
-        let (broadcaster, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let compact = !cfg!(debug_assertions) && !is_livewire_enabled();
+        let initial_ring_cap = if compact { cap.min(RELEASE_IDLE_RING_CAPACITY) } else { cap };
+        let bcast_cap = if compact { RELEASE_IDLE_BROADCAST_CAPACITY } else { BROADCAST_CAPACITY };
+        let (broadcaster, _) = broadcast::channel(bcast_cap);
         Self {
             session_id,
             data_dir: data_dir.to_path_buf(),
@@ -122,11 +136,14 @@ impl DevLogSink {
             broadcaster,
             state: Mutex::new(SinkState {
                 next_id: 0,
-                ring: VecDeque::with_capacity(cap),
+                ring: VecDeque::with_capacity(initial_ring_cap),
                 ring_capacity: cap,
                 current_bytes,
                 max_bytes: max_bytes.max(1024),
                 backup_count,
+                writer: None,
+                unflushed_lines: 0,
+                last_flush: Instant::now(),
             }),
         }
     }
@@ -247,15 +264,61 @@ impl DevLogSink {
                 line.push('\n');
                 let bytes = line.as_bytes();
                 if st.current_bytes + bytes.len() as u64 > st.max_bytes {
+                    // Flush and close handle before rotating (required on Windows for fs::rename).
+                    if let Some(mut w) = st.writer.take() {
+                        let _ = w.flush();
+                    }
                     rotate_files(&self.log_path, st.backup_count);
                     st.current_bytes = 0;
+                    st.unflushed_lines = 0;
                 }
-                if let Some(parent) = self.log_path.parent() {
-                    let _ = fs::create_dir_all(parent);
+                if st.writer.is_none() {
+                    st.writer = open_log_writer(&self.log_path);
                 }
-                if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(&self.log_path) {
-                    if fh.write_all(bytes).is_ok() {
-                        st.current_bytes += bytes.len() as u64;
+                let urgent = matches!(rec.level.as_str(), "WARN" | "ERROR" | "FATAL");
+                let should_flush = urgent
+                    || st.unflushed_lines + 1 >= FLUSH_LINE_INTERVAL
+                    || st.last_flush.elapsed() >= FLUSH_TIME_INTERVAL;
+                let mut wrote_ok = false;
+                let mut flushed_ok = false;
+                let mut write_failed = false;
+                if let Some(ref mut w) = st.writer {
+                    if w.write_all(bytes).is_ok() {
+                        wrote_ok = true;
+                        if should_flush {
+                            if w.flush().is_ok() {
+                                flushed_ok = true;
+                            } else {
+                                write_failed = true;
+                            }
+                        }
+                    } else {
+                        write_failed = true;
+                    }
+                }
+                if wrote_ok {
+                    st.current_bytes += bytes.len() as u64;
+                    if flushed_ok {
+                        st.unflushed_lines = 0;
+                        st.last_flush = Instant::now();
+                    } else if !write_failed {
+                        st.unflushed_lines += 1;
+                    }
+                }
+                if write_failed {
+                    st.writer = None;
+                    st.unflushed_lines = 0;
+                    if let Some(mut w) = open_log_writer(&self.log_path) {
+                        if w.write_all(bytes).is_ok() {
+                            st.current_bytes += bytes.len() as u64;
+                            if urgent {
+                                let _ = w.flush();
+                                st.last_flush = Instant::now();
+                            } else {
+                                st.unflushed_lines = 1;
+                            }
+                            st.writer = Some(w);
+                        }
                     }
                 }
             }
@@ -292,6 +355,44 @@ impl DevLogSink {
     pub fn clear(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.ring.clear();
+    }
+
+    pub fn flush(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(ref mut w) = st.writer {
+                if w.flush().is_ok() {
+                    st.unflushed_lines = 0;
+                    st.last_flush = Instant::now();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for DevLogSink {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(mut w) = st.writer.take() {
+                let _ = w.flush();
+            }
+        }
+    }
+}
+
+fn open_log_writer(log_path: &Path) -> Option<BufWriter<File>> {
+    match OpenOptions::new().create(true).append(true).open(log_path) {
+        Ok(fh) => Some(BufWriter::new(fh)),
+        Err(_) => {
+            if let Some(parent) = log_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)
+                .ok()
+                .map(BufWriter::new)
+        }
     }
 }
 

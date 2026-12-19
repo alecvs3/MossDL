@@ -7,7 +7,7 @@ import { isPausablePart } from "../packageActions";
 import { canPerformTransferAction, getCommandState, normalizeTaskStatus } from "../commands";
 import { resolveTargetIds } from "../../lib/rangeSelection";
 
-export function GlobalToolbar({
+export const GlobalToolbar = React.memo(function GlobalToolbar({
   downloads,
   selectedIds = [],
   focusedId = null,
@@ -208,4 +208,4 @@ export function GlobalToolbar({
       ))}
     </div>
   );
-}
+});

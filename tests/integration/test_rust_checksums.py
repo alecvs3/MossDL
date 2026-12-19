@@ -5,6 +5,7 @@ import hashlib
 import sys
 import threading
 import unittest
+import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +17,12 @@ from engine.models import ResolvedItem
 from engine.rust_backend import RustTransferBackend, find_transfer_core
 
 FIXTURE = bytes(range(256)) * 400  # 100 KiB
+
+
+def _digest(algorithm: str, data: bytes) -> str:
+    if algorithm == "crc32":
+        return f"{zlib.crc32(data):08x}"
+    return hashlib.new(algorithm, data).hexdigest()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -62,8 +69,8 @@ class RustChecksumTests(unittest.TestCase):
             return path
 
     def test_every_published_algorithm_verifies(self):
-        for algorithm in ("sha256", "sha1", "md5"):
-            digest = hashlib.new(algorithm, FIXTURE).hexdigest()
+        for algorithm in ("sha256", "sha1", "md5", "sha384", "sha512", "crc32"):
+            digest = _digest(algorithm, FIXTURE)
             with self.subTest(algorithm=algorithm):
                 self._download(f"{algorithm}:{digest}")
 
@@ -71,8 +78,8 @@ class RustChecksumTests(unittest.TestCase):
         self._download(hashlib.sha256(FIXTURE).hexdigest())
 
     def test_a_wrong_digest_is_rejected_for_each_algorithm(self):
-        for algorithm in ("sha256", "sha1", "md5"):
-            wrong = hashlib.new(algorithm, b"not this file").hexdigest()
+        for algorithm in ("sha256", "sha1", "md5", "sha384", "sha512", "crc32"):
+            wrong = _digest(algorithm, b"not this file")
             with self.subTest(algorithm=algorithm), TemporaryDirectory() as root:
                 with self.assertRaises(Exception):
                     RustTransferBackend(max_retries=0, min_segment_size=16 * 1024).download(
@@ -82,8 +89,8 @@ class RustChecksumTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             with self.assertRaises(Exception) as caught:
                 RustTransferBackend(max_retries=0).download(
-                    self._item("crc32:deadbeef"), root)
-            self.assertIn("crc32", str(caught.exception))
+                    self._item("unknown:deadbeef"), root)
+            self.assertIn("unknown", str(caught.exception))
 
     def test_selector_no_longer_excludes_rust_for_non_sha256(self):
         # Until the core learned these algorithms, an md5 checksum alone was

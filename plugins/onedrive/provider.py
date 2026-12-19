@@ -16,6 +16,9 @@ except ImportError:
     from http_session import Session, append_query_param, check_auth_redirect, filename_from_url
 
 SHARES_API_BASE = "https://api.onedrive.com/v1.0/shares"
+BADGER_TOKEN_URL = "https://api-badgerp.svc.ms/v1.0/token"
+BADGER_APP_ID = "5cbed6ac-a083-4e14-b191-b4ba07653de2"
+SPO_PERSONAL_SHARES_BASE = "https://my.microsoftpersonalcontent.com/_api/v2.0/shares"
 SP_SINGLE_FILE_RE = re.compile(r"^/:([ubviwxpt]):/", re.IGNORECASE)
 SP_FOLDER_RE = re.compile(r"^/:f:/", re.IGNORECASE)
 SP_SITE_PREFIX_RE = re.compile(r"^/(sites|teams|personal)/([^/]+)", re.IGNORECASE)
@@ -42,7 +45,13 @@ def _safe_int(value: Any) -> int | None:
 
 
 def _walk_onedrive_folder(
-    session: Session, source_url: str, token: str, root_item: dict[str, Any]
+    session: Session,
+    source_url: str,
+    token: str,
+    root_item: dict[str, Any],
+    *,
+    api_base: str = SHARES_API_BASE,
+    headers: dict[str, str] | None = None,
 ) -> list[ResolvedItem]:
     items: list[ResolvedItem] = []
     visited: set[str] = set()
@@ -66,8 +75,8 @@ def _walk_onedrive_folder(
         children = node.get("children")
         next_link = node.get("children@odata.nextLink")
         if children is None and node_id:
-            url = f"{SHARES_API_BASE}/{token}/items/{urllib.parse.quote(node_id, safe='')}/children"
-            page = session.request_json(url, context="OneDrive Shares API")
+            url = f"{api_base}/{token}/items/{urllib.parse.quote(node_id, safe='')}/children"
+            page = session.request_json(url, headers=headers, context="OneDrive Shares API")
             children = page.get("value") or []
             next_link = page.get("@odata.nextLink")
         while True:
@@ -82,13 +91,13 @@ def _walk_onedrive_folder(
                         provider="onedrive", source_url=source_url, display_name=cname,
                         relative_path=file_rel, folder_path=folder_rel,
                         size=_safe_int(child.get("size")),
-                        direct_url=child.get("@microsoft.graph.downloadUrl"),
+                        direct_url=child.get("@content.downloadUrl") or child.get("@microsoft.graph.downloadUrl"),
                         item_id=cid or None, parent_id=node_id or parent_id,
                         metadata={"type": "file", "provider_kind": "onedrive", "drive_item_id": cid},
                     ))
             if not next_link:
                 break
-            page = session.request_json(str(next_link), context="OneDrive Shares API")
+            page = session.request_json(str(next_link), headers=headers, context="OneDrive Shares API")
             children = page.get("value") or []
             next_link = page.get("@odata.nextLink")
 
@@ -96,7 +105,63 @@ def _walk_onedrive_folder(
     return items
 
 
+def _is_migrated_personal_spo(canonical_url: str) -> bool:
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(canonical_url).query)
+    migrated = (qs.get("migratedtospo") or [""])[0].strip().lower()
+    return migrated in {"true", "1"} or bool((qs.get("redeem") or [""])[0].strip())
+
+
+def _resolve_personal_onedrive_spo(
+    session: Session, source_url: str, canonical_url: str
+) -> list[ResolvedItem]:
+    token_resp = session.request_json(
+        BADGER_TOKEN_URL,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        payload={"appId": BADGER_APP_ID},
+        context="OneDrive Badger token",
+    )
+    badger_token = str(token_resp.get("token") or "").strip()
+    if not badger_token:
+        raise ProviderMappedError("OneDrive Badger token response missing token.", "retryable", 502)
+
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(canonical_url).query)
+    redeem = (qs.get("redeem") or [""])[0].strip()
+    if redeem:
+        share_token = f"u!{redeem.rstrip('=')}"
+    elif (urllib.parse.urlsplit(source_url).hostname or "").lower() == "1drv.ms":
+        share_token = _encode_share_token(source_url)
+    else:
+        share_token = _encode_share_token(canonical_url)
+
+    spo_headers = {
+        "Authorization": f"Badger {badger_token}",
+        "Prefer": "autoredeem",
+        "Accept": "application/json",
+    }
+    api_url = f"{SPO_PERSONAL_SHARES_BASE}/{share_token}/driveItem"
+    data = session.request_json(api_url, headers=spo_headers, context="OneDrive Personal SPO Shares API")
+    if "folder" in data:
+        return _walk_onedrive_folder(
+            session, source_url, share_token, data, api_base=SPO_PERSONAL_SHARES_BASE, headers=spo_headers
+        )
+
+    name = str(data.get("name") or filename_from_url(canonical_url))
+    direct = data.get("@content.downloadUrl") or data.get("@microsoft.graph.downloadUrl")
+    if not direct:
+        raise ProviderMappedError("OneDrive Personal SPO response missing download URL.", "retryable", 502)
+    item_id = str(data.get("id") or "") or None
+    return [ResolvedItem(
+        provider="onedrive", source_url=source_url, display_name=name,
+        relative_path=name, size=_safe_int(data.get("size")), direct_url=direct,
+        item_id=item_id, metadata={"type": "file", "provider_kind": "onedrive_spo", "drive_item_id": item_id},
+    )]
+
+
 def _resolve_personal_onedrive(session: Session, source_url: str, canonical_url: str) -> list[ResolvedItem]:
+    if _is_migrated_personal_spo(canonical_url):
+        return _resolve_personal_onedrive_spo(session, source_url, canonical_url)
+
     token = _encode_share_token(canonical_url)
     api_url = f"{SHARES_API_BASE}/{token}/driveItem?$expand=children"
     try:
@@ -104,21 +169,24 @@ def _resolve_personal_onedrive(session: Session, source_url: str, canonical_url:
     except ProviderMappedError as exc:
         if exc.category in {"auth_required", "not_found", "quota"}:
             raise
-        if "onedrive.live.com" in urllib.parse.urlsplit(canonical_url).netloc.lower():
-            direct = append_query_param(canonical_url, "download", "1")
-            name = filename_from_url(canonical_url)
-            return [ResolvedItem(
-                provider="onedrive", source_url=source_url, display_name=name,
-                relative_path=name, direct_url=direct,
-                metadata={"type": "file", "provider_kind": "onedrive", "fallback": "download_param"},
-            )]
+        parsed_canon = urllib.parse.urlsplit(canonical_url)
+        if "onedrive.live.com" in parsed_canon.netloc.lower():
+            if parsed_canon.path.lower().rstrip("/") == "/download":
+                direct = append_query_param(canonical_url, "download", "1")
+                name = filename_from_url(canonical_url)
+                return [ResolvedItem(
+                    provider="onedrive", source_url=source_url, display_name=name,
+                    relative_path=name, direct_url=direct,
+                    metadata={"type": "file", "provider_kind": "onedrive", "fallback": "download_param"},
+                )]
+            return _resolve_personal_onedrive_spo(session, source_url, canonical_url)
         raise
 
     if "folder" in data or ("children" in data and "file" not in data):
         return _walk_onedrive_folder(session, source_url, token, data)
 
     name = str(data.get("name") or filename_from_url(canonical_url))
-    direct = data.get("@microsoft.graph.downloadUrl") or append_query_param(canonical_url, "download", "1")
+    direct = data.get("@content.downloadUrl") or data.get("@microsoft.graph.downloadUrl") or append_query_param(canonical_url, "download", "1")
     item_id = str(data.get("id") or "") or None
     return [ResolvedItem(
         provider="onedrive", source_url=source_url, display_name=name,

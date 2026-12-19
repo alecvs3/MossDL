@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   dismissCaptureBatches,
   acknowledgeEvent,
@@ -67,21 +67,31 @@ import {
 } from "./api";
 import { performTaskAction } from "./lib/transferActions";
 import { applyEngineEvents, extractArchiveChoices, type ArchiveChoice } from "./lib/engineEvents";
-import { isActiveStage } from "./figma/types";
+import { isActiveStage, type HistoryItem } from "./figma/types";
 import FigmaAppSurface, { type AppSettings as FigmaAppSettings } from "./figma/FigmaApp";
 import { tasksToFigmaDownloads, tasksToFigmaHistory, resolveDestinationWithPackage } from "./figma/liveAdapters";
 import { useSpeedHistory } from "./hooks/useSpeedHistory";
 import { settingDefinition, validateSetting } from "./figma/settingsSchema";
-import { PythonSetupModal } from "./figma/components/PythonSetupModal";
 import { useTranslation } from "react-i18next";
-import { WelcomeWizard } from "./figma/components/WelcomeWizard";
 import { preloadCamoufoxStatus, preloadClearcoteStatus } from "./figma/ui/useClearcoteInstall";
-import { ArchiveChoicePrompt } from "./components/ArchiveChoicePrompt";
 import { checkPythonEnvironment } from "./api";
-import CollectionPlanReview from "./components/CollectionPlanReview";
-import { DevLogConsole } from "./components/DevLogConsole";
 import { cacheAppearance, cachedAppearance } from "./figma/themes";
 import { toast } from "./figma/ui/Toasts";
+
+const PythonSetupModal = lazy(() =>
+  import("./figma/components/PythonSetupModal").then((m) => ({ default: m.PythonSetupModal }))
+);
+const WelcomeWizard = lazy(() =>
+  import("./figma/components/WelcomeWizard").then((m) => ({ default: m.WelcomeWizard }))
+);
+const ArchiveChoicePrompt = lazy(() =>
+  import("./components/ArchiveChoicePrompt").then((m) => ({ default: m.ArchiveChoicePrompt }))
+);
+const DevLogConsole = lazy(() =>
+  import("./components/DevLogConsole").then((m) => ({ default: m.DevLogConsole }))
+);
+
+const EMPTY_HISTORY: HistoryItem[] = [];
 
 const isDevLogsMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("mode") === "dev-logs";
 
@@ -128,7 +138,9 @@ export default function App() {
   if (isDevLogsMode) {
     return (
       <div style={{ height: "100vh", width: "100vw", overflow: "hidden", backgroundColor: "#090d16" }}>
-        <DevLogConsole standalone={true} />
+        <Suspense fallback={null}>
+          <DevLogConsole standalone={true} />
+        </Suspense>
       </div>
     );
   }
@@ -228,6 +240,8 @@ export default function App() {
   pageRef.current = page;
   const uiSettingsRef = useRef<UiSettings>(uiSettings);
   uiSettingsRef.current = uiSettings;
+  const onboardingOpenRef = useRef(onboardingOpen);
+  onboardingOpenRef.current = onboardingOpen;
   const tasksCountRef = useRef(0);
 
   // Reveal the native window immediately after first React paint using the cached
@@ -288,17 +302,26 @@ export default function App() {
             ...snapshot.section_revisions,
           };
         }
-        if (snapshot.tasks !== undefined) {
+        if (snapshot.tasks !== undefined && events.length > 0) {
+          // Apply durable deltas on top of the snapshot in a single state update;
+          // stale payloads are revision-guarded inside applyEngineEvents and the
+          // next snapshot remains the resync authority.
+          const nextTasks = applyEngineEvents(snapshot.tasks, events);
+          tasksCountRef.current = nextTasks.length;
+          setTasks(nextTasks);
+        } else if (snapshot.tasks !== undefined) {
           tasksCountRef.current = snapshot.tasks.length;
           setTasks(snapshot.tasks);
+        } else if (events.length > 0) {
+          setTasks((prev) => {
+            const nextTasks = applyEngineEvents(prev, events);
+            tasksCountRef.current = nextTasks.length;
+            return nextTasks;
+          });
         }
         if (events.length > 0) {
           const maxId = Math.max(...events.map((e) => e.id));
           lastEventIdRef.current = Math.max(lastEventIdRef.current, maxId);
-          // Apply durable deltas on top of the snapshot before acknowledging;
-          // stale payloads are revision-guarded inside applyEngineEvents and the
-          // next snapshot remains the resync authority.
-          setTasks((prev) => applyEngineEvents(prev, events));
           const choices = extractArchiveChoices(events);
           if (choices.length > 0) {
             setArchiveChoices((prev) => {
@@ -414,7 +437,7 @@ export default function App() {
 
           // Trigger first-run guide if not previously dismissed
           const onboardingDone = Boolean(readSetting(snapshot.settings, "general", "onboardingCompleted", false));
-          if (!onboardingDone && !onboardingOpen && typeof window !== "undefined" && !localStorage.getItem("onboarding_dismissed")) {
+          if (!onboardingDone && !onboardingOpenRef.current && typeof window !== "undefined" && !localStorage.getItem("onboarding_dismissed")) {
             setOnboardingOpen(true);
           }
         }
@@ -446,7 +469,7 @@ export default function App() {
     } finally {
       isRefreshingRef.current = false;
     }
-  }, [onboardingOpen, refreshHistory]);
+  }, [refreshHistory]);
 
   async function openCollection(id: string): Promise<CollectionPlan> {
     const result = await getCollection(id);
@@ -488,7 +511,11 @@ export default function App() {
     let timerId: number | undefined;
     const schedule = () => {
       if (disposed) return;
-      const delay = document.hidden ? 5000 : hasActiveTransfers ? 500 : 1500;
+      if (document.hidden && !hasActiveTransfers) {
+        timerId = undefined;
+        return;
+      }
+      const delay = document.hidden ? 5000 : hasActiveTransfers ? 500 : 3000;
       timerId = window.setTimeout(() => {
         if (disposed) return;
         lastRefreshRef.current = Date.now();
@@ -499,7 +526,10 @@ export default function App() {
     void refresh();
     schedule();
     const onVisible = () => {
-      if (timerId !== undefined) window.clearTimeout(timerId);
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+        timerId = undefined;
+      }
       if (!document.hidden) {
         lastRefreshRef.current = Date.now();
         void refresh();
@@ -517,11 +547,13 @@ export default function App() {
   const { i18n, t } = useTranslation();
   const figmaDownloads = useMemo(() => tasksToFigmaDownloads(tasks, speedHistory), [tasks, speedHistory, i18n.language]);
   // Live finished tasks (fresh) over the recorded history (lasting), one row per download.
+  // Skip recomputing on every 500ms tasks tick while the History tab is inactive.
   const figmaHistory = useMemo(() => {
+    if (page !== "history") return EMPTY_HISTORY;
     const live = new Map(tasks.map((t) => [t.id, t]));
     const merged = [...tasks, ...historyRecords.filter((h) => !live.has(h.id))];
     return tasksToFigmaHistory(merged);
-  }, [tasks, historyRecords, i18n.language]);
+  }, [page, tasks, historyRecords, i18n.language]);
   const figmaSettings = useMemo<FigmaAppSettings>(() => ({
     autoStart: Boolean(readSetting(uiSettings, "general", "autoStart", true)),
     systemTray: Boolean(readSetting(uiSettings, "general", "systemTray", true)),
@@ -1006,74 +1038,76 @@ export default function App() {
       }}
       onRefreshEngine={handleRefreshEngine}
     />
-    {pythonSetupRequired && (
-      <PythonSetupModal
-        onDismiss={() => setPythonSetupRequired(false)}
-        onSuccess={() => {
-          setPythonSetupRequired(false);
-          void refresh();
-        }}
-      />
-    )}
-    {sandboxWizard.open && (
-      <WelcomeWizard
-        sandboxMode
-        sandboxDir={sandboxWizard.dir}
-        onDismiss={dismissFreshSandboxWizard}
-        onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
-        currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
-        currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
-        acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", false))}
-      />
-    )}
-    {onboardingOpen && !sandboxWizard.open && (
-      <WelcomeWizard
-        currentAdblockLists={replayingWizard ? figmaSettings.adblockFullLists : undefined}
-        currentAutoSolve={replayingWizard ? Boolean(figmaSettings.captchaMaster && figmaSettings.captchaAutoSolve) : undefined}
-        onSaveAutoSolve={async (enabled) => {
-          const saved = await updateUiSettings({
-            captcha: enabled
-              ? { captchaAcknowledged: true, captchaMaster: true, captchaAutoSolve: true }
-              : { captchaAutoSolve: false },
-          });
-          setUiSettings(saved.settings);
-        }}
-        onDismiss={() => {
-          setReplayingWizard(false);
-          setOnboardingOpen(false);
-          const alreadyCompletedTour =
-            Boolean(readSetting(uiSettings, "general", "tutorialCompleted", false)) ||
-            (() => {
-              try {
-                return localStorage.getItem("mossdl_tutorial_completed") === "true";
-              } catch {
-                return false;
-              }
-            })();
-          try {
-            localStorage.setItem("onboarding_dismissed", "true");
-          } catch (storageErr) {
-            console.warn("[Wizard] localStorage write failed", storageErr);
-          }
-          void updateUiSettings({ general: { onboardingCompleted: true } }).catch((error: unknown) =>
-            void emitLog("WARNING", "ui:wizard", "Could not persist onboardingCompleted", {}, error),
-          );
-          if (!alreadyCompletedTour) {
-            setAutoStartTourId("onboarding");
-          }
-        }}
-        onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
-        currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
-        currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
-        acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", false))}
-      />
-    )}
-    {archiveChoices[0] && (
-      <ArchiveChoicePrompt
-        choice={archiveChoices[0]}
-        onExtract={() => extractArchiveChoice(archiveChoices[0])}
-        onKeep={() => dismissArchiveChoice(archiveChoices[0])}
-      />
-    )}
+    <Suspense fallback={null}>
+      {pythonSetupRequired && (
+        <PythonSetupModal
+          onDismiss={() => setPythonSetupRequired(false)}
+          onSuccess={() => {
+            setPythonSetupRequired(false);
+            void refresh();
+          }}
+        />
+      )}
+      {sandboxWizard.open && (
+        <WelcomeWizard
+          sandboxMode
+          sandboxDir={sandboxWizard.dir}
+          onDismiss={dismissFreshSandboxWizard}
+          onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
+          currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
+          currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
+          acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", false))}
+        />
+      )}
+      {onboardingOpen && !sandboxWizard.open && (
+        <WelcomeWizard
+          currentAdblockLists={replayingWizard ? figmaSettings.adblockFullLists : undefined}
+          currentAutoSolve={replayingWizard ? Boolean(figmaSettings.captchaMaster && figmaSettings.captchaAutoSolve) : undefined}
+          onSaveAutoSolve={async (enabled) => {
+            const saved = await updateUiSettings({
+              captcha: enabled
+                ? { captchaAcknowledged: true, captchaMaster: true, captchaAutoSolve: true }
+                : { captchaAutoSolve: false },
+            });
+            setUiSettings(saved.settings);
+          }}
+          onDismiss={() => {
+            setReplayingWizard(false);
+            setOnboardingOpen(false);
+            const alreadyCompletedTour =
+              Boolean(readSetting(uiSettings, "general", "tutorialCompleted", false)) ||
+              (() => {
+                try {
+                  return localStorage.getItem("mossdl_tutorial_completed") === "true";
+                } catch {
+                  return false;
+                }
+              })();
+            try {
+              localStorage.setItem("onboarding_dismissed", "true");
+            } catch (storageErr) {
+              console.warn("[Wizard] localStorage write failed", storageErr);
+            }
+            void updateUiSettings({ general: { onboardingCompleted: true } }).catch((error: unknown) =>
+              void emitLog("WARNING", "ui:wizard", "Could not persist onboardingCompleted", {}, error),
+            );
+            if (!alreadyCompletedTour) {
+              setAutoStartTourId("onboarding");
+            }
+          }}
+          onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
+          currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
+          currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
+          acrylic={Boolean(readSetting(uiSettings, "appearance", "acrylic", false))}
+        />
+      )}
+      {archiveChoices[0] && (
+        <ArchiveChoicePrompt
+          choice={archiveChoices[0]}
+          onExtract={() => extractArchiveChoice(archiveChoices[0])}
+          onKeep={() => dismissArchiveChoice(archiveChoices[0])}
+        />
+      )}
+    </Suspense>
   </div>;
 }

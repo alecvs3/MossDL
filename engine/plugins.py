@@ -90,6 +90,8 @@ class PluginProcess:
         self.provider_id = self.plugin_dir.name
         self.timeout = timeout
         self.process: subprocess.Popen[str] | None = None
+        self._stdout_queue: queue.Queue[str] = queue.Queue()
+        self._stdout_reader: threading.Thread | None = None
         self._last_used = time.monotonic()
         self._spawn()
         self._lock = threading.RLock()
@@ -102,8 +104,33 @@ class PluginProcess:
             text=True, encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent),
             creationflags=subprocess_creationflags(),
         )
+        self._stdout_queue = queue.Queue()
+        self._start_stdout_reader()
         self._start_stderr_drain()
         self._id = 0
+
+    def _start_stdout_reader(self) -> None:
+        if self.process and self.process.stdout:
+            proc_stdout = self.process.stdout
+            out_queue = self._stdout_queue
+            pid = self.provider_id
+
+            def _read_stdout() -> None:
+                try:
+                    while True:
+                        line = proc_stdout.readline()
+                        out_queue.put(line)
+                        if not line:
+                            break
+                except (OSError, ValueError):
+                    out_queue.put("")
+
+            self._stdout_reader = threading.Thread(
+                target=_read_stdout,
+                name=f"plugin-stdout-{pid}",
+                daemon=True,
+            )
+            self._stdout_reader.start()
 
     def _start_stderr_drain(self) -> None:
         if self.process and self.process.stderr:
@@ -182,10 +209,8 @@ class PluginProcess:
                 call_params["_critical_trace"] = critical_trace.identity_payload()
             self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self._id, "method": method, "params": call_params}) + "\n")
             self.process.stdin.flush()
-            result: queue.Queue[str] = queue.Queue(maxsize=1)
-            threading.Thread(target=lambda: result.put(self.process.stdout.readline()), daemon=True).start()
             try:
-                line = result.get(timeout=eff_timeout)
+                line = self._stdout_queue.get(timeout=eff_timeout)
             except queue.Empty as exc:
                 self.close()
                 raise EngineError(f"plugin {self.provider_id} timed out") from exc

@@ -128,9 +128,18 @@ impl Stack {
         self.device.outbound.drain(..).collect()
     }
 
+    pub fn is_idle(&self) -> bool {
+        self.conns.is_empty() && self.resolving.is_empty()
+    }
+
     pub fn delay(&mut self) -> std::time::Duration {
-        let wait = self.iface.poll_delay(Instant::now(), &self.sockets).unwrap_or(Duration::from_millis(100));
-        std::time::Duration::from_micros(wait.total_micros()).min(std::time::Duration::from_millis(100))
+        let cap_ms = if self.is_idle() { 1_000 } else { 100 };
+        let wait = self
+            .iface
+            .poll_delay(Instant::now(), &self.sockets)
+            .unwrap_or(Duration::from_millis(cap_ms));
+        std::time::Duration::from_micros(wait.total_micros())
+            .min(std::time::Duration::from_millis(cap_ms))
     }
 
     pub fn command(&mut self, cmd: Cmd) {
@@ -329,10 +338,18 @@ impl Stack {
 /// The task: runs until every command sender is gone.
 pub async fn run(mut stack: Stack, mut peer: Peer, mut cmds: mpsc::Receiver<Cmd>, wake: Arc<Notify>) {
     let mut datagram = vec![0u8; 65_536 + 256];
-    let mut timers = tokio::time::interval(std::time::Duration::from_millis(250));
+    let mut last_peer_tick = std::time::Instant::now();
     peer.initiate().await;
     loop {
+        let idle_established = stack.is_idle() && peer.stats().handshake_age.is_some();
+        let peer_tick_interval = if idle_established {
+            std::time::Duration::from_secs(1)
+        } else {
+            std::time::Duration::from_millis(250)
+        };
+        let next_peer_tick = last_peer_tick + peer_tick_interval;
         let delay = stack.delay();
+        let mut need_poll = true;
         tokio::select! {
             received = peer.recv(&mut datagram) => {
                 if let Some(n) = received {
@@ -358,13 +375,19 @@ pub async fn run(mut stack: Stack, mut peer: Peer, mut cmds: mpsc::Receiver<Cmd>
                     }
                 }
             },
-            _ = timers.tick() => peer.tick().await,
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(next_peer_tick)) => {
+                peer.tick().await;
+                last_peer_tick = std::time::Instant::now();
+                need_poll = !stack.is_idle();
+            }
             _ = wake.notified() => {}
             _ = tokio::time::sleep(delay) => {}
         }
-        stack.poll();
-        for packet in stack.take_outbound() {
-            peer.send_packet(&packet).await;
+        if need_poll {
+            stack.poll();
+            for packet in stack.take_outbound() {
+                peer.send_packet(&packet).await;
+            }
         }
     }
     stack.shutdown();

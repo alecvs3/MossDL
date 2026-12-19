@@ -2,7 +2,6 @@
 
 use crate::control_plane::store::RustTaskStore;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -111,33 +110,37 @@ pub fn build_ui_snapshot(
                 }
             }
             "routes" => {
-                let data = Value::Array(store.list_route_profiles()?);
-                check_hashed_section(
+                let rev = format!("rs:routes:{db_ver}");
+                check_static_section(
                     "routes",
-                    data,
+                    Value::String(rev),
                     known,
                     &mut section_revisions,
                     &mut unchanged,
                     &mut result,
-                );
+                    || Ok(Value::Array(store.list_route_profiles()?)),
+                )?;
             }
             "providers" => {
-                let disabled: HashSet<String> = store
-                    .get_setting("disabled_plugins")?
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect();
-                let data = Value::Array(embedded_provider_catalog(&disabled));
-                check_hashed_section(
+                let rev = format!("rs:providers:{settings_rev}:{db_ver}");
+                check_static_section(
                     "providers",
-                    data,
+                    Value::String(rev),
                     known,
                     &mut section_revisions,
                     &mut unchanged,
                     &mut result,
-                );
+                    || {
+                        let disabled: HashSet<String> = store
+                            .get_setting("disabled_plugins")?
+                            .and_then(|v| v.as_array().cloned())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect();
+                        Ok(Value::Array(embedded_provider_catalog(&disabled)))
+                    },
+                )?;
             }
             "queues" => {
                 result.insert("queues".into(), Value::Array(store.list_queues()?));
@@ -208,34 +211,6 @@ where
     }
     result.insert(name.to_string(), builder()?);
     Ok(())
-}
-
-fn check_hashed_section(
-    name: &str,
-    data: Value,
-    known: &Map<String, Value>,
-    section_revisions: &mut Map<String, Value>,
-    unchanged: &mut Vec<Value>,
-    result: &mut Map<String, Value>,
-) {
-    let digest = Value::String(short_digest(&data));
-    section_revisions.insert(name.to_string(), digest.clone());
-    if known.get(name) == Some(&digest) {
-        unchanged.push(Value::String(name.to_string()));
-        return;
-    }
-    result.insert(name.to_string(), data);
-}
-
-fn short_digest(val: &Value) -> String {
-    let bytes = serde_json::to_vec(val).unwrap_or_default();
-    let hash = Sha256::digest(&bytes);
-    let mut hex = String::with_capacity(16);
-    for b in &hash[..8] {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    hex
 }
 
 fn embedded_provider_catalog(disabled: &HashSet<String>) -> Vec<Value> {

@@ -359,7 +359,6 @@ class BrowserBridgeServer:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", 0))
         sock.listen(16)
-        sock.settimeout(0.5)
         self._sock = sock
         self.port = int(sock.getsockname()[1])
         self._write_info_file()
@@ -400,9 +399,13 @@ class BrowserBridgeServer:
         while not self._stop.is_set():
             try:
                 conn, _addr = sock.accept()
-            except socket.timeout:
-                continue
             except OSError:
+                break
+            if self._stop.is_set():
+                try:
+                    conn.close()
+                except OSError:
+                    pass
                 break
             worker = threading.Thread(
                 target=self._handle_client,

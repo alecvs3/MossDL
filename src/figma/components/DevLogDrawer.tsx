@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { DevLogConsole } from "../../components/DevLogConsole";
 import { openDevLogsWindow, type LogLevel } from "../../api";
 
@@ -29,48 +29,58 @@ export function DevLogDrawer({
     return DEFAULT_HEIGHT;
   });
 
-  const isDraggingRef = useRef<boolean>(false);
+  const [isDragging, setIsDragging] = useState(false);
   const startYRef = useRef<number>(0);
   const startHeightRef = useRef<number>(DEFAULT_HEIGHT);
+  const heightRef = useRef<number>(height);
+  heightRef.current = height;
 
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
-    isDraggingRef.current = true;
     startYRef.current = e.clientY;
-    startHeightRef.current = height;
+    startHeightRef.current = heightRef.current;
     document.body.style.cursor = "row-resize";
     document.body.style.userSelect = "none";
+    setIsDragging(true);
   };
 
-  const handleMouseMove = useCallback((e: MouseEvent) => {
-    if (!isDraggingRef.current) return;
-    const deltaY = startYRef.current - e.clientY;
-    const maxHeight = window.innerHeight * 0.75;
-    const newHeight = Math.min(Math.max(startHeightRef.current + deltaY, MIN_HEIGHT), maxHeight);
-    setHeight(newHeight);
-  }, []);
+  useEffect(() => {
+    if (!isOpen && isDragging) {
+      setIsDragging(false);
+    }
+  }, [isOpen, isDragging]);
 
-  const handleMouseUp = useCallback(() => {
-    if (isDraggingRef.current) {
-      isDraggingRef.current = false;
+  useEffect(() => {
+    if (!isOpen || !isDragging) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const deltaY = startYRef.current - e.clientY;
+      const maxHeight = window.innerHeight * 0.75;
+      const newHeight = Math.min(Math.max(startHeightRef.current + deltaY, MIN_HEIGHT), maxHeight);
+      heightRef.current = newHeight;
+      setHeight(newHeight);
+    };
+
+    const handleMouseUp = () => {
+      setIsDragging(false);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       try {
-        localStorage.setItem("dev-logs-drawer-height", String(height));
+        localStorage.setItem("dev-logs-drawer-height", String(heightRef.current));
       } catch {
         // Ignore
       }
-    }
-  }, [height]);
+    };
 
-  useEffect(() => {
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
     return () => {
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
     };
-  }, [handleMouseMove, handleMouseUp]);
+  }, [isOpen, isDragging]);
 
   const handlePopOut = async () => {
     onClose();

@@ -29,6 +29,26 @@ pub struct Hosts {
     changed: Notify,
 }
 
+/// Opportunistically sweep expired entries once the map grows past this mark.
+const OPPORTUNISTIC_PRUNE_THRESHOLD: usize = 256;
+
+impl Hosts {
+    /// Evict idle host entries whose learned limits/telemetry have aged past `DECAY`.
+    pub fn prune_stale(&self) -> usize {
+        self.prune_stale_at(Instant::now())
+    }
+
+    fn prune_stale_at(&self, now: Instant) -> usize {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let before = state.len();
+        state.retain(|_, host| {
+            host.prune_expired(now);
+            !host.is_evictable()
+        });
+        before.saturating_sub(state.len())
+    }
+}
+
 #[derive(Default)]
 struct Host {
     live: usize,
@@ -120,6 +140,36 @@ impl Host {
         }
         self.warm_rtt_s.map(|(rtt, _)| rtt)
     }
+
+    fn prune_expired(&mut self, now: Instant) {
+        self.closing.retain(|at| now.duration_since(*at) < CLOSING);
+        if self.refused_at.is_some_and(|at| now.duration_since(at) >= DECAY) {
+            self.refusals.clear();
+            self.refused_at = None;
+        }
+        if self.optimal_width.is_some_and(|(_, at)| now.duration_since(at) >= DECAY) {
+            self.optimal_width = None;
+        }
+        if self.drop_at.is_some_and(|at| now.duration_since(at) >= DECAY) {
+            self.drop_lengths.clear();
+            self.drop_at = None;
+        }
+        if self.warm_rtt_s.is_some_and(|(_, at)| now.duration_since(at) >= DECAY) {
+            self.warm_rtt_s = None;
+        }
+    }
+
+    fn is_evictable(&self) -> bool {
+        self.live == 0
+            && self.streaming == 0
+            && self.waiting == 0
+            && self.transfers == 0
+            && self.closing.is_empty()
+            && self.refusals.is_empty()
+            && self.optimal_width.is_none()
+            && self.drop_lengths.is_empty()
+            && self.warm_rtt_s.is_none()
+    }
 }
 
 /// One transfer's view of the host its bytes come from.
@@ -136,6 +186,13 @@ impl Link {
 
     fn with<T>(&self, act: impl FnOnce(&mut Host) -> T) -> T {
         let mut state = self.hosts.state.lock().unwrap();
+        if state.len() >= OPPORTUNISTIC_PRUNE_THRESHOLD && !state.contains_key(&self.scope) {
+            let now = Instant::now();
+            state.retain(|_, host| {
+                host.prune_expired(now);
+                !host.is_evictable()
+            });
+        }
         let host = state.entry(self.scope.clone()).or_default();
         let result = act(host);
         let idle = host.live == 0 && host.streaming == 0 && host.waiting == 0 && host.transfers == 0;
@@ -505,5 +562,26 @@ mod tests {
         let long_ago = Instant::now() + DECAY;
         a.with(|host| assert_eq!(host.warm_rtt(long_ago), None));
         assert!(hosts.state.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn prune_stale_evicts_decayed_hosts_and_keeps_active_ones() {
+        let hosts = Arc::new(Hosts::default());
+        let stale_a = link(&hosts, "https://stale-a.example/file.bin");
+        let stale_b = link(&hosts, "https://stale-b.example/file.bin");
+        let active = link(&hosts, "https://active.example/file.bin");
+        stale_a.record_warm_rtt(0.02);
+        stale_b.record_optimal_width(4);
+        let _guard = active.enter_transfer();
+        assert_eq!(hosts.state.lock().unwrap().len(), 3);
+
+        // Before DECAY, nothing is evicted.
+        assert_eq!(hosts.prune_stale_at(Instant::now()), 0);
+        assert_eq!(hosts.state.lock().unwrap().len(), 3);
+
+        // After DECAY, idle stale hosts are evicted while the active host stays.
+        let future = Instant::now() + DECAY + Duration::from_secs(1);
+        assert_eq!(hosts.prune_stale_at(future), 2);
+        assert_eq!(hosts.state.lock().unwrap().len(), 1);
     }
 }

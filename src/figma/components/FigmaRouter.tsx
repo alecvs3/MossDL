@@ -1,12 +1,29 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { ExplorePage, type ExplorePageProps } from "../pages/explore/ExplorePage";
-import CollectionPlanReview from "../../components/CollectionPlanReview";
+import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import type { ExplorePageProps } from "../pages/explore/ExplorePage";
 import { DownloadsPage } from "../pages/DownloadsPage";
-import { HistoryPage } from "../pages/HistoryPage";
-import { SettingsPage } from "../pages/SettingsPage";
-import { CaptchasPage } from "../pages/CaptchasPage";
-import { ConnectionsPage } from "../pages/routes/ConnectionsPage";
 import type { FigmaAppProps, DownloadWithHistory, Page, SettingsTab } from "../types";
+
+const ExplorePage = lazy(() =>
+  import("../pages/explore/ExplorePage").then((m) => ({ default: m.ExplorePage }))
+);
+const CollectionPlanReview = lazy(() => import("../../components/CollectionPlanReview"));
+const HistoryPage = lazy(() =>
+  import("../pages/HistoryPage").then((m) => ({ default: m.HistoryPage }))
+);
+const SettingsPage = lazy(() =>
+  import("../pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
+const CaptchasPage = lazy(() =>
+  import("../pages/CaptchasPage").then((m) => ({ default: m.CaptchasPage }))
+);
+const ConnectionsPage = lazy(() =>
+  import("../pages/routes/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage }))
+);
+
+// Keep only Downloads (default landing) and Explore (active crawl state) alive
+// across tab switches; secondary pages unmount when inactive so their timers
+// and DOM subtrees don't linger in the background.
+const KEEP_ALIVE_PAGES = new Set<Page>(["downloads", "explore"]);
 
 /**
  * Keep-alive wrapper that skips reconciling hidden page subtrees on every
@@ -95,13 +112,15 @@ export function FigmaRouter(props: FigmaRouterProps) {
 
   const [visited, setVisited] = useState<Set<Page>>(() => new Set([page]));
   useEffect(() => {
+    if (!KEEP_ALIVE_PAGES.has(page)) return;
     setVisited((prev) => (prev.has(page) ? prev : new Set([...prev, page])));
   }, [page]);
 
-  const shouldRender = (target: Page) => page === target || visited.has(target);
+  const shouldRender = (target: Page) =>
+    page === target || (KEEP_ALIVE_PAGES.has(target) && visited.has(target));
   const pane = (target: Page, node: React.ReactNode) => (
     <FrozenPane key={target} active={page === target}>
-      {node}
+      <Suspense fallback={null}>{node}</Suspense>
     </FrozenPane>
   );
 

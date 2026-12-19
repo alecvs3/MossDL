@@ -364,13 +364,16 @@ class ShareModsProvider(HostedProvider):
         # Never submit an unrelated account, search or newsletter form.
         return None
 
-    @staticmethod
-    def _extract_direct_link(markup: str, base_url: str) -> str | None:
+    @classmethod
+    def _extract_direct_link(cls, markup: str, base_url: str) -> str | None:
+        host_re = "|".join(re.escape(h) for h in cls.hosts)
         for pattern in (
-            r'href\s*=\s*["\'](https?://[^"\'\s<>]*sharemods\.com[^"\'\s<>]*/(?:d|files)/[^"\'\s<>]+)["\']',
+            rf'href\s*=\s*["\'](https?://[^"\'\s<>]*(?:{host_re})[^"\'\s<>]*/(?:d|files|cgi-bin/dl\.cgi)/[^"\'\s<>]+)["\']',
+            r'href\s*=\s*["\'](https?://[^"\'\s<>]+/cgi-bin/dl\.cgi/[^"\'\s<>]+)["\']',
             r'id\s*=\s*["\']downloadbtn["\'][^>]*href\s*=\s*["\']([^"\'\s<>]+)["\']',
             r'href\s*=\s*["\']([^"\'\s<>]+)["\'][^>]*id\s*=\s*["\']downloadbtn["\']',
-            r'class\s*=\s*["\'][^"\']*download-button[^"\']*["\'][^>]*href\s*=\s*["\'](https?://[^"\'\s<>]+)["\']',
+            r'class\s*=\s*["\'][^"\']*(?:download-button|download-btn|downloadbtn|dl2-btn)[^"\']*["\'][^>]*href\s*=\s*["\'](https?://[^"\'\s<>]+)["\']',
+            r'href\s*=\s*["\'](https?://[^"\'\s<>]+)["\'][^>]*class\s*=\s*["\'][^"\']*(?:download-button|download-btn|downloadbtn|dl2-btn)[^"\']*["\']',
         ):
             m = re.search(pattern, markup, re.I)
             if m:
@@ -379,14 +382,15 @@ class ShareModsProvider(HostedProvider):
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        label = cls.__name__.removesuffix("Provider")
         if not cls.match(url):
-            raise ProviderUnavailable("URL is not a ShareMods link")
+            raise ProviderUnavailable(f"URL is not a {label} link")
         headers = _headers(secrets)
         timeout = float((secrets or {}).get("timeout", 20))
         parsed = urllib.parse.urlsplit(url)
-        slug = parsed.path.strip("/").split("/")[-1].removesuffix(".html") or "sharemods_file"
+        slug = parsed.path.strip("/").split("/")[-1].removesuffix(".html") or f"{cls.id}_file"
 
-        markup, current_url, _ = _http_get_html(url, headers, timeout, "ShareMods")
+        markup, current_url, _ = _http_get_html(url, headers, timeout, label)
         fallback_name = _extract_title_filename(markup, slug)
 
         # Follow up to 2 XFileSharing POST stages (download1 -> download2 -> direct link)
@@ -394,7 +398,7 @@ class ShareModsProvider(HostedProvider):
             direct_candidate = cls._extract_direct_link(markup, current_url)
             if direct_candidate:
                 direct_url, filename, size = _probe_direct_file(
-                    direct_candidate, current_url, fallback_name, headers, timeout, "ShareMods"
+                    direct_candidate, current_url, fallback_name, headers, timeout, label
                 )
                 return [
                     ResolvedItem(
@@ -411,11 +415,11 @@ class ShareModsProvider(HostedProvider):
             if not form:
                 if _COUNTDOWN_RE.search(markup):
                     raise NeedsUser(
-                        "ShareMods requires completing a countdown gate in the browser",
+                        f"{label} requires completing a countdown gate in the browser",
                         action="browser_handoff",
                         challenge={"url": current_url, "reason": "countdown_gate"},
                     )
-                raise ProviderUnavailable("ShareMods download form was not found on the page")
+                raise ProviderUnavailable(f"{label} download form was not found on the page")
 
             action_url, form_fields = form
             encoded = urllib.parse.urlencode(form_fields).encode("utf-8")
@@ -427,7 +431,7 @@ class ShareModsProvider(HostedProvider):
             try:
                 resp = http_client.request("POST", action_url, data=encoded, headers=post_headers, timeout=timeout, stream=True)
             except Exception as exc:
-                raise ProviderUnavailable(f"ShareMods POST stage failed: {exc}") from exc
+                raise ProviderUnavailable(f"{label} POST stage failed: {exc}") from exc
 
             with resp:
                 status = int(getattr(resp, "status", 200))
@@ -435,9 +439,9 @@ class ShareModsProvider(HostedProvider):
                 resp_headers = {k.lower(): str(v) for k, v in (resp.headers or {}).items()}
                 ctype = resp_headers.get("content-type", "").split(";", 1)[0].strip().lower()
                 if status == 404:
-                    raise ProviderMappedError("ShareMods file not found", "not_found", 404)
+                    raise ProviderMappedError(f"{label} file not found", "not_found", 404)
                 if status in (408, 425, 429, 500, 502, 503, 504):
-                    raise ProviderMappedError(f"ShareMods POST returned HTTP {status}", "retryable", status)
+                    raise ProviderMappedError(f"{label} POST returned HTTP {status}", "retryable", status)
 
                 prefix = resp.read(512)
                 if status in (200, 206) and prefix and ctype not in _HTML_CTYPES and not has_html_prefix(prefix):
@@ -458,16 +462,16 @@ class ShareModsProvider(HostedProvider):
                 body = prefix + resp.read(_MAX_HTML_BYTES)
                 markup = body.decode("utf-8", errors="replace")
                 current_url = next_url
-                gate = _detect_captcha_or_waf(markup, status, current_url, "ShareMods")
+                gate = _detect_captcha_or_waf(markup, status, current_url, label)
                 if gate is not None:
                     raise gate
                 if _NOT_FOUND_RE.search(markup):
-                    raise ProviderMappedError("ShareMods file not found", "not_found", 404)
+                    raise ProviderMappedError(f"{label} file not found", "not_found", 404)
 
         direct_candidate = cls._extract_direct_link(markup, current_url)
         if direct_candidate:
             direct_url, filename, size = _probe_direct_file(
-                direct_candidate, current_url, fallback_name, headers, timeout, "ShareMods"
+                direct_candidate, current_url, fallback_name, headers, timeout, label
             )
             return [
                 ResolvedItem(

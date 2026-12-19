@@ -110,7 +110,8 @@ impl RustTaskStore {
         Ok(Some(bak))
     }
 
-    /// Open a SQLite store with WAL, busy_timeout=5000, and foreign_keys=ON.
+    /// Open a SQLite store with WAL, busy_timeout=5000, foreign_keys=ON,
+    /// in-memory temp_store, and a 16 MiB mmap_size.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, String> {
         let path = db_path.as_ref().to_path_buf();
         let data_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
@@ -120,7 +121,9 @@ impl RustTaskStore {
             "PRAGMA journal_mode=WAL;
              PRAGMA busy_timeout=5000;
              PRAGMA foreign_keys=ON;
-             PRAGMA synchronous=NORMAL;",
+             PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA mmap_size=16777216;",
         )
         .map_err(|e| format!("failed to configure sqlite pragmas: {e}"))?;
         Ok(Self {
@@ -556,6 +559,49 @@ impl RustTaskStore {
             })
             .map_err(|e| format!("list_events_since query failed: {e}"))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// List completed/terminal download history records ordered newest-first,
+    /// matching `TaskStore.list_history()` in `engine/db.py`.
+    pub fn list_history(&self, limit: usize) -> Result<Vec<Value>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let clamped = limit.min(50_000) as i64;
+        let mut stmt = conn
+            .prepare("SELECT record_json FROM download_history ORDER BY finished_at DESC LIMIT ?1")
+            .map_err(|e| format!("list_history failed: {e}"))?;
+        let rows = stmt
+            .query_map([clamped], |r| {
+                let raw: String = r.get(0)?;
+                Ok(parse_json_or(&raw, json!({})))
+            })
+            .map_err(|e| format!("list_history query failed: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// List saved shared browser login session metadata from `settings['browser_shared_sessions']`,
+    /// ordered by `updated_at` descending, matching `EngineService.list_browser_login_sessions()`.
+    pub fn list_browser_sessions(&self) -> Result<Vec<Value>, String> {
+        let Some(Value::Object(meta)) = self.get_setting("browser_shared_sessions")? else {
+            return Ok(Vec::new());
+        };
+        let mut sessions: Vec<Value> = meta
+            .into_values()
+            .filter(|v| {
+                v.as_object()
+                    .and_then(|o| o.get("domain"))
+                    .is_some_and(|d| match d {
+                        Value::String(s) => !s.is_empty(),
+                        Value::Null | Value::Bool(false) => false,
+                        _ => true,
+                    })
+            })
+            .collect();
+        sessions.sort_by(|a, b| {
+            let ta = a.get("updated_at").and_then(Value::as_f64).unwrap_or(0.0);
+            let tb = b.get("updated_at").and_then(Value::as_f64).unwrap_or(0.0);
+            tb.total_cmp(&ta)
+        });
+        Ok(sessions)
     }
 
     /// Persist a Click'N'Load batch directly into `link_grabber` and emit `CnlBatchReceived`
@@ -1070,6 +1116,14 @@ fn validate_setting_value(section: &str, key: &str, _existing: &Value, value: &V
         _ => {}
     }
     Ok(())
+}
+
+impl Drop for RustTaskStore {
+    fn drop(&mut self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
+    }
 }
 
 /// Exact defaults loaded from the canonical `engine/settings_schema.json`.

@@ -10,15 +10,18 @@ use adblock::request::Request;
 use adblock::Engine;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
-use std::time::{Instant, SystemTime};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Default)]
 pub struct Blocker {
     engine: RwLock<Option<Engine>>,
+    last_used: Mutex<Option<Instant>>,
+    last_params: Mutex<Option<LoadParams>>,
+    reload_lock: Mutex<()>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct LoadParams {
     lists: Vec<PathBuf>,
     /// Where the compiled engine is kept; rebuilt when any list is newer.
@@ -44,6 +47,50 @@ fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 impl Blocker {
+    fn touch(&self) {
+        *self.last_used.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+    }
+
+    /// Drop the compiled adblock engine (25–40 MiB) if it has been idle for at
+    /// least `max_idle`. Subsequent requests transparently reload from cache.
+    pub fn evict_if_idle(&self, max_idle: Duration) -> bool {
+        self.evict_if_idle_at(Instant::now(), max_idle)
+    }
+
+    fn evict_if_idle_at(&self, now: Instant, max_idle: Duration) -> bool {
+        let last = *self.last_used.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(at) = last else {
+            return false;
+        };
+        if now.duration_since(at) < max_idle {
+            return false;
+        }
+        let mut guard = self.engine.write().unwrap_or_else(|p| p.into_inner());
+        guard.take().is_some()
+    }
+
+    fn ensure_loaded(&self) -> Result<(), String> {
+        if self.engine.read().unwrap_or_else(|p| p.into_inner()).is_some() {
+            self.touch();
+            return Ok(());
+        }
+        let params = self
+            .last_params
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let Some(params) = params else {
+            return Err("filter lists are not loaded".into());
+        };
+        let _reload = self.reload_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.engine.read().unwrap_or_else(|p| p.into_inner()).is_some() {
+            self.touch();
+            return Ok(());
+        }
+        self.load(params)?;
+        Ok(())
+    }
+
     fn load(&self, params: LoadParams) -> Result<serde_json::Value, String> {
         let started = Instant::now();
         let newest_list = params.lists.iter().filter_map(|p| modified(p)).max();
@@ -58,6 +105,8 @@ impl Blocker {
             match engine.deserialize(&bytes) {
                 Ok(()) => {
                     *self.engine.write().unwrap_or_else(|p| p.into_inner()) = Some(engine);
+                    *self.last_params.lock().unwrap_or_else(|p| p.into_inner()) = Some(params);
+                    self.touch();
                     return Ok(serde_json::json!({"from_cache": true, "ms": started.elapsed().as_millis() as u64, "cache_bytes": bytes.len()}));
                 }
                 // A cache from an older engine version: rebuild from the lists.
@@ -89,6 +138,8 @@ impl Blocker {
             eprintln!("[adblock] could not write cache {}: {error}", params.cache.display());
         }
         *self.engine.write().unwrap_or_else(|p| p.into_inner()) = Some(engine);
+        *self.last_params.lock().unwrap_or_else(|p| p.into_inner()) = Some(params);
+        self.touch();
         Ok(serde_json::json!({
             "from_cache": false, "lists": loaded,
             "ms": started.elapsed().as_millis() as u64, "cache_bytes": bytes.len(),
@@ -96,6 +147,7 @@ impl Blocker {
     }
 
     fn check(&self, items: Vec<CheckItem>) -> Result<serde_json::Value, String> {
+        self.ensure_loaded()?;
         let guard = self.engine.read().unwrap_or_else(|p| p.into_inner());
         let engine = guard.as_ref().ok_or("filter lists are not loaded")?;
         let results: Vec<serde_json::Value> = items
@@ -119,6 +171,7 @@ impl Blocker {
     }
 
     fn cosmetic(&self, url: &str, classes: Vec<String>, ids: Vec<String>) -> Result<serde_json::Value, String> {
+        self.ensure_loaded()?;
         let guard = self.engine.read().unwrap_or_else(|p| p.into_inner());
         let engine = guard.as_ref().ok_or("filter lists are not loaded")?;
         let resources = engine.url_cosmetic_resources(url);
@@ -207,5 +260,31 @@ mod tests {
         assert_eq!(blocker.load(params()).unwrap()["from_cache"], false);
         let result = blocker.request("adblock_check", &serde_json::json!({"requests": [{"url": "https://tracker.test/p.js", "type": "script"}]})).unwrap();
         assert_eq!(result["results"][0]["blocked"], true);
+    }
+
+    #[test]
+    fn evicts_idle_engine_and_transparently_reloads_from_cache() {
+        let (blocker, _dir) = loaded("||ads.example^\n");
+        let max_idle = Duration::from_secs(600);
+        // Not idle long enough -> kept in memory.
+        assert!(!blocker.evict_if_idle_at(Instant::now(), max_idle));
+        assert!(blocker.engine.read().unwrap().is_some());
+
+        // Past idle TTL -> evicted from memory.
+        let future = Instant::now() + max_idle + Duration::from_secs(1);
+        assert!(blocker.evict_if_idle_at(future, max_idle));
+        assert!(blocker.engine.read().unwrap().is_none());
+        // Second call is a no-op.
+        assert!(!blocker.evict_if_idle_at(future, max_idle));
+
+        // Subsequent check transparently reloads from disk cache.
+        let result = blocker
+            .request(
+                "adblock_check",
+                &serde_json::json!({"requests": [{"url": "https://ads.example/banner.js", "type": "script"}]}),
+            )
+            .unwrap();
+        assert_eq!(result["results"][0]["blocked"], true);
+        assert!(blocker.engine.read().unwrap().is_some());
     }
 }

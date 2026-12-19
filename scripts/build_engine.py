@@ -120,10 +120,20 @@ def main() -> None:
     ]
     for mod in hook_imports:
         pyi_cmd.extend(["--hidden-import", mod])
-    for excluded in (
+    excluded_modules = [
         "camoufox", "browserforge", "numpy", "PIL", "Pillow",
         "onnxruntime", "ddddocr", "scipy", "torch", "tkinter",
-    ):
+        "pygments", "rich", "werkzeug", "trio",
+        "setuptools", "pkg_resources", "click",
+        "OpenSSL",
+    ]
+    # On Windows and macOS, keyring uses native OS APIs and none of engine/,
+    # plugins/, yt_dlp, gallery_dl, playwright, patchright, or curl_cffi import
+    # cryptography at runtime. Keep cryptography on Linux for keyring's
+    # SecretStorage (D-Bus Secret Service) backend.
+    if sys.platform != "linux":
+        excluded_modules.append("cryptography")
+    for excluded in excluded_modules:
         pyi_cmd.extend(["--exclude-module", excluded])
     pyi_cmd.extend([
         "--distpath", str(pyi_dist),
@@ -143,6 +153,10 @@ def main() -> None:
         if driver_pkg.is_dir():
             for rel in (
                 "types",
+                "api.json",
+                "protocol.yml",
+                "index.d.ts",
+                "README.md",
                 "lib/vite/traceViewer",
                 "lib/vite/htmlReport",
                 "lib/vite/recorder",

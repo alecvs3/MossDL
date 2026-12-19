@@ -25,7 +25,7 @@ impl Backoff {
     }
 
     /// Nearly immediate once, then the usual backoff.
-    fn after_drop(&mut self) -> f64 {
+    pub(crate) fn after_drop(&mut self) -> f64 {
         if self.previous == 0.0 {
             self.previous = FIRST_DROP_WAIT;
             return FIRST_DROP_WAIT;

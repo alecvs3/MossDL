@@ -749,7 +749,8 @@ html[data-window-active="false"] .progress-shimmer,
 html[data-window-active="false"] .spin,
 html[data-window-active="false"] .ui-dot.busy,
 html[data-window-active="false"] .xp-spin,
-html[data-window-active="false"] .dl-chart-pulse {
+html[data-window-active="false"] .dl-chart-pulse,
+html[data-window-active="false"] .tour-status-dot.is-busy {
   animation-play-state: paused !important;
 }
 
@@ -780,24 +781,25 @@ html.window-glass .app-titlebar { background: var(--glass-titlebar, rgba(10, 10,
 html.window-glass .dl-toolbar { background: rgba(14, 14, 18, 0.28); }
 html.window-glass .app-sidebar { background: rgba(255, 255, 255, 0.022); }
 html.window-glass .now-playing-bar { background: color-mix(in srgb, var(--app-bg) 78%, transparent); }
-html.window-glass .dl-col-header { background: color-mix(in srgb, var(--app-bg) 70%, transparent); backdrop-filter: blur(14px); }
+html.window-glass .dl-col-header { background: color-mix(in srgb, var(--app-bg) 82%, transparent); backdrop-filter: none; -webkit-backdrop-filter: none; }
 html.window-glass[data-theme="daylight"] .figma-shell { background: rgba(246, 249, 253, 0.76); }
 html.window-glass[data-theme="daylight"] .app-titlebar { background: rgba(231, 237, 245, 0.45); }
 html.window-glass[data-theme="daylight"] .dl-toolbar { background: rgba(231, 237, 245, 0.35); }
 html.window-glass[data-theme="daylight"] .now-playing-bar { background: rgba(231, 237, 245, 0.78); }
+html.window-glass[data-theme="daylight"] .dl-col-header { background: rgba(231, 237, 245, 0.82); }
 
 /* ── Acrylic / Mica layers ─────────────────────────────────── */
 .acrylic-base {
   background: rgba(18, 18, 24, 0.75);
-  backdrop-filter: blur(32px) saturate(200%) brightness(0.95);
-  -webkit-backdrop-filter: blur(32px) saturate(200%) brightness(0.95);
+  backdrop-filter: blur(16px) saturate(140%) brightness(0.95);
+  -webkit-backdrop-filter: blur(16px) saturate(140%) brightness(0.95);
 }
 
 .acrylic-panel {
   position: relative;
   background: rgba(255,255,255,0.045);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid rgba(255,255,255,0.09);
   overflow: hidden;
 }
@@ -1015,8 +1017,8 @@ html.window-glass[data-theme="daylight"] .now-playing-bar { background: rgba(231
   left: 0;
   min-width: 220px;
   background: var(--surface-menu);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid var(--border-strong);
   border-radius: 7px;
   box-shadow: 0 18px 48px rgba(0,0,0,0.45), 0 2px 8px rgba(0,0,0,0.28), inset 0 1px 0 var(--line-07);
@@ -1084,8 +1086,8 @@ html.window-glass[data-theme="daylight"] .now-playing-bar { background: rgba(231
 }
 .modal-panel {
   background: var(--surface-strong);
-  backdrop-filter: blur(40px) saturate(200%);
-  -webkit-backdrop-filter: blur(40px) saturate(200%);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-card);
   box-shadow: 0 32px 80px rgba(0,0,0,0.55), 0 2px 12px rgba(0,0,0,0.35), inset 0 1px 0 var(--line-10);
@@ -1852,8 +1854,8 @@ html.window-glass .dl-find[data-active] {
   padding: 7px 12px;
   border-radius: 10px;
   background: rgba(24,24,32,0.96);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid rgba(255,255,255,0.12);
   box-shadow: 0 8px 32px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.08);
   z-index: 20;
@@ -1913,8 +1915,8 @@ html.window-glass .dl-find[data-active] {
   bottom: 0; left: 0; right: 0;
   z-index: 40;
   background: var(--surface-strong);
-  backdrop-filter: blur(32px) saturate(180%);
-  -webkit-backdrop-filter: blur(32px) saturate(180%);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   border-top: 1px solid var(--border-strong);
   border-radius: 12px 12px 0 0;
   /* No shadow while parked below the window: it bled up over the list. */
@@ -1999,8 +2001,8 @@ html.window-glass .dl-find[data-active] {
   /* Rendered outside the zoomed page, so it carries the interface scale itself. */
   zoom: var(--app-zoom, 1);
   background: rgba(20,20,28,0.98);
-  backdrop-filter: blur(32px) saturate(180%);
-  -webkit-backdrop-filter: blur(32px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid rgba(255,255,255,0.1);
   border-radius: 8px;
   box-shadow: 0 8px 36px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.07);

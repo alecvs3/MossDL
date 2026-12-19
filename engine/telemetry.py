@@ -194,6 +194,24 @@ class LogEvent:
         return payload
 
 
+def _default_log_rotation() -> tuple[int, int]:
+    """Return default (max_bytes, backup_count), capped tighter in frozen release builds."""
+    is_frozen = bool(getattr(sys, "frozen", False))
+    default_max = (10 * 1024 * 1024) if is_frozen else (50 * 1024 * 1024)
+    default_backups = 2 if is_frozen else 3
+    env_max = os.environ.get("MOSSDL_TELEMETRY_MAX_BYTES")
+    env_backups = os.environ.get("MOSSDL_TELEMETRY_BACKUP_COUNT")
+    try:
+        max_bytes = int(env_max) if env_max else default_max
+    except ValueError:
+        max_bytes = default_max
+    try:
+        backup_count = int(env_backups) if env_backups else default_backups
+    except ValueError:
+        backup_count = default_backups
+    return max(1024, max_bytes), max(1, backup_count)
+
+
 class EngineTelemetryBus:
     """Central thread-safe telemetry bus buffering events and rotating disk logs."""
 
@@ -201,15 +219,16 @@ class EngineTelemetryBus:
         self,
         capacity: int = 5000,
         log_file: Optional[Union[str, Path]] = None,
-        max_bytes: int = 50 * 1024 * 1024,  # 50 MB
-        backup_count: int = 3,
+        max_bytes: Optional[int] = None,
+        backup_count: Optional[int] = None,
     ) -> None:
+        default_max_bytes, default_backup_count = _default_log_rotation()
         self._capacity = capacity
         self._buffer: Deque[LogEvent] = collections.deque(maxlen=capacity)
         self._lock = threading.RLock()
         self._seq_id = 0
-        self._max_bytes = max_bytes
-        self._backup_count = backup_count
+        self._max_bytes = default_max_bytes if max_bytes is None else max_bytes
+        self._backup_count = default_backup_count if backup_count is None else backup_count
         self._log_file: Optional[Path] = Path(log_file) if log_file else None
         self._listeners: List[Callable[[LogEvent], None]] = []
         self._disk_queue: queue.SimpleQueue[Any] = queue.SimpleQueue()
@@ -432,7 +451,8 @@ class EngineTelemetryBus:
     def _disk_writer_loop(self) -> None:
         while True:
             try:
-                item = self._disk_queue.get(timeout=0.05)
+                timeout = None if self._writer_fh is None else 0.05
+                item = self._disk_queue.get(timeout=timeout)
             except queue.Empty:
                 self._close_writer_handle()
                 continue

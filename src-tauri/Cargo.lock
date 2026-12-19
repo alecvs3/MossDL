@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "archive-worker"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bzip2",
  "crc32fast",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "mossdl-control-plane"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -2960,7 +2960,7 @@ dependencies = [
 
 [[package]]
 name = "mossdl-native-host"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "embed-resource",
  "serde",
@@ -5668,15 +5668,17 @@ dependencies = [
 
 [[package]]
 name = "transfer-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "adblock",
  "aes 0.8.4",
  "base64 0.22.1",
  "boringtun",
+ "cbc 0.1.2",
  "crc32fast",
  "ctr",
  "embed-resource",
+ "flate2",
  "futures-util",
  "md-5",
  "mimalloc",
@@ -5694,7 +5696,7 @@ dependencies = [
 
 [[package]]
 name = "transfer-manager"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "mossdl-control-plane",
  "mossdl-native-host",

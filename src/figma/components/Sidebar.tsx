@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { Page } from "../types";
 import { Icon, ic } from "../icons";
 
-export function Sidebar({
+export const Sidebar = React.memo(function Sidebar({
   page,
   setPage,
   captchaCount = 0,
@@ -133,4 +133,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

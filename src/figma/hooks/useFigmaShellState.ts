@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { clampZoom, DEFAULT_ZOOM, nextZoom, calculateAutoWideScale } from "../../lib/zoom";
 import type { LogLevel } from "../../api";
 import { windowAction } from "../../api";
 import { applyLanguage } from "../../i18n";
+import { resolveActiveLocale } from "../../i18n/languages";
 import type { AppSettings } from "../types";
 import { rememberPaintedTheme } from "../themes";
 
@@ -138,7 +139,12 @@ export function useFigmaShellState(settings: AppSettings) {
   }, [theme]);
 
 
+  const lastAppliedLanguageRef = useRef<string | null>(null);
+
   useEffect(() => {
+    const resolved = resolveActiveLocale(localSettings.language);
+    if (lastAppliedLanguageRef.current === resolved) return;
+    lastAppliedLanguageRef.current = resolved;
     void applyLanguage(localSettings.language);
   }, [localSettings.language]);
 

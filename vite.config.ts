@@ -11,6 +11,9 @@ const watchedRootFiles = new Set([
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: {
+    assetsInlineLimit: 0,
+  },
   optimizeDeps: {
     entries: ["index.html"],
   },

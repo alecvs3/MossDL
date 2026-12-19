@@ -8,12 +8,22 @@ export function UpdateBanner() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
     let cancelled = false;
-    if ("__TAURI_INTERNALS__" in window) {
+    const runCheck = () => {
+      if (cancelled) return;
       void checkForUpdate().then(result => {
         if (!cancelled) setUpdate(result);
       }).catch(error => console.warn("[Updater] Automatic check failed", error));
+    };
+    if (typeof window.setTimeout === "function") {
+      const timerId = window.setTimeout(runCheck, 8000);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timerId);
+      };
     }
+    runCheck();
     return () => { cancelled = true; };
   }, []);
   if (!update?.configured || !update.available) return null;

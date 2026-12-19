@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useCallback, useRef, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { stoppedExtraction, type DownloadWithHistory, type Page } from "../types";
 import {
@@ -118,29 +118,44 @@ export function DownloadsPage({
   const [renameState, setRenameState] = useState<{ id: string; value: string } | null>(null);
   const sheet = sheetId ? downloads.find((x) => x.id === sheetId) ?? null : null;
 
-  const focusRow = (id: string, detail = 1) => {
+  const latestRef = useRef({
+    selectedIds,
+    focusedId,
+    selectionAnchor,
+    visualTaskOrder: [] as string[],
+    viewDownloads: downloads,
+    defaultSavePath,
+    onSelectionChange,
+    onFocusChange,
+    onTaskAction,
+    onBulkAction,
+    onRequestDelete,
+  });
+
+  const focusRow = useCallback((id: string, detail = 1) => {
+    const cur = latestRef.current;
     setSelectionAnchor(id);
-    if (selectedIds.length > 0) {
-      onSelectionChange?.([]);
-      onFocusChange?.(id);
+    if (cur.selectedIds.length > 0) {
+      cur.onSelectionChange?.([]);
+      cur.onFocusChange?.(id);
       setSheetId(null);
       return;
     }
-    if (focusedId === id && detail === 1) setSheetId(id);
+    if (cur.focusedId === id && detail === 1) setSheetId(id);
     else {
-      onFocusChange?.(id);
+      cur.onFocusChange?.(id);
       setSheetId(null);
     }
-  };
-  const openSheet = (id: string) => {
+  }, [setSheetId]);
+  const openSheet = useCallback((id: string) => {
     setSelectionAnchor(id);
-    onFocusChange?.(id);
+    latestRef.current.onFocusChange?.(id);
     setSheetId(id);
-  };
-  const handleOpenFile = (task: DownloadWithHistory) => {
+  }, [setSheetId]);
+  const handleOpenFile = useCallback((task: DownloadWithHistory) => {
     setSheetId(null);
-    void openDownloadedFile(task, defaultSavePath);
-  };
+    void openDownloadedFile(task, latestRef.current.defaultSavePath);
+  }, [setSheetId]);
   // Resizing, reordering, hiding and auto-fitting all live in the shared
   // column system; the header, rows and package parts share one template.
   const columns = useColumnLayout(DOWNLOAD_COLUMNS_KEY, DOWNLOAD_COLUMNS);
@@ -154,11 +169,16 @@ export function DownloadsPage({
     }
   };
 
-  const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const viewDownloads = useMemo(
-    () => downloads.map((d) => ({ ...d, selected: selected.has(d.id) })),
-    [downloads, selected]
-  );
+  const viewDownloads = useMemo(() => {
+    if (selectedIds.length === 0 && downloads.every((d) => !d.selected)) {
+      return downloads;
+    }
+    const selectedSet = new Set(selectedIds);
+    if (downloads.every((d) => Boolean(d.selected) === selectedSet.has(d.id))) {
+      return downloads;
+    }
+    return downloads.map((d) => ({ ...d, selected: selectedSet.has(d.id) }));
+  }, [downloads, selectedIds]);
   const anySelected = selectedIds.length > 0;
   const selectedCount = selectedIds.length;
 
@@ -197,8 +217,9 @@ export function DownloadsPage({
   const solveBannerChallenge = () => {
     if (bannerChallenge && !solvingEngine) void onCaptchaSolve?.(bannerChallenge.id, {});
   };
-  const toggleDl = (id: string) => {
-    const task = taskById(id);
+  const toggleDl = useCallback((id: string) => {
+    const cur = latestRef.current;
+    const task = cur.viewDownloads.find((d) => d.id === id);
     if (!task) return;
     const action =
       task.status === "downloading"
@@ -208,13 +229,13 @@ export function DownloadsPage({
         : task.status === "error" || task.status === "cancelled"
         ? "restart"
         : "resume";
-    onTaskAction?.(task, action);
-  };
-  const promptDelete = (ids: string[]) => onRequestDelete?.(ids);
+    cur.onTaskAction?.(task, action);
+  }, []);
+  const promptDelete = useCallback((ids: string[]) => latestRef.current.onRequestDelete?.(ids), []);
 
-  const removeDl = (id: string) => {
-    promptDelete([id]);
-  };
+  const removeDl = useCallback((id: string) => {
+    latestRef.current.onRequestDelete?.([id]);
+  }, []);
   const selectedTasks = () => selectedIds.flatMap((id) => taskById(id) ?? []);
   const bulkPause = () => onBulkAction?.("pause", selectedTasks().filter(isPausablePart).map((t) => t.id));
   const selectedFailedCount = selectedTasks().filter(isFailedPart).length;
@@ -324,9 +345,13 @@ export function DownloadsPage({
     }
   };
 
-  const filtered = viewDownloads.filter((d) => d.name.toLowerCase().includes(search.toLowerCase()));
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return viewDownloads;
+    return viewDownloads.filter((d) => d.name.toLowerCase().includes(q));
+  }, [viewDownloads, search]);
 
-  const sortItems = (items: DownloadWithHistory[]) => {
+  const sortItems = useCallback((items: DownloadWithHistory[]) => {
     if (!sortKey) return items;
     return [...items].sort((a, b) => {
       const av = sortKey === "name" ? a.name : sortKey === "size" ? a.size : a.speed;
@@ -335,7 +360,7 @@ export function DownloadsPage({
         return sortDir === "asc" ? nameCollator.compare(av, bv) : nameCollator.compare(bv, av);
       return sortDir === "asc" ? (av as number) - (bv as number) : (bv as number) - (av as number);
     });
-  };
+  }, [sortKey, sortDir]);
 
   const visibleOrder = useMemo(() => sortItems(filtered), [filtered, sortKey, sortDir]);
 
@@ -409,26 +434,70 @@ export function DownloadsPage({
     [groups, collapsed]
   );
 
-  const selectRow = (event: React.MouseEvent, id: string) => {
-    if (event.shiftKey && selectionAnchor) onSelectionChange?.(selectRange(visualTaskOrder, selectionAnchor, id));
-    else onSelectionChange?.(toggleSelection(selectedIds, id));
-    setSelectionAnchor(id);
+  latestRef.current = {
+    selectedIds,
+    focusedId,
+    selectionAnchor,
+    visualTaskOrder,
+    viewDownloads,
+    defaultSavePath,
+    onSelectionChange,
+    onFocusChange,
+    onTaskAction,
+    onBulkAction,
+    onRequestDelete,
   };
 
-  const selectPackageRow = (event: React.MouseEvent, tasks: DownloadWithHistory[]) => {
+  const selectRow = useCallback((event: React.MouseEvent, id: string) => {
+    const cur = latestRef.current;
+    if (event.shiftKey && cur.selectionAnchor) {
+      cur.onSelectionChange?.(selectRange(cur.visualTaskOrder, cur.selectionAnchor, id));
+    } else {
+      cur.onSelectionChange?.(toggleSelection(cur.selectedIds, id));
+    }
+    setSelectionAnchor(id);
+  }, []);
+
+  const selectPackageRow = useCallback((event: React.MouseEvent, tasks: DownloadWithHistory[]) => {
+    const cur = latestRef.current;
     setSheetId(null);
     const next = computePackageSelection({
       packageTaskIds: tasks.map((t) => t.id),
-      selectedIds,
-      visualTaskOrder,
-      anchorId: selectionAnchor,
+      selectedIds: cur.selectedIds,
+      visualTaskOrder: cur.visualTaskOrder,
+      anchorId: cur.selectionAnchor,
       ctrlOrMeta: event.ctrlKey || event.metaKey,
       shift: event.shiftKey,
     });
-    onSelectionChange?.(next.selectedIds);
-    onFocusChange?.(next.focusedId);
+    cur.onSelectionChange?.(next.selectedIds);
+    cur.onFocusChange?.(next.focusedId);
     setSelectionAnchor(next.anchorId);
-  };
+  }, [setSheetId]);
+
+  const handleRowTaskAction = useCallback(
+    (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => {
+      latestRef.current.onTaskAction?.(task, action);
+    },
+    []
+  );
+  const handleRowBulkAction = useCallback(
+    (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => {
+      latestRef.current.onBulkAction?.(action, ids);
+    },
+    []
+  );
+  const handleSelectAllPackage = useCallback((tasks: DownloadWithHistory[], select: boolean) => {
+    const cur = latestRef.current;
+    const pkgIds = tasks.map((t) => t.id);
+    if (select) {
+      cur.onSelectionChange?.(Array.from(new Set([...cur.selectedIds, ...pkgIds])));
+    } else {
+      cur.onSelectionChange?.(cur.selectedIds.filter((id) => !pkgIds.includes(id)));
+    }
+  }, []);
+  const handleOpenPackageFolder = useCallback((tasks: DownloadWithHistory[]) => {
+    if (tasks[0]) void openDownloadFolder(tasks[0], latestRef.current.defaultSavePath);
+  }, []);
 
 
 
@@ -733,21 +802,12 @@ export function DownloadsPage({
                         onFocusRow={(id, detail) => focusRow(id, detail)}
                         onOpenSheet={(id) => openSheet(id)}
                         onOpenFile={(task) => handleOpenFile(task)}
-                        onOpenPackageFolder={(tasks) => {
-                          if (tasks[0]) void openDownloadFolder(tasks[0], defaultSavePath);
-                        }}
-                        onTaskAction={onTaskAction}
-                        onBulkAction={onBulkAction}
-                        onRemoveTask={(id) => removeDl(id)}
+                        onOpenPackageFolder={handleOpenPackageFolder}
+                        onTaskAction={handleRowTaskAction}
+                        onBulkAction={handleRowBulkAction}
+                        onRemoveTask={removeDl}
                         onRemovePackage={(tasks) => promptDelete(tasks.map((t) => t.id))}
-                        onSelectAllPackage={(tasks, select) => {
-                          const pkgIds = tasks.map((t) => t.id);
-                          if (select) {
-                            onSelectionChange?.(Array.from(new Set([...selectedIds, ...pkgIds])));
-                          } else {
-                            onSelectionChange?.(selectedIds.filter((id) => !pkgIds.includes(id)));
-                          }
-                        }}
+                        onSelectAllPackage={handleSelectAllPackage}
                         onContextMenu={(e, task, pkgIds) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -793,9 +853,9 @@ export function DownloadsPage({
                         }}
                         onSelect={(e) => selectRow(e, d.id)}
                         onToggle={() => toggleDl(d.id)}
-                        onRestart={() => onTaskAction?.(d, "restart")}
+                        onRestart={() => handleRowTaskAction(d, "restart")}
                         onOpenFile={() => handleOpenFile(d)}
-                        onRevealFolder={() => void revealDownloadedFile(d, defaultSavePath)}
+                        onRevealFolder={() => void revealDownloadedFile(d, latestRef.current.defaultSavePath)}
                         onRemove={() => removeDl(d.id)}
                       />
                     ))}

@@ -10,7 +10,7 @@ default-members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 authors = ["MossDL contributors"]
 license = "GPL-3.0-or-later"
 edition = "2021"
@@ -133,11 +133,19 @@ opt-level = 3
 debug = 0
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# Keep high-throughput download and archive engines at opt-level = 3 while
+# keeping the UI shell, control-plane, and native-host compact (`opt-level = "s"`).
+[profile.release.package.transfer-core]
+opt-level = 3
+
+[profile.release.package.archive-worker]
+opt-level = 3
 
 # Parallelize LLVM codegen across third-party dependencies while keeping
 # single-unit LTO optimization on our own crates.

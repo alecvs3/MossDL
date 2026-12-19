@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest]
+        os: [ubuntu-22.04, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -105,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest]
+        os: [ubuntu-22.04, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -148,12 +148,7 @@ jobs:
       - name: Python test suite & provider health (${{ matrix.os }})
         env:
           PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
-        run: |
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            python scripts/check_all.py --profile fast --only vcr-suite,python-tests,provider-health
-          else
-            python scripts/check_all.py --profile ci --only vcr-suite,chaos-lab,python-tests,provider-health
-          fi
+        run: python scripts/check_all.py --profile ci --only vcr-suite,chaos-lab,python-tests,provider-health
 
   python-tests:
     runs-on: windows-latest
@@ -199,6 +194,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
 

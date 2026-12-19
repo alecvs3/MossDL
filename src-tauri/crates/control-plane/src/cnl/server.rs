@@ -40,6 +40,11 @@ pub struct CnlBatch {
     pub skipped_urls: usize,
 }
 
+struct OwnedRuntime {
+    stop_tx: watch::Sender<bool>,
+    join: std::thread::JoinHandle<()>,
+}
+
 struct ServerState {
     enabled: bool,
     running: bool,
@@ -54,7 +59,7 @@ struct ServerState {
     dedupe: HashMap<String, Instant>,
     shutdown_tx: Option<watch::Sender<bool>>,
     handles: Vec<tokio::task::JoinHandle<()>>,
-    owned_rt: Option<tokio::runtime::Runtime>,
+    owned_rt: Option<OwnedRuntime>,
 }
 
 impl ServerState {
@@ -83,6 +88,7 @@ struct ConnCtx {
 pub struct CnlServer {
     host: String,
     port: u16,
+    runtime_handle: Option<tokio::runtime::Handle>,
     state: Arc<Mutex<ServerState>>,
     semaphore: Arc<Semaphore>,
     on_batch: Arc<dyn Fn(CnlBatch) + Send + Sync>,
@@ -93,6 +99,15 @@ impl CnlServer {
         host: impl Into<String>,
         port: u16,
         on_batch: Arc<dyn Fn(CnlBatch) + Send + Sync>,
+    ) -> Self {
+        Self::new_with_runtime(host, port, on_batch, None)
+    }
+
+    pub fn new_with_runtime(
+        host: impl Into<String>,
+        port: u16,
+        on_batch: Arc<dyn Fn(CnlBatch) + Send + Sync>,
+        runtime_handle: Option<tokio::runtime::Handle>,
     ) -> Self {
         let host = host.into();
         let state = ServerState {
@@ -114,6 +129,7 @@ impl CnlServer {
         Self {
             host,
             port,
+            runtime_handle,
             state: Arc::new(Mutex::new(state)),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
             on_batch,
@@ -166,16 +182,28 @@ impl CnlServer {
                 st.ipv6 = true;
             }
         }
-        let (handle, owned_rt) = match tokio::runtime::Handle::try_current() {
-            Ok(h) => (h, None),
-            Err(_) => {
-                let rt = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                    .expect("cnl tokio runtime");
-                (rt.handle().clone(), Some(rt))
-            }
+        let (handle, owned_rt) = if let Some(h) = self.runtime_handle.clone() {
+            (h, None)
+        } else if let Ok(h) = tokio::runtime::Handle::try_current() {
+            (h, None)
+        } else {
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+            let (rt_stop_tx, mut rt_stop_rx) = watch::channel(false);
+            let join = std::thread::Builder::new()
+                .name("cnl-runtime".into())
+                .spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("cnl tokio runtime");
+                    let _ = ready_tx.send(rt.handle().clone());
+                    rt.block_on(async move {
+                        let _ = rt_stop_rx.changed().await;
+                    });
+                })
+                .expect("cnl runtime thread");
+            let h = ready_rx.recv().expect("cnl runtime handle");
+            (h, Some(OwnedRuntime { stop_tx: rt_stop_tx, join }))
         };
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let ctx = Arc::new(ConnCtx {
@@ -221,7 +249,8 @@ impl CnlServer {
             h.abort();
         }
         if let Some(rt) = owned_rt {
-            rt.shutdown_timeout(std::time::Duration::from_millis(250));
+            let _ = rt.stop_tx.send(true);
+            let _ = rt.join.join();
         } else if had_handles {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }

@@ -37,16 +37,71 @@ const STAGE_STYLE: Record<string, { c: string; bg: string; dot: boolean }> = {
   failed: { c: "var(--danger)", bg: "rgba(239,68,68,0.16)", dot: false },
 };
 
+type ClockListener = (nowSeconds: number) => void;
+
+const clockListeners = new Set<ClockListener>();
+let clockTimerId: number | undefined;
+let visibilityBound = false;
+
+function notifyClockListeners(): void {
+  const now = Date.now() / 1000;
+  for (const listener of clockListeners) {
+    listener(now);
+  }
+}
+
+function stopClockTimer(): void {
+  if (clockTimerId !== undefined) {
+    window.clearInterval(clockTimerId);
+    clockTimerId = undefined;
+  }
+}
+
+function startClockTimer(): void {
+  if (clockTimerId !== undefined || clockListeners.size === 0) return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  clockTimerId = window.setInterval(notifyClockListeners, 1000);
+}
+
+function handleClockVisibilityChange(): void {
+  if (typeof document === "undefined") return;
+  if (document.hidden) {
+    stopClockTimer();
+  } else if (clockListeners.size > 0) {
+    notifyClockListeners();
+    startClockTimer();
+  }
+}
+
+function subscribeSharedClock(listener: ClockListener): () => void {
+  clockListeners.add(listener);
+  if (!visibilityBound && typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleClockVisibilityChange);
+    visibilityBound = true;
+  }
+  startClockTimer();
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size === 0) {
+      stopClockTimer();
+      if (visibilityBound && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleClockVisibilityChange);
+        visibilityBound = false;
+      }
+    }
+  };
+}
+
 export function StatusBadge({ status, rawState, detailedStatus, stage, stageDetail, stageEnteredAt, error, pausedReason, waitUntil }: StatusBadgeProps) {
   const { t } = useTranslation();
-  // Tick once per second only while projecting an engine-timed wait.
+  // Tick once per second via a single shared clock while projecting an engine-timed wait.
   const [clock, setClock] = useState(() => Date.now() / 1000);
   const queuedWait = rawState === "queued" && typeof waitUntil === "number" && waitUntil > clock;
   const countingDown = (!!rawState && stage === "hoster_wait_timer") || queuedWait;
   useEffect(() => {
     if (!countingDown) return;
-    const timer = window.setInterval(() => setClock(Date.now() / 1000), 1000);
-    return () => window.clearInterval(timer);
+    setClock(Date.now() / 1000);
+    return subscribeSharedClock(setClock);
   }, [countingDown]);
 
   let c = "var(--accent-light)";

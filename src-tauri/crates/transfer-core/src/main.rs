@@ -30,6 +30,8 @@ mod explore_gbdt;
 mod explore_ranker;
 #[path = "transfer_core/telemetry_sink.rs"]
 mod telemetry_sink;
+#[path = "transfer_core/hls.rs"]
+mod hls;
 #[path = "transfer_core/hosts.rs"]
 mod hosts;
 #[path = "transfer_core/http_guards.rs"]
@@ -2147,7 +2149,9 @@ async fn async_main() {
     let _ = pool.get(None);
     let registry = Arc::new(session::Registry::default());
     let mut running = tokio::task::JoinSet::new();
-    let mut idle_purge_deadline: Option<tokio::time::Instant> = None;
+    let mut idle_mem_deadline: Option<tokio::time::Instant> = None;
+    let mut idle_pool_deadline: Option<tokio::time::Instant> = None;
+    let mut idle_adblock_deadline: Option<tokio::time::Instant> = None;
     let shared = Arc::new(Shared::default());
     let tunnels = Arc::new(tunnel::Tunnels::default());
     let blocker = Arc::new(adblock::Blocker::default());
@@ -2181,20 +2185,54 @@ async fn async_main() {
                     eprintln!("[CORE_TASK_JOIN_FAILED] {error}");
                 }
                 if running.is_empty() {
-                    idle_purge_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(10));
+                    // Reclaim freed segments promptly once all active tasks finish,
+                    // then schedule follow-up idle passes for allocator settle (10s),
+                    // proxy/H2 client pool pruning (60s), and adblock eviction (10m).
+                    mem::collect_idle();
+                    let now = tokio::time::Instant::now();
+                    idle_mem_deadline = Some(now + Duration::from_secs(10));
+                    idle_pool_deadline = Some(now + Duration::from_secs(61));
+                    idle_adblock_deadline = Some(now + Duration::from_secs(10 * 60 + 1));
                 }
                 continue;
             }
             _ = async {
-                if let Some(deadline) = idle_purge_deadline {
+                if let Some(deadline) = idle_mem_deadline {
                     tokio::time::sleep_until(deadline).await;
                 } else {
                     std::future::pending::<()>().await;
                 }
-            }, if idle_purge_deadline.is_some() && running.is_empty() => {
-                idle_purge_deadline = None;
-                pool.prune_idle(Duration::from_secs(300));
+            }, if idle_mem_deadline.is_some() && running.is_empty() => {
+                idle_mem_deadline = None;
+                shared.hosts.prune_stale();
                 mem::collect_idle();
+                continue;
+            }
+            _ = async {
+                if let Some(deadline) = idle_pool_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if idle_pool_deadline.is_some() && running.is_empty() => {
+                idle_pool_deadline = None;
+                pool.prune_idle(Duration::from_secs(60));
+                shared.hosts.prune_stale();
+                mem::collect_idle();
+                continue;
+            }
+            _ = async {
+                if let Some(deadline) = idle_adblock_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if idle_adblock_deadline.is_some() && running.is_empty() => {
+                idle_adblock_deadline = None;
+                shared.hosts.prune_stale();
+                if blocker.evict_if_idle(Duration::from_secs(10 * 60)) {
+                    mem::collect_idle();
+                }
                 continue;
             }
         };
@@ -2232,6 +2270,48 @@ async fn async_main() {
                 let control = transfer_id.as_deref().map(|id| registry.register(id));
                 running.spawn(async move {
                     let response = dispatch(request, pool, control, shared).await;
+                    if let Some(id) = transfer_id.as_deref() {
+                        registry.forget(id);
+                    }
+                    session::emit_serializable(&response);
+                });
+            }
+            "hls_download" => {
+                let pool = pool.clone();
+                let registry = registry.clone();
+                let shared = shared.clone();
+                let transfer_id = request.params.get("transfer_id")
+                    .and_then(serde_json::Value::as_str).map(str::to_owned);
+                let control = transfer_id.as_deref().map(|id| registry.register(id));
+                running.spawn(async move {
+                    let parsed = serde_json::from_value::<hls::HlsParams>(request.params);
+                    let response = match parsed {
+                        Ok(mut params) => {
+                            params.control = control;
+                            match hls::download_hls(&pool, params, shared.limiter.clone()).await {
+                                Ok(res) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": res}),
+                                Err(message) => {
+                                    let code = if message == session::PAUSED_MESSAGE {
+                                        "PAUSED"
+                                    } else if message == session::CANCELED_MESSAGE {
+                                        "CANCELED"
+                                    } else if message.starts_with(hls::HLS_UNSUPPORTED_PREFIX) {
+                                        "HLS_UNSUPPORTED"
+                                    } else if message.starts_with("THROTTLED:") {
+                                        "THROTTLED"
+                                    } else if message.starts_with("RETRYABLE:") {
+                                        "RETRYABLE"
+                                    } else if message.starts_with("AUTH:") {
+                                        "AUTH"
+                                    } else {
+                                        "TRANSFER_FAILED"
+                                    };
+                                    error_response(request.id, code, &message)
+                                }
+                            }
+                        }
+                        Err(err) => error_response(request.id, "INVALID_PARAMS", &err.to_string()),
+                    };
                     if let Some(id) = transfer_id.as_deref() {
                         registry.forget(id);
                     }

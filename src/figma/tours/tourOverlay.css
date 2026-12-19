@@ -40,8 +40,8 @@
   box-shadow:
     0 22px 54px rgba(0, 0, 0, 0.52),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(22px) saturate(140%);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   padding: 16px 18px 14px;
   pointer-events: auto;
   display: flex;
@@ -197,6 +197,10 @@
 @keyframes tourPulse {
   0%, 100% { opacity: 0.45; transform: scale(0.9); }
   50% { opacity: 1; transform: scale(1.15); }
+}
+
+html[data-window-active="false"] .tour-status-dot.is-busy {
+  animation-play-state: paused !important;
 }
 
 .tour-demo-error {

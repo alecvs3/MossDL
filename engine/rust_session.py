@@ -241,8 +241,8 @@ class CoreSession:
         process.stdin.write(json.dumps(payload) + "\n")
         process.stdin.flush()
 
-    def start_download(self, params: dict[str, Any]) -> tuple[str, queue.Queue[Any]]:
-        """Send a download request, returning its transfer id and inbox."""
+    def start_download(self, params: dict[str, Any], *, method: str = "download") -> tuple[str, queue.Queue[Any]]:
+        """Send a download (or hls_download) request, returning its transfer id and inbox."""
         transfer_id = uuid.uuid4().hex
         params = {**params, "transfer_id": transfer_id}
         inbox: queue.Queue[Any] = queue.Queue()
@@ -255,7 +255,7 @@ class CoreSession:
                 self._send_locked(process, {
                     "jsonrpc": "2.0",
                     "id": request_id,
-                    "method": "download",
+                    "method": method,
                     "params": params,
                 })
             except Exception:

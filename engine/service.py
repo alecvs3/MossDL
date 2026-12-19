@@ -54,7 +54,6 @@ from . import multipart_gate
 from .browser_bridge import validate_capture
 from .capture import canonical_source, normalize_candidate, rank_candidates, public_candidate, redacted_url, source_fingerprint
 from .collection import CollectionPlanner, redact, public_url
-from .cnl_server import ClickNLoadServer, CnlBatch
 from .container_import import normalize_import, records_as_graph
 from .media_pipeline import MediaAssembler, parse_media
 from .helper_sidecar import HelperSupervisor
@@ -409,6 +408,19 @@ class EngineService:
         except Exception:
             self._instance_lock.release()
             raise
+        self._ui_settings_cache: dict[str, dict[str, Any]] | None = None
+        self._ui_settings_cache_sig: tuple[int, int, int, int] | None = None
+        self._archive_reconcile_needed = True
+        self._pump_event: asyncio.Event | None = None
+        if hasattr(self.store, "set_setting"):
+            _orig_set_setting = self.store.set_setting
+
+            def _tracked_set_setting(key: str, value: Any) -> None:
+                _orig_set_setting(key, value)
+                if key in {"ui_settings", "download_directory", "active_route_profile"}:
+                    self._invalidate_ui_settings_cache()
+
+            self.store.set_setting = _tracked_set_setting  # type: ignore[method-assign]
         concurrency_auditor.attach_store(self.store, self.data_dir / "logs")
         host_control.configure(lambda: self._ui_settings()["general"].get("hostControl", _HOST_CONTROL_DEFAULT))
         concurrency_auditor.load_persisted_profiles()
@@ -590,9 +602,9 @@ class EngineService:
         if bool(self.store.get_setting("clipboard_watcher_enabled", False)):
             self._clipboard_watcher.start()
         self._cnl_staged_meta: dict[str, dict[str, Any]] = {}
-        self._cnl_server = ClickNLoadServer(self._ingest_cnl_batch)
+        self._cnl_server_instance: Any = None
         if not self._managed_by_rust and bool(initial_ui_settings["general"].get("clickNLoad", False)):
-            self._cnl_server.start()
+            self._ensure_cnl_server().start()
         self._loop_ready = threading.Event()
         # Before the work loop starts, so nothing can pick a task up mid-recovery.
         # Only the primary process owner runs startup crash-recovery; a secondary
@@ -692,13 +704,8 @@ class EngineService:
                 "max_active_tasks": self.resources.policy.max_active_tasks,
             },
         )
-        if self.rust_backend.available():
-            from . import rust_session
-            threading.Thread(
-                target=rust_session.session().prewarm,
-                name="rust-core-prewarm",
-                daemon=True,
-            ).start()
+        # Note: transfer-core boots in ~5 ms on demand; avoid eager prewarm so
+        # non-transfer Python wakeups do not pin an extra process + 13 threads.
 
     def close(self) -> None:
         telemetry_bus.record(
@@ -736,7 +743,21 @@ class EngineService:
             )
         self.captcha.loopback_solver.stop()
         self._clipboard_watcher.stop()
-        self._cnl_server.stop()
+        if self._cnl_server_instance is not None:
+            self._cnl_server_instance.stop()
+        try:
+            browser_solver_mod = sys.modules.get("engine.browser_solver")
+            if browser_solver_mod is not None:
+                daemon = getattr(browser_solver_mod, "solver_daemon", None)
+                if daemon is not None and getattr(daemon, "_actor_thread", None) is not None:
+                    daemon.close()
+        except Exception as err:
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:teardown",
+                message="[SOLVER_DAEMON_CLOSE_FAILED] BrowserSolverDaemon did not shut down cleanly",
+                context={"error": str(err)[:300]},
+            )
         concurrency_auditor.close()
         try:
             from . import rust_session
@@ -772,11 +793,48 @@ class EngineService:
         telemetry_bus.clear_log_file(self.data_dir / "logs" / "engine.jsonl")
 
 
+    @property
+    def _cnl_server(self) -> Any:
+        return self._ensure_cnl_server()
+
+    def _ensure_cnl_server(self) -> Any:
+        if self._cnl_server_instance is None:
+            from .cnl_server import ClickNLoadServer
+            self._cnl_server_instance = ClickNLoadServer(self._ingest_cnl_batch)
+        return self._cnl_server_instance
+
+    def _cnl_status(self) -> dict[str, Any]:
+        if self._cnl_server_instance is not None:
+            return self._cnl_server_instance.status()
+        return {
+            "enabled": False,
+            "running": False,
+            "state": "stopped",
+            "host": "127.0.0.1",
+            "port": 9666,
+            "ipv6": False,
+            "error": None,
+            "received_batches": 0,
+            "received_links": 0,
+        }
+
+    def _wake_pump(self) -> None:
+        """Wake the scheduler pump immediately from any thread."""
+        loop = getattr(self, "_loop", None)
+        ev = getattr(self, "_pump_event", None)
+        if loop is None or ev is None or loop.is_closed() or not loop.is_running():
+            return
+        try:
+            loop.call_soon_threadsafe(ev.set)
+        except RuntimeError:
+            pass
+
     def _loop_runner(self) -> None:
         asyncio.set_event_loop(self._loop)
         self._scheduler = FairAsyncScheduler(self.resources.policy.max_active_tasks)
         self._scheduler.set_error_handler(self._on_scheduler_error)
         self._loop.run_until_complete(self._scheduler.start())
+        self._pump_event = asyncio.Event()
         self._pump_task = self._loop.create_task(self._pump(), name="transfer-dispatcher")
         self._loop_ready.set()
         self._loop.run_forever()
@@ -906,7 +964,31 @@ class EngineService:
         defaults["general"]["hostControl"] = _HOST_CONTROL_DEFAULT
         return defaults
 
-    def _ui_settings(self) -> dict[str, dict[str, Any]]:
+    def _invalidate_ui_settings_cache(self) -> None:
+        self._ui_settings_cache = None
+        self._ui_settings_cache_sig = None
+
+    def _db_file_signature(self) -> tuple[int, int, int, int] | None:
+        db_path = getattr(self.store, "path", None)
+        if not db_path:
+            return None
+        try:
+            st = os.stat(db_path)
+            db_mtime, db_size = st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
+        try:
+            wst = os.stat(f"{db_path}-wal")
+            wal_mtime, wal_size = wst.st_mtime_ns, wst.st_size
+        except OSError:
+            wal_mtime, wal_size = 0, 0
+        return (db_mtime, db_size, wal_mtime, wal_size)
+
+    def _ui_settings(self, *, force_reload: bool = False) -> dict[str, dict[str, Any]]:
+        sig = self._db_file_signature()
+        cached = self._ui_settings_cache
+        if not force_reload and cached is not None and sig is not None and sig == self._ui_settings_cache_sig:
+            return {section: dict(values) for section, values in cached.items()}
         defaults = self._ui_setting_defaults()
         stored = self.store.get_setting("ui_settings", {}) or {}
         for section, values in defaults.items():
@@ -925,6 +1007,8 @@ class EngineService:
             self.store.set_setting("ui_settings", {**defaults, "general": dict(defaults["general"]), "network": dict(defaults["network"])})
         defaults["general"]["savePath"] = self.store.get_setting("download_directory", defaults["general"]["savePath"])
         defaults["routes"]["activeLocation"] = self.store.get_setting("active_route_profile", defaults["routes"]["activeLocation"])
+        self._ui_settings_cache = {section: dict(values) for section, values in defaults.items()}
+        self._ui_settings_cache_sig = self._db_file_signature()
         return defaults
 
     def _save_ui_settings(self, changes: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[str], int]:
@@ -951,7 +1035,9 @@ class EngineService:
             self._sync_active_route()
         revision = int(self.store.get_setting("ui_settings_revision", 0) or 0) + 1
         self.store.set_setting("ui_settings_revision", revision)
+        self._invalidate_ui_settings_cache()
         self._apply_runtime_settings(settings, changed)
+        self._wake_pump()
         telemetry_bus.record(
             level="INFO",
             subsystem="settings:update",
@@ -1305,9 +1391,9 @@ class EngineService:
             self._apply_captcha_preferences(settings["captcha"])
         if not self._managed_by_rust and "general.clickNLoad" in changed:
             if bool(general.get("clickNLoad", False)):
-                self._cnl_server.start()
-            else:
-                self._cnl_server.stop()
+                self._ensure_cnl_server().start()
+            elif self._cnl_server_instance is not None:
+                self._cnl_server_instance.stop()
 
     def _sync_proxy_route(self, network: dict[str, Any]) -> None:
         enabled = bool(network.get("proxy", False))
@@ -1627,7 +1713,7 @@ class EngineService:
                     "active_tasks": sum(1 for future in self._futures.values() if not future.done()),
                     "plugins": self.plugins.list_health(),
                     "provider_health": self.health_monitor.snapshots(),
-                    "cnl": self._cnl_server.status(),
+                    "cnl": self._cnl_status(),
                 }
 
         if section_revisions:
@@ -2478,9 +2564,11 @@ class EngineService:
             if not queue.get("id"):
                 raise ValueError("queue id is required")
             self.store.save_queue(queue)
+            self._wake_pump()
             return self.store.get_queue(queue["id"])
         if method == "delete_queue":
             self.store.delete_queue(params["id"])
+            self._wake_pump()
             return {"deleted": params["id"]}
         if method in {"pause_queue", "resume_queue"}:
             queue = self.store.get_queue(params["id"])
@@ -2488,14 +2576,17 @@ class EngineService:
                 raise KeyError("queue not found")
             queue["paused"] = method == "pause_queue"
             self.store.save_queue(queue)
+            self._wake_pump()
             return queue
         if method == "pause_engine":
             self._engine_paused = True
             self.store.set_setting("engine_paused", True)
+            self._wake_pump()
             return {"paused": True}
         if method == "resume_engine":
             self._engine_paused = False
             self.store.set_setting("engine_paused", False)
+            self._wake_pump()
             return {"paused": False}
         if method in {"tasks_pause_all", "tasks_resume_all", "tasks_stop_all"}:
             return self._bulk_transfer_action(method, params)
@@ -2739,16 +2830,17 @@ class EngineService:
                 self._cnl_staged_meta.pop(entry["id"], None)
             return {"cleared": True}
         if method == "cnl_get_status":
-            return self._cnl_server.status()
+            return self._cnl_status()
         if method == "cnl_set_enabled":
             enabled = bool(params.get("enabled", False))
             self._save_ui_settings({"general": {"clickNLoad": enabled}})
-            return self._cnl_server.status()
+            return self._cnl_status()
         if method == "cnl_retry_bind":
-            self._cnl_server.stop()
-            if bool(self._ui_settings()["general"].get("clickNLoad", False)):
-                return self._cnl_server.start()
-            return self._cnl_server.status()
+            if self._cnl_server_instance is not None:
+                self._cnl_server_instance.stop()
+            if not self._managed_by_rust and bool(self._ui_settings()["general"].get("clickNLoad", False)):
+                return self._ensure_cnl_server().start()
+            return self._cnl_status()
         if method == "clipboard_get_status":
             return {"enabled": bool(self._clipboard_watcher.enabled), "supported": hasattr(__import__("ctypes"), "windll")}
         if method == "clipboard_set_enabled":
@@ -4474,6 +4566,7 @@ class EngineService:
                     imported = list(batch.get("imported_task_ids") or []) + [task.id]
                     self.store.update_capture_batch(capture_batch_id, state="imported", imported_task_ids=imported)
             self.events.emit("TaskCreated", task.id, task.to_dict(), f"created:{task.id}")
+            self._wake_pump()
             result = task.to_dict()
             if idem:
                 self.store.save_idempotent(str(idem), "add_task",
@@ -4575,6 +4668,7 @@ class EngineService:
                 self._live_progress_rev += 1
             result = self._set_state(tid, "paused", params.get("expected_revision", params.get("revision")))
             self.events.emit("TaskPaused", tid, result)
+            self._wake_pump()
             return result
         if method == "resume_task":
             task = self._check_task_revision(params["id"], params.get("expected_revision", params.get("revision")))
@@ -4590,6 +4684,7 @@ class EngineService:
                 except Exception:
                     pass
             self.events.emit("TaskResumed", params["id"], task.to_dict())
+            self._wake_pump()
             return self.dispatch("download_task", {"id": params["id"], "expected_revision": params.get("expected_revision", params.get("revision")), "secrets": params.get("secrets", {})})
         if method == "set_task_options":
             task = self.store.get(params["id"])
@@ -4638,6 +4733,7 @@ class EngineService:
                 self.store.save(task)
             else:
                 self.store.save_if_revision(task, int(expected_revision))
+            self._wake_pump()
             return task.to_dict()
         if method in {"retry_task", "retry_failed"}:
             if self._loop and self._loop.is_running():
@@ -4694,6 +4790,7 @@ class EngineService:
             self._live_task_urls.pop(params["id"], None)
             result = self._set_state(params["id"], "canceled", params.get("expected_revision", params.get("revision")))
             self.events.emit("TaskCanceled", params["id"], result)
+            self._wake_pump()
             return result
         if method == "delete_task":
             delete_files = bool(params.get("delete_files", False) or params.get("delete_from_disk", False))
@@ -4767,6 +4864,7 @@ class EngineService:
                 affected_all.append(tid)
                 last_rev = task.revision
 
+            self._wake_pump()
             return {
                 "deleted": deleted_ids[0] if deleted_ids else None,
                 "affected_ids": affected_all,
@@ -5140,6 +5238,9 @@ class EngineService:
                 except Exception:
                     pass
         self._signal_multipart_transfer_events()
+        if state == "completed" and (task.package_key or self._task_multipart_info(task)[0]):
+            self._archive_reconcile_needed = True
+        self._wake_pump()
         self._log_task(task, "info" if state not in {"failed", "needs_user"} else "warn",
                        "state", f"Task state changed to {state}", {"event": event_type, "error": error})
 
@@ -6361,7 +6462,20 @@ class EngineService:
         last_outbox_prune = time.time()
         while True:
             try:
+                if self._pump_event is not None:
+                    self._pump_event.clear()
                 now = time.time()
+                if self._archive_reconcile_needed:
+                    self._archive_reconcile_needed = False
+                    try:
+                        await self._reconcile_stranded_archives()
+                    except Exception as exc:
+                        telemetry_bus.record(
+                            level="WARNING",
+                            subsystem="engine:archive",
+                            message=f"[ARCHIVE_RECONCILE_FAILED] Stranded-archive sweep failed: {exc}",
+                            context={"error": str(exc)[:300]},
+                        )
                 # Periodic event-outbox retention: acknowledged events older than
                 # 24 h (or above the row cap) and orphaned rows are pruned so the
                 # outbox cannot grow unbounded over long sessions.
@@ -6573,17 +6687,6 @@ class EngineService:
                                      "streams": rows},
                             tier="engine",
                         )
-                    # A finished package with no archive job is always a bug; sweep
-                    # for it rather than trusting one completion event to fire.
-                    try:
-                        await self._reconcile_stranded_archives()
-                    except Exception as exc:
-                        telemetry_bus.record(
-                            level="WARNING",
-                            subsystem="engine:archive",
-                            message=f"[ARCHIVE_RECONCILE_FAILED] Stranded-archive sweep failed: {exc}",
-                            context={"error": str(exc)[:300]},
-                        )
                     try:
                         self.storage_concurrency.reconsider_limits()
                     except Exception as exc:
@@ -6671,7 +6774,14 @@ class EngineService:
                         elif task.id in self._stall_watchdog_state:
                             del self._stall_watchdog_state[task.id]
 
-                await asyncio.sleep(0.5)
+                wait_seconds = 15.0 if not tasks else 0.5
+                if self._pump_event is not None:
+                    try:
+                        await asyncio.wait_for(self._pump_event.wait(), timeout=wait_seconds)
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(wait_seconds)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -7302,18 +7412,70 @@ class EngineService:
                         ffmpeg=secrets.get("ffmpeg_path"))
                     downloaded_path = Path(downloaded_path["output"])
                 elif isinstance((item.metadata or {}).get("media_hls"), dict):
-                    from .media_tools import find_ffmpeg, run_hls_download
+                    from .media_tools import find_ffmpeg, run_hls_download, run_media_postprocess
+                    from .rust_backend import HlsUnsupportedError
+                    from .rust_session import CoreUnavailable
                     hls_spec = dict((item.metadata or {})["media_hls"])
                     _ff_custom = str(((task.browser_context or {}).get("media_options") or {}).get("mediaFfmpegPath")
                                      or self._ui_settings().get("media", {}).get("mediaFfmpegPath") or "")
                     _ff_exe = find_ffmpeg(_ff_custom) or secrets.get("ffmpeg_path")
-                    if not _ff_exe:
-                        raise RuntimeError("FFmpeg is required to download HLS (m3u8) media streams")
-                    output_path = (Path(task.destination) / (item.relative_path or "") / str(hls_spec.get("output_name") or item.display_name)).resolve()
+                    output_name = str(hls_spec.get("output_name") or item.display_name)
+                    output_path = (Path(task.destination) / (item.relative_path or "") / output_name).resolve()
                     destination_root = Path(task.destination).resolve()
                     if destination_root != output_path and destination_root not in output_path.parents:
                         raise ValueError("media output path escapes task destination")
-                    downloaded_path = await asyncio.to_thread(run_hls_download, hls_spec, output_path, _ff_exe)
+                    hls_url = str(hls_spec.get("url") or "").strip()
+                    hls_headers = hls_spec.get("headers") if isinstance(hls_spec.get("headers"), dict) else {}
+                    hls_action = str(hls_spec.get("action") or "hls_copy")
+                    hls_container = str(hls_spec.get("container") or output_path.suffix.lstrip(".")).lower()
+                    downloaded_path = None
+                    if hls_url and getattr(self.rust_backend, "available", lambda: False)():
+                        raw_rel = str(Path(".mossdl-staging") / task.id / f"{output_path.stem}.hls_raw")
+                        needs_post = (hls_action == "audio_convert") or (hls_container in ("mp4", "m4a"))
+                        target_rel = raw_rel if (needs_post and _ff_exe) else str(output_path.relative_to(destination_root))
+                        try:
+                            raw_path, hls_meta = await asyncio.to_thread(
+                                self.rust_backend.download_hls,
+                                hls_url,
+                                destination_root,
+                                target_rel,
+                                headers=hls_headers,
+                                route_profile=route_profile,
+                                progress=item_progress,
+                                control=control,
+                            )
+                            if needs_post and _ff_exe:
+                                post_spec = {
+                                    "action": "audio_convert" if hls_action == "audio_convert" else "remux",
+                                    "container": hls_container,
+                                    "audio_format": hls_spec.get("audio_format"),
+                                    "audio_bitrate": hls_spec.get("audio_bitrate"),
+                                    "embed_metadata": hls_spec.get("embed_metadata", True),
+                                    "title": hls_spec.get("title"),
+                                    "uploader": hls_spec.get("uploader"),
+                                }
+                                downloaded_path = await asyncio.to_thread(
+                                    run_media_postprocess, [raw_path], output_path, post_spec, _ff_exe
+                                )
+                            else:
+                                downloaded_path = raw_path
+                            telemetry_bus.record(
+                                level="INFO",
+                                subsystem="engine:media",
+                                message=f"[HLS_RUST_COMPLETE] {output_name}: {hls_meta.get('segments')} segments, {hls_meta.get('container_hint')}",
+                                context={"task_id": task.id, "segments": hls_meta.get("segments"), "container_hint": hls_meta.get("container_hint")},
+                            )
+                        except (HlsUnsupportedError, CoreUnavailable) as exc:
+                            telemetry_bus.record(
+                                level="INFO",
+                                subsystem="engine:media",
+                                message=f"[HLS_RUST_FALLBACK] {output_name}: {exc}",
+                                context={"task_id": task.id, "reason": str(exc)},
+                            )
+                    if downloaded_path is None:
+                        if not _ff_exe:
+                            raise RuntimeError("FFmpeg is required to download HLS (m3u8) media streams")
+                        downloaded_path = await asyncio.to_thread(run_hls_download, hls_spec, output_path, _ff_exe)
                     try:
                         _hls_sz = downloaded_path.stat().st_size
                         if _hls_sz > 0:

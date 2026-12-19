@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { lazy, Suspense, useCallback, useState, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { ToastHost } from "./ui/Toasts";
 import { UpdateBanner } from "./ui/UpdateBanner";
@@ -21,7 +21,6 @@ import { MenuBar } from "./components/MenuBar";
 import { GlobalToolbar } from "./components/GlobalToolbar";
 import { Sidebar } from "./components/Sidebar";
 import { NowPlayingBar } from "./components/NowPlayingBar";
-import { DevLogDrawer } from "./components/DevLogDrawer";
 import { FigmaRouter } from "./components/FigmaRouter";
 import { desktopMenu } from "./components/desktopMenu";
 import { DeleteConfirmModal } from "./components/DeleteConfirmModal";
@@ -29,8 +28,14 @@ import { ActionMenu, OVERLAY_ID } from "./ui/ActionMenu";
 import { useFigmaShellState } from "./hooks/useFigmaShellState";
 import { isPausablePart } from "./packageActions";
 import { useTourController } from "./tours/useTourController";
-import { TourOverlay } from "./tours/TourOverlay";
 import { WhatsNewBanner } from "./tours/WhatsNewBanner";
+
+const DevLogDrawer = lazy(() =>
+  import("./components/DevLogDrawer").then((m) => ({ default: m.DevLogDrawer }))
+);
+const TourOverlay = lazy(() =>
+  import("./tours/TourOverlay").then((m) => ({ default: m.TourOverlay }))
+);
 import type {
   Download,
   DownloadWithHistory,
@@ -230,11 +235,11 @@ export default function FigmaApp(props: FigmaAppProps) {
     [history]
   );
 
-  const handleOpenSheet = (id: string) => {
+  const handleOpenSheet = useCallback((id: string) => {
     onPageChange("downloads");
     setFocusedDownloadId(id);
     setSheetId(id);
-  };
+  }, [onPageChange]);
 
   // Windows paints the backdrop; the UI only tints it. "window-glass" is set
   // once a material really applied, so an opaque fallback never goes see-through.
@@ -567,11 +572,15 @@ export default function FigmaApp(props: FigmaAppProps) {
                 exploreUrlNonce={exploreUrlNonce}
               />
             </div>
-            <DevLogDrawer
-              isOpen={devLogOpen}
-              onClose={() => setDevLogOpen(false)}
-              initialLevel={devLogInitialLevel}
-            />
+            {devLogOpen && (
+              <Suspense fallback={null}>
+                <DevLogDrawer
+                  isOpen={devLogOpen}
+                  onClose={() => setDevLogOpen(false)}
+                  initialLevel={devLogInitialLevel}
+                />
+              </Suspense>
+            )}
             {/* The detail sheet occupies the same strip; showing both stacks
                 two bars over each other. The sheet wins while it is open. */}
             {!sheetId && (
@@ -691,17 +700,19 @@ export default function FigmaApp(props: FigmaAppProps) {
       />
       <ToastHost />
       {tour.activeTour && (
-        <TourOverlay
-          tour={tour.activeTour}
-          stepIndex={tour.stepIndex}
-          demoState={tour.demoState}
-          onNext={tour.nextStep}
-          onPrev={tour.prevStep}
-          onSkip={tour.skipTour}
-          onFinish={tour.finishTour}
-          onRunAction={(action) => void tour.runDemoAction(action)}
-          onStartSecondaryTour={tour.startSecondaryTour}
-        />
+        <Suspense fallback={null}>
+          <TourOverlay
+            tour={tour.activeTour}
+            stepIndex={tour.stepIndex}
+            demoState={tour.demoState}
+            onNext={tour.nextStep}
+            onPrev={tour.prevStep}
+            onSkip={tour.skipTour}
+            onFinish={tour.finishTour}
+            onRunAction={(action) => void tour.runDemoAction(action)}
+            onStartSecondaryTour={tour.startSecondaryTour}
+          />
+        </Suspense>
       )}
     </ProviderPresentationContext.Provider>
   );
