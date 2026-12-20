@@ -384,8 +384,10 @@ def verify_file(path: str | Path, *, expected_size: int | None = None,
     # skip reopening the completed file when transfer-core already inspected
     # the byte-0 prefix in memory (avoids an extra AV scan open/close).
     html_target = target.suffix.lower() in {".html", ".htm", ".xhtml"}
+    content_type_lower = (content_type or "").lower()
+    content_type_is_html = content_type_lower.startswith("text/html")
     looks_like_html = False
-    if not html_checked and not html_target and not (content_type or "").lower().startswith("text/"):
+    if not html_checked and not html_target and (content_type_is_html or not content_type_lower.startswith("text/")):
         try:
             with target.open("rb") as source:
                 looks_like_html = has_html_prefix(source.read(512))
@@ -395,10 +397,13 @@ def verify_file(path: str | Path, *, expected_size: int | None = None,
         state, reason = "corrupt", "observed size does not match expected size"
     elif expected_checksum and observed and observed.lower() != expected_checksum.lower():
         state, reason = "corrupt", "checksum mismatch"
-    elif content_type and content_type.lower().startswith("text/html") and not html_target:
-        state, reason = "provider_rejected", "provider returned HTML instead of a file"
     elif looks_like_html:
-        state, reason = "provider_rejected", "provider returned an HTML error page instead of a file"
+        state, reason = (
+            "provider_rejected",
+            "provider returned HTML instead of a file"
+            if content_type_is_html
+            else "provider returned an HTML error page instead of a file",
+        )
     elif expected_checksum:
         # A checksum matched (a mismatch was caught above): the CONTENT is proven.
         state, reason = "verified", None

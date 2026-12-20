@@ -194,6 +194,32 @@ class HighPerformanceDownloaderTests(unittest.TestCase):
         disk_report = verify_file(target, expected_size=len(content), expected_checksum=expected_sha256, observed_checksum=None)
         self.assertEqual(disk_report.state, "verified")
 
+    def test_verify_file_checks_bytes_when_content_type_is_stale_html(self):
+        rar_target = self.work_dir / "sample.rar"
+        rar_bytes = b"Rar!\x1a\x07\x01\x00" + b"\x00" * 64
+        rar_target.write_bytes(rar_bytes)
+
+        # Stale landing-page text/html header must not reject valid RAR bytes
+        rar_report = verify_file(rar_target, expected_size=len(rar_bytes), content_type="text/html; charset=UTF-8")
+        self.assertEqual(rar_report.state, "size_verified")
+
+        # Also passes when Rust already verified byte-0 prefix is not HTML
+        rust_report = verify_file(
+            rar_target,
+            expected_size=len(rar_bytes),
+            content_type="text/html; charset=UTF-8",
+            html_checked=True,
+        )
+        self.assertEqual(rust_report.state, "size_verified")
+
+        # Actual HTML error page bytes must still be rejected
+        html_target = self.work_dir / "error.rar"
+        html_bytes = b"<!DOCTYPE html><html><body>Error</body></html>"
+        html_target.write_bytes(html_bytes)
+        html_report = verify_file(html_target, expected_size=len(html_bytes), content_type="text/html; charset=UTF-8")
+        self.assertEqual(html_report.state, "provider_rejected")
+        self.assertEqual(html_report.reason, "provider returned HTML instead of a file")
+
 
 if __name__ == "__main__":
     unittest.main()

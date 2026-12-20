@@ -26,6 +26,8 @@ class HostedProviderTests(unittest.TestCase):
         with patch("engine.providers.hosted._fetch", return_value=fake_fetch(body, "https://www.mediafire.com/file/abc/file.html")):
             item = MediaFireProvider.resolve("https://www.mediafire.com/file/abc/file.html")[0]
             self.assertEqual(item.direct_url, "https://download.mediafire.com/test/file.zip")
+            self.assertIsNone(item.size)
+            self.assertNotIn("content_type", item.metadata)
             self.assertEqual(MediaFireProvider.enumerate("https://www.mediafire.com/file/abc/file.html")[0].metadata["type"], "file")
 
     def test_google_drive_folder_api_tree_and_selection(self):

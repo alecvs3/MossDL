@@ -199,13 +199,14 @@ class MediaFireProvider(HostedProvider):
         if not direct:
             raise ProviderUnavailable("MediaFire download link was not present in the page")
 
-        # Prioritize filename from direct download URL, Content-Disposition header, or page HTML
+        # Prioritize filename from direct download URL or page URL.
+        # Do not copy the HTML landing page's Content-Type, Content-Length, or
+        # Content-Disposition onto the resolved direct-file item: those headers
+        # describe the landing page, not the actual download response.
         direct_name = urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]).replace("+", " ").strip()
-        header_name = headers.get_filename()
-        name = header_name or direct_name or urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] or "download"
-        length = headers.get("Content-Length")
-        return [cls._item(url, urllib.parse.urlsplit(final).path, name, direct, int(length) if length and length.isdigit() else None,
-                          metadata={"type": "file", "final_url": final, "content_type": headers.get("Content-Type", "")})]
+        name = direct_name or urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] or "download"
+        return [cls._item(url, urllib.parse.urlsplit(final).path, name, direct, None,
+                          metadata={"type": "file", "final_url": final})]
 
     @classmethod
     def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
