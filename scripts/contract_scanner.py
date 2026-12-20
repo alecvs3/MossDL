@@ -171,9 +171,12 @@ def scan_orphaned_boundary_methods() -> List[Tuple[str, str, str]]:
             pass
 
     # Methods previously called only by the retired Python custom_downloader;
-    # kept allowlisted here until concurrency_auditor.py cleanup removes them.
+    # Internal-only / retired methods on HostConcurrencyAuditor.
     retired_methods = {
         ("HostConcurrencyAuditor", "record_response_headers"),
+        # Called internally by HostConcurrencyAuditor (__init__, configure_store)
+        # and unit tests; duplicate external boot call was removed in 0ac1054.
+        ("HostConcurrencyAuditor", "load_persisted_profiles"),
     }
 
     orphans: List[Tuple[str, str, str]] = []

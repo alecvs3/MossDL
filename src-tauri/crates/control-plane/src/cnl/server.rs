@@ -416,6 +416,24 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<ConnCtx>) {
                 return;
             }
             if !check_rate_limit(&ctx.state) {
+                // Drain a small already-sent body so closing with unread bytes
+                // sends a clean FIN instead of TCP RST on macOS/BSD loopback.
+                let expected = get_hdr("content-length")
+                    .parse::<usize>()
+                    .unwrap_or(0)
+                    .min(64 * 1024);
+                let mut received = buf.len().saturating_sub(header_end + 4);
+                while received < expected {
+                    match tokio::time::timeout(
+                        Duration::from_millis(100),
+                        stream.read(&mut chunk),
+                    )
+                    .await
+                    {
+                        Ok(Ok(n)) if n > 0 => received += n,
+                        _ => break,
+                    }
+                }
                 write_response(&mut stream, 429, &origin, txt, b"rate limited\r\n").await;
                 return;
             }

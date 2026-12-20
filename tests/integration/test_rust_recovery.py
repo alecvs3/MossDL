@@ -33,6 +33,8 @@ class Origin(ThreadingHTTPServer):
         self.lock = Lock()
         self.active = self.peak = self.refused = 0
         self.ranges: list[tuple[int, int]] = []
+        self.range_timings: list[tuple[int, float, float]] = []  # (first, started, ended)
+        self.refused_events: list[tuple[int, float]] = []  # (first, refused_at)
         self.rate = 4 * MIB          # per connection
         self.limit = None            # connections accepted at once
         self.fail_next = 0           # answer this many range requests with 500
@@ -57,6 +59,7 @@ class Handler(BaseHTTPRequestHandler):
             if refuse:
                 origin.refused += 1
                 origin.recovered_peak = 0
+                origin.refused_events.append((first, time.monotonic()))
             else:
                 origin.active += 1
                 origin.peak = max(origin.peak, origin.active)
@@ -69,6 +72,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        started_at = time.monotonic()
         try:
             self.send_response(206)
             self.send_header("Content-Length", str(last - first + 1))
@@ -88,8 +92,10 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass  # the sidecar closed a range it no longer needs
         finally:
+            ended_at = time.monotonic()
             with origin.lock:
                 origin.active -= 1
+                origin.range_timings.append((first, started_at, ended_at))
 
     def log_message(self, *_args):
         pass
@@ -135,7 +141,24 @@ class RustRecoveryTests(unittest.TestCase):
         # The server may briefly count a connection that was just closed.
         late = [first for first, _ in self.server.ranges[8:]]
         self.assertTrue(late, "the refused range was never taken up by a new connection")
-        self.assertLess(elapsed, 13, "the refused range waited for a whole other range to finish")
+        # Compare actual range overlap instead of a fixed wall-clock ceiling so
+        # loaded CI runners (e.g. macOS) do not flake when time.sleep overshoots.
+        refused_first, refused_at = self.server.refused_events[0]
+        retry_starts = [
+            s for f, s, _ in self.server.range_timings
+            if s >= refused_at and (f == refused_first or f in late)
+        ]
+        other_ends = [
+            e for f, s, e in self.server.range_timings
+            if s < refused_at
+        ]
+        self.assertTrue(retry_starts and other_ends, f"refused={refused_first} timings={len(self.server.range_timings)} late={late}")
+        self.assertLess(
+            min(retry_starts),
+            min(other_ends),
+            "the refused range waited for a whole other range to finish",
+        )
+        self.assertLess(elapsed, 45, "download stalled unexpectedly")
 
     def test_a_connection_limit_is_learned_and_the_next_file_respects_it(self):
         self.server.limit = 3
