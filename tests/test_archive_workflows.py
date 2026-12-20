@@ -252,10 +252,10 @@ class ArchiveWorkflowTests(unittest.TestCase):
                 self.assertEqual(service.store.get(task.id).state, "completed")
                 detail = service.store.get(task.id).stage_detail
                 self.assertEqual(detail["job_id"], job.id)
-                self.assertEqual(detail["output_directory"], str(output))
+                self.assertEqual(Path(detail["output_directory"]).resolve(), output.resolve())
                 completion = next(event for event in service.store.events_since()
                                   if event["event_type"] == "ArchiveCompleted")
-                self.assertEqual(completion["payload"]["output_directory"], str(output))
+                self.assertEqual(Path(completion["payload"]["output_directory"]).resolve(), output.resolve())
                 event_types = [event["event_type"] for event in service.store.events_since()
                                if event["task_id"] == task.id]
                 self.assertIn("ArchiveStarted", event_types)
@@ -442,7 +442,7 @@ class ArchiveWorkflowTests(unittest.TestCase):
                     queued = service.store.get_archive_job(job.id)
                     self.assertEqual(queued.revision, waiting.revision + 1)
                     self.assertEqual(queued.password_ref, wrong)
-                    self.assertEqual(Path(queued.output_directory), root / "changed")
+                    self.assertEqual(Path(queued.output_directory).resolve(), (root / "changed").resolve())
                     with self.assertRaises(ValueError):
                         service.dispatch("retry_archive_job", retry)
                     schedule.assert_called_once_with(job.id)
