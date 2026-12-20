@@ -51,6 +51,7 @@ RESOURCE_INTENSIVE = {
     "tests/integration/test_cyberdrop_import.py",
     "tests/integration/test_high_performance_downloader.py",
     "tests/integration/test_multipart_download_hardening.py",
+    "tests/integration/test_rust_crash_resume.py",
     "tests/integration/test_rust_orchestrator.py",
     "tests/integration/test_rust_recovery.py",
     "tests/integration/test_transfer_benchmark.py",
