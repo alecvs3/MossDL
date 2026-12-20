@@ -46,7 +46,7 @@ jobs:
             --pattern '*.exe' \
             --pattern '*.msi' \
             --pattern '*.dmg' \
-            --pattern '*.AppImage' \
+            --pattern 'MossDL_*.AppImage' \
             --pattern '*.deb' \
             --pattern '*.rpm'
 
@@ -59,9 +59,12 @@ jobs:
         # 4 requests/minute for the VirusTotal public API.
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import glob, hashlib, json, os, sys, time, urllib.error, urllib.request, uuid
+          import glob, hashlib, json, os, time, urllib.error, urllib.request, uuid
 
-          KEY = os.environ["VT_API_KEY"]
+          # Windows credential files may contain a UTF-8 BOM or trailing newline.
+          KEY = os.environ["VT_API_KEY"].strip().lstrip("\ufeff").strip()
+          if not KEY.isascii() or not KEY or any(c.isspace() for c in KEY):
+              raise SystemExit("VirusTotal API key contains invalid characters")
           API = "https://www.virustotal.com/api/v3"
           first_call = True
 
@@ -97,6 +100,7 @@ jobs:
               return call(url, body, {"Content-Type": f"multipart/form-data; boundary={boundary}"})
 
           links = []
+          failures = []
           for path in sorted(glob.glob("vt/*")):
               if not os.path.isfile(path):
                   continue
@@ -106,13 +110,18 @@ jobs:
               if code == 200:
                   links.append(f"{path}=https://www.virustotal.com/gui/file/{sha}/detection")
                   continue
+              if code != 404:
+                  failures.append(f"{path}: VirusTotal lookup answered {code}")
+                  continue
               code, j = upload(path)
               if code == 200 and j and "data" in j and "id" in j["data"]:
                   links.append(f"{path}=https://www.virustotal.com/gui/file-analysis/{j['data']['id']}/detection")
               elif code == 409:
                   links.append(f"{path}=https://www.virustotal.com/gui/file/{sha}/detection")
               else:
-                  print(f"{path}: VirusTotal answered {code}", file=sys.stderr)
+                  failures.append(f"{path}: VirusTotal upload answered {code}")
+          if failures:
+              raise SystemExit("\n".join(failures))
           print("analysis=" + ",".join(links))
           PY
 

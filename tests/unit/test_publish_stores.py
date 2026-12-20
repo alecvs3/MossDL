@@ -64,6 +64,7 @@ class PublishStoresTests(unittest.TestCase):
             "CWS_CLIENT_SECRET": "sec",
             "CWS_REFRESH_TOKEN": "tok",
             "CWS_EXTENSION_ID": "ext",
+            "CWS_PUBLISHER_ID": "publisher",
             "WEB_EXT_API_KEY": "key",
             "WEB_EXT_API_SECRET": "sec",
         }
@@ -98,6 +99,7 @@ class PublishStoresTests(unittest.TestCase):
                 "CWS_CLIENT_SECRET": "sec",
                 "CWS_REFRESH_TOKEN": "tok",
                 "CWS_EXTENSION_ID": "ext",
+                "CWS_PUBLISHER_ID": "publisher",
                 "WEB_EXT_API_KEY": "key",
                 "WEB_EXT_API_SECRET": "sec",
             }
@@ -106,6 +108,42 @@ class PublishStoresTests(unittest.TestCase):
 
     def test_repo_extension_versions_are_in_sync(self) -> None:
         self.assertTrue(publish_stores.verify_version_sync())
+
+    def test_chrome_v2_status_checks_live_and_pending_versions(self) -> None:
+        env = {"CWS_PUBLISHER_ID": "publisher", "CWS_EXTENSION_ID": "ext"}
+        status = {
+            "publishedItemRevisionStatus": {"state": "PUBLISHED", "distributionChannels": [{"crxVersion": "0.4.0"}]},
+            "submittedItemRevisionStatus": {"state": "PENDING_REVIEW", "distributionChannels": [{"crxVersion": "0.5.0"}]},
+        }
+        with mock.patch.object(publish_stores.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(status).encode()
+            self.assertEqual(publish_stores.get_chrome_draft_version(env, token="test"), "0.5.0")
+            request = urlopen.call_args.args[0]
+            self.assertEqual(request.full_url, "https://chromewebstore.googleapis.com/v2/publishers/publisher/items/ext:fetchStatus")
+            status["submittedItemRevisionStatus"]["state"] = "REJECTED"
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(status).encode()
+            self.assertEqual(publish_stores.get_chrome_draft_version(env, token="test"), "0.4.0")
+
+    def test_chrome_v2_upload_polls_then_publishes(self) -> None:
+        env = dict.fromkeys(publish_stores.CWS_REQUIRED, "test")
+        with tempfile.TemporaryDirectory() as tmp:
+            ext = self._make_tree(Path(tmp))
+            responses = [
+                {"uploadState": "IN_PROGRESS"},
+                {"lastAsyncUploadState": "SUCCEEDED"},
+                {"state": "PENDING_REVIEW"},
+            ]
+            with (
+                mock.patch.object(publish_stores, "_cws_access_token", return_value="token"),
+                mock.patch.object(publish_stores.time, "sleep"),
+                mock.patch.object(publish_stores.urllib.request, "urlopen") as urlopen,
+            ):
+                urlopen.return_value.__enter__.return_value.read.side_effect = [json.dumps(r).encode() for r in responses]
+                self.assertEqual(publish_stores.publish_chrome("0.3.3", env, ext_root=ext, force=True), "published")
+                requests = [call.args[0] for call in urlopen.call_args_list]
+                self.assertEqual([request.get_method() for request in requests], ["POST", "GET", "POST"])
+                self.assertTrue(requests[0].full_url.endswith("/publishers/test/items/test:upload"))
+                self.assertTrue(requests[2].full_url.endswith("/publishers/test/items/test:publish"))
 
 
 if __name__ == "__main__":

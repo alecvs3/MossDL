@@ -23,13 +23,15 @@ from typing import Mapping
 
 EXT_ROOT = Path(__file__).resolve().parents[1]
 AMO_ADDON_SLUG = "mossdl-capture"
-CWS_REQUIRED = ("CWS_CLIENT_ID", "CWS_CLIENT_SECRET", "CWS_REFRESH_TOKEN", "CWS_EXTENSION_ID")
+CWS_REQUIRED = ("CWS_CLIENT_ID", "CWS_CLIENT_SECRET", "CWS_REFRESH_TOKEN", "CWS_EXTENSION_ID", "CWS_PUBLISHER_ID")
+CWS_API = "https://chromewebstore.googleapis.com"
+CWS_SUBMITTED_STATES = {"PUBLISHED", "PENDING_REVIEW", "STAGED", "PUBLISHED_TO_TESTERS"}
 AMO_REQUIRED = ("WEB_EXT_API_KEY", "WEB_EXT_API_SECRET")
 
 
 def load_env_file(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -112,18 +114,28 @@ def _amo_jwt(env: Mapping[str, str]) -> str:
     return f"{header}.{payload}.{sig}"
 
 
-def get_chrome_draft_version(env: Mapping[str, str], *, token: str | None = None) -> str | None:
-    access_token = token or _cws_access_token(env)
-    ext_id = env["CWS_EXTENSION_ID"]
-    headers = {"Authorization": f"Bearer {access_token}", "x-goog-api-version": "2"}
+def _cws_item(env: Mapping[str, str]) -> str:
+    return f"publishers/{env['CWS_PUBLISHER_ID']}/items/{env['CWS_EXTENSION_ID']}"
+
+
+def _cws_status(env: Mapping[str, str], token: str) -> dict:
     req = urllib.request.Request(
-        f"https://www.googleapis.com/chromewebstore/v1.1/items/{ext_id}?projection=DRAFT",
-        headers=headers,
+        f"{CWS_API}/v2/{_cws_item(env)}:fetchStatus",
+        headers={"Authorization": f"Bearer {token}"},
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
-        draft = json.loads(resp.read().decode("utf-8"))
-    ver = draft.get("crxVersion")
-    return str(ver) if ver else None
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def get_chrome_draft_version(env: Mapping[str, str], *, token: str | None = None) -> str | None:
+    status = _cws_status(env, token or _cws_access_token(env))
+    versions = []
+    for key in ("publishedItemRevisionStatus", "submittedItemRevisionStatus"):
+        revision = status.get(key) or {}
+        if revision.get("state") in CWS_SUBMITTED_STATES:
+            versions.extend(channel["crxVersion"] for channel in revision.get("distributionChannels", [])
+                            if channel.get("crxVersion"))
+    return max(versions, key=parse_version) if versions else None
 
 
 def get_firefox_latest_version(env: Mapping[str, str], *, slug: str = AMO_ADDON_SLUG) -> str | None:
@@ -206,8 +218,8 @@ def publish_chrome(
         return "dry_run"
 
     token = _cws_access_token(env)
-    ext_id = env["CWS_EXTENSION_ID"]
-    headers = {"Authorization": f"Bearer {token}", "x-goog-api-version": "2"}
+    item = _cws_item(env)
+    headers = {"Authorization": f"Bearer {token}"}
 
     if not force:
         remote = get_chrome_draft_version(env, token=token)
@@ -219,28 +231,32 @@ def publish_chrome(
             return "already_submitted"
 
     up_req = urllib.request.Request(
-        f"https://www.googleapis.com/upload/chromewebstore/v1.1/items/{ext_id}",
+        f"{CWS_API}/upload/v2/{item}:upload",
         data=zip_path.read_bytes(),
-        method="PUT",
+        method="POST",
         headers={**headers, "Content-Type": "application/zip"},
     )
     with urllib.request.urlopen(up_req, timeout=120) as resp:
         up_res = json.loads(resp.read().decode("utf-8"))
-    if up_res.get("uploadState") != "SUCCESS":
-        raise RuntimeError(f"CWS upload failed: {json.dumps(up_res)}")
+    upload_state = up_res.get("uploadState")
+    deadline = time.monotonic() + 300
+    while upload_state == "IN_PROGRESS" and time.monotonic() < deadline:
+        time.sleep(5)
+        upload_state = _cws_status(env, token).get("lastAsyncUploadState")
+    if upload_state != "SUCCEEDED":
+        raise RuntimeError(f"CWS upload failed or timed out: {upload_state}")
 
     pub_req = urllib.request.Request(
-        f"https://www.googleapis.com/chromewebstore/v1.1/items/{ext_id}/publish",
-        data=b"",
+        f"{CWS_API}/v2/{item}:publish",
+        data=b"{}",
         method="POST",
-        headers={**headers, "Content-Length": "0"},
+        headers={**headers, "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(pub_req, timeout=60) as resp:
         pub_res = json.loads(resp.read().decode("utf-8"))
-    statuses = set(pub_res.get("status") or [])
-    if not statuses.intersection({"OK", "ITEM_PENDING_REVIEW"}):
+    if pub_res.get("state") not in CWS_SUBMITTED_STATES:
         raise RuntimeError(f"CWS publish failed: {json.dumps(pub_res)}")
-    print(f"[EXT_PUBLISH_OK] Chrome Web Store submitted v{version}: {pub_res.get('status')}")
+    print(f"[EXT_PUBLISH_OK] Chrome Web Store submitted v{version}: {pub_res.get('state')}")
     return "published"
 
 

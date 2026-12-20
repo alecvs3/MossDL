@@ -1858,9 +1858,14 @@ pub fn run() {
                 }
                 window.navigate(parsed).map_err(|e| format!("could not load development frontend: {e}"))?;
             }
-            // Window starts hidden (tauri.conf.json visible: false). The React
-            // frontend calls window_action("show") after the first engine
-            // snapshot arrives, so users never see a frozen blank window.
+            // WebKit can suspend animation frames in a hidden window, so
+            // waiting for React's first frame can deadlock visibility.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                window.show().map_err(|e| format!("could not show main window: {e}"))?;
+                MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
+            }
+            // Windows retains the frontend's first-paint reveal.
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -9,7 +9,7 @@
 #   TAURI_SIGNING_PRIVATE_KEY   (+ TAURI_SIGNING_PRIVATE_KEY_PASSWORD) update signing key, optional
 #   WINGET_PR_TOKEN             Classic GitHub PAT (public_repo scope) for wingetcreate PRs, optional
 #   VIRUSTOTAL_API_KEY          VirusTotal v3 API key to scan release installers automatically, optional
-#   CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN, CWS_EXTENSION_ID
+#   CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN, CWS_EXTENSION_ID, CWS_PUBLISHER_ID
 #                               Chrome Web Store OAuth credentials to auto-publish on release, optional
 #   WEB_EXT_API_KEY, WEB_EXT_API_SECRET
 #                               Firefox AMO API credentials to auto-publish on release, optional
@@ -30,6 +30,10 @@ on:
         description: Build and test installers without drafting a release
         type: boolean
         default: false
+      publish_extensions_only:
+        description: Retry browser store publishing without rebuilding desktop installers
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -39,7 +43,7 @@ jobs:
   # The tests already ran on main for this commit; publish waits for that
   # result instead of rebuilding and running everything a second time.
   verify-ci:
-    if: github.event_name != 'release'
+    if: github.event_name != 'release' && !inputs.publish_extensions_only
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -72,7 +76,7 @@ jobs:
           done
 
   build:
-    if: github.event_name != 'release'
+    if: github.event_name != 'release' && !inputs.publish_extensions_only
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -283,7 +287,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    if: github.event_name != 'release'
+    if: github.event_name != 'release' && !inputs.publish_extensions_only
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
@@ -300,7 +304,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf libgtk-3-dev libssl-dev build-essential rpm libfuse2
+            librsvg2-dev patchelf libgtk-3-dev libssl-dev build-essential rpm libfuse2 \
+            squashfs-tools xvfb xdotool dbus-x11 iproute2 libarchive-tools
 
       - uses: actions/setup-node@v4
         with:
@@ -343,7 +348,7 @@ jobs:
       - name: Collect Linux artifacts
         run: |
           mkdir -p upload-linux
-          find src-tauri/target/release/bundle -type f \( -name "*.AppImage" -o -name "*.AppImage.sig" -o -name "*.deb" -o -name "*.rpm" \) -exec cp {} upload-linux/ \;
+          find src-tauri/target/release/bundle -type f \( -name "MossDL_*.AppImage" -o -name "MossDL_*.AppImage.sig" -o -name "MossDL_*.deb" -o -name "MossDL-*.rpm" \) -exec cp {} upload-linux/ \;
           for extension in AppImage deb rpm; do
             if ! compgen -G "upload-linux/*.$extension" > /dev/null; then
               echo "::error::Missing Linux $extension installer"
@@ -351,6 +356,31 @@ jobs:
             fi
           done
           ls -la upload-linux
+
+      - name: Verify packaged AppImage startup and download cycle
+        run: |
+          for image in upload-linux/MossDL_*.AppImage; do
+            chmod a+x "$image"
+            sudo bash scripts/verify_linux_appimage.sh "$image" "$USER" "$(command -v python)"
+          done
+
+      - name: Verify Debian and RPM package download cycles
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/deb" "$work/rpm"
+          dpkg-deb --extract upload-linux/MossDL_*.deb "$work/deb"
+          bsdtar -xf upload-linux/MossDL-*.rpm -C "$work/rpm"
+          for package in deb rpm; do
+            root="$work/$package/usr"
+            test -x "$root/bin/MossDL"
+            resources=$(find "$root" -type d -path '*/MossDL/resources' -print -quit)
+            if [ -z "$resources" ]; then
+              echo "::error::MossDL resources missing from $package package"
+              exit 1
+            fi
+            python scripts/verify_packaged_engine.py "$resources" --plugins "$(dirname "$resources")/_up_/plugins"
+          done
 
       - name: Upload Linux release bundle
         uses: actions/upload-artifact@v4
@@ -360,7 +390,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    if: github.event_name != 'release'
+    if: github.event_name != 'release' && !inputs.publish_extensions_only
     strategy:
       fail-fast: false
       matrix:
@@ -435,6 +465,12 @@ jobs:
           done
           ls -la upload-macos
 
+      - name: Verify mounted DMG startup and download cycle
+        run: |
+          for dmg in upload-macos/*.dmg; do
+            bash scripts/verify_macos_dmg.sh "$dmg"
+          done
+
       - name: Upload macOS release bundle (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
@@ -446,7 +482,7 @@ jobs:
     # Builds start right away, alongside verify-ci; nothing is published
     # unless CI passed on main for this commit.
     needs: [verify-ci, build, build-linux, build-macos]
-    if: github.event_name != 'release' && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
+    if: github.event_name != 'release' && !inputs.publish_extensions_only && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -471,7 +507,8 @@ jobs:
           if [ -f "$notes" ]; then
             echo "notes=$notes" >> "$GITHUB_OUTPUT"
           fi
-          (cd artifacts && sha256sum * > SHA256SUMS.txt)
+          (cd artifacts && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+          (cd artifacts && sha256sum --check SHA256SUMS.txt)
           ls -la artifacts
 
       - name: Draft the GitHub Release
@@ -536,20 +573,25 @@ jobs:
     secrets: inherit
 
   publish-extensions:
-    if: github.event_name == 'release' && !github.event.release.prerelease
+    if: (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.publish_extensions_only)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [chrome, firefox]
     env:
       CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
       CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
       CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+      CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID || vars.CWS_PUBLISHER_ID }}
       CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
       WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
       WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.event.release.tag_name || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -558,7 +600,7 @@ jobs:
       - name: Check whether extension version needs store publish
         id: check
         run: |
-          python3 browser_extension/scripts/publish_stores.py --check-needed --github-output "$GITHUB_OUTPUT"
+          python3 browser_extension/scripts/publish_stores.py --only "${{ matrix.store }}" --check-needed --github-output "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         if: steps.check.outputs.needed == 'true'
@@ -580,4 +622,4 @@ jobs:
       - name: Publish to Chrome Web Store and Firefox AMO
         if: steps.check.outputs.needed == 'true'
         run: |
-          python3 browser_extension/scripts/publish_stores.py
+          python3 browser_extension/scripts/publish_stores.py --only "${{ matrix.store }}"

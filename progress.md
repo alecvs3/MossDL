@@ -1375,3 +1375,7 @@ Three concurrent Claude Code sessions ran after `6cffd3e` and hit the 5-hour usa
 
 ### 2026-12-20 — Settings links from download actions
 - Open the matching media, account or default-save-location settings section, clearing stale filters and scrolling to the requested setting. Typecheck, 32 frontend tests and UI guardrails passed.
+
+### 2026-12-20 — AppImage catalog and cross-platform release gates
+- AppImageHub PR #13985 reproduced: v0.4.0 AppRun.wrapped was root-owned 0770; v0.4.1 corrected it to 0755 but kept the main WebKitGTK window hidden offline. Built the released source with a native WebKit window reveal on Linux and verified a locally repacked AppImage opened at 1180x780 in an isolated network namespace and ran a checksum-matched 3,146,245-byte transfer. The release gate tests original SquashFS modes as a non-root user and the bundled engine from AppImage/DEB/RPM and both mounted macOS DMGs; macOS verification is pending hosted runner builds.
+- Fixed the Linux artifact allowlist, self-including SHA256SUMS.txt, BOM-contaminated VirusTotal key, and old Chrome store API. Chrome v2 requires CWS_PUBLISHER_ID; store jobs run independently and can be retried without rebuilding desktop installers. Typecheck, 32 frontend tests, 22 targeted Python tests, Windows cargo check, Linux release compile, actionlint and shellcheck passed.
