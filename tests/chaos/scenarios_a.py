@@ -57,10 +57,12 @@ def run_vpn_quota_failover(test: unittest.TestCase) -> None:
             route_http.urlopen = orig_urlopen  # type: ignore[assignment]
 
         with chaos_engine_env("mossdl_chaos_s1_") as (_wd, dest_dir, service, _cap):
+            hoster.set_route("/health/a", ChaosRouteSpec(body=b'{"ip":"10.0.0.1"}', content_type="application/json"))
+            hoster.set_route("/health/b", ChaosRouteSpec(body=b'{"ip":"10.0.0.2"}', content_type="application/json"))
             health_url = f"{hoster.base_url}/health"
             service.dispatch("route_save", {"id": "direct", "kind": "direct", "healthcheck_url": health_url})
-            service.dispatch("route_save", {"id": "route_a", "kind": "http_proxy", "endpoint": proxy_a.endpoint, "healthcheck_url": health_url, "enabled": True})
-            service.dispatch("route_save", {"id": "route_b", "kind": "http_proxy", "endpoint": proxy_b.endpoint, "healthcheck_url": health_url, "enabled": True})
+            service.dispatch("route_save", {"id": "route_a", "kind": "http_proxy", "endpoint": proxy_a.endpoint, "healthcheck_url": f"{hoster.base_url}/health/a", "enabled": True})
+            service.dispatch("route_save", {"id": "route_b", "kind": "http_proxy", "endpoint": proxy_b.endpoint, "healthcheck_url": f"{hoster.base_url}/health/b", "enabled": True})
             service.dispatch("ui_settings_update", {"settings": {"routes": {
                 "activeLocation": "route_a", "autoSwitchOnQuota": True,
                 "switchIncludesProxies": True, "allowDirectFallback": False,

@@ -123,15 +123,20 @@ class VCRPluginCassetteSuiteTest(unittest.TestCase):
         self.assertNotIn("123", cleaned_url)
         self.assertNotIn("fff", cleaned_url)
 
+        fake_gkey = "AIza" + "0" * 35
+        fake_skey = "pk_live_" + "x" * 24
         raw_text = (
             "JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF12345 "
             "Bearer my_secret_token_999 cf_clearance=tok123 ndus=ndus999 "
+            f"gkey={fake_gkey} skey={fake_skey} "
             "peer=198.51.100.7 local=127.0.0.1 ua=Chrome/131.0.0.0"
         )
         scrubbed = scrub_text(raw_text)
         self.assertNotIn("my_secret_token_999", scrubbed)
         self.assertNotIn("tok123", scrubbed)
         self.assertNotIn("ndus999", scrubbed)
+        self.assertNotIn(fake_gkey, scrubbed)
+        self.assertNotIn(fake_skey, scrubbed)
         self.assertNotIn("198.51.100.7", scrubbed)
         self.assertIn("127.0.0.1", scrubbed)
         self.assertIn("Chrome/131.0.0.0", scrubbed)

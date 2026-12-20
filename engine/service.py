@@ -8525,6 +8525,10 @@ class EngineService:
                     if prior_attempts >= 5:
                         self._log_task(task, "warn", "route_rotation_cap", f"Stopped auto-rotation after {prior_attempts} route attempts", {"attempts": prior_attempts})
                     else:
+                        tried_routes = {
+                            row["profile_id"] for row in self.store.list_route_attempts(task.id)
+                            if row.get("outcome") in {"failed", "unreachable", "blocked", "quota_exceeded"}
+                        }
                         rot = await asyncio.to_thread(
                             self.vpn_orchestrator.rotate,
                             self,
@@ -8532,6 +8536,7 @@ class EngineService:
                             include_proxies=bool(route_settings.get("switchIncludesProxies", True)),
                             allow_direct=bool(route_settings.get("allowDirectFallback", True)),
                             activate=True,
+                            exclude_routes=tried_routes,
                         )
                         cand = rot.get("route")
                         if cand and (rot.get("ip_changed") or cand.get("id") != (task.route_profile_id or "direct")):

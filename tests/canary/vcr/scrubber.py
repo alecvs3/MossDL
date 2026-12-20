@@ -45,6 +45,8 @@ _SESSION_COOKIE_RE = re.compile(
 _INLINE_HEX_KEY_RE = re.compile(
     r"(?i)((?:site_?key|api_?key|apikey)[\"']?\s*[:=]\s*[\"']?)([0-9a-f]{32})\b"
 )
+_GOOGLE_API_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")
+_STRIPE_KEY_RE = re.compile(r"\b(?:pk|sk|rk)_live_[0-9A-Za-z]{20,}\b")
 _IPV4_RE = re.compile(
     r"(?<![A-Za-z0-9_./])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![\d.])"
 )
@@ -76,6 +78,8 @@ def scrub_text(text: str) -> str:
     cleaned = _BEARER_RE.sub(f"Bearer {REDACTED}", cleaned)
     cleaned = _SESSION_COOKIE_RE.sub(lambda m: f"{m.group(1)}={REDACTED}", cleaned)
     cleaned = _INLINE_HEX_KEY_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", cleaned)
+    cleaned = _GOOGLE_API_KEY_RE.sub(REDACTED, cleaned)
+    cleaned = _STRIPE_KEY_RE.sub(REDACTED, cleaned)
     cleaned = _IPV4_RE.sub(lambda m: _scrub_ipv4_match(m, cleaned), cleaned)
     return cleaned
 

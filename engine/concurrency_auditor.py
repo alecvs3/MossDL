@@ -214,6 +214,18 @@ class CooldownStatus(tuple):
     def __new__(cls, in_cooldown: bool, remaining_seconds: float, reason: str):
         return super().__new__(cls, (in_cooldown, remaining_seconds, reason))
 
+    @property
+    def in_cooldown(self) -> bool:
+        return bool(self[0])
+
+    @property
+    def remaining_seconds(self) -> float:
+        return float(self[1])
+
+    @property
+    def reason(self) -> str:
+        return str(self[2])
+
     def __bool__(self) -> bool:
         return bool(self[0])
 

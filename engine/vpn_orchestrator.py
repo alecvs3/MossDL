@@ -84,6 +84,7 @@ class VpnRotationOrchestrator:
         include_proxies: bool = True,
         allow_direct: bool = False,
         activate: bool = True,
+        exclude_routes: set[str] | None = None,
     ) -> dict[str, Any]:
         active_id = current_id or str(service.store.get_setting("active_route_profile", "direct") or "direct")
         prev_ip = self._current_ip(service, active_id)
@@ -113,6 +114,7 @@ class VpnRotationOrchestrator:
             include_proxies=include_proxies,
             allow_direct=allow_direct,
             activate=activate,
+            exclude_routes=exclude_routes,
         )
 
     def _rotate_expressvpn(self, service: Any, prev_ip: str | None, *, activate: bool) -> dict[str, Any] | None:
@@ -262,7 +264,9 @@ class VpnRotationOrchestrator:
         include_proxies: bool,
         allow_direct: bool,
         activate: bool,
+        exclude_routes: set[str] | None = None,
     ) -> dict[str, Any]:
+        excluded = set(exclude_routes or ())
         profiles = [p for p in service.routes.profiles() if p.get("enabled", True)]
         cur_profile = next((p for p in profiles if p["id"] == active_id), None)
         cur_country = _country_key((cur_profile or {}).get("region") or active_id)
@@ -282,7 +286,7 @@ class VpnRotationOrchestrator:
 
         candidates = []
         for p in profiles:
-            if p["id"] == active_id:
+            if p["id"] == active_id or p["id"] in excluded:
                 continue
             kind = str(p.get("kind") or "")
             if not include_proxies and kind in {"http_proxy", "socks5", "docker_socks5"}:

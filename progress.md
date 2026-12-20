@@ -1358,3 +1358,8 @@ Three concurrent Claude Code sessions ran after `6cffd3e` and hit the 5-hour usa
 - Cherry-picked RustSec dependency upgrades and macOS CI timeout bumps from `origin/main` (`292c68c` → `f3dd8eb`, zero conflicts).
 - Updated `docs/RELEASE_NOTES_0.4.1.md` to cover all post-`bc79e82` Explore, Button Follower, Archive Password, Dynamic Concurrency, Native Direct Route, Lifecycle, and LiveWire/Observability improvements shipping in `v0.4.1`.
 - Note: kept local `failed_httptoolkit/` (644 MB HAR captures) and `benchmark/explore_corpus/{reports,snapshots}/` untracked.
+
+### 2026-12-19 — Redact third-party public API keys in VCR scrubber and cassettes
+- Added Google API key (`AIza[0-9A-Za-z_-]{35}`) and Stripe live key (`(?:pk|sk|rk)_live_[0-9A-Za-z]{20,}`) redaction to `tests/canary/vcr/scrubber.py` with unit coverage in `tests/canary/vcr/test_vcr_all_plugins.py` (constructed dynamically to avoid static scanner false positives).
+- Re-scrubbed `tests/canary/vcr/cassettes/wetransfer.vcr.json` (clearing the flagged WeTransfer `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`) and `tests/canary/vcr/cassettes/flickr.vcr.json` (Stripe publishable key).
+- Verified: `python -m unittest tests/canary/vcr/test_vcr_all_plugins.py -v` (`6/6` tests, `87/87` offline VCR replays passed in 1.539s).

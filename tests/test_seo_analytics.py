@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+WEBSITE_PRESENT = (ROOT / "website").is_dir()
 SCRIPTS_DIR = ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -40,6 +41,7 @@ from snapshot_github_daily import (  # noqa: E402
 )
 
 
+@unittest.skipUnless(WEBSITE_PRESENT, "private website repo is not checked out")
 class TestCatalogExtraction(unittest.TestCase):
     def test_comparisons_extracted(self) -> None:
         comps = parse_comparisons()
@@ -76,6 +78,7 @@ class TestCatalogExtraction(unittest.TestCase):
 
 
 class TestAuditEngine(unittest.TestCase):
+    @unittest.skipUnless(WEBSITE_PRESENT, "private website repo is not checked out")
     def test_stale_version_and_low_ctr_detection(self) -> None:
         cat = load_catalog()
         cat["latest_release"] = {"tag": "v0.3.3", "version": "0.3.3"}
@@ -218,6 +221,7 @@ class TestHtmlRenderer(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, f"JS syntax error in <script> #{idx}: {proc.stderr}")
 
+    @unittest.skipUnless(WEBSITE_PRESENT, "private website repo is not checked out")
     def test_render_empty_live_mode(self) -> None:
         cat = load_catalog()
         empty_data = {
@@ -246,6 +250,7 @@ class TestHtmlRenderer(unittest.TestCase):
             self.assertIn(f'id="{el_id}"', html_doc)
         self.assertIn("Engaged %", html_doc)
 
+    @unittest.skipUnless(WEBSITE_PRESENT, "private website repo is not checked out")
     def test_render_demo_mode(self) -> None:
         demo = build_demo_dataset(days=30)
         gh = demo["github"]
@@ -468,7 +473,7 @@ class TestStarsAndGscHelpers(unittest.TestCase):
             self.assertEqual(len(res["pages"]), 1)
             self.assertEqual(res["pages"][0]["position"], 4.8)
 
-        missing = load_gsc_csvs(Path("n:/transfer/scratch/nonexistent-gsc-dir-test"))
+        missing = load_gsc_csvs(Path(tempfile.gettempdir()) / "mossdl-nonexistent-gsc-dir-test")
         self.assertEqual(missing, {"queries": [], "pages": [], "files_loaded": []})
 
 
@@ -530,7 +535,7 @@ class TestNewTelemetryModules(unittest.TestCase):
             self.assertEqual(res["queries"][0]["position"], 3.7)
             self.assertEqual(len(res["pages"]), 1)
 
-        empty = collect_bing_stats(Path("n:/transfer/scratch/nonexistent-bing-dir-test"), api_key="")
+        empty = collect_bing_stats(Path(tempfile.gettempdir()) / "mossdl-nonexistent-bing-dir-test", api_key="")
         self.assertEqual(empty, {"source": "none", "queries": [], "pages": [], "files_loaded": []})
 
     def test_snapshot_github_deltas_and_history_upsert(self) -> None:
