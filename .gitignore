@@ -44,6 +44,7 @@ artifacts/
 
 # Ephemeral probes & stray test temp dirs (AGENTS.md: probes live in scratch/, never in commits)
 scratch/
+.data_factory/
 /tmp*/
 /temp_test_svc/
 /test_scratch_solvers/

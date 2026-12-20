@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -9,10 +10,18 @@ from typing import Any
 
 from .telemetry import redact_telemetry_data
 
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_SENSITIVE_TERM_RE = re.compile(
+    r"\b(?:cookie|authorization|signed_url|password|token|secret)\b",
+    re.IGNORECASE,
+)
+
 
 def _redact(value: Any) -> Any:
     cleaned = redact_telemetry_data(value)
     if isinstance(cleaned, str):
+        cleaned = _URL_RE.sub("<url>", cleaned)
+        cleaned = _SENSITIVE_TERM_RE.sub("<redacted>", cleaned)
         return cleaned[:1000]
     return cleaned
 
