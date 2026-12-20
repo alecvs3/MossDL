@@ -6,7 +6,7 @@
 import React, { useCallback, useRef } from "react";
 import { isMenuKey, menuAnchor } from "../../ui/ActionMenu";
 import type { ExploreNode } from "./exploreModel";
-import { checkState, isDownloadable, isFollowableTarget, isOpen, setChecked, type Row, type ViewState } from "./exploreView";
+import { checkState, exploreEnterAction, isOpen, selectedRemoveTargets, setChecked, type Row, type ViewState } from "./exploreView";
 
 const PAGE = 12;
 
@@ -29,16 +29,25 @@ export function useExploreKeys(p: {
   copy: (text: string, what: string) => void;
   showMenu: (n: ExploreNode, x: number, y: number) => void;
   focusQuery: () => void;
+  scrollToRow?: (id: string) => void;
 }) {
   const typed = useRef({ text: "", at: 0 });
 
   return useCallback((e: React.KeyboardEvent) => {
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    // Do not hijack Enter/Space/arrows bubbling from header checkboxes, column headers, or inline buttons.
+    if (target && target !== e.currentTarget && target.closest("button, input, select, textarea, a, [contenteditable], [role='columnheader']")) {
+      return;
+    }
     const { rows, view } = p;
     if (!rows.length) return;
     const index = rows.findIndex((r) => r.node.id === p.focusedId);
     const row = rows[index];
     const n = row?.node;
-    const scrollTo = (id: string) => requestAnimationFrame(() => document.getElementById(`xr-${id}`)?.scrollIntoView({ block: "nearest" }));
+    const scrollTo = (id: string) => {
+      if (p.scrollToRow) { p.scrollToRow(id); return; }
+      requestAnimationFrame(() => document.getElementById(`xr-${id}`)?.scrollIntoView({ block: "nearest" }));
+    };
     const go = (to: number) => {
       e.preventDefault();
       const next = rows[Math.max(0, Math.min(rows.length - 1, to))].node;
@@ -59,9 +68,18 @@ export function useExploreKeys(p: {
     if (e.key === "PageDown") return go(index + PAGE);
     if (e.key === "PageUp") return go(index - PAGE);
     if (!n) {
-      if ((e.key === "Delete" || e.key === "Backspace") && p.selection.length > 0) {
+      if ((e.key === "Delete" || e.key === "Backspace")) {
+        const targets = selectedRemoveTargets(rows, p.selectedIds);
+        if (targets.length > 0) {
+          e.preventDefault();
+          p.remove(targets);
+        } else if (p.selection.length > 0) {
+          e.preventDefault();
+          p.remove(p.selection);
+        }
+      } else if (ctrl && e.key.toLowerCase() === "a") {
         e.preventDefault();
-        p.remove(p.selection);
+        p.setSelectedIds((s) => setChecked(s, rows.map((r) => r.node), true, view));
       } else if (e.key === "Enter" || e.key === " ") {
         go(0);
       }
@@ -87,20 +105,21 @@ export function useExploreKeys(p: {
       p.setAnchorId(n.id);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (p.selection.length > 1 && p.selection.some((s) => s.id === n.id)) p.download(p.selection);
+      const action = exploreEnterAction(n, p.selection);
+      if (action === "download-selection") p.download(p.selection);
+      else if (action === "toggle-open") p.toggleOpen(n);
       else p.primary(n);
     } else if (e.key === "Escape") {
       if (p.selectedIds.size) { e.preventDefault(); p.setSelectedIds(new Set()); }
     } else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
-      p.remove(p.selection.some((s) => s.id === n.id) ? p.selection : [n]);
+      const targets = selectedRemoveTargets(rows, p.selectedIds);
+      p.remove(p.selectedIds.has(n.id) && targets.length ? targets : [n]);
     } else if (e.key === "*") {
       p.openAll(n, true);
     } else if (ctrl && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      const files = rows.map((r) => r.node).filter(isDownloadable);
-      const targets = files.length ? files : rows.map((r) => r.node).filter(isFollowableTarget);
-      p.setSelectedIds((s) => setChecked(s, targets, true, view));
+      p.setSelectedIds((s) => setChecked(s, rows.map((r) => r.node), true, view));
     } else if (ctrl && e.key.toLowerCase() === "d") {
       e.preventDefault();
       p.setSelectedIds(new Set());

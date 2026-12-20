@@ -131,7 +131,7 @@ class ClearanceCache:
                     return None
                 return entry
             if entry and not entry.is_valid():
-                del self._cache[domain]
+                self._cache.pop(entry.hostname, None)
             return None
 
     def clear(self) -> None:

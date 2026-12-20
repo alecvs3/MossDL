@@ -21,6 +21,7 @@
       "autoExtractArchives": { "type": "boolean", "default": true },
       "packageSubfolder": { "type": "boolean", "default": true },
       "deleteArchivesAfterExtract": { "type": "boolean", "default": true },
+      "autoTrySitePasswords": { "type": "boolean", "default": false },
       "hostControl": { "type": "string", "default": "rust", "enum": ["python", "shadow", "rust"] }
     },
     "media": {

@@ -70,7 +70,14 @@ async def _solve(manager: Any, challenge: CaptchaChallenge) -> bool:
                                                   answer.get("user_agent") or "")
                 _log("Retrying with session cookies", solver=solver.solver_id)
                 return True
-            _log("No reusable browser session", solver=solver.solver_id)
+            _log(
+                "No reusable browser session",
+                solver=solver.solver_id,
+                success=bool(answer.get("success")) if isinstance(answer, dict) else False,
+                has_cookies=bool(answer.get("cookies")) if isinstance(answer, dict) else False,
+                has_direct_url=bool(answer.get("direct_url")) if isinstance(answer, dict) else False,
+                has_turnstile_token=bool(answer.get("turnstile_token")) if isinstance(answer, dict) else False,
+            )
         except Exception as exc:
             _log("Solver failed", solver=solver.solver_id, error=type(exc).__name__)
     _log("Manual verification required", host=challenge.provider_id)

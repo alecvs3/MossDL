@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -114,6 +114,7 @@ pub(crate) struct EngineProcess {
     stdin: Mutex<Option<ChildStdin>>,
     pending: PendingMap,
     alive: Arc<AtomicBool>,
+    in_flight: Arc<AtomicUsize>,
     next_id: AtomicU64,
     pid: u32,
     started_at: SystemTime,
@@ -202,6 +203,7 @@ impl EngineProcess {
             stdin: Mutex::new(Some(stdin)),
             pending,
             alive,
+            in_flight: Arc::new(AtomicUsize::new(0)),
             next_id: AtomicU64::new(1),
             pid,
             started_at: SystemTime::now(),
@@ -224,6 +226,15 @@ impl EngineProcess {
 
     pub(crate) fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn in_flight_count(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn enter_in_flight(&self) -> InFlightRpcGuard {
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        InFlightRpcGuard(Arc::clone(&self.in_flight))
     }
 
     pub(crate) fn call(
@@ -336,6 +347,14 @@ impl Drop for EngineProcess {
     }
 }
 
+pub(crate) struct InFlightRpcGuard(Arc<AtomicUsize>);
+
+impl Drop for InFlightRpcGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub(crate) struct EngineState {
     inner: Mutex<Option<Arc<EngineProcess>>>,
     running: AtomicBool,
@@ -358,7 +377,7 @@ impl EngineState {
         &self,
         spawn_fn: F,
         reload_check: R,
-    ) -> Result<(Arc<EngineProcess>, bool), String>
+    ) -> Result<(Arc<EngineProcess>, InFlightRpcGuard, bool), String>
     where
         F: FnOnce() -> Result<Arc<EngineProcess>, String>,
         R: Fn(&EngineProcess) -> bool,
@@ -369,7 +388,7 @@ impl EngineState {
             .map_err(|e| format!("engine lock poisoned: {e}"))?;
         let needs_spawn = match guard.as_ref() {
             None => true,
-            Some(proc) => !proc.is_alive() || reload_check(proc),
+            Some(proc) => !proc.is_alive() || (proc.in_flight_count() == 0 && reload_check(proc)),
         };
         if needs_spawn {
             // Drop old process BEFORE spawning replacement so two Python processes never overlap.
@@ -377,11 +396,14 @@ impl EngineState {
             self.running.store(false, Ordering::Release);
             drop(old);
             let proc = spawn_fn()?;
+            let in_flight_guard = proc.enter_in_flight();
             *guard = Some(Arc::clone(&proc));
             self.running.store(true, Ordering::Release);
-            return Ok((proc, true));
+            return Ok((proc, in_flight_guard, true));
         }
-        Ok((Arc::clone(guard.as_ref().unwrap()), false))
+        let proc = Arc::clone(guard.as_ref().unwrap());
+        let in_flight_guard = proc.enter_in_flight();
+        Ok((proc, in_flight_guard, false))
     }
 
     pub(crate) fn replace_with<F>(&self, spawn_fn: F) -> Result<Arc<EngineProcess>, String>

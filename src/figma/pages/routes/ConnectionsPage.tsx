@@ -42,7 +42,9 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
 
 
   const useRoute = (route: RouteProfile) => {
-    void data.connect(route, (id) => onSettingChange("activeLocation", id));
+    void data.connect(route, (id) => {
+      if (id !== settings.activeLocation) onSettingChange("activeLocation", id);
+    });
   };
 
   const defaultRoute = data.routes.find((r) => r.id === data.defaultVpnId);
@@ -77,7 +79,7 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
       </div>
 
       <section id="cx-panel-connections" role="tabpanel" aria-labelledby="cx-tab-connections" hidden={tab !== "connections"} className="page-panel">
-        {(tab === "connections" || visited.has("connections")) && <ConnectionsTab data={data} activeId={settings.activeLocation} onUse={useRoute} settings={settings} onSettingChange={onSettingChange} />}
+        {(tab === "connections" || visited.has("connections")) && <ConnectionsTab data={data} activeId={settings.activeLocation} onUse={useRoute} onActivated={(id) => onSettingChange("activeLocation", id)} settings={settings} onSettingChange={onSettingChange} />}
       </section>
       <section id="cx-panel-proxies" role="tabpanel" aria-labelledby="cx-tab-proxies" hidden={tab !== "proxies"} className="page-panel">
         {(tab === "proxies" || visited.has("proxies")) && <ProxiesTab data={data} proxies={proxies} activeId={settings.activeLocation} onUse={useRoute} />}

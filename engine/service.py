@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .db import EngineInstanceLock, EngineInstanceLockedError, RevisionConflict, TaskStore
+from .transfer_phase import ItemProgress, TransferPhases
 from .archive_backend import ArchiveBackend, completion_sentinel_path
 from .errors import (DownloadCanceled, DownloadPaused, NeedsCaptcha, NeedsUser,
                      ProviderMappedError, ProviderUnavailable, classify_provider_failure, is_account_quota)
@@ -77,7 +78,13 @@ from .file_classifier import category_for_item
 from .secrets import SecretManager
 from .platform import API_VERSION, api_description, request_hash, worker_hello
 from .workflows import make_job, transition as workflow_transition
-from .telemetry import bind_log_context, telemetry_bus, install_telemetry_hooks
+from .telemetry import (
+    bind_log_context,
+    extract_correlation_task_id,
+    install_telemetry_hooks,
+    spawn_thread_with_context,
+    telemetry_bus,
+)
 from . import critical_trace
 from . import lifecycle
 from .lifecycle import TaskStage
@@ -397,6 +404,8 @@ class EngineService:
             logger.info("[EngineService] Running in secondary lock mode under Rust Control Plane")
         install_telemetry_hooks()
         telemetry_bus.set_log_file(self.data_dir / "logs" / "engine.jsonl")
+        from . import explore_trace
+        explore_trace.configure(self.data_dir)
         telemetry_bus.record(
             level="INFO",
             subsystem="engine:boot",
@@ -423,7 +432,7 @@ class EngineService:
             self.store.set_setting = _tracked_set_setting  # type: ignore[method-assign]
         concurrency_auditor.attach_store(self.store, self.data_dir / "logs")
         host_control.configure(lambda: self._ui_settings()["general"].get("hostControl", _HOST_CONTROL_DEFAULT))
-        concurrency_auditor.load_persisted_profiles()
+        host_control.hydrate_item_ceilings()
 
         if self.store.get_setting("download_directory") is None:
             self.store.set_setting("download_directory", effective_directory("downloads", self.data_dir, create=True))
@@ -553,6 +562,7 @@ class EngineService:
         self._telemetry_samples: dict[str, deque[tuple[float, int]]] = {}
         self._telemetry_session: dict[str, tuple[float, int]] = {}
         self._stall_watchdog_state: dict[str, tuple[str, float, float]] = {}
+        self._active_host_provider: dict[str, str] = {}
         self._host_cooldown_warned: dict[str, float] = {}
         # Packages whose CAPTCHA the user has already authorised solving. Hosts
         # like DataNodes issue a Turnstile per FILE, so a multipart package
@@ -1035,8 +1045,11 @@ class EngineService:
         if "general" in changes and "savePath" in changes["general"]:
             self.store.set_setting("download_directory", changes["general"]["savePath"])
         if "routes" in changes and ("activeLocation" in changes["routes"] or "routeType" in changes["routes"]):
-            self.store.set_setting("active_route_profile", settings["routes"]["activeLocation"])
-            self._sync_active_route()
+            prev_route = str(self.store.get_setting("active_route_profile", "direct") or "direct")
+            next_route = settings["routes"]["activeLocation"]
+            if prev_route != next_route or "routeType" in changes["routes"]:
+                self.store.set_setting("active_route_profile", next_route)
+                self._sync_active_route()
         revision = int(self.store.get_setting("ui_settings_revision", 0) or 0) + 1
         self.store.set_setting("ui_settings_revision", revision)
         self._invalidate_ui_settings_cache()
@@ -1435,8 +1448,8 @@ class EngineService:
             # The first handshake takes a moment; until it completes, requests
             # wait on "connecting" rather than going out direct.
             route_http.set_active_route(profile_id, None, error="connecting the WireGuard tunnel")
-            threading.Thread(target=self._connect_active_tunnel, args=(profile_id,),
-                             daemon=True, name="tunnel-connect").start()
+            spawn_thread_with_context(self._connect_active_tunnel, args=(profile_id,),
+                                      daemon=True, name="tunnel-connect")
             return
         try:
             route_http.set_active_route(profile_id, route_http.proxy_url_for(self._usable_route_profile(profile_id)))
@@ -2140,6 +2153,18 @@ class EngineService:
 
     def dispatch(self, method: str, params: dict[str, Any] | None = None) -> Any:
         start_time = time.time()
+        # Generic "value" fields carry plaintext for secret RPCs; password hints stay unlogged.
+        if method.startswith("secret_") or method in {
+            "archive_retry", "retry_archive_job",
+            "archive_password_suggestions", "list_site_password_origins", "forget_site_password",
+        }:
+            log_params = None
+        elif method == "add_task" and isinstance(params, dict) and "password_hints" in params:
+            hints = params.get("password_hints")
+            log_params = {k: v for k, v in params.items() if k != "password_hints"}
+            log_params["password_hint_count"] = len(hints) if isinstance(hints, list) else 0
+        else:
+            log_params = params
         try:
             progress_id = (params or {}).get("explore_progress_id")
             if progress_id and method in {"crawl_page_matrix", "follow_download", "shortlink_resolve"}:
@@ -2159,7 +2184,7 @@ class EngineService:
                     level="WARN" if duration_ms > 500 else "DEBUG",
                     subsystem="engine:rpc",
                     message=f"RPC {method} completed in {duration_ms:.1f}ms",
-                    context={"method": method, "params": params, "slow": duration_ms > 250},
+                    context={"method": method, "params": log_params, "slow": duration_ms > 250},
                     duration_ms=duration_ms,
                 )
             return result
@@ -2172,7 +2197,7 @@ class EngineService:
                 level="ERROR",
                 subsystem="engine:rpc",
                 message=f"RPC {method} failed: {type(exc).__name__}: {exc}",
-                context={"method": method, "params": params},
+                context={"method": method, "params": log_params},
                 error={"type": type(exc).__name__, "message": str(exc), "stack": tb},
                 duration_ms=duration_ms,
             )
@@ -2368,7 +2393,7 @@ class EngineService:
                 raise ValueError("no enabled debrid account configured")
             acc = accounts[0]
             provider_id = str(acc["provider_id"]).lower()
-            secret_ref = str(acc.get("secret_ref") or "")
+            secret_ref = str(acc.get("credential_ref") or acc.get("secret_ref") or "")
             token = self.secrets.resolve_operation(secret_ref) if secret_ref else ""
             if not token:
                 raise ValueError(f"debrid account for {provider_id} has no stored API token")
@@ -2664,7 +2689,7 @@ class EngineService:
                         jobs[jid] = {"status": "error", "result": None, "error": msg}
                 except Exception as exc:
                     jobs[jid] = {"status": "error", "result": None, "error": str(exc)}
-            threading.Thread(target=_run_inspect, args=(job_id, target_url, opts, merged_cookies, ua), daemon=True).start()
+            spawn_thread_with_context(_run_inspect, args=(job_id, target_url, opts, merged_cookies, ua), daemon=True, name="media-inspect")
             return {"job_id": job_id}
         if method == "media_inspect_poll":
             jid = str(params.get("job_id") or "")
@@ -2685,9 +2710,13 @@ class EngineService:
             account = dict(params)
             secret_value = account.pop("secret_value", None)
             if secret_value is not None:
+                if not str(secret_value).strip():
+                    raise ValueError("secret_value must not be empty")
                 account["credential_ref"] = self.secrets.put(str(secret_value), kind=account.get("account_type", "credential"))
             if not account.get("id"):
                 account["id"] = str(uuid4())
+            if method == "account_create":
+                account.setdefault("state", "unverified")
             if not account.get("provider_id") or not account.get("credential_ref"):
                 raise ValueError("provider_id and credential_ref are required")
             if not str(account["credential_ref"]).startswith(("keychain://", "secret://")):
@@ -2769,8 +2798,7 @@ class EngineService:
                     "remaining_bytes": None if quota is None else max(0, int(quota) - used),
                     "quota_reset_at": account.get("quota_reset_at")}
         if method == "delete_account":
-            self.store.delete_account(params["id"])
-            return {"deleted": params["id"]}
+            return self.dispatch("account_delete", {"account_id": params.get("account_id") or params["id"]})
         if method == "account_health_check":
             return self.dispatch("account_health", params)
         if method == "list_linkgrabber":
@@ -2918,10 +2946,17 @@ class EngineService:
                     }
                     passwords = meta.get("passwords") or ()
                     if passwords:
-                        primary_pw = str(passwords[0])
-                        if primary_pw not in pw_refs:
-                            pw_refs[primary_pw] = self.secrets.put(primary_pw, kind="archive_password")
-                        task_params["password_ref"] = pw_refs[primary_pw]
+                        hint_refs: list[str] = []
+                        for pw_raw in passwords[:20]:
+                            pw_str = str(pw_raw)
+                            if pw_str not in pw_refs:
+                                pw_refs[pw_str] = self.secrets.put(pw_str, kind="archive_password")
+                            ref = pw_refs[pw_str]
+                            if ref not in hint_refs:
+                                hint_refs.append(ref)
+                        task_params["password_ref"] = hint_refs[0]
+                        if hint_refs:
+                            task_params["password_hint_refs"] = hint_refs
                 task = self.dispatch("add_task", task_params)
                 self.store.update_link(entry["id"], state="queued", selected=False, title=task.get("display_name"))
                 created.append(task)
@@ -3197,7 +3232,7 @@ class EngineService:
             def follow(verified_url: str) -> dict[str, Any]:
                 return solver_daemon.follow_download_sync(
                     target_url,
-                    timeout_seconds=float(params.get("timeout", 30)),
+                    timeout_seconds=float(params.get("timeout", 60)),
                     initial_cookies=eff_auth.playwright_cookies(target_url, verified_url=verified_url) or None,
                     http_credentials=eff_auth.playwright_credentials(),
                     button_hint=button_hint,
@@ -3663,19 +3698,36 @@ class EngineService:
             profile = next((p for p in self.routes.profiles() if p["id"] == profile_id), None)
             if profile is None:
                 raise KeyError(f"route profile {profile_id!r} not found")
+            prev_route_id = str(self.store.get_setting("active_route_profile", "direct") or "direct")
+            already_connected = False
+            evpn_status = None
             if profile["kind"] == "system_vpn" and profile_id.startswith("sys-expressvpn-"):
                 from .vpn_providers import expressvpn
-                started = expressvpn.connect_saved(profile_id)
+                started, evpn_status = expressvpn.connect_saved_with_status(profile_id)
                 if started:
                     self._express_region = started
-            self.store.set_setting("active_route_profile", profile_id)
-            self._sync_active_route()
-            health = self.routes.health(profile_id, force=True)
+                else:
+                    already_connected = True
+            elif profile_id == prev_route_id:
+                already_connected = True
+            if prev_route_id != profile_id:
+                self.store.set_setting("active_route_profile", profile_id)
+                self._sync_active_route()
+            health = self.routes.health(profile_id, force=True, evpn_status=evpn_status)
             tunnels = self.tunnels.status()
             if health.get("healthy"):
                 self.vpn_orchestrator.record_used(route_id=profile_id, ip=health.get("public_ip"))
+            telemetry_bus.record(
+                level="INFO" if health.get("healthy") else "WARN",
+                subsystem="engine:routes",
+                message=f"[ROUTE_CONNECT] {profile_id} healthy={bool(health.get('healthy'))} already={already_connected} ip={health.get('public_ip') or 'none'}",
+                context={"profile_id": profile_id, "previous_route_id": prev_route_id, "already_connected": already_connected, "healthy": bool(health.get("healthy")), "error": health.get("error")},
+                tier="engine",
+            )
             return {
                 "active_route_id": profile_id,
+                "previous_route_id": prev_route_id,
+                "already_connected": already_connected,
                 "connected": bool(health.get("healthy")),
                 "health": health,
                 "tunnel": tunnels.get(profile_id),
@@ -3773,17 +3825,38 @@ class EngineService:
             # One parser for every place links are typed or pasted (scheme-less included).
             return {"urls": extract_urls(str(params.get("text", "")))}
         if method == "favicons_get":
-            return {"icons": self._favicons().get_many([str(h) for h in params.get("hosts", [])])}
+            icons, pending = self._favicons().get_many_with_pending([str(h) for h in params.get("hosts", [])])
+            return {"icons": icons, "pending": pending}
         if method in {"route_next_healthy", "vpn_rotate"}:
             # Definitive IP-verified rotation across ExpressVPN, Tor, Tailscale, WireGuard & Proxies.
             route_settings = self._ui_settings().get("routes", {})
-            return self.vpn_orchestrator.rotate(
+            task_id = str(params.get("task_id") or "").strip() or None
+            result = self.vpn_orchestrator.rotate(
                 self,
                 current_id=params.get("current"),
                 include_proxies=bool(params.get("include_proxies", route_settings.get("switchIncludesProxies", True))),
                 allow_direct=bool(params.get("allow_direct", route_settings.get("allowDirectFallback", False))),
                 activate=bool(params.get("activate", True)),
             )
+            picked = result.get("route")
+            if task_id and picked and (result.get("ip_changed") or picked.get("id") != params.get("current")):
+                task = self.store.get(task_id)
+                if task and task.state in {"needs_user", "failed", "paused"}:
+                    old_route = task.route_profile_id
+                    task.route_profile_id = picked["id"]
+                    task.error = None
+                    task.user_action = None
+                    task.user_challenge = None
+                    self.store.save(task)
+                    self.events.emit("TaskRouteRotated", task.id, {
+                        "from_route": old_route,
+                        "to_route": picked["id"],
+                        "reason": "user_rotate_ip",
+                    })
+                    self._transition(task, "queued", "TaskQueued", f"Retrying on new route {picked['id']}")
+                    result["retried_task_id"] = task_id
+                    self.dispatch("download_task", {"id": task_id, "secrets": {}})
+            return result
         if method in {"test_proxy_download", "routes_test_proxy_download"}:
             from .routes import test_proxy_download, with_proxy_credentials
             endpoint = params["endpoint"]
@@ -3884,21 +3957,40 @@ class EngineService:
             if job.state not in {"failed", "canceled", "needs_user"}:
                 raise ValueError(f"archive job in state {job.state} cannot be retried")
             expected_revision = params.get("expected_revision")
+            password_ref = params.get("password_ref")
+            if password_ref is not None:
+                password_ref = self.secrets.validate(password_ref)
+                if not self.secrets.resolve_operation(password_ref):
+                    raise ValueError("archive password reference is unavailable")
+            output_directory = None
             if params.get("output_directory"):
                 # "Extract to another folder": e.g. a drive with room for the output.
                 validated = validate_directory(str(params["output_directory"]), self.data_dir, create=True)
                 if not validated.get("valid"):
                     raise ValueError(str(validated.get("error", "invalid archive output directory")))
-                job.output_directory = str(Path(str(validated["path"])).resolve())
-                # The revision is checked here; the move bumps it before the transition.
-                job = self.store.update_archive_job(job, expected_revision=expected_revision)
-                expected_revision = None
+                output_directory = str(Path(str(validated["path"])).resolve())
             queued = self.store.transition_archive_job(
-                job_id, "queued", expected_revision=expected_revision)
+                job_id, "queued", expected_revision=job.revision if expected_revision is None else expected_revision,
+                password_ref=password_ref, output_directory=output_directory, recovery_reason="explicit_retry")
+            if params.get("remember_for_origin"):
+                self.__dict__.setdefault("_archive_remember_origin", {})[(queued.id, queued.revision)] = True
             self._archive_controls.pop(job_id, None)
             self._archive_event("ArchiveQueued", queued, reason="explicit_retry")
             self._schedule_archive_job(job_id)
             return queued.to_dict()
+        if method == "archive_password_suggestions":
+            from .archive_passwords import get_job_suggestions
+            job = self.store.get_archive_job(str(params["job_id"]))
+            if not job:
+                raise KeyError("archive job not found")
+            return get_job_suggestions(self.store, self.secrets, job)
+        if method == "list_site_password_origins":
+            from .archive_passwords import list_origins
+            return list_origins(self.store, self.secrets)
+        if method == "forget_site_password":
+            from .archive_passwords import forget_origin
+            origin = str(params.get("origin") or "").strip()
+            return {"forgotten": forget_origin(self.store, self.secrets, origin), "origin": origin}
         if method == "cancel_archive_job":
             job_id = str(params["job_id"])
             job = self.store.get_archive_job(job_id)
@@ -4053,7 +4145,7 @@ class EngineService:
                             self.store.save(cur_task)
                             self.events.emit("TaskUpdated", cur_task.id, {"user_challenge": cur_task.user_challenge})
 
-                threading.Thread(target=_bg_solve_worker, daemon=True).start()
+                spawn_thread_with_context(_bg_solve_worker, daemon=True, name="captcha-bg-solve")
                 return {"success": True, "challenge_id": challenge_id, "started": True, "solver_active": True}
 
             success = self.captcha.solve_challenge(challenge_id, solution, solver_id)
@@ -4429,6 +4521,27 @@ class EngineService:
                 browser_context["media_options"] = normalize_media_options(
                     params["media_options"], self._ui_settings().get("media")
                 )
+            from .archive_passwords import store_hint_refs
+            from .password_hints import normalize_source_origin
+            origin = (
+                normalize_source_origin(browser_context.get("page_origin"))
+                or normalize_source_origin(browser_context.get("page_url"))
+                or normalize_source_origin(params.get("referrer"))
+            )
+            if origin:
+                browser_context["source_origin"] = origin
+            merged_hint_refs: list[str] = []
+            for raw_ref in (params.get("password_hint_refs") or browser_context.get("password_hint_refs") or []):
+                if isinstance(raw_ref, str) and raw_ref.startswith(("keychain://", "secret://")):
+                    validated_ref = self.secrets.validate(raw_ref)
+                    if validated_ref not in merged_hint_refs:
+                        merged_hint_refs.append(validated_ref)
+            if isinstance(params.get("password_hints"), list) and params["password_hints"]:
+                for ref in store_hint_refs(self.secrets, params["password_hints"]):
+                    if ref not in merged_hint_refs:
+                        merged_hint_refs.append(ref)
+            if merged_hint_refs:
+                browser_context["password_hint_refs"] = merged_hint_refs[:20]
             task = DownloadTask(input_url, destination, params.get("display_name"), params.get("password_ref"),
                                 route_profile_id=route_profile_id,
                                 alternate_urls=params.get("alternate_urls", params.get("alternatives", [])),
@@ -5110,6 +5223,9 @@ class EngineService:
         skipped: list[dict[str, str]] = []
         active_states = {"resolving", "preflight", "downloading", "verifying", "retrying"}
         for task in self.store.list():
+            if getattr(self, "_managed_by_rust", False) and task.backend == "rust-direct" and task.state in (active_states | {"paused"}):
+                skipped.append({"id": task.id, "reason": "owned by rust-direct control plane"})
+                continue
             if action == "pause":
                 if task.state in active_states:
                     control = self._controls.get(task.id)
@@ -5169,9 +5285,9 @@ class EngineService:
             raise ValueError(f"terminal download state {previous} cannot transition to {state}")
         if previous == "failed" and state in {"downloading", "verifying", "postprocessing"}:
             self._log_task(task, "debug", "state",
-                           f"Ignoring stale transition {previous} -> {state} ({event_type})",
-                           {"event": event_type})
-            return
+                           f"Ignoring stale transition {previous} -> {state} (TaskStateChanged)",
+                           {"event": "TaskStateChanged"})
+            return task.to_dict()
         task.state = state
         if expected_revision is None:
             self.store.save(task)
@@ -5205,15 +5321,16 @@ class EngineService:
             return
         task.state, task.error = state, error
         if state == "downloading":
-            task.started_at = task.started_at or time.time()
             task.backend = task.backend or "rust"
             task.attempt_count = max(task.attempt_count, task.retry_count + 1)
             task.integrity_state = "unverified"
         if state in {"resolving", "preflight", "downloading", "verifying", "postprocessing", "retrying"}:
             task.lease_id = task.lease_id or str(uuid4())
             task.heartbeat_at = time.time()
-        elif state in {"completed", "failed", "canceled", "paused", "queued"}:
+        elif state in {"completed", "failed", "canceled", "paused", "queued", "needs_user"}:
             task.lease_id, task.heartbeat_at = None, None
+        if state in {"downloading", "resolving", "preflight", "verifying", "postprocessing", "completed", "failed", "canceled"}:
+            task.paused_reason = None
         task.finished_at = time.time() if state in {"completed", "failed", "canceled"} else None
         # Fold canonical state->stage sync into the same single SQLite transaction
         # instead of firing a second save_with_event("TaskStageChanged") commit.
@@ -5227,9 +5344,20 @@ class EngineService:
             task.stage_detail = {}
             task.stage_history = (task.stage_history or [])[-(lifecycle.MAX_STAGE_HISTORY - 1):] + [
                 lifecycle.history_entry(prev_stage, sync_stage, {}, entered_at, forced, f"state:{state}")]
+        if state == "downloading" and previous != state:
+            task.stage_detail = {"transfer_phase": "waiting_slot", "wait_reason": "scheduler"}
+            task.speed_bytes_per_second = task.average_speed_bytes_per_second = 0.0
+            task.eta_seconds = None
+        else:
+            if state in {"paused", "failed", "canceled", "needs_user", "queued"}:
+                task.speed_bytes_per_second = task.average_speed_bytes_per_second = 0.0
+                task.eta_seconds = None
+            if state != "downloading" and "transfer_phase" in (task.stage_detail or {}):
+                task.stage_detail = {k: v for k, v in task.stage_detail.items()
+                                     if k not in {"transfer_phase", "wait_reason"}}
         task_dict = task.to_dict()
         self.store.save_with_event(task, event_type, {**task_dict, "reason": error}, from_state=previous)
-        if state in {"completed", "failed", "canceled", "paused", "queued"}:
+        if state in {"completed", "failed", "canceled", "paused", "queued", "needs_user"}:
             if self._live_progress.pop(task.id, None) is not None:
                 self._live_progress_rev += 1
             self._telemetry_samples.pop(task.id, None)
@@ -5430,7 +5558,7 @@ class EngineService:
                     tier="engine",
                 )
 
-        threading.Thread(target=_run, daemon=True, name="captcha-auto-solve").start()
+        spawn_thread_with_context(_run, daemon=True, name="captcha-auto-solve")
 
     def _log_task(self, task: DownloadTask, level: str, stage: str, message: str,
                   details: dict[str, Any] | None = None) -> None:
@@ -6004,7 +6132,7 @@ class EngineService:
             context={"package_key": pkey, "host": host},
             tier="engine",
         )
-        threading.Thread(target=_run, daemon=True).start()
+        spawn_thread_with_context(_run, daemon=True, name="captcha-solve")
 
     def _solve_package_captcha(self, package_ref: str, host: str = "", page_url: str = "",
                                *, solution: dict[str, Any] | str | None = None,
@@ -6176,7 +6304,7 @@ class EngineService:
                 with lock:
                     inflight.discard(solve_key)
 
-        threading.Thread(target=_worker, daemon=True, name="MultipartSolverWorker").start()
+        spawn_thread_with_context(_worker, daemon=True, name="MultipartSolverWorker")
         return {"success": True, "started": True, "group_id": canonical}
 
     def _apply_package_captcha_clearance(self, pkey: str, host: str, solution: dict[str, Any] | str,
@@ -6664,10 +6792,13 @@ class EngineService:
                     # only be reconstructed from per-download logs after the fact,
                     # and questions like "were three streams really transferring?"
                     # cannot be answered live. Cheap: one record per active host.
+                    stalled_by_host: dict[str, list[str]] = {}
                     for shost, shost_streams in list(self.storage_concurrency._active_streams.items()):
                         if not shost_streams:
                             continue
                         sample = self.storage_concurrency.sample_host_goodput(shost, now=now)
+                        stalled_ids = self.storage_concurrency.check_zero_byte_stalls(shost)
+                        stalled_by_host[shost] = stalled_ids
                         rows = [
                             {"stream": row["stream"],
                              "bytes": row["bytes"],
@@ -6677,7 +6808,28 @@ class EngineService:
                             for row in sample["streams"]
                         ]
                         productive = int(sample["productive"])
-                        aggregate_mb = round(float(sample["aggregate_speed_bps"]) / (1024 * 1024), 2)
+                        aggregate_bps = float(sample["aggregate_speed_bps"])
+                        aggregate_mb = round(aggregate_bps / (1024 * 1024), 2)
+                        provider_for_host = getattr(self, "_active_host_provider", {}).get(shost)
+                        if provider_for_host and hasattr(self.resources, "resize_item_slot"):
+                            base_floor = int(self.resources.policy.provider_limits.get(
+                                provider_for_host, self.resources.policy.per_provider_transfers
+                            ))
+                            global_cap = max(base_floor, int(self.resources.policy.max_active_tasks))
+                            waiters = self.resources.provider_slot_waiters(provider_for_host)
+                            p_delta, r_delta = host_control.pop_item_deltas(shost)
+                            target_width = host_control.item_width_tick(
+                                shost,
+                                base_floor=base_floor,
+                                global_cap=global_cap,
+                                active_items=len(rows),
+                                waiting_items=waiters,
+                                aggregate_goodput_bps=aggregate_bps,
+                                dead_streams=len(stalled_ids),
+                                pressure_delta=p_delta,
+                                retries_delta=r_delta,
+                            )
+                            self.resources.resize_item_slot(provider_for_host, target_width)
                         telemetry_bus.record(
                             level="DEBUG",
                             subsystem="engine:concurrency",
@@ -6710,7 +6862,9 @@ class EngineService:
                     # later part waited its turn for no reason. Genuine refusal to
                     # serve arrives as 429/403 and is handled by the breaker.
                     for shost in list(self.storage_concurrency._active_streams.keys()):
-                        stalled_ids = self.storage_concurrency.check_zero_byte_stalls(shost)
+                        stalled_ids = stalled_by_host.get(shost)
+                        if stalled_ids is None:
+                            stalled_ids = self.storage_concurrency.check_zero_byte_stalls(shost)
                         for stalled_id in stalled_ids:
                             target_task_id = stalled_id.split(":")[0]
                             stalled_task = self.store.get(target_task_id)
@@ -6738,7 +6892,10 @@ class EngineService:
                                 self._transition(stalled_task, "queued", "TaskQueued", "Restarted dead stream")
                                 self.storage_concurrency.unregister_stream(shost, stalled_id)
                     for task in tasks:
-                        if task.state in {"queued", "resolving", "preflight", "downloading", "retrying"}:
+                        if (task.state == "downloading" and (task.stage_detail or {}).get("transfer_phase") == "waiting_slot"
+                                or task.state == "queued" and task.id in self._queue_waits):
+                            self._stall_watchdog_state.pop(task.id, None)
+                        elif task.state in {"queued", "resolving", "preflight", "downloading", "retrying"}:
                             st_info = self._stall_watchdog_state.get(task.id)
                             if not st_info or st_info[0] != task.state:
                                 self._stall_watchdog_state[task.id] = (task.state, now, 0.0)
@@ -6758,7 +6915,7 @@ class EngineService:
                                         and not (isinstance(task.user_challenge, dict) and task.user_challenge.get("waiting_storage_slot"))
                                     ):
                                         is_stalled = True
-                                        reason = "Downloading with 0 bytes transferred (waiting for host stream)"
+                                        reason = "Admitted transport has not received its first byte"
 
                                     if is_stalled and (now - last_warn >= 30.0 or last_warn == 0.0):
                                         self._stall_watchdog_state[task.id] = (last_st, enter_time, now)
@@ -7250,6 +7407,10 @@ class EngineService:
                 )
             if not task.resolved:
                 raise ValueError("provider returned no downloadable items")
+            for resolved_item in task.resolved:
+                html_rejection = _direct_html_rejection(resolved_item)
+                if html_rejection:
+                    raise ValueError(html_rejection)
             if (
                 critical_trace.active()
                 and bool((task.browser_context or {}).get("diagnostic_resolution_only"))
@@ -7293,8 +7454,6 @@ class EngineService:
                 host_control.resolve_success(source_host_ok, task.id)
             self._transition(task, "downloading", "TaskResolved")
             self._propagate_multipart_size(task)
-            self.events.emit("TaskAdmitted", task.id, {"expected_bytes": task.size, "provider": task.provider})
-            self.events.emit("TaskStarted", task.id, {"backend": backend_name})
             if os.environ.get("MOSSDL_DOWNLOAD_LOGS") == "1":
                 display_title = task.display_name or task.source_url.split("/")[-1].split("?")[0] or task.provider or task.id
                 sess_logger = download_loggers.create(
@@ -7308,9 +7467,31 @@ class EngineService:
                     streams_count=max(1, len(task.resolved or [])),
                     logs_dir=self.data_dir / "logs" / "downloads",
                 )
-                sess_logger.log_event("DISPATCH", f"Task started downloading with backend {backend_name}")
+                sess_logger.log_event("DISPATCH", f"Task waiting for admission with backend {backend_name}")
             completed_before_item = 0
-            progress_lock = threading.Lock()
+
+            def publish_phase(phase: str, reason: str | None, first: bool) -> None:
+                if task.state != "downloading" or control.pause.is_set() or control.cancel.is_set():
+                    return
+                if phase != "transferring":
+                    self._stall_watchdog_state.pop(task.id, None)
+                    self._telemetry_samples.pop(task.id, None)
+                    self._telemetry_session.pop(task.id, None)
+                    if self._live_progress.pop(task.id, None) is not None:
+                        self._live_progress_rev += 1
+                    task.speed_bytes_per_second = task.average_speed_bytes_per_second = 0.0
+                    task.eta_seconds = None
+                if first:
+                    task.started_at = task.started_at or time.time()
+                self._transition_stage(task, "downloading", {
+                    "transfer_phase": phase, "wait_reason": reason,
+                }, refresh_only=True)
+                if first:
+                    self.events.emit("TaskAdmitted", task.id, {"expected_bytes": task.size, "provider": task.provider})
+                    self.events.emit("TaskStarted", task.id, {"backend": backend_name})
+
+            phases = TransferPhases(publish_phase)
+            progress_lock = phases.lock
             item_progress_bytes: dict[int, int] = {}
 
             last_item_speed_sample: dict[int, tuple[float, float, float]] = {}  # index -> (smoothed_speed, timestamp, dip_start_time)
@@ -7375,12 +7556,10 @@ class EngineService:
                 if task.state != "downloading":
                     self._transition(task, "downloading", "TaskDownloading")
                     self.store.save(task)
-                self._log_task(task, "info", "download", f"Starting item {item_index + 1}",
+                self._log_task(task, "info", "download", f"Preparing item {item_index + 1}",
                                {"item_index": item_index, "provider": item.provider,
                                 "display_name": item.display_name, "bytes": item.size})
                 sess_log = download_loggers.get(task.id)
-                if sess_log:
-                    sess_log.log_event("ITEM_START", f"Starting item {item_index + 1}: {item.display_name}", {"bytes": item.size})
                 attempt_provider = item.provider
                 self.store.record_provider_attempt(task.id, attempt_fingerprint, attempt_provider,
                                                    route_profile["id"], "started")
@@ -7390,9 +7569,13 @@ class EngineService:
                                                       (item.metadata or {}).get("account_ref"), 1, time.time() + 3600))
                 leases.append(lease_id)
                 stream_id = f"{task.id}:{item_index}"
-                concurrency_auditor.record_stream_started(host_name, stream_id)
-                concurrency_auditor.detect_preemption(host_name, stream_id)
-                item_progress = lambda count, index=item_index: item_progress_cb(index, count)
+                def on_start() -> None:
+                    concurrency_auditor.record_stream_started(host_name, stream_id)
+                    concurrency_auditor.detect_preemption(host_name, stream_id)
+                    if sess_log:
+                        sess_log.log_event("ITEM_START", f"Starting item {item_index + 1}: {item.display_name}", {"bytes": item.size})
+
+                item_progress = ItemProgress(phases, item_index, item_progress_cb, on_start)
                 media_plan_raw = (item.metadata or {}).get("media_plan")
                 if media_plan_raw:
                     media_segments = [MediaSegment(**{key: value for key, value in segment.items()
@@ -7409,6 +7592,7 @@ class EngineService:
                     destination_root = Path(task.destination).resolve()
                     if destination_root != output_path and destination_root not in output_path.parents:
                         raise ValueError("media output path escapes task destination")
+                    item_progress.admit()
                     downloaded_path = await asyncio.to_thread(
                         self.media_assembler.assemble, media_plan, output_path,
                         pause=lambda: control.pause.is_set(),
@@ -7438,6 +7622,7 @@ class EngineService:
                         needs_post = (hls_action == "audio_convert") or (hls_container in ("mp4", "m4a"))
                         target_rel = raw_rel if (needs_post and _ff_exe) else str(output_path.relative_to(destination_root))
                         try:
+                            item_progress.admit()
                             raw_path, hls_meta = await asyncio.to_thread(
                                 self.rust_backend.download_hls,
                                 hls_url,
@@ -7479,6 +7664,7 @@ class EngineService:
                     if downloaded_path is None:
                         if not _ff_exe:
                             raise RuntimeError("FFmpeg is required to download HLS (m3u8) media streams")
+                        item_progress.admit()
                         downloaded_path = await asyncio.to_thread(run_hls_download, hls_spec, output_path, _ff_exe)
                     try:
                         _hls_sz = downloaded_path.stat().st_size
@@ -7492,6 +7678,7 @@ class EngineService:
                     storage_sem = self.storage_concurrency.get_semaphore(storage_host)
                     is_locked = storage_sem.locked() if hasattr(storage_sem, "locked") else (getattr(storage_sem, "_value", 1) <= 0)
                     if is_locked:
+                        item_progress.waiting("storage")
                         task.user_challenge = {
                             **(task.user_challenge or {}),
                             "waiting_storage_slot": True,
@@ -7532,6 +7719,7 @@ class EngineService:
                                             f"Item {item_index + 1} rate-limited; waiting {_delay:.0f}s before retrying item in place",
                                             {"item_index": item_index, "attempt": _att + 1, "delay_s": _delay},
                                         )
+                                        item_progress.waiting("rate")
                                         await asyncio.sleep(_delay)
                                         continue
                                     raise
@@ -7541,6 +7729,8 @@ class EngineService:
                 with progress_lock:
                     items_downloaded_count += 1
                     is_last_item = (items_downloaded_count >= total_items)
+                    if not is_last_item:
+                        phases.set(item_index, "done")
                 sess_log = download_loggers.get(task.id)
                 if sess_log:
                     sess_log.phase = "verifying" if is_last_item else "downloading"
@@ -7617,16 +7807,12 @@ class EngineService:
                                            self.plugins.manifests.get(attempt_provider, {}).get("version"))
 
             provider_limit = self.resources.policy.provider_limits.get(task.provider or "", self.resources.policy.per_provider_transfers)
+            global_item_cap = max(provider_limit, int(self.resources.policy.max_active_tasks))
             host_for_task = (urlsplit(task.source_url).hostname or "").lower()
             if host_for_task:
-                prof = concurrency_auditor.get_profile(host_for_task)
-                in_cd, _, _ = host_control.cooldown(host_for_task)
-                if in_cd:
-                    effective_item_limit = max(1, prof.verified_ceiling)
-                elif prof.denied_at_ceiling is not None:
-                    effective_item_limit = max(1, min(provider_limit, prof.verified_ceiling))
-                else:
-                    effective_item_limit = provider_limit
+                effective_item_limit = host_control.item_admission_width(
+                    host_for_task, provider_limit, global_cap=global_item_cap
+                )
             else:
                 effective_item_limit = provider_limit
 
@@ -7638,9 +7824,7 @@ class EngineService:
                     if st_lim <= 1:
                         effective_item_limit = 1
                         break
-                    it_prof = concurrency_auditor.get_profile(it_host)
-                    in_cd, _, _ = host_control.cooldown(it_host)
-                    if in_cd or (it_prof.denied_at_ceiling is not None and it_prof.verified_ceiling <= 1):
+                    if host_control.item_admission_width(it_host, provider_limit, global_cap=global_item_cap) <= 1:
                         effective_item_limit = 1
                         break
 
@@ -7665,11 +7849,11 @@ class EngineService:
                         gate_deadline = time.monotonic() + 300.0
                         while True:
                             active_on_host = len(self.storage_concurrency._active_streams.get(host_nm, {}))
-                            allowed, _target, reason = concurrency_auditor.admission_decision(
+                            allowed, _target, reason = host_control.admission_decision(
                                 host_nm, task_id=stream_key, active=active_on_host, max_global=provider_limit)
                             if allowed:
                                 break
-                            snap = concurrency_auditor.breaker_snapshot(host_nm)
+                            snap = host_control.breaker_snapshot(host_nm)
                             wait_s = min(max(float(snap.get("cooldown_remaining") or 1.0), 0.5), 30.0)
                             self._log_task(task, "info", "backpressure",
                                            f"Host {host_nm} pressure gate: {reason}",
@@ -7683,6 +7867,7 @@ class EngineService:
                                                {"host": host_nm, "reason": reason,
                                                 "state": snap.get("state")})
                                 break
+                            phases.set(idx, "waiting_slot", "host")
                             await asyncio.sleep(wait_s)
                     finished_ok = False
                     try:
@@ -8105,6 +8290,7 @@ class EngineService:
         except DownloadPaused:
             metrics.set_integrity("paused")
             download_loggers.finalize(task.id, status="paused", integrity_state="paused")
+            task.paused_reason = "Paused by user"
             self._transition(task, "paused", "TaskPaused", "Paused by user")
             self.events.emit("TaskTransportMetrics", task.id, metrics.finish(task.id, "paused") or {})
         except DownloadCanceled:
@@ -8331,31 +8517,43 @@ class EngineService:
 
                 # 3. If no alternative mirrors exist, attempt VPN route rotation (new IP address)
                 route_settings = self._ui_settings().get("routes", {})
-                next_route = None
+                next_route_id: str | None = None
                 if account_quota:
                     self._log_task(task, "info", "route_rotation_skipped", "Account quota applies across routes", signal)
                 elif route_settings.get("autoSwitchOnQuota", True):
-                    next_route = self.routes.next_healthy_route(
-                        task.id, current_route_id=route_id,
-                        include_proxies=bool(route_settings.get("switchIncludesProxies", True)),
-                        allow_direct=bool(route_settings.get("allowDirectFallback", True)),
-                    )
+                    prior_attempts = len(self.store.list_route_attempts(task.id))
+                    if prior_attempts >= 5:
+                        self._log_task(task, "warn", "route_rotation_cap", f"Stopped auto-rotation after {prior_attempts} route attempts", {"attempts": prior_attempts})
+                    else:
+                        rot = await asyncio.to_thread(
+                            self.vpn_orchestrator.rotate,
+                            self,
+                            current_id=route_id,
+                            include_proxies=bool(route_settings.get("switchIncludesProxies", True)),
+                            allow_direct=bool(route_settings.get("allowDirectFallback", True)),
+                            activate=True,
+                        )
+                        cand = rot.get("route")
+                        if cand and (rot.get("ip_changed") or cand.get("id") != (task.route_profile_id or "direct")):
+                            next_route_id = str(cand["id"])
+                        else:
+                            self._log_task(task, "warn", "route_rotation_exhausted", "No distinct healthy route or exit IP available", {"strategy": rot.get("strategy"), "ip_changed": rot.get("ip_changed")})
                 else:
                     self._log_task(task, "info", "route_rotation_disabled",
                                    "Quota hit; switching routes is turned off in Connections settings", {})
-                if next_route and next_route.id != (task.route_profile_id or "direct"):
+                if next_route_id:
                     self._log_task(task, "info", "route_rotation",
-                                   f"Rotating route profile from {task.route_profile_id} to {next_route.id} to bypass IP quota",
-                                   {"old_route": task.route_profile_id, "new_route": next_route.id})
+                                   f"Rotating route profile from {task.route_profile_id} to {next_route_id} to bypass IP quota",
+                                   {"old_route": task.route_profile_id, "new_route": next_route_id})
                     self.events.emit("TaskRouteRotated", task.id, {
                         "from_route": task.route_profile_id,
-                        "to_route": next_route.id,
+                        "to_route": next_route_id,
                         "reason": "ip_quota_bypassed",
                     })
-                    task.route_profile_id = next_route.id
+                    task.route_profile_id = next_route_id
                     task.error = None
                     self.store.save(task)
-                    self._transition(task, "queued", "TaskQueued", f"Retrying on new route {next_route.id}")
+                    self._transition(task, "queued", "TaskQueued", f"Retrying on new route {next_route_id}")
                     self._requeue_task_later(task.id, secrets, control, backend_name, group, delay=0.0)
                     return
 
@@ -8390,11 +8588,13 @@ class EngineService:
                     status in {429, 503}
                     or any(marker in text for marker in ("rate", "concurr", "too many", "wait"))
                 ):
-                    concurrency_auditor.record_stream_denied(
+                    host_control.record_stream_denied(
                         host_nm, task.id, status_code=int(status) if status is not None else None,
                         response_text=str(exc)[:180],
                         cooldown_seconds=decision.delay_seconds or 180.0,
                     )
+                if host_nm:
+                    host_control.note_item_retry(host_nm)
                 task.retry_count += 1
                 metrics.record_retry()
                 safe_error = _redact_diagnostic(str(exc))
@@ -8485,7 +8685,10 @@ class EngineService:
             "job_id": job.id,
             "package_key": job.package_key,
             "operation": job.operation,
+            "output_directory": job.output_directory,
             "state": job.state,
+            "revision": job.revision,
+            "recovery_reason": job.recovery_reason,
             "progress_bytes": job.progress_bytes,
             "expected_size": job.expected_size,
             "observed_size": job.observed_size,
@@ -8665,9 +8868,8 @@ class EngineService:
         if target is None:
             return
         self._transition_stage(target, "completed", {
-            "source": "archive",
+            **lifecycle.archive_event_detail("ArchiveCompleted", job.to_dict()),
             "cleanup_deleted_files": deleted_count,
-            "operation": job.operation,
         }, source="archive:cleanup_done")
 
     @staticmethod
@@ -9354,21 +9556,62 @@ class EngineService:
                         context={"job_id": job.id, "package_key": job.package_key},
                         tier="engine",
                     )
+            remember_flag = self.__dict__.setdefault("_archive_remember_origin", {}).pop((job.id, job.revision), False)
+            if remember_flag and job.password_ref:
+                from .archive_passwords import origin_for_task, save_origin_password
+                origin = origin_for_task(self.store.get(job.task_id) if job.task_id else None)
+                if origin:
+                    save_origin_password(self.store, self.secrets, origin, job.password_ref)
             job = self.store.transition_archive_job(job.id, "completed")
             self._archive_event("ArchiveCompleted", job)
             self._apply_archive_cleanup_result(job, deleted_count)
         except DownloadCanceled:
+            self.__dict__.setdefault("_archive_remember_origin", {}).pop((job_id, job.revision if job else 0), None)
             current = self.store.get_archive_job(job_id)
             if current and current.state in {"running", "extracting", "verifying", "cleanup_pending"}:
                 job = self.store.transition_archive_job(job_id, "canceled", error="archive job canceled")
                 self._archive_event("ArchiveCanceled", job)
         except NeedsUser as exc:
             current = self.store.get_archive_job(job_id)
+            self.__dict__.setdefault("_archive_remember_origin", {}).pop((job_id, current.revision if current else 0), None)
             if current and current.state in {"running", "extracting", "verifying", "cleanup_pending"}:
-                job = self.store.transition_archive_job(job_id, "needs_user", error=str(exc), recovery_reason="password_required")
+                reason = exc.action
+                message = str(exc)
+                if exc.action == "archive_password":
+                    probed = self.__dict__.setdefault("_archive_auto_probed", set())
+                    auto_enabled = bool(self._ui_settings().get("general", {}).get("autoTrySitePasswords", False))
+                    if auto_enabled and (current.id, current.revision) not in probed and "source" in locals():
+                        from .archive_passwords import auto_probe_password
+                        matched_ref = await asyncio.to_thread(
+                            auto_probe_password,
+                            self.archive_backend,
+                            self.store,
+                            self.secrets,
+                            current,
+                            str(source),
+                            already_failed_ref=current.password_ref,
+                        )
+                        if matched_ref:
+                            queued = self.store.transition_archive_job(
+                                current.id,
+                                "queued",
+                                expected_revision=current.revision,
+                                password_ref=matched_ref,
+                                recovery_reason="auto_site_password",
+                            )
+                            probed.add((queued.id, queued.revision))
+                            self._archive_event("ArchiveQueued", queued, reason="auto_site_password")
+                            self._schedule_archive_job(queued.id)
+                            return
+                        probed.add((current.id, current.revision))
+                    wrong = message == "archive password is incorrect"
+                    reason = "wrong_password" if wrong else "password_required"
+                    message = "archive password is incorrect" if wrong else "archive password is required"
+                job = self.store.transition_archive_job(job_id, "needs_user", error=message, recovery_reason=reason)
                 self._archive_event("ArchiveNeedsUser", job, reason=getattr(exc, "action", "user_action"))
         except Exception as exc:
             current = self.store.get_archive_job(job_id)
+            self.__dict__.setdefault("_archive_remember_origin", {}).pop((job_id, current.revision if current else 0), None)
             if current and current.state in {"running", "extracting", "verifying", "cleanup_pending"}:
                 job = self.store.transition_archive_job(job_id, "failed", error=str(exc)[:500])
                 self._archive_event("ArchiveFailed", job, reason=job.error)
@@ -9396,6 +9639,9 @@ class EngineService:
             else self.resources.policy.per_provider_transfers
         )
         requested_width = self.resources.policy.provider_limits.get(provider, default_width)
+        tracker = progress if isinstance(progress, ItemProgress) else None
+        if tracker:
+            tracker.waiting("host")
         host = await self.resources.prepare_segment_window(
             item.direct_url or item.source_url,
             requested_width,
@@ -9404,10 +9650,18 @@ class EngineService:
         success: bool | None = False
         slot_started = time.monotonic()
         try:
+            if tracker:
+                tracker.waiting("provider")
             async with self.resources.item_slot(item):
                 if provider != "generic":
+                    if tracker:
+                        tracker.waiting("rate")
                     await self.resources.acquire_request(item.direct_url or item.source_url)
                 target_host = (urlsplit(item.direct_url or item.source_url).hostname or "unknown").lower()
+                if target_host and target_host != "unknown":
+                    if not hasattr(self, "_active_host_provider"):
+                        self._active_host_provider = {}
+                    self._active_host_provider[target_host] = provider
                 adaptive_key = (
                     f"{provider}:{(item.metadata or {}).get('account_ref') or '-'}:{target_host}"
                 )
@@ -9431,9 +9685,12 @@ class EngineService:
                     },
                     tier="engine",
                 )
+                if tracker:
+                    tracker.admit()
                 if task_id and target_host and getattr(self, "storage_concurrency", None) is not None:
                     for active_stream_id in list(self.storage_concurrency._active_streams.get(target_host, {}).keys()):
-                        if active_stream_id == task_id or active_stream_id.startswith(f"{task_id}:"):
+                        if (active_stream_id == f"{task_id}:{tracker.index}" if tracker else
+                                active_stream_id == task_id or active_stream_id.startswith(f"{task_id}:")):
                             self.storage_concurrency.mark_stream_admitted(target_host, active_stream_id)
                 result = await asyncio.to_thread(download, item, destination, progress, control)
                 success = True
@@ -9497,7 +9754,7 @@ class EngineService:
             task = self.store.get(task_id)
             host = (urlsplit(task.source_url).hostname or "").lower() if task else ""
             if host:
-                snap = concurrency_auditor.breaker_snapshot(host)
+                snap = host_control.breaker_snapshot(host)
                 remaining = float(snap.get("cooldown_remaining") or 0.0)
                 if remaining > effective_delay:
                     telemetry_bus.record(
@@ -9847,7 +10104,9 @@ class EngineService:
         return run_with_verification(self, url, eff_auth, crawl)
 
     def _logs_query(self, params: dict[str, Any]) -> dict[str, Any]:
-        since_id = params.get("since_id")
+        since_id = params.get("engine_since_id")
+        if since_id is None:
+            since_id = params.get("since_id")
         min_level = params.get("min_level")
         subsystem = params.get("subsystem")
         limit = int(params.get("limit", 200))
@@ -9857,7 +10116,15 @@ class EngineService:
             subsystem=str(subsystem) if subsystem else None,
             limit=limit,
         )
-        return {"events": events, "count": len(events)}
+        for ev in events:
+            ev.setdefault("source", "engine")
+        engine_max_id = max((int(e.get("id") or 0) for e in events), default=int(since_id or 0))
+        return {
+            "events": events,
+            "count": len(events),
+            "engine_max_id": engine_max_id,
+            "sources": ["engine"],
+        }
 
     def _logs_clear(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         telemetry_bus.clear()
@@ -9899,6 +10166,35 @@ class EngineService:
         return {"recorded": True, "seq_id": seq_id}
 
 
+def _direct_html_rejection(item: ResolvedItem) -> str | None:
+    """Reject direct/generic resolved items whose preflight Content-Type is HTML."""
+    provider_id = (item.provider or "").strip().lower()
+    if provider_id not in {"", "direct", "generic", "http"}:
+        return None
+    meta = item.metadata or {}
+    if meta.get("media_plan") or meta.get("media_hls") or meta.get("media_mux"):
+        return None
+    if (item.display_name or "").lower().endswith((".html", ".htm", ".xhtml")):
+        return None
+    raw_ct = str(meta.get("content_type") or "").split(";", 1)[0].strip().lower()
+    if raw_ct in {"text/html", "application/xhtml+xml"}:
+        return f"Direct URL returned an HTML error page ({raw_ct}) instead of a downloadable file ({item.display_name})"
+    return None
+
+
+def _explore_preserve_reason(data_dir: str | Path) -> str | None:
+    """Return the dev-mode reason to preserve Explore state on launch, or None to wipe."""
+    if os.environ.get("MOSSDL_WIPE_EXPLORE_ON_LAUNCH") == "1":
+        return None
+    if os.environ.get("MOSSDL_KEEP_EXPLORE_ON_LAUNCH") == "1":
+        return "MOSSDL_KEEP_EXPLORE_ON_LAUNCH=1"
+    if os.environ.get("TRANSFER_DEV_RELOAD") == "1":
+        return "TRANSFER_DEV_RELOAD=1"
+    if Path(data_dir).name.endswith("-dev"):
+        return "dev_data_dir"
+    return None
+
+
 def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any | None = None,
 
           service: EngineService | None = None, token: str | None = None) -> None:
@@ -9912,7 +10208,17 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
         # local browser-extension bridge for the lightweight Rust native host.
         service.media_components.initialize()
         service._refresh_filter_lists_if_due()
-        service._wipe_explore_on_launch()
+        preserve_reason = _explore_preserve_reason(data_dir)
+        if preserve_reason is not None:
+            telemetry_bus.record(
+                level="INFO",
+                subsystem="engine:explore",
+                message=f"[EXPLORE_PRESERVED] Skipping launch wipe ({preserve_reason})",
+                context={"reason": preserve_reason, "data_dir": str(data_dir)},
+                tier="engine",
+            )
+        else:
+            service._wipe_explore_on_launch()
         try:
             from .browser_bridge import BrowserBridgeServer
             bridge_server = BrowserBridgeServer(data_dir, service.dispatch)
@@ -9960,11 +10266,7 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
         corr_req_id = str(request.get("req_id")) if isinstance(request, dict) and request.get("req_id") else None
         corr_ix_id = str(request.get("interaction_id")) if isinstance(request, dict) and request.get("interaction_id") else None
         raw_params = request.get("params") if isinstance(request, dict) else None
-        corr_task_id = None
-        if isinstance(raw_params, dict):
-            tid = raw_params.get("task_id") or raw_params.get("id")
-            if isinstance(tid, str) and tid:
-                corr_task_id = tid
+        corr_task_id = extract_correlation_task_id(raw_params)
         with bind_log_context(req_id=corr_req_id, task_id=corr_task_id, interaction_id=corr_ix_id):
             try:
                 if active_session is None:

@@ -694,6 +694,297 @@ class TestBacktrackingLoopDetectionAndCaptchaResume(unittest.TestCase):
             res = asyncio.run(follow(page, "https://loot.example/go"))
         self.assertIsNone(res.direct_url)
 
+    def test_countdown_skipped_for_enabled_hinted_button(self) -> None:
+        hint = {"tag": "button", "text": "Download · 205 MB First press is an ad!"}
+        btn = _cand(0, hint["text"], tag="button")
+
+        class _ProsePage(_MockPage):
+            async def evaluate(self, script: str, *args: Any) -> Any:
+                if script == _CANDIDATES:
+                    return [btn]
+                return "Fast action game where matches last 10 seconds or more."
+
+        page = _ProsePage("https://kryo.example/game", pages_map={"https://kryo.example/game": [btn]})
+        started = time.monotonic()
+        asyncio.run(_wait_countdown(page, poll_interval=0.05, max_wait=2.0, button_hint=hint))
+        self.assertLess(time.monotonic() - started, 0.5)
+
+
+class TestHardenedFollowerFlows(unittest.TestCase):
+    def test_candidates_and_dom_signature_track_expansion_and_mirror_attrs(self) -> None:
+        for token in (
+            "aria_expanded",
+            "aria_selected",
+            "controls_open",
+            "open_attr",
+            "data_host",
+            "data_sealed_link",
+            "[role=menuitem]",
+            "[role=tab]",
+            "[data-host]",
+            "[data-sealed-link]",
+        ):
+            self.assertIn(token, _CANDIDATES)
+        for token in ("visibleCount", "expandedCount", "openPanelCount", "realHrefs", "total <= 300"):
+            self.assertIn(token, button_follower._DOM_SIGNATURE_JS)
+
+    def test_delayed_accordion_expansion_picks_revealed_mirror_instead_of_looping(self) -> None:
+        trigger = dict(
+            _cand(0, "Download", "", tag="button", classes=["download-accordion-trigger"]),
+            aria_expanded="false",
+            controls_open=False,
+        )
+        trigger_expanded = dict(trigger, aria_expanded="true", controls_open=True)
+        mirror = dict(
+            _cand(1, "Download", "", tag="button", classes=["mirror-btn"]),
+            data_host="gofile",
+            data_sealed_link=True,
+        )
+        dl = _MockDownload("https://cdn.gofile.test/silksong.zip", "silksong.zip")
+        clicked_texts: list[tuple[int, str]] = []
+        url = "https://gog-rev.example/games/silksong/"
+        pages_map = {url: [trigger]}
+
+        async def on_click(p: _MockPage, idx: int) -> None:
+            cand = pages_map[url][idx]
+            clicked_texts.append((idx, str(cand.get("data_host") or "trigger")))
+            if idx == 0:
+                # Simulate initial page's own `load` event finishing BEFORE the accordion expands.
+                p.trigger_load()
+
+                async def expand_later() -> None:
+                    await asyncio.sleep(0.2)
+                    pages_map[url] = [trigger_expanded, mirror]
+
+                asyncio.ensure_future(expand_later())
+            else:
+                p.emit("download", dl)
+
+        page = _MockPage(url, pages_map=pages_map, click_handler=on_click)
+        hint = {"tag": "button", "classes": ["download-accordion-trigger"], "text": "Download"}
+        with patch("engine.browser_solver.list_verdicts", return_value=AsyncMock(return_value=False)):
+            res = asyncio.run(follow(page, url, button_hint=hint))
+
+        self.assertEqual(res.direct_url, "https://cdn.gofile.test/silksong.zip")
+        self.assertIsNone(res.error)
+        self.assertEqual(clicked_texts, [(0, "trigger"), (1, "gofile")])
+        self.assertTrue(dl.cancelled)
+
+    def test_same_url_initial_load_does_not_abort_delayed_popup(self) -> None:
+        ctx = _MockContext()
+        dl = _MockDownload("https://cdn.vcloud.test/movie.mkv", "movie.mkv")
+        start = "https://nexdrive.example/genxfm123/"
+        popup_url = "https://vcloud.example/vxw123"
+        popup_page = _MockPage(
+            popup_url,
+            context=ctx,
+            pages_map={popup_url: [_cand(0, "Direct Download", "https://cdn.vcloud.test/movie.mkv")]},
+        )
+
+        async def popup_click(p: _MockPage, _idx: int) -> None:
+            p.emit("download", dl)
+
+        popup_page._click_handler = popup_click
+
+        async def main_click(p: _MockPage, _idx: int) -> None:
+            # Initial page finishes `load` before delayed window.open() popup fires.
+            p.trigger_load()
+
+            async def open_popup_later() -> None:
+                await asyncio.sleep(0.2)
+                ctx.emit("page", popup_page)
+
+            asyncio.ensure_future(open_popup_later())
+
+        btn = _cand(0, "⚡ V-Cloud [Resumable]", "", tag="button", classes=["btn", "btn-sm", "btn-outline"])
+        main_page = _MockPage(start, context=ctx, pages_map={start: [btn]}, click_handler=main_click)
+        hint = {"tag": "button", "classes": ["btn", "btn-sm", "btn-outline"], "text": "⚡ V-Cloud [Resumable]"}
+        with patch("engine.browser_solver.list_verdicts", return_value=AsyncMock(return_value=False)), \
+             patch("engine.browser_solver.hide_ads", new=AsyncMock()):
+            res = asyncio.run(follow(main_page, start, button_hint=hint))
+
+        self.assertEqual(res.direct_url, "https://cdn.vcloud.test/movie.mkv")
+        self.assertIsNone(res.error)
+        self.assertTrue(dl.cancelled)
+
+    def test_popup_with_delayed_js_candidates_waits_and_clicks(self) -> None:
+        ctx = _MockContext()
+        dl = _MockDownload("https://cdn.mirror.test/file.zip", "file.zip")
+        start = "https://post.example/item/"
+        popup_url = "https://nexdrive.example/hydrated/"
+        popup_pages: dict[str, list[dict[str, Any]]] = {popup_url: []}
+        popup_page = _MockPage(popup_url, context=ctx, pages_map=popup_pages)
+
+        async def popup_click(p: _MockPage, _idx: int) -> None:
+            p.emit("download", dl)
+
+        popup_page._click_handler = popup_click
+
+        async def main_click(_p: _MockPage, _idx: int) -> None:
+            ctx.emit("page", popup_page)
+
+            async def render_later() -> None:
+                await asyncio.sleep(0.15)
+                popup_pages[popup_url] = [
+                    _cand(0, "⚡ Filepress [G-Drive]", "", tag="button", classes=["btn", "btn-outline"])
+                ]
+
+            asyncio.ensure_future(render_later())
+
+        main_page = _MockPage(
+            start,
+            context=ctx,
+            pages_map={start: [_cand(0, "Download Now", "", tag="button", classes=["dwd-button"])]},
+            click_handler=main_click,
+        )
+        with patch("engine.browser_solver.list_verdicts", return_value=AsyncMock(return_value=False)), \
+             patch("engine.browser_solver.hide_ads", new=AsyncMock()):
+            res = asyncio.run(follow(main_page, start))
+
+        self.assertEqual(res.direct_url, "https://cdn.mirror.test/file.zip")
+        self.assertIsNone(res.error)
+
+    def test_popup_cloudflare_interstitial_returns_clean_gate_url(self) -> None:
+        ctx = _MockContext()
+        start = "https://nexdrive.example/item/"
+        raw_popup = "https://vcloud.my/vxw1jj6xr6641mt?keep=1&__cf_chl_rt_tk=secretToken123"
+        expected_clean = "https://vcloud.my/vxw1jj6xr6641mt?keep=1"
+        cf_popup = _MockPage(raw_popup, context=ctx, pages_map={raw_popup: []}, body_text="")
+
+        async def main_click(_p: _MockPage, _idx: int) -> None:
+            ctx.emit("page", cf_popup)
+
+        btn = _cand(0, "⚡ V-Cloud [Resumable]", "", tag="button", classes=["btn", "btn-sm", "btn-outline"])
+        main_page = _MockPage(start, context=ctx, pages_map={start: [btn]}, click_handler=main_click)
+        t0 = time.monotonic()
+        with patch("engine.browser_solver.list_verdicts", return_value=AsyncMock(return_value=False)), \
+             patch("engine.browser_solver.hide_ads", new=AsyncMock()):
+            res = asyncio.run(follow(main_page, start, button_hint={"tag": "button", "text": btn["text"]}))
+        elapsed = time.monotonic() - t0
+
+        self.assertTrue(res.gated)
+        self.assertEqual(res.outcome, "redirect_to_gate")
+        self.assertEqual(res.final_url, expected_clean)
+        self.assertIsNone(res.error)
+        self.assertLess(elapsed, 1.5)
+        self.assertEqual(button_follower._strip_cf_challenge_params(raw_popup), expected_clean)
+        self.assertTrue(button_follower._is_challenge_interstitial_url(raw_popup))
+        self.assertFalse(button_follower._is_challenge_interstitial_url(expected_clean))
+
+    def test_popunder_blocked_retries_once_and_succeeds(self) -> None:
+        ctx = _MockContext()
+        blocker = _FakeBlocker({"https://pop.evil.test/ad"})
+        ad_popup = _MockPage("https://pop.evil.test/ad", context=ctx)
+        dl = _MockDownload("https://cdn.kryo.test/shred.zip", "shred.zip")
+        clicks = {"n": 0}
+        url = "https://kryo.example/game/shred"
+        btn = _cand(0, "Download · 205 MB First press is an ad!", "", tag="button", classes=["bg-primary"])
+
+        async def on_click(p: _MockPage, _idx: int) -> None:
+            clicks["n"] += 1
+            if clicks["n"] == 1:
+                ctx.emit("page", ad_popup)
+            else:
+                p.emit("download", dl)
+
+        page = _MockPage(url, context=ctx, pages_map={url: [btn]}, click_handler=on_click)
+        telemetry_events: list[str] = []
+        orig_record = button_follower.telemetry_bus.record
+
+        def spy_record(*args: Any, **kwargs: Any) -> Any:
+            telemetry_events.append(str(kwargs.get("message") or ""))
+            return orig_record(*args, **kwargs)
+
+        with patch("engine.browser_solver.list_verdicts", return_value=AsyncMock(return_value=False)), \
+             patch.object(button_follower.telemetry_bus, "record", side_effect=spy_record):
+            res = asyncio.run(follow(page, url, blocker=blocker, button_hint={"tag": "button", "text": btn["text"]}))
+
+        self.assertEqual(clicks["n"], 2)
+        self.assertTrue(ad_popup.closed)
+        self.assertEqual(res.direct_url, "https://cdn.kryo.test/shred.zip")
+        self.assertIsNone(res.error)
+        self.assertTrue(any("[FOLLOW_POPUNDER_RETRY]" in m for m in telemetry_events))
+
+    def test_popunder_blocked_never_retries_more_than_once(self) -> None:
+        ctx = _MockContext()
+        blocker = _FakeBlocker({"https://pop.evil.test/ad"})
+        clicks = {"n": 0}
+        url = "https://kryo.example/game/loop"
+        btn = _cand(0, "Download · 205 MB First press is an ad!", "", tag="button", classes=["bg-primary"])
+
+        async def on_click(_p: _MockPage, _idx: int) -> None:
+            clicks["n"] += 1
+            ctx.emit("page", _MockPage("https://pop.evil.test/ad", context=ctx))
+
+        page = _MockPage(url, context=ctx, pages_map={url: [btn]}, click_handler=on_click)
+        with patch("engine.browser_solver.list_verdicts", return_value=AsyncMock(return_value=False)):
+            res = asyncio.run(follow(page, url, blocker=blocker, button_hint={"tag": "button", "text": btn["text"]}))
+
+        self.assertEqual(clicks["n"], 2)
+        self.assertIsNone(res.direct_url)
+        self.assertIn("loop detected", res.error or "")
+
+    def test_hint_matching_handles_whitespace_badges_truncation_and_unique_class(self) -> None:
+        hint = {"tag": "button", "classes": ["file-download-btnn"], "text": "Direct Download"}
+        # Zero-width char + extra whitespace
+        c_zw = _cand(0, "Direct\u200b   Download", "", tag="button", classes=["file-download-btnn"])
+        self.assertIs(button_follower._match_hint([c_zw], hint, set(), set()), c_zw)
+        # Badge/size suffix on same tag & class
+        c_badge = _cand(1, "Direct Download ▾ (2.1 GB)", "", tag="button", classes=["File-Download-Btnn"])
+        self.assertIs(button_follower._match_hint([c_badge], hint, set(), set()), c_badge)
+        # Truncated label (> 120 chars)
+        long_text = "Direct Download " + ("Archive Part " * 12)
+        long_hint = {"tag": "button", "classes": ["file-download-btnn"], "text": long_text}
+        c_trunc = _cand(2, long_text[:120], "", tag="button", classes=["file-download-btnn"])
+        self.assertIs(button_follower._match_hint([c_trunc], long_hint, set(), set()), c_trunc)
+        # Unique custom class when text changed slightly
+        c_cls = _cand(3, "Direct DL (PC)", "", tag="button", classes=["file-download-btnn"])
+        self.assertIs(button_follower._match_hint([c_cls], hint, set(), set()), c_cls)
+        # Ambiguous custom class with two differing buttons returns None safely
+        c_cls_2 = _cand(4, "Direct Mirror (Android)", "", tag="button", classes=["file-download-btnn"])
+        self.assertIsNone(button_follower._match_hint([c_cls, c_cls_2], hint, set(), set()))
+        # Beyond early index (180+ candidates) still matches
+        noise = [_cand(i, f"Item {i}", f"https://site.test/{i}") for i in range(185)]
+        target = _cand(185, "Direct Download", "", tag="button", classes=["file-download-btnn"])
+        self.assertIs(button_follower._match_hint(noise + [target], hint, set(), set()), target)
+
+    def test_popup_telemetry_preserves_follow_request_context(self) -> None:
+        import contextvars
+        from engine.telemetry import _current_req_id, bind_log_context
+
+        url = "https://post.test/item"
+        popup_url = "https://cuttty.com/jaZo"
+        ctx = _MockContext()
+        btn = _cand(0, "Link 1", "", tag="a", classes=["boolk"])
+        captured_req_ids: list[str | None] = []
+        orig_record = button_follower.telemetry_bus.record
+
+        def spy_record(*args, **kwargs):
+            if "[FOLLOW_POPUP_FOLLOWED]" in str(kwargs.get("message", "")):
+                captured_req_ids.append(_current_req_id.get())
+            return orig_record(*args, **kwargs)
+
+        stale_ctx = contextvars.Context()
+
+        async def on_click(_p: _MockPage, _idx: int) -> None:
+            def _emit_from_stale() -> None:
+                with bind_log_context(req_id="ui-stale-795"):
+                    ctx.emit("page", _MockPage(popup_url, context=ctx))
+
+            stale_ctx.run(_emit_from_stale)
+
+        page = _MockPage(url, context=ctx, pages_map={url: [btn]}, click_handler=on_click)
+
+        async def _run() -> button_follower.FollowResult:
+            with bind_log_context(req_id="ui-live-867"):
+                with patch.object(button_follower.telemetry_bus, "record", side_effect=spy_record):
+                    return await follow(page, url, button_hint={"tag": "a", "text": "Link 1"})
+
+        res = asyncio.run(_run())
+        self.assertTrue(res.gated)
+        self.assertEqual(res.outcome, "monetized_ad_gate")
+        self.assertEqual(captured_req_ids, ["ui-live-867"])
+
 
 if __name__ == "__main__":
     unittest.main()

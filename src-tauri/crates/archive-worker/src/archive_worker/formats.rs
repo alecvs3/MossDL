@@ -263,8 +263,8 @@ pub fn decode_zip_name<R: Read>(file: &zip::read::ZipFile<'_, R>) -> Result<Stri
     Ok(names::entry_name(file.name_raw(), fallback).into_owned())
 }
 
-pub fn zip_entries(path: &Path) -> Result<Vec<ArchiveEntrySummary>, String> {
-    if let Some(archive) = rarchive_backend::open_rarchive(path, None)? {
+pub fn zip_entries(path: &Path, password: Option<&str>) -> Result<Vec<ArchiveEntrySummary>, String> {
+    if let Some(archive) = rarchive_backend::open_rarchive(path, password)? {
         return rarchive_backend::list_entries(&archive, ArchiveFormat::Zip);
     }
     let src = open_source(path).map_err(|e| e.to_string())?;
@@ -318,9 +318,16 @@ pub fn sevenz_entries(
     Ok(entries)
 }
 
-pub fn rar_entries(path: &Path, password: Option<&str>) -> Result<Vec<ArchiveEntrySummary>, String> {
+pub fn rar_entries(
+    path: &Path,
+    password: Option<&str>,
+    no_external: bool,
+) -> Result<Vec<ArchiveEntrySummary>, String> {
     if let Some(archive) = rarchive_backend::open_rarchive(path, password)? {
         return rarchive_backend::list_entries(&archive, ArchiveFormat::Rar);
+    }
+    if no_external {
+        return Err("external fallback disabled for password probe".into());
     }
     let raw = rar_external::list(path, password)?;
     let mut entries = Vec::with_capacity(raw.len());
@@ -385,8 +392,8 @@ pub fn list_entries_for_format(
     let path = Path::new(&params.path);
     let pw = params.resolved_password();
     let entries = match format {
-        ArchiveFormat::Rar => rar_entries(path, pw)?,
-        ArchiveFormat::Zip => zip_entries(path)?,
+        ArchiveFormat::Rar => rar_entries(path, pw, params.no_external)?,
+        ArchiveFormat::Zip => zip_entries(path, pw)?,
         ArchiveFormat::SevenZ => sevenz_entries(path, pw)?,
         f if f.is_tar() => tar_entries(path, f)?,
         f if f.is_single_compressed() => single_compressed_entries(path, f),

@@ -35,6 +35,8 @@ class ExploreMegaAndShortlinkFixesTests(unittest.TestCase):
             "https://linkvertise.com/12345/test",
             "https://myblog.blogspot.com/2025/safelink.html",
             "https://www.youtube.com/redirect?q=https://example.com",
+            "https://notmega.nz.example.com/file",
+            "https://mybox.com.example/page",
         ):
             self.assertFalse(resolver._is_terminal_target(short_url), f"expected non-terminal: {short_url}")
 
@@ -182,6 +184,121 @@ class ExploreMegaAndShortlinkFixesTests(unittest.TestCase):
         self.assertEqual(
             _filter_by_selected_item_ids(single, {"selected_item_ids": ["other-id"]}),
             single,
+        )
+
+    def test_shortlink_rejects_ad_tablink_loop_and_html_xfilesharing_page(self):
+        import asyncio
+        from engine.shortlink_resolver import _is_ad_interstitial_url
+
+        start_url = "https://blog.example.org/post-download/"
+        tablink = "https://adredir.example.net/"
+        ad_landing = (
+            "https://lander.example.net/pi/land_1/"
+            "?utm_campaign=tablink_adbuster_blog.example.org&bnid=land_1&land=land_1&crID=1&zID=2&xapp=%7Bxapp%7D"
+        )
+        self.assertTrue(_is_ad_interstitial_url(ad_landing))
+        self.assertFalse(_is_ad_interstitial_url("https://cdn.example.org/file.7z"))
+
+        # (1a) Ad/tablink loop returns start_url honestly instead of promoting the ad HTML landing page.
+        def ad_loop_fetcher(u: str):
+            if u == start_url:
+                return 200, "text/html; charset=UTF-8", {}, f'<a href="{tablink}">Continue</a>', start_url
+            if u == tablink:
+                return 302, "text/html; charset=UTF-8", {"Location": ad_landing}, "", tablink
+            return 302, "text/html; charset=UTF-8", {"Location": tablink}, "", ad_landing
+
+        resolver = RecursiveShortlinkResolver()
+        resolver.http_fetcher = ad_loop_fetcher
+        final_url, hops = asyncio.run(resolver.resolve_chain(start_url, max_hops=6))
+        self.assertEqual(final_url, start_url)
+        self.assertTrue(any(h.strategy == "loop_detected" and "Unresolved HTML/ad" in (h.error or "") for h in hops))
+
+        # (1b) Dead-end ad/tablink landing page is also rejected back to start_url.
+        def ad_deadend_fetcher(u: str):
+            if u == start_url:
+                return 200, "text/html; charset=UTF-8", {}, f'<a href="{tablink}">Continue</a>', start_url
+            if u == tablink:
+                return 302, "text/html; charset=UTF-8", {"Location": ad_landing}, "", tablink
+            return 200, "text/html; charset=UTF-8", {}, "<html><title>Promo</title></html>", ad_landing
+
+        resolver.http_fetcher = ad_deadend_fetcher
+        final_url_de, hops_de = asyncio.run(resolver.resolve_chain(start_url, max_hops=6))
+        self.assertEqual(final_url_de, start_url)
+        self.assertTrue(any(h.strategy == "ad_interstitial_rejected" and h.status == "aborted" for h in hops_de))
+
+        # (2) _choose_best_target filters out tablink/ad-macro interstitial links.
+        best = resolver._choose_best_target([ad_landing, "https://files.example.org/real.zip"], start_url)
+        self.assertEqual(best, "https://files.example.org/real.zip")
+
+        # (3) XFileSharing 12-char ID path with .7z is NOT assumed terminal, while CDN URLs stay fast-path terminal.
+        xf_url = "https://filehost.example.org/3zyuti6k57ms/sample_editor.7z"
+        self.assertFalse(resolver._is_terminal_target(xf_url))
+        self.assertTrue(resolver._is_terminal_target("https://cdn.example.org/3zyuti6k57ms/sample_editor.7z"))
+        self.assertTrue(resolver._is_terminal_target("https://example.org/downloads/sample_editor.7z"))
+
+        def xf_html_fetcher(u: str):
+            return 200, "text/html; charset=UTF-8", {}, "<html><title>Download sample</title></html>", u
+
+        xf_resolver = RecursiveShortlinkResolver()
+        xf_resolver.http_fetcher = xf_html_fetcher
+        xf_final, xf_hops = asyncio.run(xf_resolver.resolve_chain(xf_url, max_hops=3))
+        self.assertEqual(xf_final, xf_url)
+        self.assertTrue(any(h.strategy == "html_landing_page" and h.status == "aborted" for h in xf_hops))
+
+        # Real binary response on the same path shape terminates cleanly on hop 1 without aborting.
+        def xf_bin_fetcher(u: str):
+            return 200, "application/x-7z-compressed", {}, "", u
+
+        bin_resolver = RecursiveShortlinkResolver()
+        bin_resolver.http_fetcher = xf_bin_fetcher
+        bin_final, bin_hops = asyncio.run(bin_resolver.resolve_chain(xf_url, max_hops=3))
+        self.assertEqual(bin_final, xf_url)
+        self.assertEqual(bin_hops, [])
+
+    def test_shortlink_aborts_cloudflare_email_protection_and_signup_redirects(self):
+        import asyncio
+        from engine.shortlink_resolver import is_cloudflare_utility_url
+
+        cf_email = "https://ddlbase.example/cdn-cgi/l/email-protection"
+        cf_signup = "https://dash.cloudflare.com/sign-up?utm_source=email_protection"
+        self.assertTrue(is_cloudflare_utility_url(cf_email))
+        self.assertTrue(is_cloudflare_utility_url(cf_signup))
+        self.assertTrue(is_cloudflare_utility_url("https://example.org/?utm_source=email_protection"))
+        self.assertFalse(is_cloudflare_utility_url("https://cdn.example.org/movie.mkv"))
+
+        # Direct entry aborts immediately without fetching.
+        called = False
+
+        def boom_fetcher(u: str):
+            nonlocal called
+            called = True
+            return 200, "text/html", {}, "", u
+
+        resolver = RecursiveShortlinkResolver()
+        resolver.http_fetcher = boom_fetcher
+        final_u, hops = asyncio.run(resolver.resolve_chain(cf_email, max_hops=5))
+        self.assertFalse(called)
+        self.assertEqual(final_u, cf_email)
+        self.assertEqual(hops[0].strategy, "cloudflare_utility_rejected")
+        self.assertEqual(hops[0].status, "aborted")
+
+        # Redirect onto dash.cloudflare.com/sign-up aborts and reverts to start_url.
+        start = "https://example.org/go/1"
+
+        def redir_fetcher(u: str):
+            return 302, "text/html", {"Location": cf_signup}, "", u
+
+        resolver2 = RecursiveShortlinkResolver()
+        resolver2.http_fetcher = redir_fetcher
+        final_r, hops_r = asyncio.run(resolver2.resolve_chain(start, max_hops=5))
+        self.assertEqual(final_r, start)
+        self.assertEqual(hops_r[-1].strategy, "cloudflare_utility_rejected")
+        self.assertEqual(hops_r[-1].status, "aborted")
+
+        # _choose_best_target excludes email-protection and dash.cloudflare.com links.
+        self.assertEqual(
+            resolver2._choose_best_target([cf_email, cf_signup, "https://files.example.org/real.mkv"], start),
+            "https://files.example.org/real.mkv",
         )
 
 

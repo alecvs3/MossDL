@@ -21,6 +21,7 @@ _DOWNLOAD_CONTROL = re.compile(
     r"download(?:\s+(?:now|here|file|link|mod|pack|installer|the\s+installer|latest(?:\s+version)?|"
     r"from\s+[\w .+-]{1,32}|server\s*\d+|for\s+[\w .+-]{1,24}|"
     r"\[[^\]]{1,48}\]|\([^)]{1,36}\)|\"[^\"]{1,48}\"|"
+    r"\d+(?:[.,]\d+)?\s*(?:[kKmMgGtT]i?[bB]|bytes|[кКмМгГтТ]и?[бБ]|байт(?:а|ов)?)|"
     r"the\s+zip(?:-?file)?(?:\s+without\s+installer)?|"
     r"[\w .+-]{1,40}\b(?:pack|mod|installer|setup|zip|rar|7z|exe|msi|apk|iso|mcpack|mcaddon)(?:\s+(?:rp|bp))?))?|"
     r"create\s+download\s+link|generate\s+(?:download\s+)?link|get\s+(?:file|link|download)|"
@@ -30,7 +31,9 @@ _DOWNLOAD_CONTROL = re.compile(
     r"go\s+to\s+(?:external\s+site|download|link)|"
     r"skip\s+(?:ad|to\s+download)|"
     r"no\s+thanks,?\s+just\s+take\s+me\s+to\s+the\s+downloads?|"
-    r"take\s+me\s+to\s+the\s+downloads?"
+    r"take\s+me\s+to\s+the\s+downloads?|"
+    r"(?:telecharger|télécharger|descargar|herunterladen|baixar|scarica|scaricare|pobierz|indir|"
+    r"скачать|загрузить|завантажити|下载|下載|ダウンロード|다운로드|تحميل)(?:\s+[\w .+-]{1,32})?"
     r")$",
     re.I,
 )
@@ -82,8 +85,8 @@ _STOP_TITLE_WORDS = frozenset({
 
 def _title_tokens(title: str) -> set[str]:
     return {
-        w for w in re.findall(r"[a-z0-9]{3,}", (title or "").lower())
-        if w not in _STOP_TITLE_WORDS and not w.isdigit()
+        w for w in re.findall(r"[^\W_]{2,}", (title or "").lower())
+        if (len(w) >= 3 or not w.isascii()) and w not in _STOP_TITLE_WORDS and not w.isdigit()
     }
 
 
@@ -105,8 +108,18 @@ def rank_download_controls(
     original_url: str = "",
 ) -> None:
     """Use the surviving control's article context to distinguish it from nearby artwork and prerequisites."""
-    evidence = {(el.target_url, el.text): el for el in raw
-                if el.dom_region in {"article", "main", ""} or el.section_heading}
+    # Prefer article/main context over empty region when duplicate (target_url, text) controls appear.
+    _region_rank = {"article": 3, "main": 2, "": 1}
+    evidence: dict[tuple[str, str], CleanedElement] = {}
+    for el in raw:
+        if el.dom_region not in _region_rank and not el.section_heading:
+            continue
+        key = (el.target_url, el.text)
+        prev = evidence.get(key)
+        score = (_region_rank.get(el.dom_region, 0), int(bool(el.section_heading)))
+        prev_score = (_region_rank.get(prev.dom_region, 0), int(bool(prev.section_heading))) if prev else (-1, -1)
+        if score > prev_score:
+            evidence[key] = el
     subject_tokens = _title_tokens(page_title)
     src_parsed = urlsplit(source_url) if source_url else None
     src_host = (src_parsed.hostname or "").lower().removeprefix("www.") if src_parsed else ""

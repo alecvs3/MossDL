@@ -40,7 +40,7 @@ impl PayloadRole {
             Self::UpdatePatch => 78,
             Self::SelectiveLanguage => 72,
             Self::OptionalBonus => 68,
-            Self::PageMedia => if page_has_real_downloads { 35 } else { 85 },
+            Self::PageMedia => if page_has_real_downloads { 35 } else { 45 },
             Self::Other => 65,
         }
     }
@@ -156,16 +156,28 @@ pub fn handle_request(params: &Value) -> Result<Value, String> {
 pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
     let title_tokens = tokenize(&req.page_title);
 
+    let is_dl_button_fn = |el: &ExploreElementInput| -> bool {
+        if !el.tag.eq_ignore_ascii_case("button") {
+            return false;
+        }
+        let lower_text = el.text.to_lowercase();
+        [
+            "download", "get file", "generate link", "create link",
+            "telecharger", "télécharger", "descargar", "herunterladen",
+            "baixar", "scarica", "scaricare", "pobierz", "indir",
+            "скачать", "загрузить", "завантажити",
+            "下载", "下載", "ダウンロード", "다운로드", "تحميل",
+        ]
+        .iter()
+        .any(|kw| lower_text.contains(kw))
+    };
+
     // Pre-pass: detect whether the page contains real archive/binary/hoster downloads
-    // or high-intent download buttons/shortlinks/POST forms.
+    // or high-intent download buttons/shortlinks/POST forms (including sidebar download accordions).
     let page_has_real_downloads = req.elements.iter().any(|el| {
-        let lower_text = el.text.to_ascii_lowercase();
-        let is_dl_button = el.tag.eq_ignore_ascii_case("button")
-            && (lower_text.contains("download")
-                || lower_text.contains("get file")
-                || lower_text.contains("generate link")
-                || lower_text.contains("create link"));
-        !is_chrome_region(&el.dom_region)
+        let is_dl_button = is_dl_button_fn(el);
+        let in_aside_dl = el.dom_region.eq_ignore_ascii_case("aside") && is_dl_button;
+        (!is_chrome_region(&el.dom_region) || in_aside_dl)
             && !el.is_image
             && el.file_kind != "pictures"
             && (el.file_kind == "archives"
@@ -208,7 +220,8 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
         let is_hls_preview = lower_url.ends_with(".m3u8")
             || lower_url.ends_with(".ts")
             || (lower_url.contains(".b-cdn.net/") && (lower_url.contains("playlist") || lower_url.contains("video")));
-        let is_chrome = is_chrome_region(&el.dom_region) || is_theme_icon;
+        let in_aside_dl = el.dom_region.eq_ignore_ascii_case("aside") && is_dl_button_fn(el);
+        let is_chrome = (is_chrome_region(&el.dom_region) && !in_aside_dl) || is_theme_icon;
         let filename = effective_filename(el);
         let (raw_stem, part_num) = split_multipart_filename(&filename);
         let role = if is_hls_preview {
@@ -702,7 +715,7 @@ fn canonicalize_stem(raw: &str) -> String {
     }
     let cleaned: String = s
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -744,7 +757,7 @@ fn compute_contiguity(nums: impl Iterator<Item = u32>) -> f64 {
 fn tokenize(s: &str) -> HashSet<String> {
     s.to_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
         .split_whitespace()
         .filter(|w| w.len() >= 2 && !matches!(*w, "the" | "and" | "for" | "bin" | "rar" | "zip" | "site" | "repacks" | "fitgirl"))

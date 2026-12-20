@@ -8,6 +8,7 @@ pub mod escalation;
 pub mod fsm;
 pub mod host_control;
 mod host_signals;
+pub mod item_prober;
 mod package_gate;
 #[cfg(test)]
 mod tests;
@@ -656,6 +657,14 @@ impl Orchestrator {
                 host_signals::host_signal(&mut inner, params, now_ms)
             }
             "orchestrator_host_width_sample" => host_signals::host_width_sample(&mut inner, params),
+            "orchestrator_item_width_tick" => {
+                let now_ms = params.get("now_ms").and_then(Value::as_u64).unwrap_or_else(now_unix_ms);
+                host_signals::item_width_tick(&mut inner, params, now_ms)
+            }
+            "orchestrator_hydrate_item_ceiling" => {
+                let now_ms = params.get("now_ms").and_then(Value::as_u64).unwrap_or_else(now_unix_ms);
+                host_signals::hydrate_item_ceiling(&mut inner, params, now_ms)
+            }
             "orchestrator_package_gate" => package_gate::package_gate(params),
             "orchestrator_host_pace" => {
                 let now_ms = params.get("now_ms").and_then(Value::as_u64).unwrap_or_else(now_unix_ms);

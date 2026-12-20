@@ -9,14 +9,22 @@ from typing import Any
 from .archive_joiner import MultiPartDetector
 from .dom_cleaner import CleanedElement, is_ad_domain
 from .file_classifier import classify_file
-from .shortlink_resolver import _DIRECT_FILE_EXTENSIONS, _KNOWN_STORAGE_HOSTS
+from .shortlink_resolver import _DIRECT_FILE_EXTENSIONS, _KNOWN_STORAGE_HOSTS, is_cloudflare_utility_url
 from .title_scorer import RE_SITE_TAG
 from .telemetry import telemetry_bus
 
+_MULTILINGUAL_DOWNLOAD_VERBS = (
+    "download", "telecharger", "télécharger", "descargar", "herunterladen",
+    "baixar", "scarica", "scaricare", "pobierz", "indir",
+    "скачать", "загрузить", "завантажити",
+    "下载", "下載", "ダウンロード", "다운로드", "تحميل",
+)
+
 _HIGH_INTENT_KEYWORDS = {
-    "download", "direct download", "mirror", "direct link", "get file",
+    *_MULTILINGUAL_DOWNLOAD_VERBS,
+    "direct download", "mirror", "direct link", "get file",
     "save file", "file download", "download now", "click here to download",
-    "telecharger", "télécharger", "descargar", "herunterladen", "download file"
+    "download file",
 }
 
 _SECONDARY_KEYWORDS = {
@@ -35,7 +43,9 @@ _SHARE_LINK_RE = re.compile(
     re.I,
 )
 
-_SIZE_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:[kKmMgGtT][bB]|[kKmMgGtT]i[bB]|bytes)\b")
+_SIZE_RE = re.compile(
+    r"(?<![^\W_])\d+(?:[.,]\d+)?\s*(?:[kKmMgGtT]i?[bB]|bytes|[кКмМгГтТ]и?[бБ]|байт(?:а|ов)?)(?![^\W_])"
+)
 _VERSION_RE = re.compile(r"\bv?\d+\.\d+(?:\.\d+)*\b")
 _FILENAME_RE = re.compile(r"([a-zA-Z0-9_\-.]+\.(?:zip|rar|7z|tar|gz|iso|bin|exe|dmg|mp4|mkv|mp3|flac|apk|msi))(?=$|[\s\"'<>)\]])", re.I)
 
@@ -74,6 +84,61 @@ _NON_DOWNLOAD_FORM_RE = re.compile(
     r"\b(?:search\s+form|submit\s+message|add\s+comment|post\s+comment|subscribe|sign\s+up|all\s+reactions)\b)",
     re.I,
 )
+_CAPTCHA_FORM_INPUT_KEYS = frozenset({
+    "cutcaptcha-response", "g-recaptcha-response", "h-captcha-response",
+    "cf-turnstile-response", "pow_data", "pow_nonce", "pow_id", "pow_elapsed",
+    "pow_pauses", "pow_x", "captcha", "captcha_response",
+})
+_SECURITY_CHECK_TEXT_RE = re.compile(
+    r"\b(?:security\s+check|confirm\s+you(?:'|’)?re\s+not\s+a\s+robot|"
+    r"i\s*(?:am|'m|’m)\s+not\s+a\s+robot|not\s+a\s+robot|"
+    r"are\s+you\s+a\s+robot|verify\s+you\s+are\s+human|prove\s+your\s+humanity|"
+    r"human\s+verification|complete\s+the\s+captcha)\b",
+    re.I,
+)
+
+
+_MIRROR_BRAND_RE = re.compile(
+    r"(?<![a-z0-9])(?:filepress|v-?cloud|v-?drive|vegadrive|filebee|gdtot|hubcloud|gdflix|g-drive)(?![a-z0-9])",
+    re.I,
+)
+_TRANSFER_DESCRIPTOR_RE = re.compile(
+    r"\[(?:resumable|direct|fast|multi|mirror|instant|g-?drive|high[- ]?speed)\]",
+    re.I,
+)
+
+
+_NUMBERED_LINK_CTA_RE = re.compile(
+    r"^(?:download\s+)?(?:link|mirror)\s*#?\d{1,3}$",
+    re.I,
+)
+
+
+def is_mirror_cta_label(text: str) -> bool:
+    """Return True when a short control label advertises a cloud mirror or bracketed transfer mode."""
+    cleaned = (text or "").strip()
+    if not cleaned or len(cleaned) > 100:
+        return False
+    if _PREMIUM_UPSELL_RE.search(cleaned) or _SOCIAL_FOLLOW_RE.search(cleaned) or _UI_CHROME_BUTTON_RE.match(cleaned):
+        return False
+    return bool(
+        _MIRROR_BRAND_RE.search(cleaned)
+        or _TRANSFER_DESCRIPTOR_RE.search(cleaned)
+        or _NUMBERED_LINK_CTA_RE.match(cleaned)
+    )
+
+
+def is_captcha_form_data(
+    tag: str,
+    method: str,
+    form_inputs: dict[str, Any] | None,
+    text: str,
+) -> bool:
+    """Return True when a POST/form control is a CAPTCHA, PoW, or security-check gate."""
+    if (tag or "").lower() != "form" and (method or "").upper() != "POST":
+        return False
+    keys = {str(k).lower() for k in (form_inputs or {}).keys()}
+    return bool((keys & _CAPTCHA_FORM_INPUT_KEYS) or _SECURITY_CHECK_TEXT_RE.search(text or ""))
 
 _STORAGE_BRAND_DOMAINS = {
     "mediafire": "mediafire.com",
@@ -305,6 +370,7 @@ def qualify_followable(
     target_url: str,
     source_url: str = "",
     method: str = "GET",
+    interactive_anchor: bool = False,
 ) -> tuple[bool, str | None]:
     """Return (is_followable, unfollowable_reason) for an extracted page element."""
     if tag != "a":
@@ -312,6 +378,8 @@ def qualify_followable(
         return True, None
     raw = (target_url or "").strip()
     if not raw:
+        if interactive_anchor:
+            return True, None
         return False, "Link has no destination URL"
     parsed = urllib.parse.urlsplit(raw)
     scheme = (parsed.scheme or "").lower()
@@ -320,6 +388,8 @@ def qualify_followable(
         return False, f"Cannot follow {label}: link"
     if not parsed.hostname:
         return False, "Link has no valid host"
+    if is_cloudflare_utility_url(raw):
+        return False, "Cloudflare utility link"
     if source_url and method.upper() != "POST":
         if urllib.parse.urldefrag(source_url)[0].rstrip("/") == urllib.parse.urldefrag(raw)[0].rstrip("/"):
             return False, "Links back to the current page"
@@ -395,6 +465,27 @@ class ElementScorer:
     @classmethod
     def score_element(cls, elem: CleanedElement, source_url: str = "") -> MatrixElement:
         host = cls.extract_host(elem.target_url)
+        if is_cloudflare_utility_url(elem.target_url):
+            seed = f"{elem.tag}:{elem.method}:{elem.target_url}:{elem.text}"
+            elem_id = hashlib.sha256(seed.encode("utf-8", errors="ignore")).hexdigest()[:16]
+            return MatrixElement(
+                id=elem_id,
+                tag=elem.tag,
+                text=elem.text or host or "Cloudflare link",
+                target_url=elem.target_url,
+                host=host,
+                score=0,
+                category="secondary",
+                method=elem.method,
+                followable=False,
+                unfollowable_reason="Cloudflare utility link",
+                payload_role="other",
+                is_chrome=True,
+                is_best=False,
+                dom_region=getattr(elem, "dom_region", "") or "",
+                element_id=getattr(elem, "element_id", "") or "",
+                element_classes=list(getattr(elem, "element_classes", None) or []),
+            )
         parsed_target = urllib.parse.urlsplit(elem.target_url) if elem.target_url else None
         target_path = parsed_target.path if parsed_target else ""
         target_fragment = urllib.parse.unquote(parsed_target.fragment).strip() if (parsed_target and parsed_target.fragment) else ""
@@ -454,11 +545,14 @@ class ElementScorer:
         )
         is_google_form = host == "docs.google.com" and "/forms/" in target_path_lower
         is_direct_api_download = bool(re.search(r"/(?:api/v\d+/mods/\d+/files/\d+/download|files/\d+/download)(?:$|[/?#])", target_path_lower))
+        form_keys_lower = {str(k).lower() for k in (elem.form_inputs or {}).keys()}
+        is_captcha_form = is_captcha_form_data(elem.tag, elem.method, elem.form_inputs, elem.text)
         is_non_download_form = (
             (elem.method.upper() == "POST" or elem.tag == "form")
             and (
-                bool(_NON_DOWNLOAD_FORM_RE.search(f"{elem.target_url} {elem.text}"))
-                or "search_block_form" in {str(k).lower() for k in (elem.form_inputs or {}).keys()}
+                is_captcha_form
+                or bool(_NON_DOWNLOAD_FORM_RE.search(f"{elem.target_url} {elem.text}"))
+                or "search_block_form" in form_keys_lower
                 or "form_id" in (elem.form_inputs or {}) and "search" in str((elem.form_inputs or {}).get("form_id", "")).lower()
             )
         )
@@ -500,7 +594,7 @@ class ElementScorer:
             is_direct_file = False
         is_extracted_media = data_source in ("live_dom", "network_sniff", "structured_meta") and file_kind != "other"
 
-        if (is_storage or is_direct_file) and not is_checksum_sidecar:
+        if ((is_storage and not elem.is_image) or is_direct_file) and not is_checksum_sidecar:
             score += 40
         if is_resolve_download and not is_blob_viewer and not is_non_download_form:
             score += 20
@@ -518,6 +612,8 @@ class ElementScorer:
             score += 80
         elif file_kind == "documents" and elem.target_url:
             score += 30
+        elif elem.is_image and elem.target_url:
+            score += 20
         elif file_kind not in ("other", "checksums") and elem.target_url:
             score += 35 if is_direct_file else 70
 
@@ -548,21 +644,64 @@ class ElementScorer:
         # 2. Button / Keyword Anchor (+25 pts for high-intent, +10 for secondary; never on page_media images)
         is_img_elem = bool(getattr(elem, "is_image", False)) or file_kind == "pictures"
         high_intent = (not is_img_elem) and any(keyword in text_lower for keyword in _HIGH_INTENT_KEYWORDS)
-        if detected_brand_domain or high_intent:
+        dom_region = str(getattr(elem, "dom_region", "") or "").lower()
+        is_mirror_cta = (
+            (not is_img_elem)
+            and (not is_social_follow)
+            and (not is_premium_upsell)
+            and (not is_locale_switcher)
+            and (not is_non_download_form)
+            and (not is_checksum_sidecar)
+            and (not elem.is_ad)
+            and (not is_ad_domain(elem.target_url))
+            and (not _SHARE_LINK_RE.match(elem.target_url or ""))
+            and (not _UI_CHROME_BUTTON_RE.match(raw_text))
+            and dom_region not in ("nav", "header", "footer", "aside")
+            and ((not elem.target_url) or (elem.tag == "a" and bool(elem.target_url) and not is_same_host_get))
+            and is_mirror_cta_label(raw_text)
+        )
+        if detected_brand_domain or high_intent or is_mirror_cta:
             score += 25
         elif (not is_img_elem) and any(keyword in text_lower for keyword in _SECONDARY_KEYWORDS):
             score += 10
-        # Script-driven download buttons (no href, non-chrome, main content) deserve candidate weight
-        # so game/release pages with JS download triggers don't stay stuck at 25% ("winner=none").
-        dom_region = str(getattr(elem, "dom_region", "") or "").lower()
-        if (
-            elem.tag != "a"
-            and not elem.target_url
-            and high_intent
+        # Script-driven download/mirror controls (no href, non-chrome, main content) and
+        # followable main-content download CTAs with explicit file size (e.g. "Download 6,69 Гб")
+        # deserve candidate weight so pages aren't stuck at 0–25% behind chrome or page_media links.
+        is_main_dl_btn = (
+            not elem.target_url
+            and (high_intent or is_mirror_cta)
             and bool(raw_text)
             and not is_social_follow
             and not _UI_CHROME_BUTTON_RE.match(raw_text)
             and dom_region not in ("nav", "header", "footer", "aside")
+        )
+        text_size_match = _SIZE_RE.search(raw_text)
+        is_self_get = bool(
+            source_url
+            and elem.target_url
+            and elem.method.upper() != "POST"
+            and urllib.parse.urldefrag(source_url)[0].rstrip("/") == urllib.parse.urldefrag(elem.target_url)[0].rstrip("/")
+        )
+        is_external_mirror_anchor = is_mirror_cta and elem.tag == "a" and dom_region in ("main", "article")
+        if is_main_dl_btn or is_external_mirror_anchor or (
+            elem.tag == "a"
+            and bool(elem.target_url)
+            and not is_self_get
+            and high_intent
+            and bool(text_size_match)
+            and not is_img_elem
+            and not is_social_follow
+            and not is_premium_upsell
+            and not is_locale_switcher
+            and not is_non_download_form
+            and not is_git_non_download
+            and not is_blob_viewer
+            and not is_repo_doc
+            and not is_checksum_sidecar
+            and not elem.is_ad
+            and not is_ad_domain(elem.target_url)
+            and not _SHARE_LINK_RE.match(elem.target_url or "")
+            and dom_region in ("main", "article")
         ):
             score += 25
         if high_intent and host.split(".")[0] in _FILE_SERVER_LABELS and len(host.split(".")) > 2:
@@ -660,8 +799,22 @@ class ElementScorer:
             followable = False
             unfollowable_reason = "Direct media file"
         else:
+            is_interactive_js_anchor = bool(
+                elem.tag == "a"
+                and not elem.target_url
+                and (
+                    elem.element_id
+                    or "onclick" in elem.attributes
+                    or str(elem.attributes.get("target", "")).strip().lower() == "_blank"
+                    or any(k in elem.attributes for k in ("data-host", "data-sealed-link", "aria-controls"))
+                )
+            )
             followable, unfollowable_reason = qualify_followable(
-                elem.tag, elem.target_url, source_url=source_url, method=elem.method
+                elem.tag,
+                elem.target_url,
+                source_url=source_url,
+                method=elem.method,
+                interactive_anchor=is_interactive_js_anchor,
             )
 
         fallback_label = host or (
@@ -782,6 +935,7 @@ class ElementScorer:
 
         payload_elems: list[dict[str, Any]] = []
         for raw, item in zip(raw_elements, results):
+            is_gate_form = is_captcha_form_data(item.tag, item.method, item.form_data, item.text) or is_cloudflare_utility_url(item.target_url)
             payload_elems.append({
                 "id": item.id,
                 "url": item.target_url,
@@ -793,11 +947,11 @@ class ElementScorer:
                 "section_heading": getattr(raw, "section_heading", "") or "",
                 "spoiler_depth": int(getattr(raw, "spoiler_depth", 0) or 0),
                 "is_image": bool(getattr(raw, "is_image", False)),
-                "is_direct_file": any(
+                "is_direct_file": (not is_gate_form) and any(
                     (item.filename_hint or item.target_url).lower().endswith(ext)
                     for ext in _DIRECT_FILE_EXTENSIONS
                 ),
-                "is_known_hoster": cls.is_storage_host(item.host),
+                "is_known_hoster": (not is_gate_form) and cls.is_storage_host(item.host),
                 "size_bytes": None,
                 "base_score": float(item.score),
                 "tag": item.tag,
@@ -845,6 +999,21 @@ class ElementScorer:
                 and not urllib.parse.urlsplit(item.target_url).path.lower().endswith(_HTML_PAGE_EXTS)
             ):
                 item.file_kind = "archives"
+            if is_cloudflare_utility_url(item.target_url):
+                item.score = 0
+                item.category = "secondary"
+                item.payload_role = "other"
+                item.is_chrome = True
+                item.is_best = False
+                item.followable = False
+                item.unfollowable_reason = "Cloudflare utility link"
+                continue
+            if is_captcha_form_data(item.tag, item.method, item.form_data, item.text):
+                item.score = 0
+                item.category = "secondary"
+                item.payload_role = "other"
+                item.is_best = False
+                continue
             # Demote chrome (<aside>/<nav>/<footer>) and incidental page images
             # when real downloads exist so they never flood "Detected downloads".
             if item.is_chrome or (page_has_real and item.payload_role == "page_media"):
@@ -890,29 +1059,38 @@ class ElementScorer:
     def _python_structural_fallback(elements: list[dict[str, Any]], *, page_title: str) -> dict[str, Any]:
         """Lightweight pure-Python parity fallback when transfer-core binary is absent."""
         chrome_regions = {"aside", "nav", "header", "footer", "sidebar", "comments", "related"}
+        dl_btn_re = re.compile(
+            r"download|get file|generate link|create link|"
+            + "|".join(re.escape(v) for v in _MULTILINGUAL_DOWNLOAD_VERBS),
+            re.I,
+        )
+        def _is_aside_dl_button(e: dict[str, Any]) -> bool:
+            return (e.get("dom_region", "").lower() == "aside"
+                    and e.get("tag") == "button"
+                    and bool(dl_btn_re.search(e.get("text") or "")))
+
         page_has_real = any(
-            (e.get("dom_region", "").lower() not in chrome_regions)
+            ((e.get("dom_region", "").lower() not in chrome_regions) or _is_aside_dl_button(e))
             and not e.get("is_image")
             and e.get("file_kind") != "pictures"
             and (e.get("file_kind") in {"archives", "applications", "disk_images"}
                  or e.get("is_known_hoster") or e.get("is_shortlink") or e.get("method") == "POST"
-                 or (e.get("tag") == "button" and re.search(
-                     r"download|get file|generate link|create link", e.get("text") or "", re.I)))
+                 or (e.get("tag") == "button" and bool(dl_btn_re.search(e.get("text") or ""))))
             for e in elements
         )
         annotations: list[dict[str, Any]] = []
         best_core_idx = -1
         best_core_score = -1
-        title_words = {w for w in re.findall(r"[a-z0-9]{2,}", page_title.lower()) if w not in {"the", "and", "fitgirl", "repacks"}}
+        title_words = {w for w in re.findall(r"[^\W_]{2,}", page_title.lower()) if w not in {"the", "and", "fitgirl", "repacks"}}
         for idx, e in enumerate(elements):
-            is_chrome = (e.get("dom_region", "").lower() in chrome_regions)
+            is_chrome = (e.get("dom_region", "").lower() in chrome_regions) and not _is_aside_dl_button(e)
             fn = (e.get("filename_hint") or e.get("text") or "").lower()
             url_l = (e.get("url") or "").lower()
             if is_chrome or e.get("is_image") or e.get("file_kind") == "pictures" or any(
                 m in url_l for m in ("i0.wp.com", "riotpixels.net", "torrent-stats.info", "microtrailer")
             ):
                 role = "page_media"
-                score = min(int(e.get("base_score", 0)), 15 if is_chrome else (35 if page_has_real else 85))
+                score = min(int(e.get("base_score", 0)), 15 if is_chrome else (35 if page_has_real else 45))
             elif any(k in fn for k in ("fg-selective-", "selective-", "-vo.bin", "-vo.", "voiceover")):
                 role = "selective_language"
                 score = min(int(e.get("base_score", 0)), 72)

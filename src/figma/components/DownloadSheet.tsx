@@ -1,13 +1,16 @@
-﻿import React, { useState } from "react";
+import { ArchivePasswordButton } from "./ArchivePasswordDialog";
+import { archiveTarget } from "../archiveTargets";
+import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SiteIcon } from "../ui/SiteIcon";
-import type { DownloadWithHistory, Provider } from "../types";
+import type { DownloadWithHistory, Provider, SettingsTarget } from "../types";
 import { fmtBytes, pct, quotaSignal } from "../types";
 import { Icon, ic, detectProvider, providerLabel } from "../icons";
 import { TypeChip } from "../ui/TypeChip";
 import { StatusBadge } from "../ui/StatusBadge";
 import { copyText } from "../ui/copyText";
-import { engine } from "../../api";
+import { toast } from "../ui/Toasts";
+import { engine, nextHealthyRoute } from "../../api";
 import { canOpenDownloadedFile, resolveDownloadFilePath } from "../../lib/filePaths";
 import { cleanDisplayPath } from "../../lib/chartMath";
 import { openDownloadedFile, openDownloadedFileWith, revealDownloadedFile } from "../fileActions";
@@ -18,16 +21,19 @@ export function DownloadSheet({
   defaultSavePath,
   onClose,
   onOpenFolder,
+  onOpenSettings,
   onNavigate,
 }: {
   d: DownloadWithHistory | null;
   defaultSavePath: string;
   onClose: () => void;
   onOpenFolder?: (path: string) => void;
+  onOpenSettings?: (target?: Omit<SettingsTarget, "nonce">) => void;
   onNavigate?: (page: any) => void;
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
+  const [rotatingIp, setRotatingIp] = useState(false);
   const [dragStartY, setDragStartY] = useState<number | null>(null);
   const [sha512State, setSha512State] = useState<
     | "idle"
@@ -100,6 +106,11 @@ export function DownloadSheet({
         <p className="flex-1 truncate" style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--ink-90)" }}>
           {d?.name ?? ""}
         </p>
+        {d?.extractedDirectory && (
+          <button type="button" className="dlg-button primary" onClick={() => void revealDownloadedFile(d)}>
+            <Icon d={ic.folder} size={11} /> Open extracted folder
+          </button>
+        )}
         {d && canOpenDownloadedFile(d, defaultSavePath) && (
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -183,7 +194,7 @@ export function DownloadSheet({
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {/* Quota / 429 Recovery Alert Banner — only on real engine quota signals */}
+        {/* Quota / 429 Recovery Alert Banner â€” only on real engine quota signals */}
         {d && quota && (
           <div
             className="mx-4 mt-2.5 p-3 rounded-md flex flex-col gap-2"
@@ -203,11 +214,53 @@ export function DownloadSheet({
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-2 pl-5 pt-1">
+            <div className="flex flex-wrap items-center gap-2 pl-5 pt-1">
+              {d.user_challenge?.scope !== "account" && (
+                <button
+                  disabled={rotatingIp}
+                  onClick={async () => {
+                    setRotatingIp(true);
+                    try {
+                      const res = await nextHealthyRoute(undefined, d.id);
+                      if (res.route && (res.ip_changed || res.retried_task_id)) {
+                        toast(`Switched to ${res.route.region || res.route.id}${res.new_ip ? ` · ${res.new_ip}` : ""} — retrying download`, { tone: "ok" });
+                        onClose();
+                      } else {
+                        toast("No other healthy VPN location or exit IP available");
+                      }
+                    } catch (err) {
+                      toast(`Could not rotate VPN: ${err instanceof Error ? err.message : String(err)}`, { tone: "danger" });
+                    } finally {
+                      setRotatingIp(false);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded font-medium transition-colors cursor-pointer disabled:opacity-60"
+                  style={{
+                    fontSize: "10.5px",
+                    color: "var(--accent-light)",
+                    background: "rgba(59,130,246,0.22)",
+                    border: "1px solid rgba(59,130,246,0.45)",
+                  }}
+                >
+                  <Icon d={ic.refreshCw} size={10} />
+                  {rotatingIp ? t("routesExt.connecting", "Rotating…") : "Rotate IP & Retry"}
+                </button>
+              )}
               <button
                 onClick={() => {
+                  const raw = String(d.user_challenge?.provider || d.provider || detectProvider(d.url, d.provider) || "").toLowerCase();
+                  const mapped = raw.includes("google") || raw === "gdrive" ? "google-drive"
+                    : raw.includes("mega") ? "mega"
+                    : raw.includes("1fichier") || raw === "onefichier" ? "1fichier"
+                    : raw.includes("rapidgator") ? "rapidgator"
+                    : raw.includes("mediafire") ? "mediafire"
+                    : undefined;
                   onClose();
-                  onNavigate?.("settings");
+                  if (onOpenSettings) {
+                    onOpenSettings({ tab: "accounts", provider: mapped, openAdd: true });
+                  } else {
+                    onNavigate?.("settings");
+                  }
                 }}
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded font-medium transition-colors cursor-pointer"
                 style={{
@@ -230,12 +283,10 @@ export function DownloadSheet({
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded font-medium transition-colors cursor-pointer"
                 style={{
                   fontSize: "10.5px",
-                  color: "var(--accent-light)",
-                  background: "rgba(59,130,246,0.16)",
-                  border: "1px solid rgba(59,130,246,0.35)",
+                  color: "var(--ink-75)",
+                  background: "var(--surface-08)",
+                  border: "1px solid var(--line-12)",
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.28)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(59,130,246,0.16)")}
               >
                 <Icon d={ic.routes} size={10} />
                 {t("shellExt.switchRouteVpn")}
@@ -244,7 +295,7 @@ export function DownloadSheet({
           </div>
         )}
 
-        {/* ── Main body: info left + full-bleed chart right ─── */}
+        {/* â”€â”€ Main body: info left + full-bleed chart right â”€â”€â”€ */}
         {d && (
           <div className="flex items-stretch gap-0" style={{ minHeight: "148px" }}>
             {/* Left: info grid */}
@@ -280,7 +331,7 @@ export function DownloadSheet({
                 { k: t("shellExt.detailSize"), v: `${fmtBytes(d.size)}` },
                 { k: t("shellExt.detailDone"), v: `${fmtBytes(displayDone)} (${p}%)` },
                 { k: t("shellExt.detailStatus"), v: d.status, isStatus: true },
-                { k: t("shellExt.detailEta"), v: d.status === "downloading" ? d.eta : "—" },
+                { k: t("shellExt.detailEta"), v: d.status === "downloading" ? d.eta : "â€”" },
               ].map((row) => (
                 <React.Fragment key={row.k}>
                   <span style={{ fontSize: "10px", color: "var(--ink-40)", fontWeight: 600, whiteSpace: "nowrap" }}>
@@ -298,7 +349,7 @@ export function DownloadSheet({
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {row.isStatus ? (
+                    {row.isStatus && archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : row.isStatus ? (
                       <StatusBadge
                         status={d.status}
                         rawState={d.rawState}
@@ -319,35 +370,19 @@ export function DownloadSheet({
                 {t("shellExt.detailPath")}
               </span>
               <div className="flex items-center gap-1 min-w-0">
-                <span
-                  title={shownSavePath}
-                  style={{
-                    fontSize: "10px",
-                    color: "var(--ink-50)",
-                    fontFamily: "'JetBrains Mono',monospace",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {shownSavePath}
-                </span>
                 <button
                   type="button"
+                  className="inline-flex items-center gap-1 min-w-0 hover:underline"
+                  title={shownSavePath}
+                  aria-label={d.status === "completed" ? t("shellExt.showInFileExplorer") : t("shellExt.openFolderInFileExplorer")}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (d.status === "completed") {
-                      void revealDownloadedFile(d, defaultSavePath);
-                    } else {
-                      const folder = d.destination || defaultSavePath;
-                      if (folder) onOpenFolder?.(folder);
-                    }
+                    if (d.status === "completed") void revealDownloadedFile(d, defaultSavePath);
+                    else if (rawSavePath) onOpenFolder?.(rawSavePath);
                   }}
-                  title={d.status === "completed" ? t("shellExt.showInFileExplorer") : t("shellExt.openFolderInFileExplorer")}
-                  style={{ color: "var(--ink-40)", flexShrink: 0, cursor: "pointer", padding: "2px" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.color = "var(--accent-light)")}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = "var(--ink-40)")}
+                  style={{ color: "var(--ink-60)", cursor: "pointer", fontSize: "10px", fontFamily: "var(--font-mono)" }}
                 >
+                  <span className="truncate">{shownSavePath}</span>
                   <Icon d={ic.folder} size={11} />
                 </button>
               </div>
@@ -362,7 +397,7 @@ export function DownloadSheet({
         )}
 
         {/* SHA-512 file integrity verification */}
-        {d && d.status === "completed" && d.destination && (
+        {d && d.status === "completed" && d.destination && !d.extractedDirectory && (
           <div
             className="flex flex-col gap-1.5 px-4 pb-2 pt-1"
             style={{ borderTop: "1px solid var(--line-05)" }}
@@ -459,7 +494,7 @@ export function DownloadSheet({
                         : sha512State.sizeOk === true
                         ? t("shellExt.sizeOk", { observed: sha512State.observedSize })
                         : t("shellExt.sizeNotChecked")}
-                      {sha512State.reason ? ` · ${sha512State.reason}` : ""}
+                      {sha512State.reason ? ` Â· ${sha512State.reason}` : ""}
                     </div>
                   </>
                 )}

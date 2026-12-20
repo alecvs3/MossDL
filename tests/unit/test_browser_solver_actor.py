@@ -10,7 +10,66 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from engine.browser_solver import BrowserSolverDaemon
+from engine.browser_solver import BrowserSolverDaemon, interstitial_cleared
+
+
+class InterstitialClearedTests(unittest.TestCase):
+    def test_post_redirect_non_interstitial_title_exits_even_after_widget_seen(self) -> None:
+        self.assertTrue(
+            interstitial_cleared(
+                saw_interstitial=True,
+                is_interstitial_now=False,
+                has_widget_now=False,
+                saw_step_advance=False,
+                title="KaOs Release Manager",
+            )
+        )
+        # Transient redirect title, active widget, still interstitial, empty title, or step advance must stay waiting.
+        self.assertFalse(
+            interstitial_cleared(
+                saw_interstitial=True,
+                is_interstitial_now=False,
+                has_widget_now=False,
+                saw_step_advance=False,
+                title="Loading https://kaoskrew.org/releases/abc",
+            )
+        )
+        self.assertFalse(
+            interstitial_cleared(
+                saw_interstitial=True,
+                is_interstitial_now=False,
+                has_widget_now=True,
+                saw_step_advance=False,
+                title="Target Page",
+            )
+        )
+        self.assertFalse(
+            interstitial_cleared(
+                saw_interstitial=True,
+                is_interstitial_now=True,
+                has_widget_now=False,
+                saw_step_advance=False,
+                title="Just a moment...",
+            )
+        )
+        self.assertFalse(
+            interstitial_cleared(
+                saw_interstitial=True,
+                is_interstitial_now=False,
+                has_widget_now=False,
+                saw_step_advance=True,
+                title="Step 2",
+            )
+        )
+        self.assertFalse(
+            interstitial_cleared(
+                saw_interstitial=True,
+                is_interstitial_now=False,
+                has_widget_now=False,
+                saw_step_advance=False,
+                title="",
+            )
+        )
 
 
 class BrowserSolverActorTests(unittest.TestCase):

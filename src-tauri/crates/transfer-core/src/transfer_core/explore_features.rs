@@ -91,7 +91,14 @@ const HTML_EXTS: &[&str] = &[".html", ".htm", ".php", ".asp", ".aspx", ".jsp", "
 const CHECKSUM_EXTS: &[&str] = &[".sha256", ".sha512", ".sha1", ".md5", ".sig", ".asc", ".gpg", ".sfv", ".minisig"];
 const SIGNED_KEYS: &[&str] = &["token", "sig", "signature", "expires", "exp", "x-amz-signature", "x-amz-credential", "x-goog-signature", "hash", "key", "auth", "hdnts", "policy", "st", "e", "md5", "s", "download_token", "dl_token"];
 const CTA_HINTS: &[&str] = &["btn", "button", "cta", "download", "dl-", "primary", "submit", "action"];
-const HIGH_INTENT: &[&str] = &["download", "direct link", "get file", "save file", "mirror", "telecharger", "télécharger", "descargar", "herunterladen", "installer", "setup"];
+const HIGH_INTENT: &[&str] = &[
+    "download", "direct link", "get file", "save file", "mirror",
+    "telecharger", "télécharger", "descargar", "herunterladen",
+    "baixar", "scarica", "scaricare", "pobierz", "indir",
+    "скачать", "загрузить", "завантажити",
+    "下载", "下載", "ダウンロード", "다운로드", "تحميل",
+    "installer", "setup",
+];
 const STEP_WORDS: &[&str] = &["continue", "proceed", "next step", "create download", "generate link", "get link", "skip ad", "unlock", "free download", "slow download", "start download", "click here", "verify", "i am human", "go to link"];
 const PENALTY_TEXT: &[&str] = &["upgrade to premium", "buy premium", "get premium", "go premium", "go pro", "premium download", "high-speed premium", "unlock fast download", "follow us", "join our", "subscribe", "share on", "patreon", "ko-fi", "donate", "support us"];
 const PENALTY_URL: &[&str] = &["x.com/intent", "twitter.com/intent", "facebook.com/sharer", "reddit.com/submit", "t.me/share", "wa.me/", "doubleclick.net", "googlesyndication", "googleadservices", "adnxs.com", "popads.", "propellerads", "/login", "/register", "/signup", "/contact", "/privacy", "/terms"];
@@ -124,7 +131,7 @@ fn effective_filename(hint: &str, url_str: &str, text: &str) -> String {
 }
 
 fn tokenize(s: &str) -> HashSet<String> {
-    s.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' }).collect::<String>()
+    s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>()
         .split_whitespace()
         .filter(|w| w.len() >= 2 && !matches!(*w, "the"|"and"|"for"|"bin"|"rar"|"zip"|"site"|"repacks"|"fitgirl"|"download"|"free"|"www"|"http"|"https"|"com"|"net"|"org"))
         .map(str::to_string).collect()
@@ -142,22 +149,38 @@ fn has_signed_token_params(url_str: &str) -> bool {
 }
 
 fn has_size_pattern(s: &str) -> bool {
-    let b = s.to_ascii_lowercase().into_bytes();
-    let (len, mut i) = (b.len(), 0);
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let len = chars.len();
+    let is_wc = |c: char| c.is_alphanumeric() || c == '_';
+    let mut i = 0;
     while i < len {
-        if b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
+        if chars[i].1.is_ascii_digit() && (i == 0 || !is_wc(chars[i - 1].1)) {
             let mut j = i;
-            while j < len && b[j].is_ascii_digit() { j += 1; }
-            if j < len && b[j] == b'.' && j + 1 < len && b[j + 1].is_ascii_digit() {
+            while j < len && chars[j].1.is_ascii_digit() { j += 1; }
+            if j + 1 < len && (chars[j].1 == '.' || chars[j].1 == ',') && chars[j + 1].1.is_ascii_digit() {
                 j += 1;
-                while j < len && b[j].is_ascii_digit() { j += 1; }
+                while j < len && chars[j].1.is_ascii_digit() { j += 1; }
             }
-            while j < len && b[j] == b' ' { j += 1; }
-            for u in [b"bytes".as_slice(), b"kib", b"mib", b"gib", b"tib", b"kb", b"mb", b"gb", b"tb"] {
-                if b[j..].starts_with(u) && (j + u.len() == len || !b[j + u.len()].is_ascii_alphanumeric()) { return true; }
+            while j < len && chars[j].1.is_whitespace() { j += 1; }
+            let unit_start = j;
+            while j < len && chars[j].1.is_alphabetic() { j += 1; }
+            if j > unit_start && (j == len || !is_wc(chars[j].1)) {
+                let start_b = chars[unit_start].0;
+                let end_b = if j < len { chars[j].0 } else { s.len() };
+                let u = s[start_b..end_b].to_lowercase();
+                if matches!(
+                    u.as_str(),
+                    "bytes" | "kib" | "mib" | "gib" | "tib" | "kb" | "mb" | "gb" | "tb"
+                        | "киб" | "миб" | "гиб" | "тиб" | "кб" | "мб" | "гб" | "тб"
+                        | "байт" | "байта" | "байтов"
+                ) {
+                    return true;
+                }
             }
             i = j;
-        } else { i += 1; }
+        } else {
+            i += 1;
+        }
     }
     false
 }

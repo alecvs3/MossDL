@@ -176,6 +176,9 @@ pub struct ArchiveParams {
     pub password: Option<String>,
     #[serde(default)]
     pub job_id: Option<String>,
+    /// When true, refuse external CLI fallbacks (e.g. 7z.exe argv) for safe password probing.
+    #[serde(default)]
+    pub no_external: bool,
     #[serde(default)]
     pub policy: ArchivePolicy,
 }

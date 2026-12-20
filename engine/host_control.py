@@ -57,6 +57,10 @@ class HostControl:
         self._unavailable_until = 0.0
         self._divergence: dict[tuple[str, str], tuple[Any, Any]] = {}
         self._divergence_logged_at: dict[tuple[str, str], float] = {}
+        self._item_width_cache: dict[str, int] = {}
+        self._item_pressure_delta: dict[str, int] = {}
+        self._item_retry_delta: dict[str, int] = {}
+        self._needs_item_hydration = False
 
     # -- configuration -------------------------------------------------------
 
@@ -96,6 +100,8 @@ class HostControl:
             with self._lock:
                 self._status = {}
                 self._status_at = 0.0
+                self._item_width_cache = {}
+                self._needs_item_hydration = True
         self._generation = generation
         return result if isinstance(result, dict) else None
 
@@ -350,6 +356,176 @@ class HostControl:
 
     # -- signals (the Python breaker is always fed) ----------------------------
 
+    def hydrate_item_ceilings(self, *, now_ms: Optional[int] = None) -> int:
+        """Push persisted learned item ceilings and cooldowns into Rust after startup or restart."""
+        if self.mode() == "python":
+            return 0
+        now_wall = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        hydrated = 0
+        with self._lock:
+            self._needs_item_hydration = False
+        for prof in concurrency_auditor.list_profiles():
+            if not prof.host or prof.host in _LOOPBACK:
+                continue
+            has_ceil = prof.learned_item_ceiling is not None and prof.learned_item_ceiling >= 1
+            cd_ms = int(prof.item_probe_cooldown_until * 1000) if prof.item_probe_cooldown_until else 0
+            if not has_ceil and cd_ms <= now_wall:
+                continue
+            params: dict[str, Any] = {
+                "host": prof.host,
+                "learned_set_at_ms": int(prof.learned_item_set_at * 1000) if prof.learned_item_set_at else 0,
+                "cooldown_until_ms": cd_ms,
+                "now_ms": now_wall,
+            }
+            if has_ceil:
+                params["learned_ceiling"] = int(prof.learned_item_ceiling or 0)
+            if self._rpc("orchestrator_hydrate_item_ceiling", params) is not None:
+                hydrated += 1
+        return hydrated
+
+    def note_item_pressure(self, host: str) -> None:
+        clean = (host or "").lower().strip()
+        if clean:
+            with self._lock:
+                self._item_pressure_delta[clean] = self._item_pressure_delta.get(clean, 0) + 1
+
+    def note_item_retry(self, host: str) -> None:
+        clean = (host or "").lower().strip()
+        if clean:
+            with self._lock:
+                self._item_retry_delta[clean] = self._item_retry_delta.get(clean, 0) + 1
+
+    def pop_item_deltas(self, host: str) -> tuple[int, int]:
+        clean = (host or "").lower().strip()
+        with self._lock:
+            return self._item_pressure_delta.pop(clean, 0), self._item_retry_delta.pop(clean, 0)
+
+    def item_admission_width(self, host: str, static_limit: int, *, global_cap: int = 8) -> int:
+        """Authoritative item concurrency for a host (breaker always clamps to 1)."""
+        from .limits import item_admission_limit
+        clean = (host or "").lower().strip()
+        cap = max(1, int(global_cap))
+        base = max(1, int(static_limit))
+        if not clean:
+            return min(base, cap)
+        breaker_limit = self.admission_limit(clean)
+        prof = concurrency_auditor.get_profile(clean)
+        now = time.time()
+        learned = prof.learned_item_ceiling
+        if learned is not None and (now - float(prof.learned_item_set_at or 0.0)) >= 24 * 60 * 60.0:
+            learned = None
+        if self.mode() == "rust" and clean not in _LOOPBACK:
+            with self._lock:
+                cached = self._item_width_cache.get(clean)
+            if cached is not None:
+                if breaker_limit is not None:
+                    return max(1, min(cached, int(breaker_limit), cap))
+                return max(1, min(cached, cap))
+        return item_admission_limit(
+            base,
+            prof.verified_ceiling,
+            breaker_limit,
+            learned_item_ceiling=learned,
+            global_cap=cap,
+        )
+
+    def item_width_tick(
+        self,
+        host: str,
+        *,
+        base_floor: int,
+        global_cap: int,
+        active_items: int,
+        waiting_items: int,
+        aggregate_goodput_bps: float,
+        dead_streams: int = 0,
+        pressure_delta: int = 0,
+        retries_delta: int = 0,
+        route_id: str = "direct",
+        now_ms: Optional[int] = None,
+    ) -> int:
+        """Advance the Rust self-tuning A/B item-concurrency prober and persist updates."""
+        clean = (host or "").lower().strip()
+        cap = max(1, int(global_cap))
+        base = max(1, min(int(base_floor), cap))
+        if not clean or clean in _LOOPBACK or self.mode() == "python":
+            return self.item_admission_width(clean, base, global_cap=cap)
+        if self._needs_item_hydration:
+            self.hydrate_item_ceilings(now_ms=now_ms)
+        params: dict[str, Any] = {
+            "host": clean,
+            "route_id": route_id or "direct",
+            "base_floor": base,
+            "global_cap": cap,
+            "active_items": max(0, int(active_items)),
+            "waiting_items": max(0, int(waiting_items)),
+            "aggregate_goodput_bps": max(0.0, float(aggregate_goodput_bps)),
+            "dead_streams": max(0, int(dead_streams)),
+            "pressure_delta": max(0, int(pressure_delta)),
+            "retries_delta": max(0, int(retries_delta)),
+        }
+        if now_ms is not None:
+            params["now_ms"] = int(now_ms)
+        res = self._rpc("orchestrator_item_width_tick", params)
+        if res is None:
+            return self.item_admission_width(clean, base, global_cap=cap)
+        width = max(1, min(int(res.get("width") or base), cap))
+        with self._lock:
+            self._item_width_cache[clean] = width
+        if res.get("persist"):
+            raw_ceil = res.get("learned_ceiling")
+            set_at = float(res.get("learned_set_at_ms") or 0) / 1000.0
+            cd_until = float(res.get("cooldown_until_ms") or 0) / 1000.0
+            concurrency_auditor.record_learned_item_ceiling(
+                clean, int(raw_ceil) if raw_ceil else None, set_at, cooldown_until=cd_until,
+            )
+        event = res.get("event")
+        if event:
+            _record("INFO", f"[ITEM_WIDTH_PROBE] {clean}: {event} (width={width}, state={res.get('state')})", {
+                "host": clean,
+                "event": event,
+                "width": width,
+                "state": res.get("state"),
+                "gain_ratio": res.get("gain_ratio"),
+                "learned_ceiling": res.get("learned_ceiling"),
+                "waiting_items": waiting_items,
+                "active_items": active_items,
+            })
+        return width
+
+    def breaker_snapshot(self, host: str) -> dict[str, Any]:
+        """Structured breaker snapshot routed through host_control."""
+        clean = (host or "").lower().strip()
+        snap = dict(concurrency_auditor.breaker_snapshot(clean))
+        if self.mode() == "rust" and clean and clean not in _LOOPBACK:
+            cd = self.cooldown(clean)
+            if cd.in_cooldown:
+                snap["cooldown_remaining"] = max(float(snap.get("cooldown_remaining") or 0.0), float(cd.remaining_seconds))
+                snap["state"] = "open"
+        return snap
+
+    def admission_decision(self, host: str, task_id: str | None = None, active: int | None = None,
+                           max_global: int = 100) -> tuple[bool, int, str]:
+        """Authoritative per-host admission gate honoring Rust cooldowns."""
+        clean = (host or "").lower().strip()
+        if self.mode() == "rust" and clean and clean not in _LOOPBACK:
+            cd = self.cooldown(clean)
+            if cd.in_cooldown:
+                return False, 1, cd.reason
+        return concurrency_auditor.admission_decision(clean, task_id=task_id, active=active, max_global=max_global)
+
+    def record_stream_denied(self, host: str, failing_task_id: str, *, status_code: Optional[int] = None,
+                             response_text: str = "", cooldown_seconds: float = 300.0) -> int:
+        clean = (host or "").lower().strip()
+        self.note_item_pressure(clean)
+        result = concurrency_auditor.record_stream_denied(
+            clean, failing_task_id, status_code=status_code,
+            response_text=response_text, cooldown_seconds=cooldown_seconds,
+        )
+        if clean:
+            self._signal(clean, "data", False, pressure=True, retry_after=cooldown_seconds)
+        return result
+
     def pressure_failure(self, host: str, task_id: str = "", *, stage: str, status_code: Optional[int] = None,
                          retry_after: float = 0.0, response_text: str = "", error_text: str = "",
                          partial_chunks: int = 0) -> Optional[str]:
@@ -361,6 +537,7 @@ class HostControl:
         # reason is a host signal (it trips at once). A broken link or a rejected
         # CAPTCHA token says nothing about the host and is not counted against it.
         if reason is not None:
+            self.note_item_pressure(host)
             self._signal((host or "").lower(), stage, False, pressure=True, retry_after=retry_after)
         return reason
 

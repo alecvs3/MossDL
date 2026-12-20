@@ -1,3 +1,5 @@
+import { ArchivePasswordButton } from "./ArchivePasswordDialog";
+import { archiveTarget } from "../archiveTargets";
 import React, { useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { HostCell, ProgressCell, SizeCell, progressTone } from "../ui/DownloadCells";
@@ -9,6 +11,7 @@ import {
   fmtBytes,
   isArchiveDrivenStage,
   isGenuinelyDownloading,
+  isTransferRunning,
   packageProgress,
   packageStageCarrier,
   pct,
@@ -181,7 +184,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
   const toggleRetries = !canPause && !sortedTasks.some(isResumablePart) && failedParts.length > 0;
 
   // The engine's reason the next part is held back (cooldown, CAPTCHA lane, slot).
-  const waitingPart = sortedTasks.find((t) => t.waitCode);
+  const waitingPart = sortedTasks.find(isTransferRunning) ?? sortedTasks.find((t) => t.waitCode);
   const resolvingTask = sortedTasks.find((t) =>
     (t.stage && ["resolving_metadata", "hoster_wait_timer", "captcha_challenge_detected", "captcha_solving", "captcha_verifying", "direct_link_acquired"].includes(t.stage)) ||
     t.rawState === "resolving"
@@ -190,9 +193,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
   const statusDetail = anyNeedsUser
     ? t("shellExt.pkgVerificationRequired")
     : activeTask
-    ? (activeTask.detailedStatus && activeTask.detailedStatus.includes("Waiting for slot")
-        ? t("shellExt.pkgPrimed", { index: activeIndex, total: totalParts })
-        : t("shellExt.pkgDownloading", { index: activeIndex, total: totalParts }))
+    ? t("shellExt.pkgDownloading", { index: activeIndex, total: totalParts })
     : resolvingTask
     ? (resolvingTask.detailedStatus || t("shellExt.pkgPreResolving"))
     : archiveTask
@@ -255,7 +256,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
         {/* Progress Fill Background */}
         <div className="dl-row-progress" style={{ height: "2px" }}>
           <div
-            className={`dl-row-progress-fill ${overallStatus === "downloading" || pkgExtracting ? "progress-shimmer" : ""}`}
+            className={`dl-row-progress-fill ${genuinelyDownloading || pkgExtracting ? "progress-shimmer" : ""}`}
             style={{
               width: `${headerBarPct}%`,
               ...(pkgExtracting ? { background: "var(--archive-fill)", boxShadow: "0 0 4px var(--archive-glow)" } : {}),
@@ -325,7 +326,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                 )}
               </div>
             ),
-            status: (
+            status: sortedTasks.some(task => archiveTarget(task)?.password) ? <ArchivePasswordButton tasks={sortedTasks} /> : (
               <StatusBadge
                 status={overallStatus as any}
                 rawState={stageCarrier?.rawState ?? waitingPart?.rawState}
@@ -498,7 +499,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                         </span>
                       </div>
                     ),
-                    status: (
+                    status: archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : (
                       <StatusBadge
                         status={d.status}
                         rawState={d.rawState}
@@ -551,22 +552,22 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                         ) : d.status === "downloading" || d.status === "paused" || d.status === "queued" ? (
                           <button
                             type="button"
-                            onClick={() => onTaskAction?.(d, isGenuinelyDownloading(d) ? "pause" : "resume")}
+                            onClick={() => onTaskAction?.(d, isTransferRunning(d) ? "pause" : "resume")}
                             className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                            title={isGenuinelyDownloading(d) ? t("shellExt.toolbarPause") : t("shellExt.toolbarResume")}
-                            aria-label={isGenuinelyDownloading(d) ? t("shellExt.pauseItem", { name: d.name }) : t("shellExt.resumeItem", { name: d.name })}
+                            title={isTransferRunning(d) ? t("shellExt.toolbarPause") : t("shellExt.toolbarResume")}
+                            aria-label={isTransferRunning(d) ? t("shellExt.pauseItem", { name: d.name }) : t("shellExt.resumeItem", { name: d.name })}
                           >
-                            <Icon d={isGenuinelyDownloading(d) ? ic.pause : ic.play} size={9} />
+                            <Icon d={isTransferRunning(d) ? ic.pause : ic.play} size={9} />
                           </button>
                         ) : d.status === "completed" && onOpenFile ? (
                           <button
                             type="button"
                             onClick={() => onOpenFile(d)}
                             className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
-                            title={t("shellExt.openFile")}
+                            title={d.extractedDirectory ? "Open extracted folder" : t("shellExt.openFile")}
                             aria-label={t("shellExt.openItem", { name: d.name })}
                           >
-                            <Icon d={ic.externalLink} size={9} />
+                            <Icon d={d.extractedDirectory ? ic.folder : ic.externalLink} size={9} />
                           </button>
                         ) : null}
                         <button

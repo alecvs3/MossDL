@@ -36,6 +36,7 @@ def classify_interaction(events: list[dict[str, Any]]) -> str:
     has_redundant_ipc = False
     has_slow_sqlite = False
     has_jank = False
+    has_react = False
     has_network = False
     ipc_count = 0
 
@@ -45,17 +46,22 @@ def classify_interaction(events: list[dict[str, Any]]) -> str:
         ctx = ev.get("context") if isinstance(ev.get("context"), dict) else {}
         dur = float(ev.get("duration_ms") or 0.0)
 
-        if ctx.get("python_woke") is True or sub == "cp:escalate":
+        if (ctx.get("python_woke") is True and dur >= 50.0) or sub == "cp:escalate":
             has_python_wake = True
-        if sub == "ui:ipc_redundant" or ctx.get("bucket") == "IPC_REDUNDANT_OR_FAT":
+        if sub in ("ui:ipc_redundant", "ui:ipc_fat") or ctx.get("bucket") == "IPC_REDUNDANT_OR_FAT":
             has_redundant_ipc = True
         if sub == "shell:ipc":
             ipc_count += 1
-        if any(k in sub or k in msg for k in ("sqlite", "store", "db", "disk", "fsync")) and dur >= 10.0:
+        if (
+            sub in ("cp:sqlite", "cp:disk", "engine:storage")
+            or (any(k in sub or k in msg for k in ("sqlite", "store", "db", "disk", "fsync")) and dur >= 10.0)
+        ) and dur >= 5.0:
             has_slow_sqlite = True
-        if sub == "ui:jank" or ctx.get("bucket") == "LAYOUT_OR_GLASS_JANK":
+        if sub in ("ui:react_commit",) or ctx.get("bucket") == "REACT_RENDER_STORM":
+            has_react = True
+        if sub in ("ui:jank", "ui:cls") or ctx.get("bucket") == "LAYOUT_OR_GLASS_JANK":
             has_jank = True
-        if any(k in sub for k in ("provider", "network", "probe", "solver", "http", "explore")):
+        if any(k in sub for k in ("provider", "network", "probe", "solver", "http", "explore", "direct:")):
             has_network = True
 
     if has_python_wake:
@@ -64,6 +70,8 @@ def classify_interaction(events: list[dict[str, Any]]) -> str:
         return "IPC_REDUNDANT_OR_FAT"
     if has_slow_sqlite:
         return "SQLITE_OR_IO_WAIT"
+    if has_react:
+        return "REACT_RENDER_STORM"
     if has_jank:
         return "LAYOUT_OR_GLASS_JANK"
     if has_network:
@@ -124,7 +132,12 @@ def build_leaderboard(events: list[dict[str, Any]], top_n: int = 15) -> list[dic
             continue
         label = str(root.get("message") or "unknown")
         inp = float(root.get("duration_ms") or 0.0)
-        max_span = max((float(e.get("duration_ms") or 0.0) for e in spans), default=inp)
+        ui_spans = [
+            float(e.get("duration_ms") or 0.0)
+            for e in spans
+            if str(e.get("subsystem") or "").startswith("ui:") or str(e.get("subsystem") or "") in ("cp:escalate", "cp:sqlite")
+        ]
+        max_span = max(ui_spans, default=inp)
         dur = max(inp, max_span)
         bucket = classify_interaction(spans) if dur >= 50.0 else "FAST"
         groups[label].append((dur, bucket))

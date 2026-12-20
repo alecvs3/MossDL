@@ -21,6 +21,13 @@ export type HistoryStatus = "completed" | "cancelled" | "failed";
 export type Page = AppPage;
 export type SettingsTab = EngineSettingsTab;
 
+export interface SettingsTarget {
+  tab: SettingsTab | "plugins";
+  provider?: string;
+  openAdd?: boolean;
+  nonce: number;
+}
+
 export type Provider =
   | "gdrive"
   | "transferit"
@@ -60,6 +67,7 @@ export interface Download {
   waitUntil?: number;
   user_action?: string;
   user_challenge?: Record<string, unknown>;
+  extractedDirectory?: string;
   packageKey?: string | null;
   packagePartNumber?: number | null;
   packagePartCount?: number | null;
@@ -82,6 +90,7 @@ export interface HistoryItem {
   /** The engine's file category (engine/file_classifier.py). */
   category?: string | null;
   savedTo: string;
+  extractedDirectory?: string;
   url: string;
   provider?: string;
   /** Epoch seconds the download finished (or last changed). */
@@ -130,6 +139,9 @@ export interface ArchiveDownloadOptions {
   packagePartCount?: number;
   packageKind?: "archive" | "collection";
   mirrorHost?: string;
+  referrer?: string;
+  pageUrl?: string;
+  passwordHints?: string[];
 }
 
 export interface AppSettings {
@@ -151,6 +163,7 @@ export interface AppSettings {
   retryFailed: boolean;
   retryCount: string;
   autoExtractArchives?: boolean;
+  autoTrySitePasswords?: boolean;
   packageSubfolder?: boolean;
   deleteArchivesAfterExtract?: boolean;
   /** Which breaker decides when a host is cooling down (engine/host_control.py). */
@@ -370,7 +383,16 @@ export function isActiveStage(stage?: string | null): boolean {
  * A package leader in `postprocessing` is *not* genuinely downloading, so
  * speed/ETA must stay blank rather than display a fabricated 0.00 MB/s.
  */
-export function isGenuinelyDownloading(d: Pick<Download, "status" | "rawState">): boolean {
+export function isGenuinelyDownloading(d: Pick<Download, "status" | "rawState" | "stageDetail">): boolean {
+  return isTransferRunning(d) && !awaitingPayload(d.stageDetail);
+}
+
+export function awaitingPayload(detail?: Download["stageDetail"]): boolean {
+  return detail?.transfer_phase === "waiting_slot" || detail?.transfer_phase === "connecting";
+}
+
+// Waiting for capacity remains pausable even though no bytes are flowing.
+export function isTransferRunning(d: Pick<Download, "status" | "rawState">): boolean {
   return d.status === "downloading" && (d.rawState === undefined || d.rawState === "downloading");
 }
 
@@ -447,11 +469,22 @@ export function stageProgressBytes(d: Pick<Download, "stage" | "stageDetail">): 
   return { expected, progress: Math.min(Math.max(0, progress), expected) };
 }
 
+// A scheduler stop can precede the last lifecycle update. Only the separate
+// archive pipeline can keep a completed transfer active.
+export function isStoppedTransfer(d: Pick<Download, "status" | "stage" | "stageDetail">): boolean {
+  return d.status === "paused" || d.status === "cancelled" || d.status === "error" ||
+    (d.status === "completed" && !isArchiveDrivenStage(d));
+}
+
+function hasLiveStage(d: Download): boolean {
+  return isActiveStage(d.stage) && !isStoppedTransfer(d);
+}
+
 export function downloadBucket(d: Download): StatusBucket {
   if (d.status === "needs_user" || d.rawState === "needs_user") return "waiting";
   if (d.stage === "archive_needs_user") return "waiting";
   if (d.stage === "archive_failed") return "failed";
-  if (d.status === "downloading" || isActiveStage(d.stage)) return "transferring";
+  if (d.status === "downloading" || hasLiveStage(d)) return "transferring";
   if (d.status === "completed") return "completed";
   if (d.status === "error" || d.status === "cancelled") return "failed";
   return "waiting";
@@ -468,7 +501,7 @@ export function aggregatePackageStatus(tasks: Download[]): DownloadStatus {
   const active = tasks.some(
     (t) =>
       t.status === "downloading" ||
-      isActiveStage(t.stage) ||
+      hasLiveStage(t) ||
       t.rawState === "resolving" ||
       t.rawState === "preflight" ||
       t.rawState === "verifying" ||
@@ -503,7 +536,8 @@ export function packageStageCarrier(tasks: Download[]): Download | undefined {
     tasks.find((task) => task.rawState === "resolving" || task.rawState === "preflight") ||
     tasks.find((task) => task.rawState === "needs_user") ||
     tasks.find((task) => isArchiveDrivenStage(task) || task.rawState === "postprocessing") ||
-    tasks.find((task) => stoppedExtraction(task))
+    tasks.find((task) => stoppedExtraction(task)) ||
+    tasks.find(isTransferRunning)
   );
 }
 

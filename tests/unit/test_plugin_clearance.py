@@ -101,6 +101,11 @@ class ClearanceReplantTests(unittest.TestCase):
         self.assertIsNotNone(entry, "snapshot did not survive JSON-RPC serialization")
         self.assertEqual(entry.cookies, COOKIES)
 
+    def test_expired_parent_domain_lookup_from_subdomain_evicts_without_key_error(self) -> None:
+        clearance_cache.set_clearance("https://example.test/post/1", COOKIES, UA, ttl=0.0)
+        self.assertIsNone(clearance_cache.get_clearance("https://sub.example.test/post/1"))
+        self.assertIsNone(clearance_cache.get_clearance("https://example.test/post/1"))
+
 
 if __name__ == "__main__":
     unittest.main()

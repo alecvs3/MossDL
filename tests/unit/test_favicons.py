@@ -6,7 +6,10 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 from engine.favicons import FaviconCache, _sniff, normalize_host
 
@@ -38,8 +41,45 @@ class FaviconCacheTests(unittest.TestCase):
         self.assertTrue(first["a.test"].startswith("data:image/png;base64,"))
         self.assertEqual(first["https://www.a.test/x"], first["a.test"])
         self.assertIsNone(first["b.test"])
-        cache.get_many(["a.test", "b.test"])
+        with mock.patch.object(Path, "read_text", side_effect=AssertionError("expected mem cache hit")):
+            cache.get_many(["a.test", "b.test"])
         self.assertEqual(sorted(calls), ["a.test", "b.test"], "hits and misses are both cached")
+
+    def test_slow_host_returns_pending_without_stalling_and_dedups_inflight(self) -> None:
+        cache = FaviconCache(Path(tempfile.mkdtemp()))
+        cache._store("cached.test", {"mime": "image/png", "data": PNG})
+        release = threading.Event()
+        calls: list[str] = []
+
+        def fake_fetch(host: str):
+            calls.append(host)
+            release.wait(2.0)
+            return {"mime": "image/png", "data": PNG}
+
+        cache._fetch = fake_fetch  # type: ignore[method-assign]
+        start = time.monotonic()
+        icons, pending = cache.get_many_with_pending(["cached.test", "slow.test"], wait_seconds=0.1)
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 0.8)
+        self.assertTrue(icons["cached.test"].startswith("data:image/png;base64,"))
+        self.assertIsNone(icons["slow.test"])
+        self.assertEqual(pending, ["slow.test"])
+
+        # Re-requesting while in flight must reuse the existing background fetch.
+        icons2, pending2 = cache.get_many_with_pending(["slow.test"], wait_seconds=0.05)
+        self.assertIsNone(icons2["slow.test"])
+        self.assertEqual(pending2, ["slow.test"])
+        self.assertEqual(calls, ["slow.test"])
+
+        release.set()
+        for _ in range(50):
+            icons3, pending3 = cache.get_many_with_pending(["slow.test"], wait_seconds=0.05)
+            if not pending3:
+                break
+            time.sleep(0.02)
+        self.assertEqual(pending3, [])
+        self.assertTrue(icons3["slow.test"].startswith("data:image/png;base64,"))
+        self.assertEqual(calls, ["slow.test"])
 
     def test_declared_icon_is_tried_first_then_parent_domains(self) -> None:
         cache = FaviconCache(Path(tempfile.mkdtemp()))

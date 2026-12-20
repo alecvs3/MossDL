@@ -475,18 +475,63 @@ fn flush_unaligned_buffered(
     Ok(())
 }
 
+struct Checkpoint {
+    snapshot: super::checkpoint::Journal,
+    tails: Vec<(u64, Vec<u8>)>,
+}
+
+impl Checkpoint {
+    fn save(self, file: &std::fs::File) -> Result<(), String> {
+        // The snapshot includes unaligned fragments. This handle is buffered,
+        // and Journal::save syncs this same handle before publishing coverage.
+        for (offset, bytes) in self.tails {
+            super::write_at_offset(file, offset, &bytes)
+                .map_err(|e| format!("checkpoint tail write at {offset}: {e}"))?;
+        }
+        self.snapshot.save(file)
+    }
+}
+
 struct LazyFlusher {
-    tx: std::sync::mpsc::Sender<super::checkpoint::Journal>,
+    tx: Option<std::sync::mpsc::Sender<Checkpoint>>,
     done_rx: std::sync::mpsc::Receiver<Result<Duration, String>>,
-    handle: std::thread::JoinHandle<()>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LazyFlusher {
+    fn finish(&mut self) -> Result<(), String> {
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            handle.join().map_err(|_| "checkpoint flusher panicked".to_string())?;
+        }
+        for result in self.done_rx.try_iter() {
+            result?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LazyFlusher {
+    fn drop(&mut self) {
+        // Even a failed writer must not leave a checkpoint racing the next attempt.
+        if let Err(error) = self.finish() {
+            eprintln!("[CHECKPOINT_SHUTDOWN_FAILED] {error}");
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Coverage {
+    Complete { journal_written: bool },
+    Incomplete,
 }
 
 /// The disk writer: drains batches into the part file at their offsets,
 /// journals them, reports progress, and lazily spawns a flusher thread only
 /// when a mid-transfer checkpoint actually becomes due.
 ///
-/// Returns `Ok(journal_written)` so the caller knows whether a journal file
-/// exists on disk and needs cleanup.
+/// Incomplete coverage is normal after cancellation or an interrupted range.
+/// Errors are genuine writer failures and take precedence over range fallback.
 pub fn run_disk_writer(
     dest_file: std::fs::File,
     part_path: PathBuf,
@@ -497,7 +542,7 @@ pub fn run_disk_writer(
     hold: Arc<Hold>,
     total_size: u64,
     transfer_id: Option<String>,
-) -> Result<bool, String> {
+) -> Result<Coverage, String> {
     // Declared first so it drops last — after `rx`, `drained`, `coalesce_buf`,
     // and any recycled `SparePool` buffers are freed — returning this blocking
     // thread's mimalloc segments to the OS before it parks in tokio's pool.
@@ -612,12 +657,9 @@ pub fn run_disk_writer(
             rate = written.saturating_sub(rate_mark.1) as f64 / span.as_secs_f64();
             rate_mark = (now, written);
         }
-        // Take crash-safe mid-transfer checkpoints once MIN_CHECKPOINT_INTERVAL
-        // has elapsed and no unaligned tail bytes are staged in RAM (so every
-        // journaled byte is truthfully on disk). Uses a separate OS file handle
-        // so Windows synchronous-I/O handle locks never serialize writer and flusher.
-        if unaligned.is_empty()
-            && in_flight.is_none()
+        // Hand off staged fragments together with their snapshot. A single
+        // short batch must not veto every subsequent checkpoint.
+        if in_flight.is_none()
             && now.duration_since(started_at) >= MIN_CHECKPOINT_INTERVAL
             && budget.due(now, hold.room(), rate)
         {
@@ -625,9 +667,9 @@ pub fn run_disk_writer(
                 let flush_file = std::fs::OpenOptions::new()
                     .write(true)
                     .open(&part_path)
-                    .or_else(|_| dest_file.try_clone())
+                    .or_else(|err| if unbuffered { Err(err) } else { dest_file.try_clone() })
                     .map_err(|e| format!("failed to open checkpoint handle: {e}"))?;
-                let (flush_tx, flush_rx) = std::sync::mpsc::channel::<super::checkpoint::Journal>();
+                let (flush_tx, flush_rx) = std::sync::mpsc::channel::<Checkpoint>();
                 let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<Duration, String>>();
                 let handle = std::thread::spawn(move || {
                     for snapshot in flush_rx {
@@ -638,23 +680,20 @@ pub fn run_disk_writer(
                         }
                     }
                 });
-                flusher = Some(LazyFlusher { tx: flush_tx, done_rx, handle });
+                flusher = Some(LazyFlusher { tx: Some(flush_tx), done_rx, handle: Some(handle) });
             }
             if let Some(f) = flusher.as_ref() {
                 in_flight = Some(budget.started(now));
                 journal_written = true;
-                f.tx.send(journal.clone())
+                f.tx.as_ref().ok_or("checkpoint flusher already closed")?
+                    .send(Checkpoint { snapshot: journal.clone(), tails: std::mem::take(&mut unaligned) })
                     .map_err(|_| "checkpoint flusher stopped unexpectedly".to_string())?;
             }
         }
     }
     // The final save must not race a checkpoint still writing the journal.
-    if let Some(f) = flusher {
-        drop(f.tx);
-        f.handle.join().map_err(|_| "checkpoint flusher panicked".to_string())?;
-        for result in f.done_rx.try_iter() {
-            result?;
-        }
+    if let Some(mut f) = flusher {
+        f.finish()?;
     }
     report(journal.completed());
     if journal.completed() == total_size {
@@ -670,7 +709,7 @@ pub fn run_disk_writer(
             let need_truncate = (allocated_size != total_size).then_some(total_size);
             flush_unaligned_buffered(&part_path, &unaligned, need_truncate)?;
         }
-        return Ok(journal_written);
+        return Ok(Coverage::Complete { journal_written });
     }
     // Incomplete/paused transfer: flush any staged unaligned tail via buffered
     // handle before persisting the resume journal so every journaled byte is durable.
@@ -686,7 +725,7 @@ pub fn run_disk_writer(
     } else {
         journal.save(&dest_file)?;
     }
-    Err("incomplete durable range coverage".into())
+    Ok(Coverage::Incomplete)
 }
 
 #[cfg(test)]
@@ -696,6 +735,67 @@ mod tests {
     /// A hold on a private process budget, so parallel tests don't share one.
     fn isolated(shared_bytes: u64) -> Arc<Hold> {
         Hold::within(Arc::new(Semaphore::new((shared_bytes / UNIT) as usize)), shared_bytes)
+    }
+
+    #[test]
+    fn checkpoint_never_publishes_unwritten_tails() {
+        use super::super::checkpoint::Journal;
+        let file_path = std::env::temp_dir().join(format!("mossdl-tails-{}.part", std::process::id()));
+        let journal_path = file_path.with_extension("ranges.json");
+        let file = std::fs::File::create_new(&file_path).unwrap();
+        file.set_len(8192).unwrap();
+        let open = || Journal::open(journal_path.clone(), &file, 8192, "id".into());
+        let mut snapshot = open();
+        let mut tails = Vec::new();
+        let payload = vec![23; 8191];
+        write_unbuffered_or_stage(&file, 1, &payload, &mut AlignedBuf::default(), &mut tails).unwrap();
+        snapshot.record(4096, 4096).unwrap();
+        snapshot.save(&file).unwrap();
+        snapshot.record(1, 4095).unwrap();
+        let readonly = std::fs::File::open(&file_path).unwrap();
+        let error = Checkpoint { snapshot: snapshot.clone(), tails: tails.clone() }
+            .save(&readonly).unwrap_err();
+        assert!(error.contains("checkpoint tail write at 1"));
+        assert_eq!(open().pending(1), vec![(0, 4095)]);
+        Checkpoint { snapshot, tails }.save(&file).unwrap();
+        assert_eq!(open().pending(1), vec![(0, 0)]);
+        assert_eq!(&std::fs::read(&file_path).unwrap()[1..], payload);
+        drop(readonly);
+        drop(file);
+        std::fs::remove_file(journal_path).unwrap();
+        std::fs::remove_file(file_path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn partial_coverage_is_distinct_from_disk_failure() {
+        use super::super::checkpoint::Journal;
+        let path = std::env::temp_dir().join(format!("mossdl-coverage-{}.part", std::process::id()));
+        let journal_path = path.with_extension("ranges.json");
+        let file = std::fs::File::create_new(&path).unwrap();
+        file.set_len(64).unwrap();
+        for fail in [false, true] {
+            let journal = Journal::open(journal_path.clone(), &file, 64, "id".into());
+            let hold = isolated(HOLD_MAX);
+            let (sink, rx) = Sink::new(hold.clone());
+            let mut batch = Batch::new(journal.completed());
+            batch.push(&[42; 32]);
+            batch.submit(&sink).await.unwrap();
+            drop(sink);
+            let target = if fail { std::fs::File::open(&path).unwrap() } else { file.try_clone().unwrap() };
+            let part = path.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                run_disk_writer(target, part, false, 64, journal, rx, hold, 64, None)
+            }).await.unwrap();
+            if fail {
+                assert!(result.unwrap_err().contains("offset 32"));
+            } else {
+                assert_eq!(result.unwrap(), Coverage::Incomplete);
+            }
+            assert_eq!(Journal::open(journal_path.clone(), &file, 64, "id".into()).completed(), 32);
+        }
+        drop(file);
+        std::fs::remove_file(journal_path).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

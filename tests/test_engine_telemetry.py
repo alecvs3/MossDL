@@ -59,7 +59,7 @@ class TestEngineTelemetry(unittest.TestCase):
         self.assertEqual(redacted["nested"]["auth_headers"]["Authorization"], "[REDACTED]")
         self.assertEqual(redacted["nested"]["auth_headers"]["User-Agent"], "TransferManager")
         self.assertEqual(redacted["cookies"], "[REDACTED]")
-        self.assertIn("token=%5BREDACTED%5D", redacted["nested"]["urls"][0])
+        self.assertIn("token=[REDACTED]", redacted["nested"]["urls"][0])
         self.assertEqual(redacted["nested"]["urls"][1], "https://clean.org/test")
 
     def test_ring_buffer_capacity_overflow(self):

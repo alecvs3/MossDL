@@ -11,6 +11,7 @@ explained rather than guessed at.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import re
@@ -19,16 +20,17 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .dom_cleaner import CleanedElement
-from .element_scorer import ElementScorer, _SOCIAL_FOLLOW_RE
+from .dom_cleaner import CleanedElement, is_ad_domain
+from .element_scorer import ElementScorer, _SOCIAL_FOLLOW_RE, is_mirror_cta_label
 from .explore_intent import free_download_button
 from .explore_mirror_rows import is_declared_file_step
 from .explore_session import match_dedicated_plugin
 from .shortlinks import _is_resource_candidate
 from .shortlink_resolver import _SOCIAL_MEDIA_HOSTS, is_download_step, is_navigation_noise
-from .page_state_detector import is_monetized_gate_host
+from .page_state_detector import classify_monetized_gate, is_monetized_gate_host
 from .telemetry import telemetry_bus
 from .reliability import has_html_prefix
+from .explore_trace import ExploreTraceSession
 
 MIN_SCORE = 30
 # Words of the in-between steps. The crawl scorer ranks which link on a post is
@@ -47,6 +49,24 @@ _STEP_WORDS = re.compile(
 MAX_STEPS = 8
 MAX_BACKTRACK_BRANCHES = 3
 COUNTDOWN_WAIT = 45.0
+POST_CLICK_SETTLE_WAIT = 1.2
+POPUNDER_GRACE_SECONDS = 0.35
+_CF_CHALLENGE_QUERY_KEYS = frozenset({
+    "__cf_chl_rt_tk",
+    "__cf_chl_tk",
+    "__cf_chl_f_tk",
+    "__cf_chl_managed_tk",
+    "__cf_chl_captcha_tk",
+    "__cf_chl_jschl_tk",
+    "__cf_chl_opt",
+})
+_INVISIBLE_CHARS_RE = re.compile(r"[\u200b-\u200d\ufeff\xad]")
+_GENERIC_CLASSES = frozenset({
+    "btn", "button", "link", "primary", "secondary", "active", "selected",
+    "relative", "absolute", "flex", "inline", "inline-flex", "block", "grid",
+    "items-center", "justify-center", "gap-1", "gap-2", "px-4", "px-5", "py-2", "py-3",
+    "text-sm", "text-base", "font-bold", "uppercase", "rounded", "transition",
+})
 _COUNTDOWN_TEXT = re.compile(
     r"(please wait|wait \d+|\d+\s*(?:s|sec|secs|second|seconds)\b(?:\(s\))?|"
     r"generating (?:your )?link|countdown)",
@@ -108,29 +128,60 @@ _SIGNED_QUERY_KEYS = frozenset({"x-amz-signature", "signature", "sig", "token", 
 _MAX_JSON_INSPECT_BYTES = 65_536
 
 _CANDIDATES = """() => {
-  const SEL = 'a[href], button, input[type=submit], input[type=button], [role=button], [onclick]';
+  const SEL = 'a[href], a[target], a[id], button, input[type=submit], input[type=button], [role=button], [role=menuitem], [role=tab], [onclick], [data-host], [data-sealed-link], [aria-controls]';
+  const NATIVE_SEL = 'a[href], a[target], button, [role=button], [role=menuitem], [role=tab]';
   const out = [];
   let index = 0;
   let nextFrameIdx = 0;
   const seen = new Set();
+  const isBoxVisible = (el, win) => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const st = win.getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity || '1') <= 0.1) return false;
+    let r = el.getBoundingClientRect();
+    if (st.display === 'contents' && el.firstElementChild) r = el.firstElementChild.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
   const visit = (root, frameIndex, inShadow) => {
     if (!root) return;
-    const win = (root.ownerDocument || root).defaultView || window;
+    const doc = root.ownerDocument || root;
+    const win = doc.defaultView || window;
     const els = root === document ? document.querySelectorAll(SEL) : root.querySelectorAll(SEL);
     for (const el of els) {
       if (seen.has(el)) continue;
+      const tag = el.tagName.toLowerCase();
+      if (!el.matches(NATIVE_SEL) && tag !== 'input' && !el.hasAttribute('onclick') && el.querySelector(NATIVE_SEL)) {
+        continue;
+      }
       seen.add(el);
-      const r = el.getBoundingClientRect();
       const st = win.getComputedStyle(el);
+      let r = el.getBoundingClientRect();
+      if (st.display === 'contents' && el.firstElementChild) r = el.firstElementChild.getBoundingClientRect();
+      const rawText = (el.innerText || '').trim() || (el.textContent || '').trim() || el.value || el.getAttribute('aria-label') || el.title || '';
+      const text = rawText.replace(/[\\u200b-\\u200d\\ufeff\\xad]/g, '').replace(/\\s+/g, ' ').trim().slice(0, 200);
+      const ariaControls = el.getAttribute('aria-controls') || '';
+      let controlsOpen = false;
+      if (ariaControls) {
+        const panel = (root.getElementById ? root.getElementById(ariaControls) : null) || (doc.getElementById ? doc.getElementById(ariaControls) : null);
+        controlsOpen = !!panel && !panel.hidden && isBoxVisible(panel, win);
+      }
       el.setAttribute('data-tm-candidate', String(index));
       out.push({
-        index: index++, tag: el.tagName.toLowerCase(),
-        text: (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').trim().slice(0, 120),
+        index: index++, tag,
+        text,
         href: el.href || '', id: el.id || '', classes: [...el.classList],
         dom_region: el.closest('footer,nav,aside,header')?.tagName.toLowerCase() || '',
         link_key: el.getAttribute('data-link-key') || '',
+        role: el.getAttribute('role') || '',
+        aria_expanded: el.getAttribute('aria-expanded') || '',
+        aria_selected: el.getAttribute('aria-selected') || '',
+        aria_controls: ariaControls,
+        controls_open: controlsOpen,
+        open_attr: el.hasAttribute('open'),
+        data_host: el.getAttribute('data-host') || '',
+        data_sealed_link: Boolean(el.getAttribute('data-sealed-link')),
         disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
-        visible: r.width > 2 && r.height > 2 && st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0.1,
+        visible: isBoxVisible(el, win),
         area: r.width * r.height,
         frame_index: frameIndex,
         in_shadow: inShadow,
@@ -147,8 +198,8 @@ _CANDIDATES = """() => {
       if (node.tagName === 'IFRAME') {
         const fIdx = nextFrameIdx++;
         try {
-          const doc = node.contentDocument;
-          if (doc) visit(doc, fIdx, false);
+          const childDoc = node.contentDocument;
+          if (childDoc) visit(childDoc, fIdx, false);
         } catch (_) {}
       }
     }
@@ -224,29 +275,69 @@ _SHADOW_CAPTCHA_JS = """() => {
 }"""
 
 _DOM_SIGNATURE_JS = """() => {
-  const SEL = 'a[href], button, input[type=submit], input[type=button], [role=button], [onclick]';
+  const SEL = 'a[href], button, input[type=submit], input[type=button], [role=button], [role=menuitem], [role=tab], [onclick], [data-host], [data-sealed-link], [aria-controls]';
+  const PANEL_SEL = '[role=menu], [role=dialog], details, dialog';
   let total = 0;
   let enabled = 0;
   let realHrefs = 0;
-  const sample = [];
+  let visibleCount = 0;
+  let expandedCount = 0;
+  let openPanelCount = 0;
+  let hash = 2166136261;
+  const mix = (str) => {
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+  const isVis = (el, win) => {
+    if (!el || !el.getBoundingClientRect || el.hidden) return false;
+    const st = win.getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity || '1') <= 0.1) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
   const visit = (root) => {
     if (!root) return;
+    const doc = root.ownerDocument || root;
+    const win = doc.defaultView || window;
     for (const el of root.querySelectorAll(SEL)) {
       total++;
       const dis = !!el.disabled || el.getAttribute('aria-disabled') === 'true';
       if (!dis) enabled++;
+      const vis = isVis(el, win);
+      if (vis) visibleCount++;
+      const exp = el.getAttribute('aria-expanded') || '';
+      const sel = el.getAttribute('aria-selected') || '';
+      const isOpen = el.hasAttribute('open');
+      if (exp === 'true' || sel === 'true' || isOpen) expandedCount++;
+      const ctrlId = el.getAttribute('aria-controls') || '';
+      let ctrlOpen = false;
+      if (ctrlId) {
+        const panel = (root.getElementById ? root.getElementById(ctrlId) : null) || (doc.getElementById ? doc.getElementById(ctrlId) : null);
+        ctrlOpen = !!panel && isVis(panel, win);
+        if (ctrlOpen) openPanelCount++;
+      }
       const h = el.getAttribute('href') || '';
       if (h && h !== '#' && !h.toLowerCase().startsWith('javascript:')) realHrefs++;
-      if (sample.length < 25) {
-        sample.push((el.tagName || '') + ':' + (dis ? '0' : '1') + ':' + h.slice(0, 40) + ':' + (el.innerText || el.value || '').trim().slice(0, 20));
+      if (total <= 300) {
+        mix(
+          (el.tagName || '') + ':' + (vis ? '1' : '0') + ':' + (dis ? '0' : '1') + ':' +
+          exp + ':' + sel + ':' + (ctrlOpen ? '1' : '0') + ':' + (isOpen ? '1' : '0') + ':' +
+          (el.getAttribute('data-host') || '') + ':' + (el.getAttribute('data-sealed-link') ? '1' : '0') + ':' +
+          h.slice(0, 40) + ':' + (el.innerText || el.textContent || el.value || '').trim().slice(0, 24) + ';'
+        );
       }
+    }
+    for (const p of root.querySelectorAll(PANEL_SEL)) {
+      if (isVis(p, win)) openPanelCount++;
     }
     for (const node of root.querySelectorAll('*')) {
       if (node.shadowRoot) visit(node.shadowRoot);
     }
   };
   visit(document);
-  return total + '|' + enabled + '|' + realHrefs + '|' + sample.join(';');
+  return total + '|' + enabled + '|' + realHrefs + '|' + visibleCount + '|' + expandedCount + '|' + openPanelCount + '|' + (hash >>> 0).toString(16);
 }"""
 
 
@@ -272,6 +363,8 @@ class FollowResult:
     plugin_provider: str | None = None
     resume_state: dict[str, Any] | None = None
     captcha_evidence: str = ""
+    gated: bool = False
+    outcome: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
@@ -319,6 +412,86 @@ def _rejection_sort_key(entry: dict[str, Any]) -> tuple[int, int]:
     return (1, 0)
 
 
+def _normalize_hint_text(value: Any) -> str:
+    cleaned = _INVISIBLE_CHARS_RE.sub("", str(value or ""))
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _control_key(cand: dict[str, Any]) -> str:
+    """Stable identity key distinguishing revealed mirror/sealed controls from same-label triggers."""
+    href = cand.get("href") or ""
+    text = cand.get("text") or ""
+    if href and not _is_placeholder_href(href):
+        return f"{href}|{text}"
+    extra: list[str] = []
+    if cand.get("id"):
+        extra.append(f"id:{cand['id']}")
+    if cand.get("data_host"):
+        extra.append(f"host:{str(cand['data_host']).strip().lower()}")
+    if cand.get("data_sealed_link"):
+        extra.append("sealed:1")
+    if extra:
+        return f"{href}|{text}|{'|'.join(extra)}"
+    return f"{href}|{text}"
+
+
+def _trigger_signature(cand: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
+    classes = tuple(sorted({str(c).strip().lower() for c in (cand.get("classes") or []) if str(c).strip()}))
+    return (str(cand.get("id") or "").strip(), _normalize_hint_text(cand.get("text")), classes)
+
+
+def _is_clicked_trigger(
+    cand: dict[str, Any],
+    clicked_triggers: set[tuple[str, str, tuple[str, ...]]] | None,
+) -> bool:
+    if not clicked_triggers:
+        return False
+    sig = _trigger_signature(cand)
+    if sig in clicked_triggers:
+        return True
+    elem_id, _norm_text, norm_classes = sig
+    if elem_id and any(t_id == elem_id for t_id, _, _ in clicked_triggers):
+        return True
+    if norm_classes and (
+        cand.get("aria_expanded") == "true"
+        or cand.get("aria_selected") == "true"
+        or cand.get("controls_open")
+    ):
+        if any(t_classes == norm_classes for _, _, t_classes in clicked_triggers):
+            return True
+    return False
+
+
+def _hint_near_misses(candidates: list[dict[str, Any]], hint: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Collect a small sample of near-miss candidates explaining why a hint did not match."""
+    if not hint:
+        return []
+    hint_id = str(hint.get("element_id") or "").strip()
+    hint_text = _normalize_hint_text(hint.get("text"))
+    hint_classes = {str(c).strip().lower() for c in (hint.get("classes") or []) if str(c).strip()}
+    specific_classes = {c for c in hint_classes if c not in _GENERIC_CLASSES and len(c) >= 4}
+    hits: list[dict[str, Any]] = []
+    for c in candidates:
+        cand_text = _normalize_hint_text(c.get("text"))
+        cand_classes = {str(cl).strip().lower() for cl in (c.get("classes") or []) if str(cl).strip()}
+        if (
+            (hint_id and c.get("id") == hint_id)
+            or (specific_classes and specific_classes.intersection(cand_classes))
+            or (hint_text and cand_text and (hint_text in cand_text or cand_text in hint_text))
+        ):
+            hits.append({
+                "tag": c.get("tag"),
+                "id": c.get("id") or "",
+                "text": (c.get("text") or "")[:60],
+                "classes": list(c.get("classes") or [])[:6],
+                "visible": bool(c.get("visible")),
+                "disabled": bool(c.get("disabled")),
+            })
+            if len(hits) >= 5:
+                break
+    return hits
+
+
 def _match_hint(
     candidates: list[dict[str, Any]],
     hint: dict[str, Any] | None,
@@ -329,77 +502,136 @@ def _match_hint(
     if not hint:
         return None
     hint_id = str(hint.get("element_id") or "").strip()
-    hint_text = re.sub(r"\s+", " ", str(hint.get("text") or "")).strip().lower()
+    hint_text = _normalize_hint_text(hint.get("text"))
     hint_tag = str(hint.get("tag") or "").strip().lower()
-    hint_classes = {str(c).strip() for c in (hint.get("classes") or []) if str(c).strip()}
+    hint_classes = {str(c).strip().lower() for c in (hint.get("classes") or []) if str(c).strip()}
+    specific_classes = {c for c in hint_classes if c not in _GENERIC_CLASSES and len(c) >= 4}
+    hint_words = {w for w in re.findall(r"[a-z0-9]{4,}", hint_text)}
+    hint_compact = hint_text.replace(" ", "")
 
     eligible = [
         c for c in candidates
         if c.get("visible") and not c.get("disabled")
-        and f"{c['href']}|{c['text']}" not in tried
-        and not (c["href"] and c["href"] in blocked)
+        and _control_key(c) not in tried
+        and not (
+            not (c.get("data_host") or c.get("data_sealed_link"))
+            and f"{c.get('href') or ''}|{c.get('text') or ''}" in tried
+        )
+        and not ((c.get("href") or "") and (c.get("href") or "") in blocked)
     ]
     if hint.get("link_key"):
         eligible = [c for c in eligible if c.get("link_key") == hint["link_key"]]
     if hint.get("href"):
-        eligible = [c for c in eligible if c["href"] == hint["href"]]
+        eligible = [c for c in eligible if (c.get("href") or "") == hint["href"]]
         if len(eligible) == 1:
             cand = eligible[0]
-            cand["_key"] = f"{cand['href']}|{cand['text']}"
+            cand["_key"] = _control_key(cand)
             return cand
     if hint_id:
         for cand in eligible:
             if cand.get("id") == hint_id:
-                cand["_key"] = f"{cand['href']}|{cand['text']}"
+                cand["_key"] = _control_key(cand)
                 return cand
-    if not hint_text:
+    if not hint_text and not specific_classes:
         return None
 
     best_match: dict[str, Any] | None = None
-    best_rank = (-1, -1)
+    best_rank = (-1, -1, -1, -1)
+    ambiguous = False
     for cand in eligible:
-        cand_text = re.sub(r"\s+", " ", str(cand.get("text") or "")).strip().lower()
-        if cand_text != hint_text:
+        cand_text = _normalize_hint_text(cand.get("text"))
+        cand_classes = {str(cl).strip().lower() for cl in (cand.get("classes") or []) if str(cl).strip()}
+        tag_ok = 1 if (hint_tag and (cand.get("tag") or "").lower() == hint_tag) else 0
+        class_overlap = len(hint_classes.intersection(cand_classes))
+        all_classes = 1 if (hint_classes and hint_classes.issubset(cand_classes)) else 0
+        tier = 0
+        if hint_text and cand_text == hint_text:
+            tier = 3
+        elif hint_text and cand_text and (
+            (hint_compact and cand_text.replace(" ", "") == hint_compact)
+            or (min(len(hint_text), len(cand_text)) >= 60 and (cand_text.startswith(hint_text) or hint_text.startswith(cand_text)))
+            or (
+                tag_ok
+                and (class_overlap > 0 or not hint_classes)
+                and len(hint_text) >= 4
+                and re.search(rf"(?<!\w){re.escape(hint_text)}(?!\w)", cand_text) is not None
+            )
+        ):
+            tier = 2
+        elif (
+            specific_classes
+            and (not hint_tag or tag_ok)
+            and specific_classes.issubset(cand_classes)
+            and (not hint_words or bool(hint_words.intersection(re.findall(r"[a-z0-9]{4,}", cand_text))))
+        ):
+            tier = 1
+        if tier == 0:
             continue
-        tag_ok = 1 if (hint_tag and cand.get("tag") == hint_tag) else 0
-        class_overlap = len(hint_classes.intersection(cand.get("classes") or []))
-        rank = (tag_ok, class_overlap)
+        rank = (tier, tag_ok, class_overlap, all_classes)
         if rank > best_rank:
             best_rank = rank
             best_match = cand
-        elif rank == best_rank and best_match is not None and cand["href"] != best_match["href"]:
-            best_match = None
-    if best_match is not None:
-        best_match["_key"] = f"{best_match['href']}|{best_match['text']}"
+            ambiguous = False
+        elif rank == best_rank and best_match is not None:
+            same_href = (cand.get("href") or "") == (best_match.get("href") or "")
+            if tier == 1:
+                same_ident = (
+                    same_href
+                    and _normalize_hint_text(cand.get("text")) == _normalize_hint_text(best_match.get("text"))
+                    and (cand.get("id") or "") == (best_match.get("id") or "")
+                    and (cand.get("data_host") or "") == (best_match.get("data_host") or "")
+                )
+                if not same_ident:
+                    ambiguous = True
+            elif not same_href:
+                ambiguous = True
+    if ambiguous or best_match is None:
+        return None
+    best_match["_key"] = _control_key(best_match)
     return best_match
 
 
-def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], blocked: set[str]) -> tuple[dict | None, list[dict]]:
+def pick(
+    candidates: list[dict[str, Any]],
+    page_url: str,
+    tried: set[str],
+    blocked: set[str],
+    *,
+    clicked_triggers: set[tuple[str, str, tuple[str, ...]]] | None = None,
+) -> tuple[dict | None, list[dict]]:
     """The best candidate to click, and every other one with why it was passed over."""
     eligible = []
     rejected = []
     for cand in candidates:
-        label = cand["text"] or cand["href"] or cand["id"] or cand["tag"]
-        key = f"{cand['href']}|{cand['text']}"
+        href = cand.get("href") or ""
+        text = cand.get("text") or ""
+        label = text or href or cand.get("id") or cand.get("tag") or ""
+        key = _control_key(cand)
+        legacy_key = f"{href}|{text}"
+        already_tried = key in tried or (
+            not (cand.get("data_host") or cand.get("data_sealed_link")) and legacy_key in tried
+        )
         if not cand["visible"]:
             reason = "hidden"
         elif cand.get("disabled"):
             reason = "disabled"
-        elif re.search(r"/(?:tag|category|author)/", urllib.parse.urlsplit(cand["href"]).path, re.I):
+        elif re.search(r"/(?:tag|category|author)/", urllib.parse.urlsplit(href).path, re.I):
             reason = "taxonomy navigation"
-        elif key in tried:
+        elif already_tried:
             reason = "already clicked"
-        elif cand["href"] and cand["href"] in blocked:
+        elif _is_clicked_trigger(cand, clicked_triggers):
+            reason = "already clicked trigger"
+        elif href and href in blocked:
             reason = "ad (filter lists)"
         elif _is_social_candidate(cand):
             reason = "social/community link"
-        elif cand.get("dom_region") in {"aside", "header", "footer"} and not cand["href"] and (
-            free_download_button(cand["tag"], cand["text"], cand["classes"])
+        elif cand.get("dom_region") in {"aside", "header", "footer"} and not href and (
+            free_download_button(cand["tag"], text, cand["classes"])
             or (
                 cand["tag"] in {"button", "input"}
                 and not {"locked", "disabled", "premium"}.intersection(cand.get("classes") or [])
                 and any("download" in c.lower() for c in (cand.get("classes") or []))
-                and _STEP_WORDS.search(cand["text"])
+                and _STEP_WORDS.search(text)
             )
         ):
             eligible.append(cand)
@@ -409,7 +641,7 @@ def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], block
         else:
             eligible.append(cand)
             continue
-        rejected.append({"text": label[:60], "url": cand["href"], "reason": reason})
+        rejected.append({"text": label[:60], "url": href, "reason": reason})
 
     # Score the page in one native batch. DOM scoring sorts and deduplicates,
     # so keep click identities (frame, index and area) on the original objects.
@@ -427,6 +659,7 @@ def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], block
         host = ElementScorer.extract_host(href)
         local = host == source or not host
         declared = is_declared_file_step(page_url, href, text)
+        is_mirror_control = bool(cand.get("data_host") or cand.get("data_sealed_link"))
         if not item or item.is_chrome:
             reason = "filtered by page ranker"
         elif item.file_kind in {"pictures", "checksums"} or item.payload_role == "page_media":
@@ -444,6 +677,8 @@ def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], block
                 f"{text} {urllib.parse.urlsplit(href).path} {urllib.parse.urlsplit(href).query}"
             ):
                 score += STEP_BONUS
+            elif is_mirror_control or is_mirror_cta_label(text):
+                score += STEP_BONUS
             if score >= MIN_SCORE:
                 choices.append((score, cand))
                 continue
@@ -454,7 +689,7 @@ def pick(candidates: list[dict[str, Any]], page_url: str, tried: set[str], block
     if choices:
         choices.sort(key=lambda pair: (pair[0], pair[1]["area"]), reverse=True)
         top, best = choices[0]
-        best["_key"] = f"{best['href']}|{best['text']}"
+        best["_key"] = _control_key(best)
         for score, cand in choices[1:]:
             rejected.append({"text": cand["text"][:60], "url": cand["href"],
                              "reason": f"outscored ({score} <= {top})"})
@@ -525,27 +760,127 @@ def _is_placeholder_href(href: str) -> bool:
     return bool(parsed.fragment == "" and h.endswith("#"))
 
 
+def _strip_cf_challenge_params(url: str) -> str:
+    """Remove transient Cloudflare challenge query tokens while preserving real query params."""
+    if not url or "__cf_chl_" not in url:
+        return url
+    parts = urllib.parse.urlsplit(url)
+    kept = [
+        (k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if k.lower() not in _CF_CHALLENGE_QUERY_KEYS and not k.lower().startswith("__cf_chl_")
+    ]
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(kept), parts.fragment))
+
+
+def _is_challenge_interstitial_url(url: str) -> bool:
+    if not url or "__cf_chl_" not in url:
+        return False
+    parts = urllib.parse.urlsplit(url)
+    return any(
+        k.lower() in _CF_CHALLENGE_QUERY_KEYS or k.lower().startswith("__cf_chl_")
+        for k, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    )
+
+
+async def _read_body_text(page: Any, *, limit: int = 2000) -> str:
+    try:
+        text = await page.evaluate(f"() => (document.body && document.body.innerText || '').slice(0, {limit})")
+        return text if isinstance(text, str) else ""
+    except Exception:
+        return ""
+
+
 def _is_download_like_control(cand: dict[str, Any]) -> bool:
+    if cand.get("data_host") or cand.get("data_sealed_link"):
+        return True
     text = (cand.get("text") or "").strip()
-    if text and (_STEP_WORDS.search(text) or "download" in text.lower()):
+    if text and (_STEP_WORDS.search(text) or "download" in text.lower() or is_mirror_cta_label(text)):
         return True
     ident = f"{cand.get('id') or ''} {' '.join(cand.get('classes') or [])}".lower()
     return "download" in ident
 
 
 def _candidates_fingerprint(candidates: list[dict[str, Any]]) -> str:
-    """Stable hash of visible candidates on the page for loop detection."""
+    """Stable hash of visible candidates (including expansion and mirror attrs) for loop detection."""
     parts: list[str] = []
     for c in candidates:
         if not c.get("visible"):
             continue
         parts.append(
-            f"{c.get('tag','')}|{c.get('text','')[:40]}|{c.get('href','')[:80]}|"
-            f"{int(bool(c.get('disabled')))}|{c.get('frame_index', -1)}|{int(bool(c.get('in_shadow')))}"
+            f"{c.get('tag','')}|{c.get('id','')}|{c.get('text','')[:40]}|{c.get('href','')[:80]}|"
+            f"{int(bool(c.get('disabled')))}|{c.get('aria_expanded','')}|{c.get('aria_selected','')}|"
+            f"{int(bool(c.get('controls_open')))}|{int(bool(c.get('open_attr')))}|{c.get('role','')}|"
+            f"{c.get('data_host','')}|{int(bool(c.get('data_sealed_link')))}|"
+            f"{c.get('frame_index', -1)}|{int(bool(c.get('in_shadow')))}"
         )
     parts.sort()
-    raw = "\n".join(parts[:60]).encode("utf-8", errors="ignore")
+    raw = "\n".join(parts).encode("utf-8", errors="ignore")
     return hashlib.sha1(raw).hexdigest()[:16]
+
+
+def _detect_expansion_reason(prev_cands: list[dict[str, Any]], cur_cands: list[dict[str, Any]]) -> str:
+    prev_vis = {_control_key(c) for c in prev_cands if c.get("visible")}
+    cur_vis = [c for c in cur_cands if c.get("visible")]
+    for c in cur_vis:
+        if _control_key(c) not in prev_vis:
+            if c.get("data_host") or c.get("data_sealed_link"):
+                return "revealed_mirror_control"
+            if c.get("role") in {"menuitem", "tab"}:
+                return "revealed_menu_item"
+            return "new_visible_control"
+    prev_states = {
+        _control_key(c): (c.get("aria_expanded", ""), c.get("aria_selected", ""), bool(c.get("controls_open")), bool(c.get("open_attr")))
+        for c in prev_cands
+    }
+    for c in cur_vis:
+        state = (c.get("aria_expanded", ""), c.get("aria_selected", ""), bool(c.get("controls_open")), bool(c.get("open_attr")))
+        if prev_states.get(_control_key(c)) != state:
+            if state[0] == "true" or state[2]:
+                return "aria_expanded"
+            if state[1] == "true":
+                return "aria_selected"
+            return "state_changed"
+    return "dom_fp_changed"
+
+
+async def _wait_post_click_mutation(
+    page: Any,
+    initial_url: str,
+    prev_cands: list[dict[str, Any]],
+    prev_dom_fp: str,
+    *,
+    poll_interval: float = 0.1,
+    timeout: float = POST_CLICK_SETTLE_WAIT,
+    found_event: asyncio.Event | None = None,
+    popup_event: asyncio.Event | None = None,
+    popup_blocked_event: asyncio.Event | None = None,
+) -> tuple[list[dict[str, Any]] | None, str, str]:
+    """Give JS accordions/menus/tabs/popups a bounded settle window before declaring a loop."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if found_event is not None and found_event.is_set():
+            return None, prev_dom_fp, ""
+        if popup_event is not None and popup_event.is_set():
+            return None, prev_dom_fp, "popup_opened"
+        if popup_blocked_event is not None and popup_blocked_event.is_set():
+            return None, prev_dom_fp, "popup_blocked"
+        await asyncio.sleep(poll_interval)
+        if found_event is not None and found_event.is_set():
+            return None, prev_dom_fp, ""
+        if popup_event is not None and popup_event.is_set():
+            return None, prev_dom_fp, "popup_opened"
+        if popup_blocked_event is not None and popup_blocked_event.is_set():
+            return None, prev_dom_fp, "popup_blocked"
+        cur_url = getattr(page, "url", initial_url)
+        cur_cands = await _safe_candidates(page)
+        if urllib.parse.urldefrag(cur_url).url != urllib.parse.urldefrag(initial_url).url:
+            return cur_cands, _candidates_fingerprint(cur_cands), "url_changed"
+        if not cur_cands:
+            continue
+        cur_fp = _candidates_fingerprint(cur_cands)
+        if cur_fp != prev_dom_fp:
+            return cur_cands, cur_fp, _detect_expansion_reason(prev_cands, cur_cands)
+    return None, prev_dom_fp, ""
 
 
 async def _safe_candidates(page: Any) -> list[dict[str, Any]]:
@@ -660,6 +995,7 @@ async def _wait_countdown(
     poll_interval: float = 0.5,
     max_wait: float = COUNTDOWN_WAIT,
     found_event: asyncio.Event | None = None,
+    button_hint: dict[str, Any] | None = None,
 ) -> None:
     """Wait out countdowns, auto-downloads, or brief browser checks, exiting early on unlock or file capture."""
     if found_event is not None and found_event.is_set():
@@ -687,7 +1023,27 @@ async def _wait_countdown(
         else:
             initial_ready.add(((c.get("text") or "").strip().lower(), (c.get("href") or "").strip()))
 
+    # Incidental "10 seconds" prose in a game description must not stall for 45s
+    # when the user-clicked download control is already visible and enabled.
+    if (wait_kind == "countdown" and not locked_ids and button_hint
+            and _match_hint(initial_cands, button_hint, set(), set()) is not None):
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="engine:button_follower",
+            message="[FOLLOW_COUNTDOWN_SKIPPED] hinted control already enabled",
+            context={"page": getattr(page, "url", ""), "wait_kind": wait_kind},
+            tier="engine",
+        )
+        return
+
     effective_wait = max_wait if wait_kind == "countdown" else min(max_wait, _AUTOSTART_MAX_WAIT)
+    telemetry_bus.record(
+        level="INFO",
+        subsystem="engine:button_follower",
+        message=f"[FOLLOW_COUNTDOWN_WAIT] {wait_kind} up to {effective_wait:.0f}s",
+        context={"page": getattr(page, "url", ""), "wait_kind": wait_kind, "locked_count": len(locked_ids), "effective_wait": effective_wait},
+        tier="engine",
+    )
     deadline = time.monotonic() + effective_wait
     while time.monotonic() < deadline:
         if found_event is not None and found_event.is_set():
@@ -790,6 +1146,19 @@ async def _probe(page: Any, request: Any) -> str | None:
     return await asyncio.to_thread(inspect_response)
 
 
+async def _capture_trace_html(page: Any) -> str:
+    content_fn = getattr(page, "content", None)
+    if not callable(content_fn):
+        return ""
+    try:
+        res = content_fn()
+        if asyncio.iscoroutine(res):
+            res = await asyncio.wait_for(res, timeout=2.5)
+        return res if isinstance(res, str) else ""
+    except Exception:
+        return ""
+
+
 async def follow(
     page: Any,
     start_url: str,
@@ -803,18 +1172,27 @@ async def follow(
     from .browser_solver import hide_ads, list_verdicts
 
     result = FollowResult(start_url=start_url)
+    trace = ExploreTraceSession("follow", start_url, extra={"button_hint": button_hint})
     found: dict[str, Any] = {}
     found_event = asyncio.Event()
     popup_event = asyncio.Event()
+    popup_blocked_event = asyncio.Event()
+    popups_blocked_count = 0
+    ads_blocked_count = 0
     pending_popups: list[Any] = []
     attached_page_ids: set[int] = set()
     cleanups: list[tuple[Any, str, Any]] = []
     bg_tasks: set[asyncio.Task[Any]] = set()
     active_page = page
     started = False
+    follow_ctx = contextvars.copy_context()
 
     def _spawn(coro: Any) -> None:
-        task = asyncio.ensure_future(coro)
+        loop = asyncio.get_running_loop()
+        try:
+            task = loop.create_task(coro, context=follow_ctx.copy())
+        except TypeError:
+            task = asyncio.ensure_future(coro)
         bg_tasks.add(task)
         task.add_done_callback(bg_tasks.discard)
 
@@ -844,8 +1222,10 @@ async def follow(
         blocked_request = list_verdicts(target_page, blocker, start_url)
 
         async def route_handler(route: Any) -> None:
+            nonlocal ads_blocked_count
             request = route.request
-            if await blocked_request(request):
+            if is_ad_domain(request.url) or await blocked_request(request):
+                ads_blocked_count += 1
                 await route.abort("blockedbyclient")
                 return
             if started and request.is_navigation_request() and request.frame == target_page.main_frame:
@@ -951,6 +1331,7 @@ async def follow(
             cleanups.append((target_page, "response", on_response))
 
     async def _handle_popup(new_page: Any) -> None:
+        nonlocal popups_blocked_count
         if new_page is active_page:
             return
         if (not getattr(new_page, "url", "") or new_page.url == "about:blank") and hasattr(new_page, "wait_for_load_state"):
@@ -959,24 +1340,31 @@ async def follow(
             except Exception:
                 pass
         popup_url = getattr(new_page, "url", "") or ""
-        if blocker is not None and popup_url:
-            try:
-                blocked_set = await asyncio.to_thread(blocker.blocked_urls, [popup_url])
-            except Exception:
-                blocked_set = set()
-            if popup_url in blocked_set:
-                telemetry_bus.record(
-                    level="INFO",
-                    subsystem="engine:button_follower",
-                    message=f"[FOLLOW_POPUP_BLOCKED] {popup_url}",
-                    context={"popup_url": popup_url},
-                    tier="engine",
-                )
+        is_blocked_popup = False
+        if popup_url:
+            if is_ad_domain(popup_url):
+                is_blocked_popup = True
+            elif blocker is not None:
                 try:
-                    await new_page.close()
+                    blocked_set = await asyncio.to_thread(blocker.blocked_urls, [popup_url])
                 except Exception:
-                    pass
-                return
+                    blocked_set = set()
+                is_blocked_popup = popup_url in blocked_set
+        if is_blocked_popup:
+            popups_blocked_count += 1
+            telemetry_bus.record(
+                level="INFO",
+                subsystem="engine:button_follower",
+                message=f"[FOLLOW_POPUP_BLOCKED] {popup_url}",
+                context={"popup_url": popup_url, "blocked_count": popups_blocked_count},
+                tier="engine",
+            )
+            try:
+                await new_page.close()
+            except Exception:
+                pass
+            popup_blocked_event.set()
+            return
         telemetry_bus.record(
             level="INFO",
             subsystem="engine:button_follower",
@@ -998,9 +1386,33 @@ async def follow(
 
     try:
         await _attach_page_listeners(active_page)
-        await active_page.goto(start_url, wait_until="domcontentloaded")
+        nav_started = time.monotonic()
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="engine:button_follower",
+            message=f"[FOLLOW_START] navigating to {start_url}",
+            context={"url": start_url, "has_hint": bool(button_hint)},
+            tier="engine",
+        )
+        await asyncio.wait_for(active_page.goto(start_url, wait_until="domcontentloaded"), timeout=30.0)
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="engine:button_follower",
+            message=f"[FOLLOW_NAV_DONE] loaded in {(time.monotonic() - nav_started) * 1000:.0f}ms",
+            context={"final_url": active_page.url, "duration_ms": round((time.monotonic() - nav_started) * 1000, 1)},
+            tier="engine",
+        )
         started = True
         attempts: dict[str, set[str]] = {}
+        clicked_triggers: dict[str, set[tuple[str, str, tuple[str, ...]]]] = {}
+        popunder_retried: set[tuple[str, tuple[str, str, tuple[str, ...]]]] = set()
+        pending_popunder_retry: tuple[str, dict[str, Any]] | None = None
+        last_click_page_key: str | None = None
+        last_click_cands: list[dict[str, Any]] = []
+        last_click_best: dict[str, Any] | None = None
+        last_click_hint_used = False
+        last_click_blocked_before = 0
+        switched_from_popup = False
         visited: set[str] = set()
         visited_states: set[tuple[str, str]] = set()
         backtrack_stack: list[str] = []
@@ -1022,6 +1434,8 @@ async def follow(
                 )
                 break
             if is_monetized_gate_host(active_page.url):
+                result.gated = True
+                result.outcome = "monetized_ad_gate"
                 result.error = "Open this link in your browser to complete the ad step."
                 result.hops.append(Step(active_page.url, active_page.url, "monetized_ad_gate"))
                 telemetry_bus.record(level="INFO", subsystem="engine:button_follower",
@@ -1052,10 +1466,18 @@ async def follow(
                 break
             if blocker is not None:
                 await hide_ads(active_page, blocker)
-            await _wait_countdown(active_page, found_event=found_event)
+            await _wait_countdown(active_page, found_event=found_event, button_hint=button_hint if step_idx == 0 else None)
             if found:
                 break
             candidates = await active_page.evaluate(_CANDIDATES)
+            if switched_from_popup and not candidates and not _is_challenge_interstitial_url(active_page.url):
+                pop_deadline = time.monotonic() + POST_CLICK_SETTLE_WAIT
+                while time.monotonic() < pop_deadline and not candidates and not found_event.is_set():
+                    await asyncio.sleep(0.1)
+                    if _is_challenge_interstitial_url(active_page.url):
+                        break
+                    candidates = await _safe_candidates(active_page)
+            switched_from_popup = False
             if (step_idx == 0 and button_hint and button_hint.get("tag") == "button"
                     and button_hint.get("text") and hasattr(active_page, "get_by_role")
                     and not _match_hint(candidates, button_hint, set(), set())):
@@ -1072,34 +1494,125 @@ async def follow(
             page_key = urllib.parse.urldefrag(active_page.url).url
             dom_fp = _candidates_fingerprint(candidates)
             state_key = (page_key, dom_fp)
-            if not just_backtracked and state_key in visited_states:
-                telemetry_bus.record(
-                    level="INFO",
-                    subsystem="engine:button_follower",
-                    message=f"[FOLLOW_LOOP_DETECTED] {active_page.url}",
-                    context={"page": active_page.url, "dom_fp": dom_fp, "backtrack_depth": len(backtrack_stack)},
-                    tier="engine",
-                )
-                if backtrack_stack:
-                    previous = backtrack_stack.pop()
-                    if urllib.parse.urldefrag(previous).url != page_key:
-                        result.hops.append(Step(active_page.url, previous, "backtrack (loop detected)"))
-                        await active_page.goto(previous, wait_until="domcontentloaded")
-                        just_backtracked = True
+            retrying_popunder_here = pending_popunder_retry is not None and pending_popunder_retry[0] == page_key
+            if not just_backtracked and not retrying_popunder_here and state_key in visited_states:
+                if page_key == last_click_page_key and last_click_cands and not found:
+                    wait_started = time.monotonic()
+                    expanded_cands, expanded_fp, expand_reason = await _wait_post_click_mutation(
+                        active_page,
+                        active_page.url,
+                        last_click_cands,
+                        dom_fp,
+                        found_event=found_event,
+                        popup_event=popup_event,
+                        popup_blocked_event=popup_blocked_event,
+                    )
+                    if found:
+                        break
+                    if expand_reason == "popup_opened" and pending_popups:
+                        active_page = pending_popups.pop()
+                        if not pending_popups:
+                            popup_event.clear()
+                        switched_from_popup = True
+                        telemetry_bus.record(
+                            level="INFO",
+                            subsystem="engine:button_follower",
+                            message=f"[FOLLOW_POPUP_FOLLOWED_LATE] {active_page.url}",
+                            context={"popup_url": active_page.url, "waited_ms": round((time.monotonic() - wait_started) * 1000, 1)},
+                            tier="engine",
+                        )
                         continue
-                else:
-                    result.error = "loop detected with no remaining alternatives"
-                    break
+                    if (
+                        expand_reason == "popup_blocked"
+                        and last_click_best is not None
+                        and popups_blocked_count > last_click_blocked_before
+                        and (_is_download_like_control(last_click_best) or last_click_hint_used)
+                    ):
+                        late_sig = _trigger_signature(last_click_best)
+                        late_retry_key = (page_key, late_sig)
+                        if late_retry_key not in popunder_retried:
+                            popunder_retried.add(late_retry_key)
+                            pending_popunder_retry = (page_key, dict(last_click_best))
+                            retrying_popunder_here = True
+                            telemetry_bus.record(
+                                level="INFO",
+                                subsystem="engine:button_follower",
+                                message=f"[FOLLOW_POPUNDER_RETRY] {active_page.url} -> {last_click_best['text'][:40] or last_click_best['id'] or 'button'}",
+                                context={
+                                    "page": active_page.url,
+                                    "control": last_click_best["text"][:60],
+                                    "blocked_popups": popups_blocked_count - last_click_blocked_before,
+                                    "retry_attempt": 1,
+                                    "late": True,
+                                },
+                                tier="engine",
+                            )
+                    elif expanded_cands is not None and (
+                        urllib.parse.urldefrag(active_page.url).url != page_key or expanded_fp != dom_fp
+                    ):
+                        telemetry_bus.record(
+                            level="INFO",
+                            subsystem="engine:button_follower",
+                            message=f"[FOLLOW_DOM_EXPANDED] {active_page.url} ({expand_reason})",
+                            context={
+                                "page": active_page.url,
+                                "reason": expand_reason,
+                                "prev_dom_fp": dom_fp,
+                                "dom_fp": expanded_fp,
+                                "waited_ms": round((time.monotonic() - wait_started) * 1000, 1),
+                            },
+                            tier="engine",
+                        )
+                        candidates = expanded_cands
+                        page_key = urllib.parse.urldefrag(active_page.url).url
+                        dom_fp = expanded_fp
+                        state_key = (page_key, dom_fp)
+                if not retrying_popunder_here and state_key in visited_states:
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:button_follower",
+                        message=f"[FOLLOW_LOOP_DETECTED] {active_page.url}",
+                        context={"page": active_page.url, "dom_fp": dom_fp, "backtrack_depth": len(backtrack_stack)},
+                        tier="engine",
+                    )
+                    if backtrack_stack:
+                        previous = backtrack_stack.pop()
+                        if urllib.parse.urldefrag(previous).url != page_key:
+                            result.hops.append(Step(active_page.url, previous, "backtrack (loop detected)"))
+                            await active_page.goto(previous, wait_until="domcontentloaded")
+                            just_backtracked = True
+                            continue
+                    else:
+                        result.error = "loop detected with no remaining alternatives"
+                        break
             just_backtracked = False
             visited.add(page_key)
             visited_states.add(state_key)
             tried = attempts.setdefault(page_key, set())
-            hrefs = [c["href"] for c in candidates if c["href"]]
+            page_triggers = clicked_triggers.setdefault(page_key, set())
+            hrefs = [c["href"] for c in candidates if c.get("href")]
             blocked = await asyncio.to_thread(blocker.blocked_urls, hrefs) if blocker is not None and hrefs else set()
             hint_used = False
+            is_popunder_retry = False
             best: dict[str, Any] | None = None
             rejected: list[dict[str, Any]] = []
-            if step_idx == 0 and button_hint:
+            if retrying_popunder_here and pending_popunder_retry is not None:
+                _, retry_cand = pending_popunder_retry
+                pending_popunder_retry = None
+                retry_hint = {
+                    "element_id": retry_cand.get("id") or "",
+                    "tag": retry_cand.get("tag") or "",
+                    "text": retry_cand.get("text") or "",
+                    "classes": list(retry_cand.get("classes") or []),
+                    "href": retry_cand.get("href") or "",
+                    "link_key": retry_cand.get("link_key") or "",
+                }
+                best = _match_hint(candidates, retry_hint, set(), blocked)
+                if best is not None:
+                    is_popunder_retry = True
+            elif pending_popunder_retry is not None:
+                pending_popunder_retry = None
+            if best is None and step_idx == 0 and button_hint:
                 best = _match_hint(candidates, button_hint, tried, blocked)
                 if best is not None:
                     hint_used = True
@@ -1115,24 +1628,93 @@ async def follow(
                         level="INFO",
                         subsystem="engine:button_follower",
                         message=f"[FOLLOW_HINT_MISSED] {active_page.url}",
-                        context={"page": active_page.url, "hint": button_hint, "candidates": len(candidates)},
+                        context={
+                            "page": active_page.url,
+                            "hint": button_hint,
+                            "candidates": len(candidates),
+                            "near_misses": _hint_near_misses(candidates, button_hint),
+                        },
                         tier="engine",
                     )
                     result.error = "The selected control changed. Refresh Explore and select it again."
                     break
             if best is None:
                 for cand in candidates:
-                    href = cand["href"]
+                    href = cand.get("href") or ""
                     if href and urllib.parse.urldefrag(href).url in visited and urllib.parse.urldefrag(href).url != page_key:
-                        tried.add(f"{href}|{cand['text']}")
-                best, rejected = pick(candidates, active_page.url, tried, blocked)
+                        tried.add(_control_key(cand))
+                best, rejected = pick(candidates, active_page.url, tried, blocked, clicked_triggers=page_triggers)
             result.rejected.extend(r | {"page": active_page.url} for r in rejected[:40])
-            telemetry_bus.record(level="INFO", subsystem="engine:button_follower",
-                                 message=f"[FOLLOW_STEP] {active_page.url} -> {best['text'][:40] if best else 'nothing to click'}",
-                                 context={"page": active_page.url, "chosen": best and best["text"], "hint_used": hint_used,
-                                          "candidates": len(candidates), "rejected": rejected[:20]}, tier="engine")
+            step_html = ""
+            if trace.enabled:
+                step_html = await _capture_trace_html(active_page)
+                trace.record_step(
+                    f"hop_{step_idx + 1}",
+                    url=active_page.url,
+                    html=step_html,
+                    candidates=candidates,
+                    selected=best,
+                    rejected=rejected,
+                    meta={
+                        "step_idx": step_idx,
+                        "hint_used": hint_used,
+                        "popunder_retry": is_popunder_retry,
+                        "ads_blocked": ads_blocked_count,
+                        "popups_blocked": popups_blocked_count,
+                    },
+                )
+            telemetry_bus.record(
+                level="INFO",
+                subsystem="engine:button_follower",
+                message=f"[FOLLOW_STEP] {active_page.url} -> {best['text'][:40] if best else 'nothing to click'}",
+                context={
+                    "page": active_page.url,
+                    "chosen": best and best["text"],
+                    "hint_used": hint_used,
+                    "popunder_retry": is_popunder_retry,
+                    "candidates": len(candidates),
+                    "rejected": rejected[:20],
+                },
+                tier="engine",
+            )
             if best is None:
                 if step_idx > 0 and not found_event.is_set():
+                    is_cf_url = _is_challenge_interstitial_url(active_page.url)
+                    body_text = "" if candidates else await _read_body_text(active_page)
+                    is_gate_interstitial = is_cf_url or (not candidates and _match_wait_kind(body_text) == "browser_wait")
+                    if is_gate_interstitial:
+                        clean_url = _strip_cf_challenge_params(active_page.url)
+                        gate_provider = match_dedicated_plugin(plugins, clean_url)
+                        if gate_provider:
+                            result.plugin_provider = gate_provider
+                            result.final_url = clean_url
+                            result.hops.append(Step(active_page.url, clean_url, f"plugin_handoff:{gate_provider}"))
+                            telemetry_bus.record(
+                                level="INFO",
+                                subsystem="engine:button_follower",
+                                message=f"[FOLLOW_PLUGIN_HANDOFF] {clean_url} -> {gate_provider}",
+                                context={"page": clean_url, "plugin_provider": gate_provider, "step": step_idx},
+                                tier="engine",
+                            )
+                            break
+                        result.final_url = clean_url
+                        result.gated = True
+                        result.outcome = "redirect_to_gate"
+                        result.error = None
+                        result.hops.append(Step(active_page.url, clean_url, "redirect_to_gate"))
+                        telemetry_bus.record(
+                            level="INFO",
+                            subsystem="engine:button_follower",
+                            message=f"[FOLLOW_REDIRECT_TO_GATE] {clean_url}",
+                            context={
+                                "final_url": clean_url,
+                                "cf_challenge_param": is_cf_url,
+                                "candidates": len(candidates),
+                                "step": step_idx,
+                            },
+                            tier="engine",
+                        )
+                        break
                     # Many sites trigger the file via a short post-click setTimeout
                     # (e.g. "If your download does not start automatically, click here")
                     # after hiding the clicked button.
@@ -1148,6 +1730,32 @@ async def follow(
                     await active_page.goto(previous, wait_until="domcontentloaded")
                     just_backtracked = True
                     continue
+                hop_html = step_html or await _capture_trace_html(active_page)
+                mg = classify_monetized_gate(
+                    active_page.url,
+                    hop_html,
+                    candidates=candidates,
+                    blocked_ads=ads_blocked_count,
+                    popups_blocked=popups_blocked_count,
+                )
+                if mg["is_monetized_gate"]:
+                    result.gated = True
+                    result.outcome = "monetized_ad_gate"
+                    result.error = "Open this link in your browser to complete the ad step."
+                    result.hops.append(Step(active_page.url, active_page.url, "monetized_ad_gate"))
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:button_follower",
+                        message=f"[FOLLOW_MONETIZED_GATE] {active_page.url} (score={mg['score']} families={mg['families']})",
+                        context={
+                            "step": step_idx,
+                            "score": mg["score"],
+                            "families": mg["families"],
+                            "features": mg["features"],
+                        },
+                        tier="engine",
+                    )
+                    break
                 result.error = "no download button left on the page"
                 break
             # After the selected control opens a mirror chooser, a dedicated
@@ -1163,34 +1771,102 @@ async def follow(
                                          message="[FOLLOW_LINK_HANDOFF]",
                                          context={"plugin_provider": provider, "step": step_idx}, tier="engine")
                     break
+            trigger_sig = _trigger_signature(best)
             tried.add(best["_key"])
+            page_triggers.add(trigger_sig)
             before = active_page.url
-            if not hint_used and any(r["reason"].startswith("outscored") for r in rejected):
+            last_click_page_key = page_key
+            last_click_cands = candidates
+            last_click_best = best
+            last_click_hint_used = hint_used
+            blocked_before = popups_blocked_count
+            last_click_blocked_before = blocked_before
+            popup_blocked_event.clear()
+            if not hint_used and not is_popunder_retry and any(r["reason"].startswith("outscored") for r in rejected):
                 if before not in backtrack_stack:
                     if len(backtrack_stack) >= MAX_BACKTRACK_BRANCHES:
                         backtrack_stack.pop(0)
                     backtrack_stack.append(before)
             initial_sig = await _get_dom_signature(active_page)
-            # Race 4 signals: page load, file capture (any channel), legitimate popup, or DOM settle.
+            # Race 5 signals: page load, file capture, legitimate popup, DOM settle, or blocked popunder.
             loaded = asyncio.ensure_future(active_page.wait_for_event("load", timeout=10_000))
             got_file = asyncio.ensure_future(found_event.wait())
             got_popup = asyncio.ensure_future(popup_event.wait())
             dom_settled = asyncio.ensure_future(_wait_dom_settle(active_page, before, initial_sig, timeout=10.0))
+            got_popup_blocked = asyncio.ensure_future(popup_blocked_event.wait())
             try:
                 await _click_candidate(active_page, best)
-                await asyncio.wait({loaded, got_file, got_popup, dom_settled}, timeout=11, return_when=asyncio.FIRST_COMPLETED)
+                done, pending = await asyncio.wait(
+                    {loaded, got_file, got_popup, dom_settled, got_popup_blocked},
+                    timeout=11,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                # Initial goto(domcontentloaded) often finishes before the page's own `load` event.
+                # A same-URL `load` must not cancel delayed popups, accordions, or downloads.
+                if (
+                    done == {loaded}
+                    and pending
+                    and urllib.parse.urldefrag(active_page.url).url == page_key
+                ):
+                    done2, pending2 = await asyncio.wait(
+                        {got_file, got_popup, dom_settled, got_popup_blocked},
+                        timeout=POST_CLICK_SETTLE_WAIT,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    done = done2
+                    pending = pending2
+                if done == {got_popup_blocked} and pending:
+                    await asyncio.wait(
+                        {got_file, got_popup, dom_settled},
+                        timeout=POPUNDER_GRACE_SECONDS,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
                 error = None
             except Exception as exc:
                 error = str(exc).splitlines()[0][:160]
             finally:
-                for waiter in (loaded, got_file, got_popup, dom_settled):
+                for waiter in (loaded, got_file, got_popup, dom_settled, got_popup_blocked):
                     waiter.cancel()
-                await asyncio.gather(loaded, got_file, got_popup, dom_settled, return_exceptions=True)
+                await asyncio.gather(loaded, got_file, got_popup, dom_settled, got_popup_blocked, return_exceptions=True)
             if pending_popups:
                 active_page = pending_popups.pop()
                 if not pending_popups:
                     popup_event.clear()
-            result.hops.append(Step(before, found.get("url") or active_page.url, f"clicked “{best['text'][:40] or 'button'}”", error=error))
+                switched_from_popup = True
+                if hasattr(active_page, "wait_for_load_state"):
+                    try:
+                        await active_page.wait_for_load_state("domcontentloaded", timeout=3000)
+                    except Exception:
+                        pass
+            hop_label = f"clicked “{best['text'][:40] or 'button'}”"
+            if is_popunder_retry:
+                hop_label += " (popunder retry)"
+            result.hops.append(Step(before, found.get("url") or active_page.url, hop_label, error=error))
+            retry_key = (page_key, trigger_sig)
+            if (
+                not found
+                and not pending_popups
+                and popups_blocked_count > blocked_before
+                and urllib.parse.urldefrag(active_page.url).url == page_key
+                and (_is_download_like_control(best) or hint_used)
+                and not is_popunder_retry
+                and retry_key not in popunder_retried
+                and step_idx + 1 < max_steps
+            ):
+                popunder_retried.add(retry_key)
+                pending_popunder_retry = (page_key, dict(best))
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:button_follower",
+                    message=f"[FOLLOW_POPUNDER_RETRY] {active_page.url} -> {best['text'][:40] or best['id'] or 'button'}",
+                    context={
+                        "page": active_page.url,
+                        "control": best["text"][:60],
+                        "blocked_popups": popups_blocked_count - blocked_before,
+                        "retry_attempt": 1,
+                    },
+                    tier="engine",
+                )
             if not found:
                 post_provider = match_dedicated_plugin(plugins, active_page.url)
                 if post_provider:
@@ -1221,6 +1897,43 @@ async def follow(
     result.final_url = found.get("url") or result.final_url or active_page.url
     result.direct_url = found.get("url")
     result.filename = found.get("filename")
-    if not result.direct_url and not result.plugin_provider and not result.error and not result.captcha:
+    if not result.direct_url and not result.plugin_provider and not result.error and not result.captcha and not result.gated:
         result.error = f"no file after {max_steps} steps"
+    if trace.enabled:
+        final_html = await _capture_trace_html(active_page)
+        trace_outcome = (
+            result.outcome
+            or ("direct_file" if result.direct_url else "")
+            or ("plugin_handoff" if result.plugin_provider else "")
+            or ("captcha" if result.captcha else "")
+            or ("gated" if result.gated else "")
+            or "stopped"
+        )
+        trace.record_step(
+            "final",
+            url=result.final_url or active_page.url,
+            html=final_html,
+            meta={
+                "direct_url": bool(result.direct_url),
+                "filename": result.filename,
+                "plugin_provider": result.plugin_provider,
+                "captcha": result.captcha,
+                "gated": result.gated,
+                "error": result.error,
+                "hops": len(result.hops),
+            },
+        )
+        trace.finish(
+            outcome=trace_outcome,
+            final_url=result.final_url or active_page.url,
+            summary={
+                "filename": result.filename,
+                "plugin_provider": result.plugin_provider,
+                "captcha": result.captcha,
+                "gated": result.gated,
+                "error": result.error,
+                "hops": len(result.hops),
+                "rejected_total": len(result.rejected),
+            },
+        )
     return result

@@ -80,8 +80,21 @@ fn dispatch_extract(
                 entries,
                 expanded_bytes: expanded,
             };
-            let progress = rpc_out.map(|o| ProgressReporter::new(o, job_id, expanded, total_files));
-            return rarchive_backend::extract(
+            let started = std::time::Instant::now();
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "subsystem": "archive:extract",
+                    "event": "start",
+                    "backend": "rarchive",
+                    "format": format.as_str(),
+                    "job_id": job_id,
+                    "files": total_files,
+                    "expanded_bytes": expanded,
+                })
+            );
+            let progress = rpc_out.map(|o| ProgressReporter::new(o, job_id.clone(), expanded, total_files));
+            let res = rarchive_backend::extract(
                 &mut archive,
                 format,
                 params,
@@ -90,19 +103,62 @@ fn dispatch_extract(
                 output,
                 progress,
             );
+            let dur_ms = (started.elapsed().as_secs_f64() * 1000.0).round();
+            if let Ok(ref ok) = res {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "subsystem": "archive:extract",
+                        "event": "done",
+                        "backend": "rarchive",
+                        "format": format.as_str(),
+                        "job_id": job_id,
+                        "bytes": ok.bytes,
+                        "duration_ms": dur_ms,
+                    })
+                );
+            }
+            return res;
         }
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "subsystem": "archive:extract",
+                "event": "fallback",
+                "from": "rarchive",
+                "reason": "unsupported_format_or_codec",
+                "format": format.as_str(),
+                "job_id": job_id,
+            })
+        );
     }
+    let started = std::time::Instant::now();
     let summary = list_entries_for_format(params, format)?;
     let total_files = summary.entries.iter().filter(|e| !e.directory).count() as u64;
     let progress = rpc_out.map(|o| {
-        ProgressReporter::new(o, job_id, summary.expanded_bytes, total_files)
+        ProgressReporter::new(o, job_id.clone(), summary.expanded_bytes, total_files)
     });
-    match format {
+    let res = match format {
         ArchiveFormat::Rar => extract_rar(params, &summary, cancel, output, progress),
         ArchiveFormat::Zip => extract_zip(params, &summary, cancel, output, progress),
         ArchiveFormat::SevenZ => extract_sevenz(params, &summary, cancel, output, progress),
         _ => Err("unsupported archive format".into()),
+    };
+    if let Ok(ref ok) = res {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "subsystem": "archive:extract",
+                "event": "done",
+                "backend": "fallback",
+                "format": format.as_str(),
+                "job_id": job_id,
+                "bytes": ok.bytes,
+                "duration_ms": (started.elapsed().as_secs_f64() * 1000.0).round(),
+            })
+        );
     }
+    res
 }
 
 #[cfg(test)]
@@ -328,6 +384,7 @@ mod tests {
             password_ref: None,
             password: password.map(str::to_string),
             job_id: Some("job1".into()),
+            no_external: false,
             policy: test_policy(),
         }
     }
@@ -389,6 +446,7 @@ mod tests {
             password_ref: None,
             password: None,
             job_id: None,
+            no_external: false,
             policy: test_policy(),
         };
         assert_eq!(space_root(&params, Path::new("Z:/nowhere/a.part1.rar")), temp);

@@ -708,6 +708,27 @@ class DomCleaner(HTMLParser):
 
             is_ad = data["is_ad"] or is_ad_domain(target_url)
             reason = data["reason"] or ("ad_network_domain" if is_ad_domain(target_url) else "")
+            std_anchor_attrs = {
+                "href", "id", "class", "style", "title", "target", "rel",
+                "role", "tabindex", "name", "lang", "dir", "draggable", "hidden",
+            }
+            has_custom_payload_attr = any(
+                k not in std_anchor_attrs and not k.startswith("aria-") and str(v or "").strip()
+                for k, v in data["attrs"].items()
+            )
+            is_interactive_anchor = bool(
+                is_void
+                and full_text
+                and (
+                    "data-host" in data["attrs"]
+                    or "data-sealed-link" in data["attrs"]
+                    or "aria-controls" in data["attrs"]
+                    or "onclick" in data["attrs"]
+                    or data["attrs"].get("target", "").strip().lower() == "_blank"
+                    or any("download" in c.lower() or "mirror" in c.lower() for c in data["classes"])
+                    or (bool(data["id"]) and has_custom_payload_attr)
+                )
+            )
 
             elem = CleanedElement(
                 tag="a",
@@ -727,7 +748,7 @@ class DomCleaner(HTMLParser):
 
             if is_ad:
                 self.stripped_ads.append(elem)
-            elif not is_void:
+            elif not is_void or is_interactive_anchor:
                 self.elements.append(elem)
             return
 

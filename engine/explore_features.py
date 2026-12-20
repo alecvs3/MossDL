@@ -29,14 +29,24 @@ _HTML_EXTS = (".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".shtml", ".xhtm
 _CHECKSUM_EXTS = (".sha256", ".sha512", ".sha1", ".md5", ".sig", ".asc", ".gpg", ".sfv", ".minisig")
 _SIGNED_KEYS = frozenset({"token", "sig", "signature", "expires", "exp", "x-amz-signature", "x-amz-credential", "x-goog-signature", "hash", "key", "auth", "hdnts", "policy", "st", "e", "md5", "s", "download_token", "dl_token"})
 _CTA_HINTS = ("btn", "button", "cta", "download", "dl-", "primary", "submit", "action")
-_HIGH_INTENT = ("download", "direct link", "get file", "save file", "mirror", "telecharger", "télécharger", "descargar", "herunterladen", "installer", "setup")
+_HIGH_INTENT = (
+    "download", "direct link", "get file", "save file", "mirror",
+    "telecharger", "télécharger", "descargar", "herunterladen",
+    "baixar", "scarica", "scaricare", "pobierz", "indir",
+    "скачать", "загрузить", "завантажити",
+    "下载", "下載", "ダウンロード", "다운로드", "تحميل",
+    "installer", "setup",
+)
 _STEP_WORDS = ("continue", "proceed", "next step", "create download", "generate link", "get link", "skip ad", "unlock", "free download", "slow download", "start download", "click here", "verify", "i am human", "go to link")
 _PENALTY_TEXT = ("upgrade to premium", "buy premium", "get premium", "go premium", "go pro", "premium download", "high-speed premium", "unlock fast download", "follow us", "join our", "subscribe", "share on", "patreon", "ko-fi", "donate", "support us")
 _PENALTY_URL = ("x.com/intent", "twitter.com/intent", "facebook.com/sharer", "reddit.com/submit", "t.me/share", "wa.me/", "doubleclick.net", "googlesyndication", "googleadservices", "adnxs.com", "popads.", "propellerads", "/login", "/register", "/signup", "/contact", "/privacy", "/terms")
 _CHROME_REGIONS = frozenset({"aside", "nav", "header", "footer", "sidebar", "comments", "related"})
 _MAIN_REGIONS = frozenset({"main", "article", "content", "section", "body"})
 _STOPWORDS = frozenset({"the", "and", "for", "bin", "rar", "zip", "site", "repacks", "fitgirl", "download", "free", "www", "http", "https", "com", "net", "org"})
-_SIZE_UNITS = ("bytes", "kib", "mib", "gib", "tib", "kb", "mb", "gb", "tb")
+_SIZE_UNITS = (
+    "bytes", "kib", "mib", "gib", "tib", "kb", "mb", "gb", "tb",
+    "байтов", "байта", "байт", "киб", "миб", "гиб", "тиб", "кб", "мб", "гб", "тб",
+)
 
 
 @dataclass
@@ -161,18 +171,22 @@ def _has_signed_token_params(url_str: str) -> bool:
     return "download=true" in ql or "download=1" in ql or any(kv.split("=", 1)[0] in _SIGNED_KEYS for kv in ql.split("&"))
 
 
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
 def _has_size_pattern(s: str) -> bool:
-    low, n, i = _ascii_lower(s), len(s), 0
+    low, n, i = s.lower(), len(s), 0
     while i < n:
-        if _ascii_digit(low[i]) and (i == 0 or not _ascii_alnum(low[i - 1])):
+        if _ascii_digit(low[i]) and (i == 0 or not _is_word_char(low[i - 1])):
             j = i
             while j < n and _ascii_digit(low[j]): j += 1
-            if j < n and low[j] == "." and j + 1 < n and _ascii_digit(low[j + 1]):
+            if j < n and low[j] in (".", ",") and j + 1 < n and _ascii_digit(low[j + 1]):
                 j += 1
                 while j < n and _ascii_digit(low[j]): j += 1
-            while j < n and low[j] == " ": j += 1
+            while j < n and low[j].isspace(): j += 1
             for u in _SIZE_UNITS:
-                if low[j:].startswith(u) and (j + len(u) == n or not _ascii_alnum(low[j + len(u)])):
+                if low[j:].startswith(u) and (j + len(u) == n or not _is_word_char(low[j + len(u)])):
                     return True
             i = j
         else:

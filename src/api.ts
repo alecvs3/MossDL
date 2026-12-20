@@ -515,39 +515,139 @@ const DEDUPABLE_READ_METHODS = new Set([
   "camoufox_install_progress",
   "list_events",
   "ui_settings_get",
+  "task_activity_counts",
+  "captcha_history",
+  "favicons_get",
 ]);
+// Coalesce burst/StrictMode duplicate reads briefly; volatile polls stay in-flight only.
+const COALESCABLE_READ_METHODS = new Set([
+  "media_capabilities",
+  "media_preview",
+  "route_health",
+  "cnl_get_status",
+  "browser_sessions_list",
+  "routes_list",
+  "vpn_get_default",
+  "camoufox_install_progress",
+  "ui_settings_get",
+  "task_activity_counts",
+  "captcha_history",
+  "favicons_get",
+]);
+const NON_MUTATING_PASSTHROUGH_METHODS = new Set([
+  "log_event",
+  "ack_event",
+  "ui_snapshot",
+  "logs_query",
+  "livewire_save_bundle",
+  "urls_extract",
+]);
+const READ_COALESCE_TTL_MS = 250;
+const MAX_RECENT_READ_ENTRIES = 64;
 const _inFlightReadRpc = new Map<string, Promise<unknown>>();
+const _recentReadRpc = new Map<string, { expiresAt: number; promise: Promise<unknown> }>();
+
+function stableSerialize(value: unknown, keyName?: string): unknown {
+  if (Array.isArray(value)) {
+    const items = value.map((item) => stableSerialize(item));
+    if ((keyName === "hosts" || keyName === "ids") && items.every((item) => typeof item === "string")) {
+      return [...new Set(items as string[])].sort();
+    }
+    return items;
+  }
+  if (value && typeof value === "object") {
+    const sorted: Record<string, unknown> = {};
+    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[k] = stableSerialize((value as Record<string, unknown>)[k], k);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function stableRpcKey(method: string, params: Record<string, unknown>): string | null {
+  try {
+    return `${method}|${JSON.stringify(stableSerialize(params))}`;
+  } catch {
+    return null;
+  }
+}
 
 export async function engine<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   if (DEDUPABLE_READ_METHODS.has(method)) {
-    let dedupeKey: string | null = null;
-    try {
-      dedupeKey = `${method}|${JSON.stringify(params)}`;
-    } catch {
-      dedupeKey = null;
-    }
+    const dedupeKey = stableRpcKey(method, params);
     if (dedupeKey) {
       const existing = _inFlightReadRpc.get(dedupeKey);
       if (existing) {
         return existing as Promise<T>;
       }
-      const promise = _engineDispatch<T>(method, params).finally(() => {
-        _inFlightReadRpc.delete(dedupeKey!);
-      });
+      if (COALESCABLE_READ_METHODS.has(method)) {
+        const cached = _recentReadRpc.get(dedupeKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          return cached.promise as Promise<T>;
+        }
+        if (cached) _recentReadRpc.delete(dedupeKey);
+      }
+      const promise = _engineDispatch<T>(method, params)
+        .then((res) => {
+          if (COALESCABLE_READ_METHODS.has(method)) {
+            if (_recentReadRpc.size >= MAX_RECENT_READ_ENTRIES) {
+              const now = Date.now();
+              for (const [k, entry] of _recentReadRpc) {
+                if (entry.expiresAt <= now) _recentReadRpc.delete(k);
+              }
+              if (_recentReadRpc.size >= MAX_RECENT_READ_ENTRIES) {
+                const oldest = _recentReadRpc.keys().next().value;
+                if (oldest !== undefined) _recentReadRpc.delete(oldest);
+              }
+            }
+            _recentReadRpc.set(dedupeKey, {
+              expiresAt: Date.now() + READ_COALESCE_TTL_MS,
+              promise,
+            });
+          }
+          return res;
+        })
+        .finally(() => {
+          _inFlightReadRpc.delete(dedupeKey);
+        });
       _inFlightReadRpc.set(dedupeKey, promise);
       return promise;
     }
+  } else if (!NON_MUTATING_PASSTHROUGH_METHODS.has(method)) {
+    _recentReadRpc.clear();
+    return _engineDispatch<T>(method, params).finally(() => {
+      _recentReadRpc.clear();
+    });
   }
   return _engineDispatch<T>(method, params);
+}
+
+function estimateJsonBytes(value: unknown): number {
+  try {
+    const s = JSON.stringify(value);
+    return s ? s.length : 0;
+  } catch {
+    return 0;
+  }
 }
 
 async function _engineDispatch<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const reqId = ++reqCounter;
   const corrReqId = `ui-${reqId}`;
+  const sensitive = method.startsWith("secret_") || method === "retry_archive_job" || method === "list_archive_jobs";
+  const loggedParams = sensitive ? {} : params;
   const interactionId = import.meta.env.DEV ? getActiveInteractionId() : undefined;
+  const measureSize =
+    import.meta.env.DEV &&
+    !sensitive &&
+    method !== "log_event" &&
+    method !== "livewire_save_bundle" &&
+    method !== "logs_query";
+  const reqBytes = measureSize ? estimateJsonBytes(loggedParams) : 0;
   const start = performance.now();
   if (import.meta.env.DEV) {
-    console.log(`%c[Engine Request #${reqId}] ${method}`, "color: #4da6f5; font-weight: bold;", params);
+    console.log(`%c[Engine Request #${reqId}] ${method}`, "color: #4da6f5; font-weight: bold;", loggedParams);
   }
   try {
     const result = await invoke<T>("engine_request", {
@@ -558,17 +658,18 @@ async function _engineDispatch<T>(method: string, params: Record<string, unknown
     });
     const elapsedMs = performance.now() - start;
     if (import.meta.env.DEV) {
-      noteLiveWireIpc(method, params, elapsedMs, true, interactionId);
-      console.log(`%c✓ [Engine #${reqId}] ${method} (${elapsedMs.toFixed(1)}ms)`, "color: #34d399;", result);
+      const resBytes = measureSize ? estimateJsonBytes(result) : 0;
+      noteLiveWireIpc(method, loggedParams, elapsedMs, true, interactionId, reqBytes, resBytes);
+      console.log(`%c✓ [Engine #${reqId}] ${method} (${elapsedMs.toFixed(1)}ms)`, "color: #34d399;", sensitive ? "[redacted]" : result);
     }
     return result;
   } catch (err: unknown) {
     const elapsedMs = performance.now() - start;
     const elapsed = elapsedMs.toFixed(1);
     if (import.meta.env.DEV) {
-      noteLiveWireIpc(method, params, elapsedMs, false, interactionId);
+      noteLiveWireIpc(method, loggedParams, elapsedMs, false, interactionId, reqBytes, 0);
     }
-    const errorStr = typeof err === "string"
+    const errorStr = sensitive ? "Sensitive request failed" : typeof err === "string"
       ? err
       : (err && typeof err === "object" && "message" in err
           ? String((err as Record<string, unknown>).message)
@@ -601,10 +702,10 @@ async function _engineDispatch<T>(method: string, params: Record<string, unknown
       `  Recent ${category} failures (60s): ${recentSame.length}`,
       "color: #f87171; font-weight: bold;",
     );
-    console.error("  Params:", params);
+    console.error("  Params:", loggedParams);
 
     // Log stack trace for non-string errors
-    if (err instanceof Error && err.stack) {
+    if (!sensitive && err instanceof Error && err.stack) {
       console.error("  Stack:", err.stack);
     }
 
@@ -624,7 +725,7 @@ async function _engineDispatch<T>(method: string, params: Record<string, unknown
       req_id: corrReqId,
       ...(taskId ? { task_id: taskId } : {}),
       method,
-      params,
+      params: loggedParams,
       elapsed_ms: Number(elapsed),
       category,
       recent_same_category: recentSame.length,
@@ -777,6 +878,9 @@ export async function addTask(
     packagePartCount?: number;
     packageKind?: "archive" | "collection";
     mirrorHost?: string;
+    referrer?: string;
+    pageUrl?: string;
+    passwordHints?: string[];
   }
 ): Promise<Task> {
   return engine<Task>("add_task", {
@@ -799,6 +903,9 @@ export async function addTask(
     ...(archiveOptions?.packagePartCount !== undefined ? { package_part_count: archiveOptions.packagePartCount } : {}),
     ...(archiveOptions?.packageKind ? { package_kind: archiveOptions.packageKind } : {}),
     ...(archiveOptions?.mirrorHost ? { mirror_host: archiveOptions.mirrorHost } : {}),
+    ...(archiveOptions?.referrer ? { referrer: archiveOptions.referrer } : {}),
+    ...(archiveOptions?.pageUrl ? { browser_context: { page_url: archiveOptions.pageUrl } } : {}),
+    ...(archiveOptions?.passwordHints?.length ? { password_hints: archiveOptions.passwordHints } : {}),
   });
 }
 
@@ -900,7 +1007,7 @@ export async function getDownloadDirectory(): Promise<string | null> {
   return result.path || null;
 }
 
-export async function putSecret(name: string, value: string, kind = "opaque"): Promise<{ credential_ref: string }> {
+export async function putSecret(name: string | undefined, value: string, kind = "opaque"): Promise<{ credential_ref: string }> {
   return engine<{ credential_ref: string }>("secret_put", { name, value, kind });
 }
 
@@ -1621,6 +1728,8 @@ export async function getTunnelStatus(): Promise<Record<string, TunnelStatus>> {
 
 export interface VpnConnectResult {
   active_route_id: string;
+  previous_route_id?: string;
+  already_connected?: boolean;
   connected: boolean;
   health: { profile_id: string; healthy: boolean; checked_at: number; public_ip?: string | null; error?: string | null };
   tunnel?: TunnelStatus | null;
@@ -1663,9 +1772,27 @@ export async function extractLinks(text: string): Promise<string[]> {
   return (await engine<{ urls: string[] }>("urls_extract", { text })).urls;
 }
 
+export interface FaviconsResponse {
+  icons: Record<string, string | null>;
+  pending: string[];
+}
+
+/** Cached site icons as data URLs plus any hosts still fetching in the background. */
+export async function getFaviconsBatch(hosts: string[]): Promise<FaviconsResponse> {
+  const normalized = [...new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean))].sort();
+  if (!normalized.length) return { icons: {}, pending: [] };
+  const res = await engine<{ icons: Record<string, string | null>; pending?: string[] }>("favicons_get", {
+    hosts: normalized,
+  });
+  return {
+    icons: res.icons ?? {},
+    pending: Array.isArray(res.pending) ? res.pending : [],
+  };
+}
+
 /** Cached site icons as data URLs, fetched once per host by the engine. */
 export async function getFavicons(hosts: string[]): Promise<Record<string, string | null>> {
-  return (await engine<{ icons: Record<string, string | null> }>("favicons_get", { hosts })).icons;
+  return (await getFaviconsBatch(hosts)).icons;
 }
 
 export interface RotateRouteResult {
@@ -1674,12 +1801,16 @@ export interface RotateRouteResult {
   new_ip?: string | null;
   ip_changed?: boolean;
   strategy?: string;
+  retried_task_id?: string;
   health?: { profile_id: string; healthy: boolean; checked_at: number; public_ip?: string | null; error?: string | null };
 }
 
 /** Definitive IP-verified rotation to a different server/exit IP. */
-export async function nextHealthyRoute(current?: string | null): Promise<RotateRouteResult> {
-  return engine<RotateRouteResult>("route_next_healthy", current ? { current } : {});
+export async function nextHealthyRoute(current?: string | null, taskId?: string | null): Promise<RotateRouteResult> {
+  const payload: Record<string, string> = {};
+  if (current) payload.current = current;
+  if (taskId) payload.task_id = taskId;
+  return engine<RotateRouteResult>("route_next_healthy", payload);
 }
 
 export async function deleteRouteProfile(profileId: string): Promise<{ deleted: string }> {
@@ -1823,6 +1954,7 @@ export type EventEnvelope = {
 };
 
 export type ArchiveJob = {
+  recovery_reason?: string | null;
   id: string;
   task_id: string;
   input_path: string;
@@ -1853,11 +1985,44 @@ export async function listArchiveJobs(taskId?: string): Promise<ArchiveJob[]> {
 }
 
 /** Run a failed, canceled or blocked extraction again, optionally into another folder. */
-export async function retryArchiveJob(jobId: string, outputDirectory?: string): Promise<ArchiveJob> {
+export async function retryArchiveJob(
+  jobId: string,
+  outputDirectory?: string,
+  password?: { ref: string; revision: number; rememberForOrigin?: boolean },
+): Promise<ArchiveJob> {
   return engine<ArchiveJob>("retry_archive_job", {
     job_id: jobId,
+    ...(password ? {
+      password_ref: password.ref,
+      expected_revision: password.revision,
+      ...(password.rememberForOrigin ? { remember_for_origin: true } : {}),
+    } : {}),
     ...(outputDirectory ? { output_directory: outputDirectory } : {}),
   });
+}
+
+export interface ArchivePasswordSuggestions {
+  source_origin: string | null;
+  persistent: boolean;
+  saved_for_origin: boolean;
+  hints: string[];
+}
+
+export async function getArchivePasswordSuggestions(jobId: string): Promise<ArchivePasswordSuggestions> {
+  return engine<ArchivePasswordSuggestions>("archive_password_suggestions", { job_id: jobId });
+}
+
+export interface SitePasswordOrigins {
+  persistent: boolean;
+  origins: { origin: string; updated_at: number }[];
+}
+
+export async function listSitePasswordOrigins(): Promise<SitePasswordOrigins> {
+  return engine<SitePasswordOrigins>("list_site_password_origins", {});
+}
+
+export async function forgetSitePassword(origin: string): Promise<{ forgotten: boolean; origin: string }> {
+  return engine<{ forgotten: boolean; origin: string }>("forget_site_password", { origin });
 }
 
 export type PythonEnvironmentStatus = {
@@ -1962,6 +2127,7 @@ export type CrawlPageMatrixResponse = {
   /** True when the crawled target has no further followable/downloadable items. */
   terminal?: boolean;
   terminal_reason?: string | null;
+  password_hints?: string[];
 };
 
 export async function crawlPageMatrix(
@@ -1988,6 +2154,8 @@ export type ShortlinkResolutionResult = {
   filename?: string | null;
   rejected?: { text: string; url: string; reason: string; page: string }[];
   captcha?: boolean;
+  gated?: boolean;
+  outcome?: string | null;
   error?: string | null;
 };
 

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+from .admission_queue import AdmissionQueue
 from .telemetry import telemetry_bus
 
 # How long an optimistic probe allowance stays open. Long enough for the
@@ -89,16 +90,15 @@ class ResizableSemaphore:
 
     Rebuilding an ``asyncio.Semaphore`` on limit changes strands waiters on the
     old object, and poking ``_value`` lets active holders exceed the cap. This
-    limiter keeps one condition for every waiter, enforces capacity at wake-up
-    time, and always notifies existing waiters on resize instead of dropping
-    them.
+    limiter keeps a single FIFO queue across resizes and checks capacity
+    again at wake-up time.
     """
 
     def __init__(self, limit: int = 1) -> None:
         self._limit = max(1, int(limit))
         self._in_use = 0
         self._waiters = 0
-        self._condition = asyncio.Condition()
+        self._admission = AdmissionQueue()
         self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
@@ -120,25 +120,22 @@ class ResizableSemaphore:
         return self._waiters
 
     def locked(self) -> bool:
-        return self._in_use >= self._limit
+        return self._in_use >= self._limit or self._waiters > 0
 
     async def acquire(self) -> bool:
         if self._loop is None:
             self._loop = asyncio.get_running_loop()
-        async with self._condition:
-            if self._in_use >= self._limit:
-                self._waiters += 1
-                try:
-                    await self._condition.wait_for(lambda: self._in_use < self._limit)
-                finally:
-                    self._waiters -= 1
+        self._waiters += 1
+        try:
+            await self._admission.wait_for(lambda: self._in_use < self._limit)
             self._in_use += 1
             return True
+        finally:
+            self._waiters -= 1
 
     async def release(self) -> None:
-        async with self._condition:
-            self._in_use = max(0, self._in_use - 1)
-            self._condition.notify_all()
+        self._in_use = max(0, self._in_use - 1)
+        self._admission.wake_head()
 
     def resize(self, limit: int) -> None:
         new_limit = max(1, int(limit))
@@ -147,30 +144,19 @@ class ResizableSemaphore:
         self._limit = new_limit
         self._wake_waiters()
 
-    async def _notify_waiters(self) -> None:
-        async with self._condition:
-            self._condition.notify_all()
-
     def _wake_waiters(self) -> None:
         loop = self._loop
         if loop is None or not loop.is_running():
             return
         try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
-        if running is loop:
-            loop.create_task(self._notify_waiters())
-        else:
-            try:
-                asyncio.run_coroutine_threadsafe(self._notify_waiters(), loop)
-            except RuntimeError as err:
-                telemetry_bus.record(
-                    level="WARN",
-                    subsystem="engine:storage",
-                    message="[STORAGE_WAKE_FAILED] Could not schedule waiter notification on the engine loop",
-                    context={"error": str(err)[:200], "loop_closed": loop.is_closed()},
-                )
+            loop.call_soon_threadsafe(self._admission.wake_head)
+        except RuntimeError as err:
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:storage",
+                message="[STORAGE_WAKE_FAILED] Could not schedule waiter notification on the engine loop",
+                context={"error": str(err)[:200], "loop_closed": loop.is_closed()},
+            )
 
     async def __aenter__(self) -> "ResizableSemaphore":
         await self.acquire()

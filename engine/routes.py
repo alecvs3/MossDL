@@ -96,7 +96,7 @@ class RouteManager:
         self._health_cache.pop(profile_id, None)
         return {"deleted": profile_id}
 
-    def health(self, profile_id: str, force: bool = False) -> dict[str, Any]:
+    def health(self, profile_id: str, force: bool = False, *, evpn_status: dict[str, Any] | None = None) -> dict[str, Any]:
         value = next((item for item in self.profiles() if item["id"] == profile_id), None)
         if value is None:
             raise KeyError("route profile not found")
@@ -186,15 +186,27 @@ class RouteManager:
                     self._health_cache[profile_id] = (now, res)
                     return res
 
-            # ExpressVPN: verify daemon reports Connected and record home pub_ip for split-tunnel leak check.
+            # ExpressVPN: verify daemon reports Connected on this profile's region and record home pub_ip for leak check.
             evpn_pub_ip: str | None = None
             if "expressvpn" in profile.id.lower():
                 try:
+                    import re as _re
                     from .vpn_providers import expressvpn as _evpn
-                    evpn_st = _evpn.status()
+                    evpn_st = evpn_status if evpn_status is not None else _evpn.status(include_regions=False)
                     if evpn_st.get("installed") and not evpn_st.get("connected"):
                         res = RouteHealth(profile.id, False, now, error="ExpressVPN is disconnected. Connect in MossDL or the ExpressVPN app.").to_dict()
                         self._health_cache[profile_id] = (now, res)
+                        telemetry_bus.record(level="WARN", subsystem="engine:routes", message=f"[ROUTE_HEALTH] {profile.id} unhealthy: disconnected", context={"profile_id": profile.id, "healthy": False}, tier="engine")
+                        return res
+                    slug = profile.id.removeprefix("sys-expressvpn-").removeprefix("expressvpn-")
+                    is_smart = slug == "smart" or slug.startswith("smart-")
+                    cur_region = str(evpn_st.get("region") or "")
+                    cur_slug = _re.sub(r"[^a-z0-9]+", "-", cur_region.lower()).strip("-")
+                    if evpn_st.get("connected") and cur_slug and not is_smart and cur_slug != slug:
+                        msg = f"ExpressVPN is connected to '{cur_region}', not '{profile.region or slug}'."
+                        res = RouteHealth(profile.id, False, now, error=msg).to_dict()
+                        self._health_cache[profile_id] = (now, res)
+                        telemetry_bus.record(level="WARN", subsystem="engine:routes", message=f"[ROUTE_HEALTH] {profile.id} region mismatch: {cur_region}", context={"profile_id": profile.id, "healthy": False, "actual_region": cur_region}, tier="engine")
                         return res
                     evpn_pub_ip = evpn_st.get("pub_ip") or None
                 except Exception:

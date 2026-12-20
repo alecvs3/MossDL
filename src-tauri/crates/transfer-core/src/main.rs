@@ -506,6 +506,7 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
             Ok(response)
                 if response.status() == StatusCode::UNAUTHORIZED
                     && params.proxy.is_none()
+                    && params.planner_route.as_deref().is_none_or(|r| r == "direct")
                     && !http_guards::has_explicit_auth(&params.url, &probe_headers) =>
             {
                 let try_v6 = response
@@ -1884,7 +1885,7 @@ async fn download(
         let writer_transfer_id = params.transfer_id.clone();
         let writer_hold = hold.clone();
         let writer_part_path = part_path.clone();
-        let writer_thread = std::thread::spawn(move || -> Result<bool, String> {
+        let writer_thread = std::thread::spawn(move || {
             writer::run_disk_writer(
                 dest_file,
                 writer_part_path,
@@ -1922,10 +1923,13 @@ async fn download(
         }
         .execute()
         .await;
-        let writer_result = tokio::task::spawn_blocking(move || {
+        // A failed disk operation can close the channel and cause a secondary
+        // range error. Never mask it, or discard the partial on a fallback.
+        let coverage = tokio::task::spawn_blocking(move || {
             writer_thread
                 .join()
                 .map_err(|_| "disk writer actor thread panicked".to_string())
+                .and_then(|result| result)
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -1998,7 +2002,9 @@ async fn download(
         if let Some(err) = range_error {
             return Err(err);
         }
-        let journal_written = writer_result?;
+        let writer::Coverage::Complete { journal_written } = coverage else {
+            return Err("incomplete durable range coverage".into());
+        };
         params.check_control()?;
         let temporary = destination.with_extension("transfer-parts");
         if temporary.exists() {
@@ -2298,7 +2304,8 @@ async fn async_main() {
                 running.spawn(async move {
                     let result = async {
                         let url = request.params["url"].as_str().ok_or("missing url")?;
-                        let client = pool.get(None)?;
+                        let proxy = request.params["proxy"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                        let client = pool.get(proxy)?;
                         match tokio::time::timeout(Duration::from_secs(12),
                             direct_url::probe_direct_url(&client, url)).await.map_err(|_| "probe timeout")? {
                             direct_url::DirectFastPathDecision::Ready(meta) => Ok(meta),
@@ -2308,6 +2315,41 @@ async fn async_main() {
                     session::emit(&match result {
                         Ok(meta) => serde_json::json!({"jsonrpc":"2.0","id":request.id,"result":meta}),
                         Err(reason) => error_response(request.id, "PROBE_FAILED", &reason),
+                    });
+                });
+            }
+            "egress_ip" => {
+                let pool = pool.clone();
+                running.spawn(async move {
+                    let result = async {
+                        let url = request.params["url"].as_str()
+                            .map(str::trim).filter(|s| !s.is_empty())
+                            .unwrap_or("https://api.ipify.org?format=json");
+                        let proxy = request.params["proxy"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                        let client = pool.get(proxy)?;
+                        let resp = tokio::time::timeout(Duration::from_secs(4), client.get(url).send())
+                            .await.map_err(|_| "egress check timed out".to_string())?
+                            .map_err(|e| format!("egress check failed: {e}"))?;
+                        if !resp.status().is_success() {
+                            return Err(format!("egress check HTTP {}", resp.status().as_u16()));
+                        }
+                        let ct = resp.headers().get(reqwest::header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+                        let body = tokio::time::timeout(Duration::from_secs(4), resp.text())
+                            .await.map_err(|_| "egress read timed out".to_string())?
+                            .map_err(|e| format!("egress read failed: {e}"))?;
+                        let ip = if ct.contains("json") {
+                            serde_json::from_str::<serde_json::Value>(&body).ok()
+                                .and_then(|v| v["ip"].as_str().map(str::to_owned))
+                        } else {
+                            let trimmed = body.trim();
+                            (!trimmed.is_empty() && trimmed.len() <= 64).then(|| trimmed.to_owned())
+                        };
+                        Ok::<_, String>(serde_json::json!({ "ip": ip }))
+                    }.await;
+                    session::emit(&match result {
+                        Ok(val) => serde_json::json!({"jsonrpc":"2.0","id":request.id,"result":val}),
+                        Err(reason) => error_response(request.id, "EGRESS_CHECK_FAILED", &reason),
                     });
                 });
             }
@@ -2431,6 +2473,8 @@ async fn async_main() {
             | "orchestrator_host_signal"
             | "orchestrator_host_status"
             | "orchestrator_host_width_sample"
+            | "orchestrator_item_width_tick"
+            | "orchestrator_hydrate_item_ceiling"
             | "orchestrator_host_pace"
             | "orchestrator_package_gate"
             | "orchestrator_snapshot" => {

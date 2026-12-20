@@ -159,7 +159,7 @@ export function ExpressVpnPanel({ onAddSystemVpn }: { onAddSystemVpn?: (label: s
         <button type="button" className="btn-accent ui-primary" disabled={busy}
           onClick={() => void run(async () => {
             const res = await expressVpnConnect(pickedRegion);
-            if (res.connected && onAddSystemVpn) await onAddSystemVpn(`ExpressVPN · ${prettySlug(res.region || pickedRegion)}`);
+            if (res.connected && onAddSystemVpn) await onAddSystemVpn(prettySlug(res.region || pickedRegion));
             return res;
           })}>
           <Icon d={ic.play} size={12} /> {busy ? t("routesExt.connecting") : t("routesExt.connect")}

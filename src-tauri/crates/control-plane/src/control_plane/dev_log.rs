@@ -5,17 +5,17 @@
 //! prevent Windows file-lock rotation races with Python's `engine.jsonl`) and emits
 //! `<data_dir>/logs/session.json` so query tools can correlate across tiers.
 
+pub use crate::control_plane::dev_log_redact::{redact_string, redact_value};
 use crate::control_plane::livewire::is_livewire_enabled;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
-use std::collections::VecDeque;
+use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
-use url::Url;
 
 #[cfg(debug_assertions)]
 pub const DEFAULT_MAX_BYTES: u64 = 50 * 1024 * 1024;
@@ -23,29 +23,12 @@ pub const DEFAULT_MAX_BYTES: u64 = 50 * 1024 * 1024;
 pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_BACKUP_COUNT: usize = 3;
 pub const DEFAULT_RING_CAPACITY: usize = 2000;
+const ERROR_RING_CAPACITY: usize = 250;
 const BROADCAST_CAPACITY: usize = 2048;
 const RELEASE_IDLE_RING_CAPACITY: usize = 64;
 const RELEASE_IDLE_BROADCAST_CAPACITY: usize = 64;
 const FLUSH_LINE_INTERVAL: usize = 16;
 const FLUSH_TIME_INTERVAL: Duration = Duration::from_secs(2);
-
-const EXACT_SECRET_KEYS: &[&str] = &[
-    "authorization", "cookie", "cookies", "password", "token", "tokens",
-    "secret", "secrets", "signature", "signed_url", "credential",
-    "credential_ref", "api_key", "apikey", "bearer", "session", "session_id", "auth",
-];
-
-const SECRET_SUBSTRINGS: &[&str] = &[
-    "password", "token", "secret", "cookie", "api_key", "apikey",
-    "credential", "session_id", "bearer", "authorization", "continuation",
-];
-
-const SENSITIVE_QUERY_KEYS: &[&str] = &[
-    "token", "auth", "key", "secret", "sig", "signature", "password",
-    "cookie", "session", "credential", "api_key", "apikey", "bearer",
-    "access_token", "refresh_token", "expires", "x-amz-signature",
-    "x-amz-credential", "x-amz-security-token",
-];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DevLogRecord {
@@ -71,6 +54,7 @@ pub struct DevLogRecord {
 struct SinkState {
     next_id: u64,
     ring: VecDeque<DevLogRecord>,
+    error_ring: VecDeque<DevLogRecord>,
     ring_capacity: usize,
     current_bytes: u64,
     max_bytes: u64,
@@ -137,6 +121,7 @@ impl DevLogSink {
             state: Mutex::new(SinkState {
                 next_id: 0,
                 ring: VecDeque::with_capacity(initial_ring_cap),
+                error_ring: VecDeque::with_capacity(if compact { 32 } else { ERROR_RING_CAPACITY }),
                 ring_capacity: cap,
                 current_bytes,
                 max_bytes: max_bytes.max(1024),
@@ -172,13 +157,26 @@ impl DevLogSink {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).ring.len()
     }
 
+    pub fn max_id(&self) -> u64 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).next_id
+    }
+
     pub fn snapshot_since_ms(&self, cutoff_epoch_ms: u64) -> Vec<DevLogRecord> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.ring
-            .iter()
-            .filter(|e| e.epoch_ms >= cutoff_epoch_ms)
-            .cloned()
-            .collect()
+        let mut seen = HashSet::new();
+        let mut out: Vec<DevLogRecord> = Vec::new();
+        for e in st.ring.iter().filter(|e| e.epoch_ms >= cutoff_epoch_ms) {
+            seen.insert(e.id);
+            out.push(e.clone());
+        }
+        // Always include retained WARN/ERROR/FATAL/slow entries even if INFO spam evicted them
+        for e in st.error_ring.iter().filter(|e| e.epoch_ms >= cutoff_epoch_ms) {
+            if seen.insert(e.id) {
+                out.push(e.clone());
+            }
+        }
+        out.sort_by_key(|e| (e.epoch_ms, e.id));
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -259,6 +257,14 @@ impl DevLogSink {
                 st.ring.pop_front();
             }
             st.ring.push_back(rec.clone());
+            let is_priority = matches!(rec.level.as_str(), "WARN" | "ERROR" | "FATAL")
+                || rec.duration_ms.is_some_and(|d| d >= 250.0);
+            if is_priority {
+                if st.error_ring.len() >= ERROR_RING_CAPACITY {
+                    st.error_ring.pop_front();
+                }
+                st.error_ring.push_back(rec.clone());
+            }
 
             if let Ok(mut line) = serde_json::to_string(&rec) {
                 line.push('\n');
@@ -355,6 +361,7 @@ impl DevLogSink {
     pub fn clear(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.ring.clear();
+        st.error_ring.clear();
     }
 
     pub fn flush(&self) {
@@ -409,7 +416,7 @@ pub fn normalize_level(level: &str) -> String {
     .to_string()
 }
 
-fn level_weight(level: &str) -> u8 {
+pub(crate) fn level_weight(level: &str) -> u8 {
     match normalize_level(level).as_str() {
         "TRACE" => 0,
         "DEBUG" => 1,
@@ -421,87 +428,13 @@ fn level_weight(level: &str) -> u8 {
     }
 }
 
-fn subsystem_matches(actual: &str, filter: &str) -> bool {
+pub(crate) fn subsystem_matches(actual: &str, filter: &str) -> bool {
     filter == "*"
         || filter == actual
         || filter
             .strip_suffix('*')
             .map(|p| actual.starts_with(p))
             .unwrap_or_else(|| actual.starts_with(filter))
-}
-
-fn is_secret_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    EXACT_SECRET_KEYS.iter().any(|&k| k == lower)
-        || SECRET_SUBSTRINGS.iter().any(|&sub| lower.contains(sub))
-}
-
-pub fn redact_value(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in map {
-                if is_secret_key(k) {
-                    out.insert(k.clone(), Value::String("[REDACTED]".to_string()));
-                } else {
-                    out.insert(k.clone(), redact_value(v));
-                }
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
-        Value::String(s) => Value::String(redact_string(s)),
-        other => other.clone(),
-    }
-}
-
-pub fn redact_string(input: &str) -> String {
-    if input.starts_with("http://") || input.starts_with("https://") || input.starts_with("ftp://") {
-        return redact_url(input);
-    }
-    if input.contains("http://") || input.contains("https://") {
-        return input
-            .split_whitespace()
-            .map(|tok| {
-                if tok.starts_with("http://") || tok.starts_with("https://") {
-                    redact_url(tok)
-                } else {
-                    tok.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-    }
-    input.to_string()
-}
-
-fn redact_url(raw: &str) -> String {
-    let Ok(mut parsed) = Url::parse(raw) else {
-        return raw.to_string();
-    };
-    if parsed.password().is_some() {
-        let _ = parsed.set_password(Some("REDACTED"));
-    }
-    let pairs: Vec<(String, String)> = parsed
-        .query_pairs()
-        .map(|(k, v)| {
-            let k_lower = k.to_ascii_lowercase();
-            let sensitive = SENSITIVE_QUERY_KEYS.iter().any(|&s| k_lower == s || k_lower.contains(s));
-            if sensitive {
-                (k.into_owned(), "REDACTED".to_string())
-            } else {
-                (k.into_owned(), v.into_owned())
-            }
-        })
-        .collect();
-    if !pairs.is_empty() {
-        let mut qp = parsed.query_pairs_mut();
-        qp.clear();
-        for (k, v) in pairs {
-            qp.append_pair(&k, &v);
-        }
-    }
-    parsed.to_string()
 }
 
 fn rotate_files(base: &Path, backup_count: usize) {

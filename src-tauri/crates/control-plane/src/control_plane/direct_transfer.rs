@@ -1,5 +1,6 @@
 use super::{
     core_session::CoreSession,
+    dev_log::DevLogSink,
     direct_url::{build_transfer_core_download_params, DirectProbeMeta},
     disk_ledger::DiskLedger,
     events::{ControlPlaneEventHub, ProgressDeltaEvent},
@@ -17,24 +18,60 @@ use std::{
 #[derive(Default)]
 pub(super) struct RustDirectTransferHost {
     pub path: OnceLock<PathBuf>,
+    pub dev_log: OnceLock<Arc<DevLogSink>>,
     session: Mutex<Option<CoreSession>>,
     active: Mutex<HashMap<String, Receiver<()>>>,
 }
 
 #[path = "direct_intake.rs"]
 mod intake;
-use intake::{candidate, direct_settings, file_name};
+#[path = "direct_route.rs"]
+mod route;
+use intake::{candidate, file_name};
+use route::{resolve_route, ResolvedRoute, RouteCheck};
 
 impl RustDirectTransferHost {
+    pub(super) fn log(&self, level: &str, subsystem: &str, msg: &str, task_id: Option<&str>, context: Option<Value>) {
+        if let Some(sink) = self.dev_log.get() {
+            sink.record(level, "control_plane", subsystem, msg, None, task_id.map(String::from), None, context, None);
+        }
+    }
+
     fn request(&self, method: &str, p: Value) -> Result<Receiver<Value>, String> {
         let mut slot = self.session.lock().unwrap();
         if slot.as_mut().is_none_or(CoreSession::exited) {
             *slot = Some(CoreSession::spawn(
                 self.path.get().ok_or("transfer-core unavailable")?,
+                self.dev_log.get().cloned(),
             )?);
         }
         slot.as_mut().unwrap().request(method, p)
     }
+
+    fn verify_system_vpn_egress(&self, r: &ResolvedRoute) -> Result<(), String> {
+        if r.kind != "system_vpn" {
+            return Ok(());
+        }
+        let mut p = json!({});
+        if let Some(url) = r.healthcheck_url.as_deref() {
+            p["url"] = json!(url);
+        }
+        let rx = self.request("egress_ip", p)
+            .map_err(|e| format!("VPN leak check unavailable: {e}"))?;
+        let reply = rx.recv_timeout(Duration::from_secs(8))
+            .map_err(|_| "VPN leak check timed out; refusing direct fallback.".to_string())?;
+        if reply.get("error").is_some() {
+            return Err("VPN adapter active but internet/leak check failed; refusing direct fallback.".into());
+        }
+        let egress = reply["result"]["ip"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        if let (Some(home), Some(seen)) = (r.verify_not_ip.as_deref(), egress) {
+            if home == seen {
+                return Err("ExpressVPN split-tunnel leak detected: traffic exited via home ISP IP.".into());
+            }
+        }
+        Ok(())
+    }
+
 
     pub fn control(
         &self,
@@ -101,13 +138,12 @@ impl RustDirectTransferHost {
         } else {
             let s = store.get_settings()?;
             if !task["scheduled_at"].is_null()
-                || !direct_settings(&s)
                 || store
                     .list_bandwidth_profiles()?
                     .iter()
                     .any(|b| b["enabled"] == true)
-                || !task["route_profile_id"].is_null()
-                || active.len() >= s["general"]["maxConcurrent"].as_u64().unwrap_or(0) as usize
+                || active.len() + store.count_active_non_direct_tasks()?
+                    >= s["general"]["maxConcurrent"].as_u64().unwrap_or(0) as usize
                 || store.list_queues()?.iter().any(|q| {
                     q["id"] == task["queue_id"]
                         && (q["paused"] == true
@@ -121,6 +157,14 @@ impl RustDirectTransferHost {
                     reason: "direct_scheduler_policy",
                 }));
             }
+            let route = match resolve_route(store, &s, task["route_profile_id"].as_str())? {
+                RouteCheck::Ready(r) => r,
+                RouteCheck::Fallback(reason) => {
+                    return Ok(Some(RouteDecision::ForwardToPython { reason }));
+                }
+                RouteCheck::Blocked(err) => return Err(err),
+            };
+            self.verify_system_vpn_egress(&route)?;
             let item = &task["resolved"][0];
             let dir = Path::new(task["destination"].as_str().ok_or("missing directory")?);
             let meta = DirectProbeMeta {
@@ -159,22 +203,37 @@ impl RustDirectTransferHost {
             let mut params = build_transfer_core_download_params(id, &meta, dir);
             params["no_clobber"] = json!(true);
             params["max_segments"] = s["network"]["connectionsPerFile"].clone();
+            params["planner_route"] = json!(route.profile_id);
+            if let Some(proxy) = route.proxy_url.as_deref() {
+                params["proxy"] = json!(proxy);
+            }
             let rx = match self.request("download", params) {
                 Ok(rx) => rx,
                 Err(e) => {
                     ledger.release(id);
+                    self.log("ERROR", "direct:transfer", &format!("Failed to dispatch rust-direct download: {e}"), Some(id), Some(json!({ "error": e })));
                     store.update_direct(id, "failed", None, None, 0., Some(&e))?;
                     return Err(e);
                 }
             };
+            self.log(
+                "INFO",
+                "direct:transfer",
+                &format!("Started rust-direct download ({})", meta.filename),
+                Some(id),
+                Some(json!({ "size": meta.size, "accept_ranges": meta.accept_ranges })),
+            );
             let previous = task["completed_bytes"].as_u64().unwrap_or(0);
             let (tx, done) = std::sync::mpsc::channel();
             active.insert(id.to_owned(), done);
-            let (store, events, ledger, id) =
-                (store.clone(), events.clone(), ledger.clone(), id.to_owned());
+            let (store, events, ledger, log_sink, id) =
+                (store.clone(), events.clone(), ledger.clone(), self.dev_log.get().cloned(), id.to_owned());
             std::thread::spawn(move || {
-                if let Err(e) = observe(&store, &events, &ledger, &id, rx, previous) {
-                    eprintln!("[DIRECT_TRANSFER_ERROR] task={id} {e}")
+                if let Err(e) = observe(&store, &events, &ledger, log_sink.as_deref(), &id, rx, previous) {
+                    eprintln!("[DIRECT_TRANSFER_ERROR] task={id} {e}");
+                    if let Some(sink) = log_sink.as_deref() {
+                        sink.record("ERROR", "control_plane", "direct:transfer", &format!("Observer error: {e}"), None, Some(id.clone()), None, None, Some(json!({ "message": e })));
+                    }
                 }
                 ledger.release(&id);
                 let _ = tx.send(());
@@ -195,11 +254,13 @@ fn observe(
     store: &RustTaskStore,
     events: &ControlPlaneEventHub,
     ledger: &DiskLedger,
+    log_sink: Option<&DevLogSink>,
     id: &str,
     rx: Receiver<Value>,
     mut previous: u64,
 ) -> Result<(), String> {
     let mut last = Instant::now();
+    let started = Instant::now();
 
     loop {
         let msg = rx
@@ -260,6 +321,21 @@ fn observe(
                 .as_millis() as u64,
         });
         if !progress {
+            if let Some(sink) = log_sink {
+                let dur_ms = started.elapsed().as_secs_f64() * 1000.0;
+                let lvl = if state == "failed" { "ERROR" } else { "INFO" };
+                sink.record(
+                    lvl,
+                    "control_plane",
+                    "direct:transfer",
+                    &format!("rust-direct task transitioned to '{state}'"),
+                    None,
+                    Some(id.to_string()),
+                    Some(dur_ms),
+                    Some(json!({ "state": state, "bytes": previous, "total": total })),
+                    error.map(|m| json!({ "type": "DirectTransferError", "message": m })),
+                );
+            }
             return Ok(());
         }
     }

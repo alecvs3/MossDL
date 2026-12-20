@@ -44,12 +44,25 @@ fn log_diag(data_dir: &Path, message: &str) {
             let _ = fs::rename(&log_path, rotated);
         }
     }
-    let ts = SystemTime::now()
+    let epoch_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
+    let level = if message.contains("error") || message.contains("unavailable") || message.contains("rejected") {
+        "WARN"
+    } else {
+        "INFO"
+    };
+    let line = json!({
+        "epoch_ms": epoch_ms,
+        "level": level,
+        "tier": "native_host",
+        "subsystem": "native_host:bridge",
+        "message": message,
+        "pid": std::process::id(),
+    });
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
-        let _ = writeln!(file, "[epoch {ts}] {message}");
+        let _ = writeln!(file, "{line}");
     }
 }
 

@@ -175,6 +175,7 @@ def hydrate_bandcamp_album(
     *,
     cookies: dict[str, str] | None = None,
     user_agent: str | None = None,
+    challenge_out: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Fetch a Bandcamp album/track page (reusing solved browser HTML when available) and parse data-tralbum."""
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
@@ -193,6 +194,10 @@ def hydrate_bandcamp_album(
                 cookies=cookies or None, headers=headers,
             )
             if resp.status_code != 200:
+                if challenge_out is not None and resp.status_code in {403, 503}:
+                    snippet = (resp.text or "")[:4096].lower()
+                    if any(tok in snippet for tok in ("client challenge", "<title>client challenge</title>", "captcha", "verify you are human")):
+                        challenge_out.append(f"HTTP {resp.status_code} client challenge")
                 return None
             body = resp.text
         except Exception:
@@ -200,6 +205,10 @@ def hydrate_bandcamp_album(
 
     match = _TRALBUM_RE.search(body)
     if not match:
+        if challenge_out is not None:
+            snippet = (body or "")[:4096].lower()
+            if "client challenge" in snippet or "<title>client challenge</title>" in snippet:
+                challenge_out.append("HTTP 200 client challenge")
         return None
     try:
         tralbum = json.loads(_html.unescape(match.group(1)))

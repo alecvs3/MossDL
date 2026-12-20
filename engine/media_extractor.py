@@ -497,33 +497,66 @@ class MediaExtractor:
         # when yt-dlp would otherwise be blocked by Fastly's client challenge.
         try:
             from .media_hydrator import hydrate_bandcamp_album
-            bc = hydrate_bandcamp_album(url, cookies=cookies, user_agent=user_agent)
+            bc_challenges: list[str] = []
+            bc = hydrate_bandcamp_album(
+                url,
+                cookies=cookies,
+                user_agent=user_agent,
+                challenge_out=bc_challenges,
+            )
+            if bc_challenges and not bc:
+                self.last_error = "Got client challenge webpage response"
+                logger.info(
+                    "[BANDCAMP_CHALLENGE_SHORTCIRCUIT] %s (%s); skipping yt-dlp",
+                    url,
+                    bc_challenges[0],
+                )
+                return None
             if bc and bc.get("entries"):
                 playable = [e for e in bc["entries"] if e.get("stream_url")]
                 if playable:
-                    chosen = playable[0]
-                    title = str(chosen.get("title") or bc.get("title") or "Track").strip()
-                    safe_name = re.sub(r'[<>:"/\\|?*]+', "_", title).strip(" .") or "track"
+                    headers = {"User-Agent": user_agent} if user_agent else {}
+                    album_title = str(bc.get("title") or "").strip()
+                    album_artist = str(bc.get("uploader") or "").strip()
+                    resolved_items: list[ResolvedItem] = []
+                    for idx, e in enumerate(playable, 1):
+                        raw_title = str(e.get("title") or f"Track {idx}").strip()
+                        track_num = int(e.get("track_number") or idx)
+                        safe_track = _sanitize_filename(raw_title)
+                        display_name = (
+                            f"{track_num:02d} - {safe_track}.mp3"
+                            if len(playable) > 1
+                            else f"{safe_track}.mp3"
+                        )
+                        resolved_items.append(
+                            ResolvedItem(
+                                provider="media",
+                                source_url=str(e.get("url") or url),
+                                display_name=display_name,
+                                direct_url=str(e["stream_url"]),
+                                headers=headers,
+                                metadata={
+                                    "title": raw_title,
+                                    "uploader": str(e.get("artist") or album_artist),
+                                    "album": album_title,
+                                    "track_number": track_num,
+                                    "thumbnail": e.get("thumbnail") or bc.get("thumbnail"),
+                                    "extractor": "bandcamp",
+                                },
+                            )
+                        )
+                    first_item = resolved_items[0]
                     return {
-                        "direct_url": chosen["stream_url"],
-                        "display_name": f"{safe_name}.mp3",
-                        "size": None,
-                        "headers": {"User-Agent": user_agent} if user_agent else {},
+                        "source_url": url,
+                        "title": album_title or first_item.metadata["title"],
+                        "uploader": album_artist,
+                        "thumbnail": bc.get("thumbnail"),
                         "extractor": "bandcamp",
-                        "title": title,
-                        "uploader": str(bc.get("uploader") or ""),
-                        "entries": [
-                            {
-                                "direct_url": e["stream_url"],
-                                "display_name": f"{int(e.get('track_number') or idx):02d} - {re.sub(r'[<>:\"/\\\\|?*]+', '_', str(e.get('title') or f'Track {idx}')).strip(' .')}.mp3",
-                                "title": e.get("title"),
-                                "track_number": e.get("track_number"),
-                                "artist": e.get("artist") or bc.get("uploader"),
-                                "album": bc.get("title"),
-                                "thumbnail": e.get("thumbnail") or bc.get("thumbnail"),
-                            }
-                            for idx, e in enumerate(playable, 1)
-                        ] if len(playable) > 1 else None,
+                        "direct_url": first_item.direct_url,
+                        "display_name": first_item.display_name,
+                        "headers": headers,
+                        "resolved_item": first_item,
+                        "resolved_items": resolved_items,
                     }
         except Exception:
             pass

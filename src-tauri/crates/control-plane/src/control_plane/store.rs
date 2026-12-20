@@ -3,13 +3,16 @@
 #[path = "direct_store.rs"]
 mod direct_store;
 
+use super::dev_log::DevLogSink;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
+
+const SLOW_SQLITE_MS: f64 = 10.0;
 
 pub const CURRENT_SCHEMA_VERSION: i64 = 8;
 
@@ -71,6 +74,7 @@ pub struct RustTaskStore {
     conn: Mutex<Connection>,
     tasks_rev: AtomicU64,
     links_rev: AtomicU64,
+    dev_log: OnceLock<Arc<DevLogSink>>,
 }
 
 impl RustTaskStore {
@@ -135,7 +139,39 @@ impl RustTaskStore {
             conn: Mutex::new(conn),
             tasks_rev: AtomicU64::new(1),
             links_rev: AtomicU64::new(1),
+            dev_log: OnceLock::new(),
         })
+    }
+
+    pub fn attach_dev_log(&self, sink: Arc<DevLogSink>) {
+        let _ = self.dev_log.set(sink);
+    }
+
+    fn record_db_timing(&self, op: &str, started: Instant, err: Option<&str>) {
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let is_busy = err.is_some_and(|e| e.to_ascii_lowercase().contains("busy") || e.to_ascii_lowercase().contains("locked"));
+        if ms < SLOW_SQLITE_MS && !is_busy {
+            return;
+        }
+        if let Some(sink) = self.dev_log.get() {
+            let level = if is_busy || ms >= 50.0 { "WARN" } else { "INFO" };
+            let msg = if let Some(e) = err {
+                format!("SQLite '{op}' took {ms:.1}ms (err={e})")
+            } else {
+                format!("Slow SQLite '{op}' ({ms:.1}ms)")
+            };
+            sink.record(
+                level,
+                "control_plane",
+                "cp:sqlite",
+                &msg,
+                None,
+                None,
+                Some(ms),
+                Some(json!({ "op": op, "busy": is_busy })),
+                err.map(|e| json!({ "type": "SqliteError", "message": e })),
+            );
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -310,6 +346,13 @@ impl RustTaskStore {
     }
 
     pub fn update_settings(&self, patch: &Value) -> Result<Value, String> {
+        let started = Instant::now();
+        let res = self.update_settings_inner(patch);
+        self.record_db_timing("update_settings", started, res.as_ref().err().map(String::as_str));
+        res
+    }
+
+    fn update_settings_inner(&self, patch: &Value) -> Result<Value, String> {
         let patch_obj = patch
             .as_object()
             .ok_or_else(|| "settings patch must be a JSON object".to_string())?;
@@ -356,14 +399,19 @@ impl RustTaskStore {
     }
 
     pub fn list_tasks(&self) -> Result<Vec<Value>, String> {
-        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
-        let mut stmt = conn
-            .prepare("SELECT * FROM tasks ORDER BY queue_id, priority DESC, queue_order, created_at")
-            .map_err(|e| format!("list_tasks prepare failed: {e}"))?;
-        let rows = stmt
-            .query_map([], row_to_task_public)
-            .map_err(|e| format!("list_tasks query failed: {e}"))?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("list_tasks row error: {e}"))
+        let started = Instant::now();
+        let res = (|| {
+            let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+            let mut stmt = conn
+                .prepare("SELECT * FROM tasks ORDER BY queue_id, priority DESC, queue_order, created_at")
+                .map_err(|e| format!("list_tasks prepare failed: {e}"))?;
+            let rows = stmt
+                .query_map([], row_to_task_public)
+                .map_err(|e| format!("list_tasks query failed: {e}"))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("list_tasks row error: {e}"))
+        })();
+        self.record_db_timing("list_tasks", started, res.as_ref().err().map(String::as_str));
+        res
     }
 
     pub fn get_task(&self, task_id: &str) -> Result<Option<Value>, String> {
@@ -497,6 +545,65 @@ impl RustTaskStore {
             })
             .map_err(|e| format!("list_accounts query failed: {e}"))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn get_route_profile(&self, id: &str) -> Result<Option<Value>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let row = conn
+            .query_row(
+                "SELECT id, kind, endpoint, credential_ref, region, healthcheck_url, enabled, config_json FROM route_profiles WHERE id = ?1",
+                [id],
+                |r| {
+                    let pid: String = r.get(0)?;
+                    let kind: Option<String> = r.get(1)?;
+                    let endpoint: Option<String> = r.get(2)?;
+                    let credential_ref: Option<String> = r.get(3)?;
+                    let region: Option<String> = r.get(4)?;
+                    let healthcheck_url: Option<String> = r.get(5)?;
+                    let enabled: Option<i64> = r.get(6)?;
+                    let raw: Option<String> = r.get(7)?;
+                    let mut val = raw
+                        .as_deref()
+                        .map(|s| parse_json_or(s, json!({})))
+                        .unwrap_or_else(|| json!({}));
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("id".into(), Value::String(pid));
+                        if let Some(v) = kind { obj.insert("kind".into(), Value::String(v)); }
+                        if let Some(v) = endpoint { obj.insert("endpoint".into(), Value::String(v)); }
+                        if let Some(v) = credential_ref { obj.insert("credential_ref".into(), Value::String(v)); }
+                        if let Some(v) = region { obj.insert("region".into(), Value::String(v)); }
+                        if let Some(v) = healthcheck_url { obj.insert("healthcheck_url".into(), Value::String(v)); }
+                        if let Some(v) = enabled { obj.insert("enabled".into(), Value::Bool(v != 0)); }
+                    }
+                    Ok(val)
+                },
+            )
+            .optional()
+            .map_err(|e| format!("get_route_profile failed: {e}"))?;
+        if row.is_some() {
+            return Ok(row);
+        }
+        if id == "direct" {
+            return Ok(Some(json!({
+                "id": "direct",
+                "kind": "direct",
+                "label": "Direct",
+                "enabled": true,
+            })));
+        }
+        Ok(None)
+    }
+
+    pub fn count_active_non_direct_tasks(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tasks WHERE (backend IS NULL OR backend != 'rust-direct') AND state IN ('resolving','preflight','downloading','verifying','retrying')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("count_active_non_direct_tasks failed: {e}"))?;
+        Ok(count.max(0) as usize)
     }
 
     pub fn list_route_profiles(&self) -> Result<Vec<Value>, String> {

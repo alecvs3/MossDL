@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useCallback, useState, useEffect, useMemo, useRef } from "react";
+import type { SettingsTarget } from "./types";
 import { useTranslation } from "react-i18next";
 import { ToastHost } from "./ui/Toasts";
 import { UpdateBanner } from "./ui/UpdateBanner";
@@ -128,6 +129,11 @@ export default function FigmaApp(props: FigmaAppProps) {
   const [dismissedCaptureBatches, setDismissedCaptureBatches] = useState<Set<string>>(() => new Set());
   const [exploreUrl, setExploreUrl] = useState<string | null>(null);
   const [exploreUrlNonce, setExploreUrlNonce] = useState(0);
+  const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
+  const openSettings = (target?: Omit<SettingsTarget, "nonce">) => {
+    if (target) setSettingsTarget({ ...target, nonce: Date.now() });
+    onPageChange("settings");
+  };
   const [capturedIntake, setCapturedIntake] = useState<{ url: string; batchId: string } | null>(null);
   const autoOpenedBatchesRef = useRef<Set<string>>(new Set());
 
@@ -567,7 +573,8 @@ export default function FigmaApp(props: FigmaAppProps) {
                 setSelectedHistoryIds={setSelectedHistoryIds}
                 changeSetting={changeSetting}
                 onRequestDelete={requestDelete}
-                openSettings={() => onPageChange("settings")}
+                openSettings={openSettings}
+                settingsTarget={settingsTarget}
                 exploreUrl={exploreUrl}
                 exploreUrlNonce={exploreUrlNonce}
               />

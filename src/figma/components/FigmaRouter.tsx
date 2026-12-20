@@ -1,22 +1,24 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { loadOnVisit } from "./loadOnVisit";
+import React, { Profiler, Suspense, useEffect, useMemo, useState } from "react";
 import type { ExplorePageProps } from "../pages/explore/ExplorePage";
 import { DownloadsPage } from "../pages/DownloadsPage";
-import type { FigmaAppProps, DownloadWithHistory, Page, SettingsTab } from "../types";
+import type { FigmaAppProps, DownloadWithHistory, Page, SettingsTab, SettingsTarget } from "../types";
+import { noteLiveWireProfilerCommit } from "../../lib/livewire/tracker";
 
-const ExplorePage = lazy(() =>
+const ExplorePage = loadOnVisit(() =>
   import("../pages/explore/ExplorePage").then((m) => ({ default: m.ExplorePage }))
 );
-const CollectionPlanReview = lazy(() => import("../../components/CollectionPlanReview"));
-const HistoryPage = lazy(() =>
+const CollectionPlanReview = loadOnVisit(() => import("../../components/CollectionPlanReview"));
+const HistoryPage = loadOnVisit(() =>
   import("../pages/HistoryPage").then((m) => ({ default: m.HistoryPage }))
 );
-const SettingsPage = lazy(() =>
+const SettingsPage = loadOnVisit(() =>
   import("../pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
-const CaptchasPage = lazy(() =>
+const CaptchasPage = loadOnVisit(() =>
   import("../pages/CaptchasPage").then((m) => ({ default: m.CaptchasPage }))
 );
-const ConnectionsPage = lazy(() =>
+const ConnectionsPage = loadOnVisit(() =>
   import("../pages/routes/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage }))
 );
 
@@ -55,7 +57,8 @@ export interface FigmaRouterProps extends FigmaAppProps {
   setSelectedHistoryIds: React.Dispatch<React.SetStateAction<string[]>>;
   changeSetting: (tab: SettingsTab, key: string, value: string | boolean) => void;
   onRequestDelete: (ids: string[]) => void;
-  openSettings: () => void;
+  openSettings: (target?: Omit<SettingsTarget, "nonce">) => void;
+  settingsTarget?: SettingsTarget | null;
   /** A page URL handed to Explore from elsewhere (e.g. the Add URL window). */
   exploreUrl?: string | null;
   exploreUrlNonce?: number;
@@ -118,9 +121,22 @@ export function FigmaRouter(props: FigmaRouterProps) {
 
   const shouldRender = (target: Page) =>
     page === target || (KEEP_ALIVE_PAGES.has(target) && visited.has(target));
+  const onProfilerRender: React.ProfilerOnRenderCallback = (id, phase, actualDuration, baseDuration) => {
+    if (import.meta.env.DEV) {
+      noteLiveWireProfilerCommit(id, phase, actualDuration, baseDuration);
+    }
+  };
   const pane = (target: Page, node: React.ReactNode) => (
     <FrozenPane key={target} active={page === target}>
-      <Suspense fallback={null}>{node}</Suspense>
+      <Suspense fallback={null}>
+        {import.meta.env.DEV && (target === "downloads" || target === "explore" || target === "settings") ? (
+          <Profiler id={`page:${target}`} onRender={onProfilerRender}>
+            {node}
+          </Profiler>
+        ) : (
+          node
+        )}
+      </Suspense>
     </FrozenPane>
   );
 
@@ -278,6 +294,7 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onCaptchaSolve={onCaptchaSolve as any}
           onCaptchaSkip={onCaptchaSkip as any}
           onNavigate={onPageChange}
+          target={props.settingsTarget}
         />
       ))}
     </>

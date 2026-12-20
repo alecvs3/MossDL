@@ -1,6 +1,6 @@
 // Engine work behind Explore: page crawls and following links further.
 // Results are kept exactly as the engine returned them; the tree is derived.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   crawlPageMatrix,
   followDownload,
@@ -13,6 +13,7 @@ import {
 import { useSolverProgress } from "./useSolverProgress";
 import { emitLog } from "../../../lib/telemetry";
 import type { CrawlRecord, ExploreNode } from "./exploreModel";
+import { belongsToCrawl, maxCrawlSeq, readExploreSession, writeExploreSession } from "./exploreSession";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const normalizeUrl = (u?: string | null) => (u || "").trim().split("#")[0].replace(/\/+$/, "");
@@ -27,14 +28,25 @@ export interface ExploreBanner {
 }
 
 export function useExploreData() {
-  const [crawls, setCrawls] = useState<CrawlRecord[]>([]);
-  const [resolutions, setResolutions] = useState<Record<string, ShortlinkResolutionResult>>({});
+  const [initialSession] = useState(() => readExploreSession());
+  const [crawls, setCrawls] = useState<CrawlRecord[]>(() => initialSession.crawls);
+  const [resolutions, setResolutions] = useState<Record<string, ShortlinkResolutionResult>>(() => initialSession.resolutions);
   const [resolveErrors, setResolveErrors] = useState<Record<string, string>>({});
   const [resolving, setResolving] = useState<Set<string>>(new Set());
-  const [terminalNodes, setTerminalNodes] = useState<Record<string, string>>({});
+  const [terminalNodes, setTerminalNodes] = useState<Record<string, string>>(() => initialSession.terminalNodes);
   const [banner, setBanner] = useState<ExploreBanner | null>(null);
-  const seq = useRef(0);
+  const seq = useRef(maxCrawlSeq(initialSession.crawls));
+  const hasMountedRef = useRef(false);
   const { progress, track } = useSolverProgress();
+
+  // Persist Explore state across dev reloads & restarts; never clear on unmount.
+  useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+    writeExploreSession({ crawls, resolutions, terminalNodes });
+  }, [crawls, resolutions, terminalNodes]);
 
   const dismissBanner = useCallback(() => setBanner(null), []);
   const showBanner = useCallback((text: string, tone: "info" | "warn" = "info") => setBanner({ text, tone }), []);
@@ -66,6 +78,25 @@ export function useExploreData() {
   crawlsRef.current = crawls;
   const inflightCrawlsRef = useRef<Map<string, Promise<CrawlPageMatrixResponse | null>>>(new Map());
 
+  const collectDescendantCrawlIds = useCallback((crawlId: string) => {
+    const doomed = new Set([crawlId]);
+    const inside = (parentId: string) => [...doomed].some((d) => parentId === `crawl:${d}` || parentId.includes(`:${d}:`) || parentId.startsWith(`${d}/`));
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const c of crawlsRef.current) {
+        if (!doomed.has(c.id) && c.parentId && inside(c.parentId)) { doomed.add(c.id); grew = true; }
+      }
+    }
+    return doomed;
+  }, []);
+
+  const clearCrawlDerivedState = useCallback((crawlIds: Set<string>) => {
+    const isDoomedNode = (nodeId: string) => [...crawlIds].some((d) => belongsToCrawl(nodeId, d));
+    setResolutions((all) => Object.fromEntries(Object.entries(all).filter(([k]) => !isDoomedNode(k))));
+    setResolveErrors((all) => Object.fromEntries(Object.entries(all).filter(([k]) => !isDoomedNode(k))));
+    setTerminalNodes((all) => Object.fromEntries(Object.entries(all).filter(([k]) => !isDoomedNode(k))));
+  }, []);
+
   /** Explores a page. Exploring the same URL from the same place refreshes it in place. */
   const explore = useCallback((url: string, options: { headless?: boolean; parentId?: string; sourceUrl?: string; auth?: ExploreAuthPayload } = {}) => {
     const headless = Boolean(options.headless);
@@ -77,9 +108,17 @@ export function useExploreData() {
     const existing = crawlsRef.current.find((c) => c.url === url && c.parentId === options.parentId);
     const id = existing?.id ?? `x${++seq.current}`;
     const record: CrawlRecord = { id, url, parentId: options.parentId, loading: true, headless, startedAt: Date.now() };
-    const next = existing
-      ? crawlsRef.current.map((c) => (c.id === id ? { ...c, loading: true, headless, error: undefined } : c))
-      : [...crawlsRef.current, record];
+    let next: CrawlRecord[];
+    if (existing) {
+      const stale = collectDescendantCrawlIds(id);
+      clearCrawlDerivedState(stale);
+      // Drop stale child crawls under the refreshed parent while keeping `id` in place.
+      next = crawlsRef.current
+        .filter((c) => c.id === id || !stale.has(c.id))
+        .map((c) => (c.id === id ? { ...c, loading: true, headless, error: undefined } : c));
+    } else {
+      next = [...crawlsRef.current, record];
+    }
     crawlsRef.current = next;
     setCrawls(next);
     const promise = runCrawl(id, url, headless, options.auth, options.sourceUrl).finally(() => {
@@ -87,22 +126,13 @@ export function useExploreData() {
     });
     inflightCrawlsRef.current.set(dedupeKey, promise);
     return promise;
-  }, [runCrawl]);
+  }, [clearCrawlDerivedState, collectDescendantCrawlIds, runCrawl]);
 
   const removeCrawl = useCallback((crawlId: string) => {
-    setCrawls((all) => {
-      // Dropping a page also drops everything that was followed from inside it.
-      const doomed = new Set([crawlId]);
-      const inside = (parentId: string) => [...doomed].some((d) => parentId === `crawl:${d}` || parentId.includes(`:${d}:`) || parentId.startsWith(`${d}/`));
-      for (let grew = true; grew;) {
-        grew = false;
-        for (const c of all) {
-          if (!doomed.has(c.id) && c.parentId && inside(c.parentId)) { doomed.add(c.id); grew = true; }
-        }
-      }
-      return all.filter((c) => !doomed.has(c.id));
-    });
-  }, []);
+    const doomed = collectDescendantCrawlIds(crawlId);
+    setCrawls((all) => all.filter((c) => !doomed.has(c.id)));
+    clearCrawlDerivedState(doomed);
+  }, [clearCrawlDerivedState, collectDescendantCrawlIds]);
 
   /** Follows a row further, using whichever engine path fits it: the resolver
    *  for shortlinks and form posts, the browser for buttons (clicking through
@@ -167,8 +197,12 @@ export function useExploreData() {
       }
       if (!result.direct_url && !result.filename && result.error) {
         setResolveErrors((all) => ({ ...all, [n.id]: result.error! }));
-        setBanner({ text: `Could not follow “${n.label}” — ${result.error}`, tone: "warn",
-          verificationUrl: el?.method === "POST" ? pageUrl : undefined });
+        setBanner({
+          text: `Could not follow “${n.label}” — ${result.error}`,
+          tone: "warn",
+          verificationUrl: (result.gated && result.final_url) ? result.final_url : (el?.method === "POST" ? pageUrl : undefined),
+          gateType: result.gated ? (result.outcome ?? "monetized_ad_gate") : undefined,
+        });
         return;
       }
       const reachedDeadEnd =

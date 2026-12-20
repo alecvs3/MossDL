@@ -168,7 +168,7 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
       terminalReason: finalTerminal,
       tag: finalTerminal ? { tone: "muted", text: "final" } : undefined,
     });
-    return node(id, el.tag !== "a" ? "button" : "link", el.text || shortUrl(el.target_url), origin, {
+    return node(id, el.tag !== "a" || !isHttpUrl(el.target_url) ? "button" : "link", el.text || shortUrl(el.target_url), origin, {
       ...common, sub: shortUrl(el.target_url), children: [...steps, finalNode],
       tag: resolution.captcha ? { tone: "warn", text: "captcha: follow in browser" }
         : stopped ? { tone: "danger", text: resolution.error! }
@@ -179,7 +179,7 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
     const label = fileName || el.text || shortUrl(url);
     return node(id, "file", label, origin, { ...common, kind, ext: extensionOf(fileName || label), busy });
   }
-  const isButton = el.tag !== "a";
+  const isButton = el.tag !== "a" || !isHttpUrl(el.target_url);
   const checkedTerminal = data.terminalNodes?.[id];
   const engineFollowable = typeof el.followable === "boolean" ? el.followable : (isButton || isHttpUrl(el.target_url));
   const followable = !checkedTerminal && engineFollowable;
@@ -324,7 +324,7 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
     if (useful) {
       if (opt) optionalItems.push(n);
       else detected.push(n);
-    } else if (!el.is_chrome && (n.type === "button" || el.is_shortlink || el.category === "candidate")) {
+    } else if (!el.is_chrome && ((n.type === "button" && el.score > 0) || el.is_shortlink || el.category === "candidate")) {
       buttons.push(n);
     } else if (!el.is_chrome && isPostLink(el, site)) {
       const twin = posts.findIndex((p) => p.url === n.url);

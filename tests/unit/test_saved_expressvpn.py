@@ -36,7 +36,7 @@ class SavedExpressVpnTests(unittest.TestCase):
              patch.object(expressvpn, "disconnect", return_value=OFFLINE) as stop:
             self.assertTrue(activate(service)["connected"])
             start.assert_called_once_with("smart")
-            service.routes.health.assert_called_once_with(SMART, force=True)
+            service.routes.health.assert_called_once_with(SMART, force=True, evpn_status=ONLINE)
             EngineService._dispatch_internal(service, "vpn_disconnect")
             stop.assert_called_once_with()
 

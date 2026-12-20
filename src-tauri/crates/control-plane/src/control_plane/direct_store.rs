@@ -7,17 +7,19 @@ impl RustTaskStore {
         url: &str,
         dir: &Path,
         meta: &DirectProbeMeta,
+        route_profile_id: &str,
     ) -> Result<Option<Value>, String> {
         let conn = self.conn.lock().map_err(|_| "store poisoned")?;
         let item = json!([{"provider":"generic","source_url":url,"display_name":meta.filename,
       "relative_path":meta.filename,"size":meta.size,"metadata":{"accept_ranges":meta.accept_ranges}}]);
+        let stored_route: Option<&str> = if route_profile_id == "direct" { None } else { Some(route_profile_id) };
         let id:Option<String>=conn.query_row("INSERT INTO tasks
-     (id,source_url,destination,display_name,provider,state,size,resolved_json,backend,created_at,updated_at)
-     SELECT lower(hex(randomblob(16))),?1,?2,?3,'generic','paused',?4,?5,'rust-direct',?6,?6
+     (id,source_url,destination,display_name,provider,state,size,resolved_json,backend,route_profile_id,created_at,updated_at)
+     SELECT lower(hex(randomblob(16))),?1,?2,?3,'generic','paused',?4,?5,'rust-direct',?6,?7,?7
      WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE destination=?2 COLLATE NOCASE
          AND (display_name=?3 COLLATE NOCASE OR json_extract(resolved_json,'$[0].relative_path')=?3 COLLATE NOCASE))
      RETURNING id",
-     params![url,dir.to_string_lossy(),meta.filename,meta.size,item.to_string(),now_secs()],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+     params![url,dir.to_string_lossy(),meta.filename,meta.size,item.to_string(),stored_route,now_secs()],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
         let Some(id) = id else { return Ok(None) };
         self.tasks_rev.fetch_add(1, Ordering::Relaxed);
         conn.query_row("SELECT * FROM tasks WHERE id=?1", [id], row_to_task_public)

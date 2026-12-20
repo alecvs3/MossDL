@@ -21,8 +21,8 @@ import { toast, toastUndo } from "../../ui/Toasts";
 import { copyText } from "../../ui/copyText";
 import { buildTree, siteOf, walk, type ExploreNode } from "./exploreModel";
 import {
-  applySearch, checkState, clearSearchOpen, facetCounts, filesUnder, filtering, followablesUnder, initialView, isDownloadable, isFollowableTarget, isOpen, openKey, selectedFiles, selectedFollowables, setChecked, summarize, visibleRows,
-  type SortKey, type ViewState,
+  applySearch, buildRowOffsets, checkState, clearSearchOpen, computeRowWindow, facetCounts, filesUnder, filtering, followablesUnder, initialView, isDownloadable, isFollowableTarget, isOpen, openKey, selectedFiles, selectedFollowables, setChecked, summarize, visibleRows,
+  type CheckState, type SortKey, type ViewState,
 } from "./exploreView";
 import { exploreMenu, type MenuActions } from "./exploreMenus";
 import { useExploreData } from "./useExploreData";
@@ -56,6 +56,10 @@ const looksLikeFile = (url: string) => {
   try { path = new URL(url).pathname; } catch { return false; }
   return DOWNLOADABLE_FILE_EXT.test(path) || detectProvider(url) !== "direct";
 };
+
+const EMPTY_SET = new Set<string>();
+const VIRTUALIZE_THRESHOLD = 60;
+const VIRTUALIZE_OVERSCAN = 12;
 
 export function ExplorePage(props: ExplorePageProps) {
   const { t } = useTranslation();
@@ -104,22 +108,87 @@ export function ExplorePage(props: ExplorePageProps) {
     }
     return true;
   }, [queuedByUrl, importedCaptures]);
+  const queryLower = baseView.query.toLowerCase();
+  const needsSelectedProbe = queryLower.includes("is:selected");
+  const needsQueuedProbe = queryLower.includes("is:queued");
+  const needsFreshProbe = queryLower.includes("is:new");
+  const probeSelected = needsSelectedProbe ? selectedIds : EMPTY_SET;
+  const probeQueued = needsQueuedProbe ? queued : undefined;
+  const probeFreshCount = needsFreshProbe ? fresh.count : 0;
   const view = useMemo(() => applySearch(tree, {
     ...baseView,
     probe: {
-      queued,
-      fresh: (n) => fresh.isNew(n.id),
-      selected: (n) => (isDownloadable(n) || isFollowableTarget(n)) && selectedIds.has(n.id),
+      queued: probeQueued,
+      fresh: probeFreshCount ? (n) => fresh.isNew(n.id) : undefined,
+      selected: probeSelected.size ? (n) => (isDownloadable(n) || isFollowableTarget(n)) && probeSelected.has(n.id) : undefined,
     },
     // `fresh` is new on every render; its count is what changes the answer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [tree, baseView, queued, selectedIds, fresh.count]);
+  }), [tree, baseView, probeQueued, probeSelected, probeFreshCount]);
   const rows = useMemo(() => visibleRows(tree, view), [tree, view]);
   const counts = useMemo(() => facetCounts(tree, view), [tree, view]);
   const selection = useMemo(() => selectedFiles(tree, selectedIds, view), [tree, selectedIds, view]);
   const followSelection = useMemo(() => selectedFollowables(tree, selectedIds, view), [tree, selectedIds, view]);
   const combinedSelection = useMemo(() => [...selection, ...followSelection], [selection, followSelection]);
   const byId = useMemo(() => { const m = new Map<string, ExploreNode>(); walk(tree, (n) => m.set(n.id, n)); rows.forEach((r) => m.set(r.node.id, r.node)); return m; }, [tree, rows]);
+  const rowOffsets = useMemo(() => (rows.length > VIRTUALIZE_THRESHOLD ? buildRowOffsets(rows) : null), [rows]);
+  const [scrollState, setScrollState] = useState({ scrollTop: 0, viewportHeight: 720 });
+  const rowWindow = useMemo(
+    () => (rowOffsets ? computeRowWindow(rowOffsets, scrollState.scrollTop, scrollState.viewportHeight, VIRTUALIZE_OVERSCAN) : null),
+    [rowOffsets, scrollState.scrollTop, scrollState.viewportHeight],
+  );
+  const renderedRows = useMemo(
+    () => (rowWindow ? rows.slice(rowWindow.start, rowWindow.end) : rows),
+    [rows, rowWindow],
+  );
+  const scrollStateRef = useRef(scrollState);
+  scrollStateRef.current = scrollState;
+  const rowOffsetsRef = useRef(rowOffsets);
+  rowOffsetsRef.current = rowOffsets;
+  const rowWindowRef = useRef(rowWindow);
+  rowWindowRef.current = rowWindow;
+
+  const handleTableScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const offsets = rowOffsetsRef.current;
+    if (!offsets) return;
+    const el = e.currentTarget;
+    const nextTop = el.scrollTop;
+    const nextHeight = el.clientHeight || scrollStateRef.current.viewportHeight;
+    const nextWin = computeRowWindow(offsets, nextTop, nextHeight, VIRTUALIZE_OVERSCAN);
+    const curWin = rowWindowRef.current;
+    if (!curWin || curWin.start !== nextWin.start || curWin.end !== nextWin.end) {
+      setScrollState({ scrollTop: nextTop, viewportHeight: nextHeight });
+    }
+  }, []);
+
+  useEffect(() => {
+    const measure = () => {
+      const el = document.querySelector<HTMLElement>(".xp-table");
+      if (!el || !el.clientHeight) return;
+      setScrollState((prev) => (prev.viewportHeight === el.clientHeight ? prev : { ...prev, viewportHeight: el.clientHeight }));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+
+  const scrollToRow = useCallback((id: string) => {
+    const el = document.getElementById(`xr-${id}`);
+    if (el) {
+      el.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const offsets = rowOffsetsRef.current;
+    const table = document.querySelector<HTMLElement>(".xp-table");
+    if (!offsets || !table) return;
+    const idx = rows.findIndex((r) => r.node.id === id);
+    if (idx < 0) return;
+    const rowTop = offsets[idx];
+    const rowBottom = offsets[idx + 1];
+    const headerOffset = 34;
+    if (rowTop < table.scrollTop) table.scrollTop = Math.max(0, rowTop - headerOffset);
+    else if (rowBottom > table.scrollTop + table.clientHeight) table.scrollTop = Math.max(0, rowBottom - table.clientHeight + headerOffset);
+  }, [rows]);
 
   useEffect(() => {
     void preloadCamoufoxStatus().then(
@@ -211,7 +280,10 @@ export function ExplorePage(props: ExplorePageProps) {
     return has ? auth : undefined;
   }, [auth]);
 
-  const download = useExploreDownload(props, (n) => data.follow(n, false, activeAuth, false));
+  const download = useExploreDownload(
+    { ...props, getCrawlForId: (id) => data.crawls.find((c) => c.id === id) },
+    (n) => data.follow(n, false, activeAuth, false),
+  );
 
   const followMany = useCallback(async (nodes: ExploreNode[], headless = false) => {
     const queue = nodes.filter(isFollowableTarget);
@@ -336,7 +408,7 @@ export function ExplorePage(props: ExplorePageProps) {
   };
 
   const onKeyDown = useExploreKeys({ rows, byId, view, selectedIds, focusedId, anchorId, setFocusedId, setAnchorId, setSelectedIds, selection: combinedSelection,
-    toggleOpen, openAll, primary, download: (n) => void download(n, { includeLinks: true }), remove, copy, showMenu, focusQuery: () => queryRef.current?.select() });
+    toggleOpen, openAll, primary, download: (n) => void download(n, { includeLinks: true }), remove, copy, showMenu, focusQuery: () => queryRef.current?.select(), scrollToRow });
 
   const isActive = props.isActive ?? true;
   // Ctrl+L / Ctrl+F reach the two inputs from anywhere on the active Explore page.
@@ -359,12 +431,127 @@ export function ExplorePage(props: ExplorePageProps) {
     setAnchorId(first.node.id);
     document.querySelector<HTMLElement>(".xp-table")?.focus();
   };
-  const searchTotal = useMemo(() => visibleRows(tree, { ...baseView, query: "", shown: undefined }).length, [tree, baseView]);
+  const searchTotal = useMemo(
+    () => (baseView.query ? visibleRows(tree, { ...baseView, query: "", shown: undefined }).length : rows.length),
+    [tree, baseView, rows.length],
+  );
+
+  // Precompute static subtree metadata once per tree/filter change (NOT on selection changes)
+  // so clicking/checking rows never walks subtrees or invalidates summary props on React.memo rows.
+  const staticRowMeta = useMemo(() => {
+    const map = new Map<string, {
+      summary?: ReturnType<typeof summarize>;
+      folderFiles: ExploreNode[];
+      folderFollows: ExploreNode[];
+      canDownloadFolder: boolean;
+      checkTargetIds: string[] | null;
+    }>();
+    for (const r of rows) {
+      const n = r.node;
+      const isContainer = n.children.length > 0;
+      const subFiles = isContainer ? filesUnder(n, view) : [];
+      const subFollows = isContainer && !subFiles.length ? followablesUnder(n, view) : [];
+      const folderFiles = n.type === "folder" ? subFiles : [];
+      const folderFollows = n.type === "folder" ? subFollows : [];
+      const canDownloadFolder = n.type === "folder"
+        ? (folderFiles.length > 0 || folderFollows.length > 0)
+        : (n.type === "source" || n.type === "site")
+          ? (subFollows.length > 0 || followablesUnder(n, view).length > 0)
+          : false;
+      const checkTargetIds = subFiles.length
+        ? subFiles.map((f) => f.id)
+        : subFollows.length
+          ? subFollows.map((f) => f.id)
+          : null;
+      map.set(n.id, {
+        summary: n.type === "site" || n.type === "source" ? summarize(n, view) : undefined,
+        folderFiles,
+        folderFollows,
+        canDownloadFolder,
+        checkTargetIds,
+      });
+    }
+    return map;
+  }, [rows, view]);
+
+  // Compute check states without walking subtrees; O(1) when nothing is selected.
+  const checkById = useMemo(() => {
+    const map = new Map<string, CheckState>();
+    if (selectedIds.size === 0) return map;
+    for (const r of rows) {
+      const n = r.node;
+      const targets = staticRowMeta.get(n.id)?.checkTargetIds;
+      if (targets && targets.length) {
+        let count = 0;
+        for (let i = 0; i < targets.length; i++) {
+          if (selectedIds.has(targets[i])) count++;
+        }
+        map.set(n.id, count === 0 ? "off" : count === targets.length ? "on" : "mixed");
+      } else if (selectedIds.has(n.id)) {
+        map.set(n.id, "on");
+      }
+    }
+    return map;
+  }, [rows, selectedIds, staticRowMeta]);
+
+  const rowActionsRef = useRef({ toggleOpen, primary, showMenu, download: actions.download, rows, anchorId, selectedIds, view, staticRowMeta });
+  rowActionsRef.current = { toggleOpen, primary, showMenu, download: actions.download, rows, anchorId, selectedIds, view, staticRowMeta };
+
+  const handleToggleOpen = useCallback((n: ExploreNode) => { rowActionsRef.current.toggleOpen(n); }, []);
+  const handleCheck = useCallback((n: ExploreNode, e: React.MouseEvent) => {
+    const cur = rowActionsRef.current;
+    const on = checkState(n, cur.selectedIds, cur.view) !== "on";
+    if (e.shiftKey && cur.anchorId) {
+      const ids = cur.rows.map((r) => r.node.id);
+      const [a, b] = [ids.indexOf(cur.anchorId), ids.indexOf(n.id)].sort((x, y) => x - y);
+      setSelectedIds((s) => setChecked(s, cur.rows.slice(a, b + 1).map((r) => r.node), on, cur.view));
+    } else setSelectedIds((s) => setChecked(s, [n], on, cur.view));
+    setAnchorId(n.id);
+    setFocusedId(n.id);
+  }, []);
+  const handlePrimary = useCallback((n: ExploreNode) => {
+    const cur = rowActionsRef.current;
+    if (n.type === "folder") {
+      const meta = cur.staticRowMeta.get(n.id);
+      if (meta?.folderFiles.length) cur.download(meta.folderFiles);
+      else if (meta?.folderFollows.length) cur.download(meta.folderFollows, { includeLinks: true });
+      else cur.primary(n);
+    } else {
+      cur.primary(n);
+    }
+  }, []);
+  const handleMenu = useCallback((n: ExploreNode, e: React.MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    rowActionsRef.current.showMenu(n, r.left, r.bottom + 2);
+  }, []);
+  const handleRowMouseDown = useCallback((n: ExploreNode, e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const cur = rowActionsRef.current;
+    setFocusedId(n.id);
+    if (e.shiftKey && cur.anchorId) {
+      const ids = cur.rows.map((r) => r.node.id);
+      const [a, b] = [ids.indexOf(cur.anchorId), ids.indexOf(n.id)].sort((x, y) => x - y);
+      setSelectedIds((s) => setChecked(s, cur.rows.slice(a, b + 1).map((r) => r.node), true, cur.view));
+    } else if (e.ctrlKey || e.metaKey) {
+      setSelectedIds((s) => setChecked(s, [n], checkState(n, s, cur.view) !== "on", cur.view));
+    } else {
+      setAnchorId(n.id);
+    }
+  }, []);
+  const handleRowDoubleClick = useCallback((n: ExploreNode, e: React.MouseEvent) => {
+    if (!(e.target as HTMLElement).closest("[data-check],button")) rowActionsRef.current.primary(n);
+  }, []);
+  const handleRowContextMenu = useCallback((n: ExploreNode, e: React.MouseEvent) => {
+    e.preventDefault();
+    rowActionsRef.current.showMenu(n, e.clientX, e.clientY);
+  }, []);
 
   const found = view.shown ? rows.filter((r) => view.shown!.has(r.node.id)).length : rows.length;
 
   const visibleFiles = rows.filter((r) => isDownloadable(r.node));
-  const visibleTargets = visibleFiles.length ? visibleFiles : rows.filter((r) => isFollowableTarget(r.node));
+  const visibleTargets = filtering(view)
+    ? (visibleFiles.length ? visibleFiles : rows.filter((r) => isFollowableTarget(r.node)))
+    : rows;
   const allState = visibleTargets.length && visibleTargets.every((r) => selectedIds.has(r.node.id)) ? "on" : visibleTargets.some((r) => selectedIds.has(r.node.id)) ? "mixed" : "off";
   const selectedSize = selection.reduce((sum, f) => sum + (f.size ?? 0), 0);
 
@@ -454,6 +641,7 @@ export function ExplorePage(props: ExplorePageProps) {
           aria-activedescendant={focusedId ? `xr-${focusedId}` : undefined}
           className="xp-table"
           onKeyDown={onKeyDown}
+          onScroll={handleTableScroll}
           header={
             <ColumnHeader
               layout={columns}
@@ -491,65 +679,34 @@ export function ExplorePage(props: ExplorePageProps) {
               )}
             </div>
           )}
-          {rows.map((row) => {
+          {rowWindow && rowWindow.topPad > 0 && <div aria-hidden="true" style={{ height: rowWindow.topPad }} />}
+          {renderedRows.map((row) => {
             const n = row.node;
-            const folderFiles = n.type === "folder" ? filesUnder(n, view) : [];
-            const folderFollows = n.type === "folder" && !folderFiles.length ? followablesUnder(n, view) : [];
-            const canDownloadFolder = n.type === "folder"
-              ? (folderFiles.length > 0 || folderFollows.length > 0)
-              : (n.type === "source" || n.type === "site")
-                ? followablesUnder(n, view).length > 0
-                : false;
+            const meta = staticRowMeta.get(n.id)!;
             return (
-              <div key={`${n.id}@${row.parent?.id ?? ""}`}
-                onMouseDown={(e) => {
-                  if (e.button !== 0) return;
-                  setFocusedId(n.id);
-                  if (e.shiftKey && anchorId) {
-                    const ids = rows.map((r) => r.node.id); const [a, b] = [ids.indexOf(anchorId), ids.indexOf(n.id)].sort((x, y) => x - y);
-                    setSelectedIds((s) => setChecked(s, rows.slice(a, b + 1).map((r) => r.node), true, view));
-                  } else if (e.ctrlKey || e.metaKey) setSelectedIds((s) => setChecked(s, [n], checkState(n, s, view) !== "on", view));
-                  else setAnchorId(n.id);
-                }}
-                onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("[data-check],button")) primary(n); }}
-                onContextMenu={(e) => { e.preventDefault(); showMenu(n, e.clientX, e.clientY); }}
-              >
-                <ExploreRow
-                  row={row}
-                  columns={columns}
-                  check={checkState(n, selectedIds, view)}
-                  directlySelected={selectedIds.has(n.id)}
-                  open={isOpen(n, view)}
-                  focused={focusedId === n.id}
-                  fresh={fresh.isNew(n.id)}
-                  summary={n.type === "site" || n.type === "source" ? summarize(n, view) : undefined}
-                  canDownloadFolder={canDownloadFolder}
-                  queued={isDownloadable(n) && queued(n)}
-                  onToggleOpen={() => toggleOpen(n)}
-                  onCheck={(e) => {
-                    const on = checkState(n, selectedIds, view) !== "on";
-                    if (e.shiftKey && anchorId) {
-                      const ids = rows.map((r) => r.node.id); const [a, b] = [ids.indexOf(anchorId), ids.indexOf(n.id)].sort((x, y) => x - y);
-                      setSelectedIds((s) => setChecked(s, rows.slice(a, b + 1).map((r) => r.node), on, view));
-                    } else setSelectedIds((s) => setChecked(s, [n], on, view));
-                    setAnchorId(n.id); setFocusedId(n.id);
-                  }}
-                  onPrimary={() => {
-                    if (n.type === "source" || n.type === "site") {
-                      primary(n);
-                    } else if (n.type === "folder") {
-                      if (folderFiles.length) actions.download(folderFiles);
-                      else if (folderFollows.length) actions.download(folderFollows, { includeLinks: true });
-                      else primary(n);
-                    } else {
-                      primary(n);
-                    }
-                  }}
-                  onMenu={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); showMenu(n, r.left, r.bottom + 2); }}
-                />
-              </div>
+              <ExploreRow
+                key={`${n.id}@${row.parent?.id ?? ""}`}
+                row={row}
+                columns={columns}
+                check={checkById.get(n.id) ?? "off"}
+                directlySelected={selectedIds.has(n.id)}
+                open={isOpen(n, view)}
+                focused={focusedId === n.id}
+                fresh={fresh.isNew(n.id)}
+                summary={meta.summary}
+                canDownloadFolder={meta.canDownloadFolder}
+                queued={isDownloadable(n) && queued(n)}
+                onToggleOpen={handleToggleOpen}
+                onCheck={handleCheck}
+                onPrimary={handlePrimary}
+                onMenu={handleMenu}
+                onRowMouseDown={handleRowMouseDown}
+                onRowDoubleClick={handleRowDoubleClick}
+                onRowContextMenu={handleRowContextMenu}
+              />
             );
           })}
+          {rowWindow && rowWindow.bottomPad > 0 && <div aria-hidden="true" style={{ height: rowWindow.bottomPad }} />}
         </TableScroll>
         {showFilters && <ExploreFilters view={view} counts={counts} onChange={(patch) => setView((v) => ({ ...v, ...patch }))} />}
       </div>

@@ -109,28 +109,51 @@ def inspect_bundle(logs_dir: Path, bundle_id: str, window_secs: float = 15.0) ->
     if not path.is_file():
         return f"Bundle not found: {path}"
 
+    from livewire.classifier import render_waterfall
+
     data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     epoch_ms = int(data.get("epoch_ms") or 0)
     win_ms = int(window_secs * 1000)
+    ui_state = data.get("ui_state") if isinstance(data.get("ui_state"), dict) else {}
 
     lines = [
         f"=== {stem} ===",
-        f"Created:  {data.get('created_at')}  Trigger: {data.get('trigger')}",
-        f"Note:     {data.get('note')}",
-        f"UI State: {json.dumps(data.get('ui_state'))}",
-        "\n--- Merged Cross-Tier Logs (±15s around mark) ---",
+        f"Created:    {data.get('created_at')}  Trigger: {data.get('trigger')}",
+        f"Note:       {data.get('note')}",
     ]
-    merged = dev_logs.load_merged_events(logs_dir)
-    around = [
-        ev for ev in merged
-        if epoch_ms - win_ms <= int(ev.get("epoch_ms") or 0) <= epoch_ms + win_ms
-    ]
-    for ev in around[-80:]:
+    if data.get("screenshot_path"):
+        lines.append(f"Screenshot: {data['screenshot_path']}")
+    if data.get("vitals"):
+        lines.append(f"Vitals:     {json.dumps(data['vitals'])}")
+    if ui_state.get("inspected_element"):
+        lines.append(f"Inspected:  {json.dumps(ui_state['inspected_element'])}")
+    if ui_state.get("recent_ipc"):
+        lines.append(f"Recent IPC: {json.dumps(ui_state['recent_ipc'][-6:])}")
+    if ui_state.get("recent_console"):
+        lines.append(f"Console:    {json.dumps(ui_state['recent_console'][-6:])}")
+    summary_state = {
+        k: v for k, v in ui_state.items()
+        if k not in ("inspected_element", "recent_ipc", "recent_console", "recent_interactions")
+    }
+    lines.append(f"UI State:   {json.dumps(summary_state)}")
+
+    merged = dev_logs.load_merged_events_window(
+        logs_dir,
+        min_epoch_ms=epoch_ms - win_ms,
+        max_epoch_ms=epoch_ms + win_ms,
+    )
+    ix = data.get("interaction_id")
+    if ix:
+        lines.append("\n--- Interaction Waterfall ---")
+        lines.append(render_waterfall(ix, merged or (data.get("events") or [])))
+    lines.append(f"\n--- Merged Cross-Tier Logs (±{int(window_secs)}s around mark) ---")
+    for ev in merged[-80:]:
         lines.append("  " + dev_logs.format_event_line(ev))
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
+    dev_logs.configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="LiveWire persistent triage queue & forensic inspector.")
     parser.add_argument("--dir", help="Override data_dir or logs directory.")
     sub = parser.add_subparsers(dest="cmd", required=True)

@@ -1,6 +1,7 @@
 import { Component, ErrorInfo, ReactNode } from "react";
 import i18n from "../i18n";
 import { emitLog } from "../lib/telemetry";
+import { noteLiveWireError } from "../lib/livewire/tracker";
 
 import { windowAction } from "../api";
 
@@ -35,6 +36,9 @@ export class TelemetryErrorBoundary extends Component<Props, State> {
       },
       error
     );
+    if (import.meta.env.DEV) {
+      noteLiveWireError(`React render crash: ${error.message || error.name}`);
+    }
   }
 
   private handleReset = () => {

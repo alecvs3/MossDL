@@ -17,6 +17,7 @@ mod rpc_bridge;
 mod shell_open;
 mod tray;
 mod updates;
+mod win_capture;
 mod win_dwm;
 mod win_instance;
 mod win_quiet;
@@ -33,8 +34,82 @@ const TRIM_IDLE_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
 static LAST_PYTHON_RPC_SECS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_PYTHON_RPCS: AtomicU64 = AtomicU64::new(0);
+static GLOBAL_DEV_LOG: std::sync::OnceLock<Arc<mossdl_control_plane::control_plane::dev_log::DevLogSink>> =
+    std::sync::OnceLock::new();
 const DEFAULT_PYTHON_IDLE_SLEEP_SECS: u64 = 300;
 const PYTHON_IDLE_CHECK_INTERVAL_SECS: u64 = 60;
+const RESOURCE_MONITOR_INTERVAL_SECS: u64 = 30;
+
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(sink) = GLOBAL_DEV_LOG.get() {
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "unknown".to_string());
+            let payload = info
+                .payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("panic");
+            sink.record(
+                "FATAL",
+                "shell",
+                "shell:panic",
+                &format!("Rust panic at {loc}: {payload}"),
+                None,
+                None,
+                None,
+                Some(json!({ "location": loc, "thread": std::thread::current().name().unwrap_or("unnamed") })),
+                Some(json!({ "type": "RustPanic", "message": payload })),
+            );
+            sink.flush();
+        }
+        default_hook(info);
+    }));
+}
+
+fn spawn_resource_monitor(app: tauri::AppHandle) {
+    if !mossdl_control_plane::control_plane::livewire::is_livewire_enabled() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("mossdl-resource-monitor".into())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(RESOURCE_MONITOR_INTERVAL_SECS));
+            let mem = win_capture::sample_process_memory_mb();
+            let (py_running, active_rpcs) = (
+                app.try_state::<EngineState>().is_some_and(|s| s.is_running()),
+                ACTIVE_PYTHON_RPCS.load(Ordering::Acquire),
+            );
+            if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+                let mut ctx = json!({
+                    "python_running": py_running,
+                    "active_python_rpcs": active_rpcs,
+                    "ring_len": cp.dev_log().ring_len(),
+                    "livewire_subscribers": cp.dev_log().subscriber_count(),
+                });
+                if let (Some((ws_mb, priv_mb)), Some(obj)) = (mem, ctx.as_object_mut()) {
+                    obj.insert("working_set_mb".into(), json!(ws_mb));
+                    obj.insert("private_mb".into(), json!(priv_mb));
+                }
+                cp.dev_log().record(
+                    "INFO",
+                    "shell",
+                    "env:resources",
+                    "Periodic resource snapshot",
+                    None,
+                    None,
+                    None,
+                    Some(ctx),
+                    None,
+                );
+            }
+        })
+        .ok();
+}
 
 fn epoch_secs_now() -> u64 {
     SystemTime::now()
@@ -482,6 +557,13 @@ fn start_engine(app: &tauri::AppHandle) -> Result<Arc<EngineProcess>, String> {
             command.current_dir(&workspace);
             if cfg!(debug_assertions) {
                 command.env("TRANSFER_DEV_RELOAD", "1");
+                if data_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with("-dev"))
+                {
+                    command.env("MOSSDL_KEEP_EXPLORE_ON_LAUNCH", "1");
+                }
             }
             // Ensure python can import engine even if working directory is outside workspace
             let mut python_paths = Vec::new();
@@ -551,10 +633,45 @@ fn start_engine(app: &tauri::AppHandle) -> Result<Arc<EngineProcess>, String> {
             .name("engine-stderr-reader".into())
             .spawn(move || {
                 let reader = BufReader::new(stderr);
+                let mut tb_lines: Vec<String> = Vec::new();
+                let flush_tb = |buf: &mut Vec<String>, sink: &Option<Arc<mossdl_control_plane::control_plane::dev_log::DevLogSink>>| {
+                    if buf.is_empty() {
+                        return;
+                    }
+                    let summary = buf.last().cloned().unwrap_or_default();
+                    let full = buf.join("\n");
+                    if let Some(ref s) = sink {
+                        s.record(
+                            "ERROR",
+                            "engine_stderr",
+                            "engine:stderr",
+                            &summary,
+                            None,
+                            None,
+                            None,
+                            Some(json!({ "multiline_traceback": true, "lines": buf.len() })),
+                            Some(json!({ "type": "PythonTraceback", "message": summary, "traceback": full })),
+                        );
+                    }
+                    buf.clear();
+                };
                 for line in reader.lines().flatten() {
                     eprintln!("[engine:stderr] {}", line);
+                    if line.starts_with("Traceback (most recent call last):") {
+                        flush_tb(&mut tb_lines, &stderr_sink);
+                        tb_lines.push(line);
+                        continue;
+                    }
+                    if !tb_lines.is_empty() {
+                        tb_lines.push(line.clone());
+                        let is_indented = line.starts_with(' ') || line.starts_with('\t');
+                        if (!is_indented && !line.trim().is_empty()) || tb_lines.len() >= 48 {
+                            flush_tb(&mut tb_lines, &stderr_sink);
+                        }
+                        continue;
+                    }
                     if let Some(ref sink) = stderr_sink {
-                        let lvl = if line.contains("Traceback") || line.contains("ERROR") || line.contains("FATAL") {
+                        let lvl = if line.contains("ERROR") || line.contains("FATAL") {
                             "ERROR"
                         } else if line.contains("WARN") {
                             "WARN"
@@ -564,6 +681,7 @@ fn start_engine(app: &tauri::AppHandle) -> Result<Arc<EngineProcess>, String> {
                         sink.record(lvl, "engine_stderr", "engine:stderr", &line, None, None, None, None, None);
                     }
                 }
+                flush_tb(&mut tb_lines, &stderr_sink);
             })
             .ok();
     }
@@ -602,8 +720,13 @@ fn newest_dev_source_mtime(root: &Path) -> Option<SystemTime> {
     newest
 }
 
+const DEV_RELOAD_QUIESCE: std::time::Duration = std::time::Duration::from_millis(1500);
+
 fn dev_engine_reload_required(engine: &EngineProcess) -> bool {
     if !cfg!(debug_assertions) && std::env::var("TRANSFER_DEV_RELOAD").ok().as_deref() != Some("1") {
+        return false;
+    }
+    if ACTIVE_PYTHON_RPCS.load(Ordering::Acquire) > 0 || engine.in_flight_count() > 0 {
         return false;
     }
     // Throttle disk scans to at most once every 2.0s to avoid hammering NTFS on every 500ms IPC snapshot
@@ -619,10 +742,23 @@ fn dev_engine_reload_required(engine: &EngineProcess) -> bool {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap_or_else(|| Path::new("."));
-    [workspace.join("engine"), workspace.join("plugins")]
+    let newest = [workspace.join("engine"), workspace.join("plugins")]
         .iter()
         .filter_map(|path| newest_dev_source_mtime(path))
-        .any(|modified| modified > engine.started_at())
+        .max();
+    let Some(modified) = newest.filter(|m| *m > engine.started_at()) else {
+        return false;
+    };
+    let quiet_for = SystemTime::now().duration_since(modified).unwrap_or_default();
+    if quiet_for < DEV_RELOAD_QUIESCE {
+        eprintln!(
+            "[DEV_RELOAD_DEFERRED] source edit seen; waiting for quiescence ({}ms < {}ms)",
+            quiet_for.as_millis(),
+            DEV_RELOAD_QUIESCE.as_millis()
+        );
+        return false;
+    }
+    true
 }
 
 #[tauri::command]
@@ -670,6 +806,25 @@ fn engine_request_sync(
                         "command".into(),
                         json!(format!("\"{}\"", executable.display())),
                     );
+                }
+            }
+        }
+    }
+    if method == "livewire_save_bundle" {
+        let has_shot = params
+            .get("screenshot_png_base64")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_shot {
+            if let Some(win) = app.get_webview_window("main") {
+                if !is_window_tucked_away(&win) {
+                    if let Some(hwnd) = win_dwm::window_hwnd(&win) {
+                        if let Some(b64) = win_capture::capture_window_png_base64(hwnd) {
+                            if let Some(obj) = params.as_object_mut() {
+                                obj.insert("screenshot_png_base64".into(), Value::String(b64));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -733,7 +888,7 @@ fn engine_request_sync(
             }
         }
     }
-    let (engine, spawned_now) = state.get_or_spawn(
+    let (engine, _in_flight_guard, spawned_now) = state.get_or_spawn(
         || start_engine(&app),
         dev_engine_reload_required,
     )?;
@@ -1449,6 +1604,8 @@ async fn solve_multipart_captcha(
     group_id: String,
     host: String,
     page_url: String,
+    req_id: Option<String>,
+    interaction_id: Option<String>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         engine_request_sync(
@@ -1460,8 +1617,8 @@ async fn solve_multipart_captcha(
                 "host": host,
                 "page_url": page_url,
             }),
-            None,
-            None,
+            req_id,
+            interaction_id,
         )
     })
     .await
@@ -1581,8 +1738,11 @@ pub fn run() {
                 .unwrap_or(true);
             WINDOW_DARK_MODE.store(initial_dark, Ordering::Release);
             win_dwm::apply_dark_menu_theme(initial_dark);
+            let _ = GLOBAL_DEV_LOG.set(control_plane.dev_log());
+            install_panic_hook();
             app.manage(control_plane);
             spawn_python_idle_reaper(app.handle().clone());
+            spawn_resource_monitor(app.handle().clone());
             if needs_eager_python {
                 eprintln!("[ControlPlane] Store not ready — spawning Python engine eagerly for bootstrap/migration");
                 let boot_handle = app.handle().clone();
@@ -1740,6 +1900,12 @@ pub fn run() {
         .expect("error while building MossDL")
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(cp) = app_handle.try_state::<Arc<RustControlPlane>>() {
+                    if let Some(lw) = cp.livewire() {
+                        lw.shutdown();
+                    }
+                    cp.dev_log().flush();
+                }
                 if let Some(state) = app_handle.try_state::<EngineState>() {
                     state.shutdown();
                 }

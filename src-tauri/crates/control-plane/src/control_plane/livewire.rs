@@ -6,6 +6,7 @@
 //! with sub-5ms latency and persists 30-second Flight Recorder bundles.
 
 use crate::control_plane::dev_log::{now_utc_iso_and_ms, redact_value, DevLogSink};
+use crate::control_plane::dev_log_redact::read_engine_jsonl_tail;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -17,10 +18,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 const FLIGHT_WINDOW_MS: u64 = 30_000;
 const MAX_BODY_BYTES: usize = 12 * 1024 * 1024; // 12 MiB (accommodates PNG screenshots)
+const MAX_RETAINED_BUNDLES: usize = 50;
+const MAX_BUNDLE_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+const ENGINE_BUNDLE_TAIL_BYTES: u64 = 1024 * 1024;
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn is_livewire_enabled() -> bool {
     if let Ok(val) = std::env::var("MOSSDL_LIVEWIRE") {
@@ -42,6 +47,7 @@ pub struct LiveWireHub {
     bundles_dir: PathBuf,
     meta_path: PathBuf,
     shutdown: Arc<AtomicBool>,
+    shutdown_notify: Arc<Notify>,
 }
 
 impl LiveWireHub {
@@ -92,6 +98,7 @@ impl LiveWireHub {
             bundles_dir,
             meta_path,
             shutdown: Arc::new(AtomicBool::new(false)),
+            shutdown_notify: Arc::new(Notify::new()),
         });
 
         let server_hub = Arc::clone(&hub);
@@ -110,16 +117,22 @@ impl LiveWireHub {
                         return;
                     };
                     while !server_hub.shutdown.load(Ordering::Acquire) {
-                        match async_listener.accept().await {
-                            Ok((stream, _addr)) => {
-                                let conn_hub = Arc::clone(&server_hub);
-                                tokio::spawn(async move {
-                                    let _ = handle_connection(stream, conn_hub).await;
-                                });
+                        tokio::select! {
+                            accepted = async_listener.accept() => {
+                                match accepted {
+                                    Ok((stream, _addr)) => {
+                                        let conn_hub = Arc::clone(&server_hub);
+                                        tokio::spawn(async move {
+                                            let _ = handle_connection(stream, conn_hub).await;
+                                        });
+                                    }
+                                    Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+                                }
                             }
-                            Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+                            _ = server_hub.shutdown_notify.notified() => break,
                         }
                     }
+                    let _ = fs::remove_file(&server_hub.meta_path);
                 });
             })
             .map_err(|e| format!("livewire thread spawn failed: {e}"))?;
@@ -158,7 +171,33 @@ impl LiveWireHub {
     pub fn save_bundle(&self, payload: &Value) -> Result<Value, String> {
         let (ts, epoch_ms) = now_utc_iso_and_ms();
         let cutoff = epoch_ms.saturating_sub(FLIGHT_WINDOW_MS);
-        let events = self.dev_log.snapshot_since_ms(cutoff);
+        let shell_events = self.dev_log.snapshot_since_ms(cutoff);
+        let (engine_events, _) = read_engine_jsonl_tail(
+            self.dev_log.data_dir(),
+            Some(cutoff),
+            None,
+            0,
+            |_| true,
+            ENGINE_BUNDLE_TAIL_BYTES,
+            500,
+        );
+        let mut events: Vec<Value> = Vec::with_capacity(shell_events.len() + engine_events.len());
+        for ev in shell_events {
+            if let Ok(mut val) = serde_json::to_value(ev) {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("source".into(), Value::String("shell".into()));
+                }
+                events.push(val);
+            }
+        }
+        events.extend(engine_events);
+        events.sort_by_key(|v| {
+            (
+                v.get("epoch_ms").and_then(Value::as_u64).unwrap_or(0),
+                v.get("source").and_then(Value::as_str) == Some("engine"),
+                v.get("id").and_then(Value::as_u64).unwrap_or(0),
+            )
+        });
         let trigger = payload
             .get("trigger")
             .and_then(Value::as_str)
@@ -216,6 +255,7 @@ impl LiveWireHub {
             .map_err(|e| format!("bundle serialize failed: {e}"))?;
         fs::write(&bundle_path, serialized)
             .map_err(|e| format!("bundle write failed: {e}"))?;
+        prune_old_bundles(&self.bundles_dir);
 
         let msg = if note.is_empty() {
             format!("Flight Recorder bundle captured ({trigger}, {} events)", events.len())
@@ -275,11 +315,47 @@ impl LiveWireHub {
         });
         out
     }
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        self.shutdown_notify.notify_waiters();
+        let _ = fs::remove_file(&self.meta_path);
+    }
 }
 
 impl Drop for LiveWireHub {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
+        self.shutdown();
+    }
+}
+
+fn prune_old_bundles(bundles_dir: &Path) {
+    let Ok(entries) = fs::read_dir(bundles_dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut json_files: Vec<(String, PathBuf, Option<SystemTime>)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        if !name.starts_with("bundle-") {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified()).ok();
+        json_files.push((name, path, modified));
+    }
+    json_files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (idx, (_, json_path, modified)) in json_files.into_iter().enumerate() {
+        let too_old = modified
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age.as_secs() > MAX_BUNDLE_AGE_SECS);
+        if idx >= MAX_RETAINED_BUNDLES || too_old {
+            let png_path = json_path.with_extension("png");
+            let _ = fs::remove_file(&json_path);
+            let _ = fs::remove_file(&png_path);
+        }
     }
 }
 
@@ -326,7 +402,10 @@ async fn write_http_json(stream: &mut TcpStream, status: &str, body: &Value) -> 
 async fn handle_connection(stream: TcpStream, hub: Arc<LiveWireHub>) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut req_line = String::new();
-    if reader.read_line(&mut req_line).await? == 0 {
+    if !matches!(
+        tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_line(&mut req_line)).await,
+        Ok(Ok(n)) if n > 0
+    ) {
         return Ok(());
     }
     let parts: Vec<&str> = req_line.split_whitespace().collect();
@@ -339,7 +418,8 @@ async fn handle_connection(stream: TcpStream, hub: Arc<LiveWireHub>) -> std::io:
     let mut headers = HashMap::new();
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line).await? == 0 || line == "\r\n" || line == "\n" {
+        let read_res = tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_line(&mut line)).await;
+        if !matches!(read_res, Ok(Ok(n)) if n > 0) || line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
@@ -359,7 +439,12 @@ async fn handle_connection(stream: TcpStream, hub: Arc<LiveWireHub>) -> std::io:
             let capped = len.min(MAX_BODY_BYTES);
             body_bytes.resize(capped, 0);
             if capped > 0 {
-                reader.read_exact(&mut body_bytes).await?;
+                if !matches!(
+                    tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_exact(&mut body_bytes)).await,
+                    Ok(Ok(_))
+                ) {
+                    return Ok(());
+                }
             }
         }
     }
@@ -481,10 +566,31 @@ mod tests {
         assert!(ring_buf.contains("[REDACTED]"));
         assert!(!ring_buf.contains("secret123"));
 
-        // Save bundle directly and verify file exists
+        // Save bundle directly and verify file exists + merges engine.jsonl inside window
+        let (_, now_ms) = now_utc_iso_and_ms();
+        let eng_rec = json!({
+            "id": 1,
+            "timestamp": "2026-12-19T22:00:00Z",
+            "epoch_ms": now_ms,
+            "level": "WARN",
+            "tier": "engine",
+            "subsystem": "engine:transfer",
+            "message": "stall detected",
+            "session_id": sink.session_id(),
+            "context": null,
+            "error": null,
+            "duration_ms": null
+        });
+        fs::write(dir.join("logs").join("engine.jsonl"), format!("{eng_rec}\n")).unwrap();
         let res = hub.save_bundle(&json!({ "trigger": "manual", "note": "lag check", "interaction_id": "ix-7" })).unwrap();
         let bpath = res["bundle_path"].as_str().unwrap();
         assert!(Path::new(bpath).is_file());
+        let saved: Value = serde_json::from_str(&fs::read_to_string(bpath).unwrap()).unwrap();
+        let evs = saved["events"].as_array().unwrap();
+        assert!(evs.iter().any(|e| e["message"] == "stall detected" && e["source"] == "engine"));
+        hub.shutdown();
+        drop(hub);
+        assert!(!dir.join("logs").join("livewire.json").exists(), "livewire.json should be cleaned up on shutdown");
 
         let _ = fs::remove_dir_all(&dir);
     }

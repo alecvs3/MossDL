@@ -756,7 +756,7 @@ class BrowserLoopbackSolver(CaptchaSolver):
             level="INFO",
             subsystem="engine:captcha",
             message=f"[CAPTCHA_LOOPBACK_READY] Browser loopback server active on port {self.port} for challenge {challenge.id}",
-            context={"challenge_id": challenge.id, "port": self.port, "auto_open": self.auto_open},
+            context={"challenge_id": challenge.id, "task_id": challenge.task_id, "port": self.port, "auto_open": self.auto_open},
             tier="engine",
         )
         # Only auto-open if explicitly standalone (UI running manages opening to prevent double-tabs)
@@ -1116,7 +1116,7 @@ class CaptchaManager:
             level="INFO",
             subsystem="engine:captcha",
             message=f"[CAPTCHA_CASCADE_START] Evaluating solvers for {challenge.captcha_type} challenge on {challenge.provider_id} (id={challenge.id}, master_enabled={master_enabled})",
-            context={"challenge_id": challenge.id, "type": str(challenge.captcha_type), "provider": challenge.provider_id, "master_enabled": master_enabled},
+            context={"challenge_id": challenge.id, "task_id": challenge.task_id, "type": str(challenge.captcha_type), "provider": challenge.provider_id, "master_enabled": master_enabled},
             tier="engine",
         )
         from .challenge_routing import route
@@ -1130,7 +1130,7 @@ class CaptchaManager:
                 level="INFO",
                 subsystem="engine:captcha",
                 message=f"[CAPTCHA_SOLVER_ATTEMPT] Attempting challenge {challenge.id} with solver '{solver.name}'",
-                context={"challenge_id": challenge.id, "solver": solver.solver_id},
+                context={"challenge_id": challenge.id, "task_id": challenge.task_id, "solver": solver.solver_id},
                 tier="engine",
             )
             logger.info("Attempting CAPTCHA [%s] with solver [%s]", challenge.id, solver.name)
@@ -1148,27 +1148,27 @@ class CaptchaManager:
                 if solution is None:
                     telemetry_bus.record(level="INFO", subsystem="engine:captcha",
                                          message=f"[CAPTCHA_SOLVER_NO_ANSWER] '{solver.name}' returned nothing for {challenge.id}",
-                                         context={"challenge_id": challenge.id, "solver": solver.solver_id}, tier="engine")
+                                         context={"challenge_id": challenge.id, "task_id": challenge.task_id, "solver": solver.solver_id}, tier="engine")
                     continue
                 if self.solve_challenge(challenge.id, solution, solver_id=solver.solver_id):
                     telemetry_bus.record(
                         level="INFO",
                         subsystem="engine:captcha",
                         message=f"[CAPTCHA_ANSWERED] Challenge {challenge.id} answered by '{solver.name}'; awaiting the site's verdict",
-                        context={"challenge_id": challenge.id, "solver": solver.solver_id},
+                        context={"challenge_id": challenge.id, "task_id": challenge.task_id, "solver": solver.solver_id},
                         tier="engine",
                     )
                     return solution
                 telemetry_bus.record(level="WARN", subsystem="engine:captcha",
                                      message=f"[CAPTCHA_SOLVER_INVALID] '{solver.name}' returned an unusable answer for {challenge.id}",
-                                     context={"challenge_id": challenge.id, "solver": solver.solver_id, "error": challenge.error},
+                                     context={"challenge_id": challenge.id, "task_id": challenge.task_id, "solver": solver.solver_id, "error": challenge.error},
                                      tier="engine")
             except Exception as exc:
                 telemetry_bus.record(
                     level="WARN",
                     subsystem="engine:captcha",
                     message=f"[CAPTCHA_SOLVER_FAILED] Solver '{solver.name}' failed on challenge {challenge.id}: {exc}",
-                    context={"challenge_id": challenge.id, "solver": solver.solver_id, "error": str(exc)},
+                    context={"challenge_id": challenge.id, "task_id": challenge.task_id, "solver": solver.solver_id, "error": str(exc)},
                     tier="engine",
                 )
                 logger.warning("Solver [%s] failed on [%s]: %s", solver.name, challenge.id, exc)
@@ -1192,7 +1192,7 @@ class CaptchaManager:
             level="WARN",
             subsystem="engine:captcha",
             message=f"[CAPTCHA_WAITING_USER] Solver cascade suspended; waiting for interactive user response (loopback: {'yes' if loopback_url else 'none'})",
-            context={"challenge_id": challenge.id, "loopback": bool(loopback_url)},
+            context={"challenge_id": challenge.id, "task_id": challenge.task_id, "loopback": bool(loopback_url)},
             tier="engine",
         )
         if self._manual_required_callback is not None:
@@ -1222,7 +1222,7 @@ class CaptchaManager:
         telemetry_bus.record(
             level="INFO", subsystem="engine:captcha",
             message=f"[CAPTCHA_SHADOW] '{solver.name}' {'proposed an answer' if proposal else 'abstained'} for {challenge.id} (not submitted)",
-            context={"challenge_id": challenge.id, "solver": solver.solver_id, "abstained": proposal is None,
+            context={"challenge_id": challenge.id, "task_id": challenge.task_id, "solver": solver.solver_id, "abstained": proposal is None,
                      "answer_length": len(text), "confidence": (proposal or {}).get("confidence"), "error": error},
             tier="engine",
         )

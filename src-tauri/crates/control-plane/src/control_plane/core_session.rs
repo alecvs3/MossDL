@@ -1,4 +1,5 @@
 //! One long-lived transfer-core process. Replies may arrive out of order.
+use crate::control_plane::dev_log::DevLogSink;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -19,7 +20,7 @@ pub(super) struct CoreSession {
 }
 
 impl CoreSession {
-    pub fn spawn(path: &Path) -> Result<Self, String> {
+    pub fn spawn(path: &Path, dev_log: Option<Arc<DevLogSink>>) -> Result<Self, String> {
         let mut command = Command::new(path);
         #[cfg(windows)]
         {
@@ -29,16 +30,76 @@ impl CoreSession {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        let pid = child.id();
+        if let Some(ref sink) = dev_log {
+            sink.record(
+                "INFO",
+                "transfer_core",
+                "transfer_core:session",
+                &format!("Spawned native transfer-core helper (pid={pid})"),
+                None,
+                None,
+                None,
+                Some(json!({ "pid": pid, "path": path.to_string_lossy() })),
+                None,
+            );
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let err_sink = dev_log.clone();
+            std::thread::Builder::new()
+                .name("transfer-core-stderr".into())
+                .spawn(move || {
+                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                        eprintln!("[transfer-core:stderr] {line}");
+                        if let Some(ref sink) = err_sink {
+                            let lvl = if line.contains("panic") || line.contains("ERROR") || line.contains("FATAL") {
+                                "ERROR"
+                            } else if line.contains("WARN") || line.contains("SKIP_PROBE_FALLBACK") {
+                                "WARN"
+                            } else {
+                                "INFO"
+                            };
+                            sink.record(
+                                lvl,
+                                "transfer_core",
+                                "transfer_core:stderr",
+                                &line,
+                                None,
+                                None,
+                                None,
+                                Some(json!({ "pid": pid })),
+                                None,
+                            );
+                        }
+                    }
+                })
+                .ok();
+        }
         let reader = BufReader::new(child.stdout.take().unwrap());
         let pending: Pending = Default::default();
         let replies = pending.clone();
+        let stdout_log = dev_log;
         std::thread::spawn(move || {
             for line in reader.lines() {
                 let Ok(line) = line else { break };
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                     eprintln!("[DIRECT_CORE_INVALID_FRAME]");
+                    if let Some(ref sink) = stdout_log {
+                        sink.record(
+                            "ERROR",
+                            "transfer_core",
+                            "transfer_core:session",
+                            "Invalid JSON-RPC frame from transfer-core stdout",
+                            None,
+                            None,
+                            None,
+                            Some(json!({ "pid": pid, "preview": &line[..line.len().min(200)] })),
+                            None,
+                        );
+                    }
                     break;
                 };
                 let mut map = replies.lock().unwrap();
@@ -54,6 +115,19 @@ impl CoreSession {
                 }
             }
             replies.lock().unwrap().clear();
+            if let Some(ref sink) = stdout_log {
+                sink.record(
+                    "INFO",
+                    "transfer_core",
+                    "transfer_core:session",
+                    &format!("transfer-core stdout closed (pid={pid})"),
+                    None,
+                    None,
+                    None,
+                    Some(json!({ "pid": pid })),
+                    None,
+                );
+            }
         });
         Ok(Self {
             child,

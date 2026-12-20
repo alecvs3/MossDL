@@ -2,7 +2,7 @@ import React, { useState, useCallback, useContext, useEffect, useMemo } from "re
 import { useTranslation } from "react-i18next";
 import type { AppSettings, Page, SettingsTab } from "../types";
 import { LanguagePicker } from "../components/LanguagePicker";
-import type { RouteProfile, CaptchaChallenge, ProviderAccount, CnlStatus, BrowserBridgeStatus, BrowserSessionRecord } from "../../api";
+import type { RouteProfile, CaptchaChallenge, ProviderAccount, CnlStatus, BrowserBridgeStatus, BrowserSessionRecord, SitePasswordOrigins } from "../../api";
 import {
   listAccounts,
   createAccount,
@@ -14,6 +14,8 @@ import {
   repairBrowserBridge,
   listBrowserSessions,
   clearBrowserSession,
+  listSitePasswordOrigins,
+  forgetSitePassword,
   openPath,
 } from "../../api";
 import { Icon, ic, ProviderPresentationContext } from "../icons";
@@ -46,6 +48,7 @@ export function SettingsPage({
   onCaptchaSolve,
   onCaptchaSkip,
   onNavigate,
+  target,
 }: {
   settings: AppSettings;
   onSettingChange?: (tab: SettingsTab, key: string, value: string | boolean) => void;
@@ -56,6 +59,7 @@ export function SettingsPage({
   onCaptchaSolve?: (id: string, solution: Record<string, unknown>, generation?: number) => Promise<void>;
   onCaptchaSkip?: (id: string, generation?: number) => Promise<void>;
   onNavigate?: (page: Page) => void;
+  target?: import("../types").SettingsTarget | null;
 }) {
   const { t } = useTranslation();
   // "plugins" is a view, not a settings section: nothing in it is a setting.
@@ -95,6 +99,7 @@ export function SettingsPage({
   const [googleAuthUrl, setGoogleAuthUrl] = useState<string | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
   const [accountSuccess, setAccountSuccess] = useState<string | null>(null);
+  const [sitePasswords, setSitePasswords] = useState<SitePasswordOrigins | null>(null);
   const [cnlStatus, setCnlStatus] = useState<CnlStatus | null>(null);
   const [cnlBusy, setCnlBusy] = useState(false);
   const [bridgeStatus, setBridgeStatus] = useState<BrowserBridgeStatus | null>(null);
@@ -146,11 +151,29 @@ export function SettingsPage({
   useEffect(() => {
     if (tab === "accounts") {
       void refreshAccounts();
+      void listSitePasswordOrigins().then(setSitePasswords, () => { /* optional */ });
       void getGoogleOAuthUrl()
         .then((res) => setGoogleAuthUrl(res.auth_url))
         .catch((err) => console.warn("[SettingsPage] getGoogleOAuthUrl failed", err));
     }
   }, [refreshAccounts, tab]);
+
+  useEffect(() => {
+    if (!target) return;
+    setTab(target.tab);
+    if (target.tab === "accounts") {
+      setAccountError(null);
+      setAccountSuccess(null);
+      if (target.openAdd) setShowAddAccount(true);
+      const supported = new Set([
+        "google-drive", "mega", "real-debrid", "alldebrid", "premiumize",
+        "torbox", "mega-debrid", "1fichier", "rapidgator", "mediafire", "generic",
+      ]);
+      if (target.provider && supported.has(target.provider)) {
+        setNewAccProvider(target.provider);
+      }
+    }
+  }, [target?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -166,13 +189,19 @@ export function SettingsPage({
             : newAccProvider === "mega"
               ? "session"
               : "cookie";
-      await createAccount({
+      const created = await createAccount({
         provider_id: newAccProvider,
         label: newAccLabel.trim(),
         account_type: inferredType,
         secret_value: newAccSecret.trim(),
       });
-      setAccountSuccess(t("settingsExt.accountSaved", { label: newAccLabel }));
+      const state = created.state || "unverified";
+      const label = newAccLabel.trim();
+      setAccountSuccess(
+        state === "verified" || state === "healthy"
+          ? t("settingsExt.accountSaved", { label })
+          : `Saved '${label}' (unverified — credentials are stored locally and not yet validated against ${newAccProvider}).`
+      );
       setNewAccLabel("");
       setNewAccSecret("");
       setShowAddAccount(false);
@@ -665,6 +694,16 @@ export function SettingsPage({
               <Toggle
                 on={settings.deleteArchivesAfterExtract ?? true}
                 onToggle={() => set("deleteArchivesAfterExtract", !(settings.deleteArchivesAfterExtract ?? true))}
+              />
+            </SettingRow>
+            <SettingRow
+              settingId="Auto-try saved & hinted archive passwords"
+              label="Auto-try saved & hinted archive passwords"
+              sub="Header-encrypted archives only; tries up to 5 candidates once with no external 7-Zip fallback."
+            >
+              <Toggle
+                on={settings.autoTrySitePasswords ?? false}
+                onToggle={() => set("autoTrySitePasswords", !(settings.autoTrySitePasswords ?? false))}
               />
             </SettingRow>
             <SettingRow
@@ -1634,22 +1673,49 @@ export function SettingsPage({
                   </div>
                 )}
 
+                {["mega", "1fichier", "mediafire", "rapidgator"].includes(newAccProvider) && (
+                  <div className="p-2.5 bg-amber-500/10 border border-amber-500/25 rounded-lg text-[10.5px] text-[var(--warning)] leading-relaxed">
+                    {newAccProvider === "mega"
+                      ? "Authenticated MEGA downloads are not supported yet. Saving a key stores it securely but will not bypass MEGA IP quotas — use Rotate IP & Retry or a debrid account instead."
+                      : `Live verification and authenticated downloads for ${newAccProvider} are not yet implemented; saved credentials are stored as unverified.`}
+                  </div>
+                )}
+
                 <div>
                   <label className="text-[10px] text-[var(--ink-50)] block mb-1">
                     {newAccProvider === "google-drive" ? t("settingsExt.secretLabelGoogle") : t("settingsExt.secretLabelGeneric")}
                   </label>
-                  <textarea
-                    value={newAccSecret}
-                    onChange={(e) => setNewAccSecret(e.target.value)}
-                    rows={3}
-                    placeholder={
-                      newAccProvider === "google-drive"
-                        ? t("settingsExt.secretPlaceholderGoogle")
-                        : t("settingsExt.secretPlaceholderGeneric")
-                    }
-                    className="win-input w-full p-2.5 text-xs font-mono"
-                    required
-                  />
+                  {newAccProvider === "google-drive" || newAccProvider === "generic" ? (
+                    <textarea
+                      value={newAccSecret}
+                      onChange={(e) => setNewAccSecret(e.target.value)}
+                      rows={3}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={
+                        newAccProvider === "google-drive"
+                          ? t("settingsExt.secretPlaceholderGoogle")
+                          : t("settingsExt.secretPlaceholderGeneric")
+                      }
+                      className="win-input w-full p-2.5 text-xs font-mono"
+                      required
+                    />
+                  ) : (
+                    <input
+                      type="password"
+                      value={newAccSecret}
+                      onChange={(e) => setNewAccSecret(e.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={
+                        ["real-debrid", "alldebrid", "premiumize", "torbox", "mega-debrid"].includes(newAccProvider)
+                          ? "Enter API token (stored in OS keychain, unverified until tested)"
+                          : t("settingsExt.secretPlaceholderGeneric")
+                      }
+                      className="win-input w-full text-xs font-mono"
+                      required
+                    />
+                  )}
                 </div>
 
                 <div className="flex justify-end gap-2 pt-1">
@@ -1693,7 +1759,7 @@ export function SettingsPage({
                           </span>
                         </div>
                         <span className="text-[10px] text-[var(--ink-40)] font-mono">
-                          {t("settingsExt.accountIdState", { id: acc.id.slice(0, 8), state: acc.state || t("settingsExt.accountStateHealthy") })}
+                          {t("settingsExt.accountIdState", { id: acc.id.slice(0, 8), state: acc.state || "unverified" })}
                         </span>
                       </div>
 
@@ -1711,6 +1777,39 @@ export function SettingsPage({
                 </div>
               )}
             </div>
+
+            {sitePasswords && (
+              <div className="space-y-2 pt-2">
+                <SectionLabel title={`Saved site archive passwords (${sitePasswords.origins.length})`} />
+                {!sitePasswords.persistent && (
+                  <p className="text-[10.5px] text-[var(--warning)]">
+                    OS keyring unavailable — saved passwords last for this session only.
+                  </p>
+                )}
+                {sitePasswords.origins.length === 0 ? (
+                  <div className="p-4 rounded-lg bg-[var(--surface-02)] border border-[var(--line-05)] text-[11px] text-[var(--ink-40)]">
+                    No saved site archive passwords yet. Check “Remember for site” when entering an archive password.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {sitePasswords.origins.map((entry) => (
+                      <div key={entry.origin} className="p-2.5 rounded-lg bg-[var(--surface-03)] border border-[var(--line-05)] flex items-center justify-between">
+                        <span className="text-xs font-mono text-[var(--text-primary)]">{entry.origin}</span>
+                        <button
+                          type="button"
+                          onClick={() => void forgetSitePassword(entry.origin).then(() =>
+                            listSitePasswordOrigins().then(setSitePasswords)
+                          )}
+                          className="text-[11px] text-[var(--danger)] opacity-80 hover:opacity-100 hover:underline cursor-pointer"
+                        >
+                          Forget
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
         </div>

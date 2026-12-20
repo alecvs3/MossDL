@@ -120,7 +120,7 @@ def route(challenge: Any, solvers: Iterable[Any], *, automation_enabled: bool, t
         level="INFO", subsystem="engine:captcha",
         message=f"[CAPTCHA_ROUTE] {ctype} {challenge.id}: {len(plan.automated)} to try, "
                 f"{len(plan.shadow)} shadow, {len(plan.manual)} manual",
-        context={"challenge_id": challenge.id, "type": ctype,
+        context={"challenge_id": challenge.id, "task_id": getattr(challenge, "task_id", None), "type": ctype,
                  "decisions": [d.__dict__ for d in plan.decisions]},
         tier="engine",
     )

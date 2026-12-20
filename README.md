@@ -10,7 +10,7 @@
 <p><strong>English</strong> · <a href="docs/readme/es.md">Español</a> · <a href="docs/readme/fr.md">Français</a> · <a href="docs/readme/de.md">Deutsch</a> · <a href="docs/readme/pt-BR.md">Português (Brasil)</a> · <a href="docs/readme/zh-Hans.md">简体中文</a> · <a href="docs/readme/ja.md">日本語</a></p>
 <!-- /languages -->
 
-<p>Drop any link (87+ file hosts, cloud folders, media sites, or direct URLs) and pull it at full speed with our #1 benchmarked Rust engine. Free, open-source download manager for Windows, macOS, and Linux (also known as MossDownloader / MDL).</p>
+<p>Drop any link — 87 native file hosts, 3,194+ video/audio/gallery sites (bundled <code>yt-dlp</code> &amp; <code>gallery-dl</code>), cloud folders, or direct URLs — and pull it at full speed with our #1 benchmarked Rust engine (<strong>4.17× faster than IDM</strong> on 1 GiB files, <strong>21.3×</strong> on 100-file batches, <strong>4.64× faster than JDownloader 2</strong>). Free, open-source (GPL-3.0) for Windows, macOS, and Linux — zero Java, zero Electron, zero adware (also known as MossDownloader / MDL).</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download</strong></a> ·
@@ -53,19 +53,16 @@
 
 ## Features
 
-### Download faster and more reliably
-- **Segmented downloads.** Each file is split across several connections (8 by default, up to 32) by a Rust transfer core that reuses connections between files from the same host.
-- **Pause, resume, survive a restart.** Progress is checkpointed, so an interrupted download picks up where it stopped instead of starting over. Unfinished downloads can resume automatically when the app starts.
-- **Checked files.** Every download is hashed with SHA-256, and files are verified against the MD5 or SHA-1 checksums that hosts publish.
-- **Your limits.** Set a global speed cap, the number of downloads running at once, retries and timeouts.
+### Faster than IDM, FDM, JDownloader 2, and aria2
+- **#1 of 9 benchmarked clients.** Native Rust transfer core (`transfer-core`) with Bi-Directional Factoring v3, aligned direct NVMe writes (`FILE_FLAG_NO_BUFFERING`), and adaptive connection reuse (8 connections by default, up to 32) hit **1,206.2 MiB/s** on 1 GiB single files (**4.17× faster than IDM**, **4.64× faster than JDownloader 2**) and **2.12 s** on 100 × 10 MiB batches (**21.3× faster than IDM**). See the [9-client table](#how-mossdl-compares).
+- **Drop-proof pause & resume.** Checkpointed transfers recover forced 16 MiB connection drops at **776.2 MiB/s** (3/3 verified, vs 0/6 timed out on JDownloader 2 and aria2) and resume automatically after restarts.
+- **Your limits & integrity checks.** Global speed caps, concurrency, retries, timeouts, plus automatic SHA-256 hashing and MD5/SHA-1 verification against host-published checksums.
 
-### Get past the pages in front of the file
-- **Explore.** Paste a link or a whole page. MossDL works out whether it is a file, a file-host folder, a shortened link or a page full of links, and shows everything it found in one sortable tree for you to pick from.
-- **87 provider plugins** for file hosts, cloud drives, mod lockers and media sites (MEGA, Google Drive, Dropbox, OneDrive, Hugging Face, MediaFire, pixeldrain, Gofile, 1fichier, TeraBox, SwissTransfer, SourceForge, Modrinth, WeTransfer, Internet Archive and more), plus `gallery-dl`, RSS/Atom feeds, S3/open directories, ordinary web pages and unencrypted HLS/DASH streams.
-- **Follows download buttons.** On multi-page hosts, MossDL clicks through mirror pages, "free download" buttons and countdowns in a separate browser it controls, and stops as soon as the server hands over a file. Every skipped button is logged with the reason.
-- **Click'N'Load (CNL / CNL2).** Native local listener receives encrypted link containers directly from sites that offer Click'N'Load buttons.
-- **Short links unwrapped** before you download, where possible.
-- **MEGA and Transfer.it** links are decrypted in the transfer core.
+### Download from 87+ file hosts and 3,194+ media sites
+- **87 native provider plugins** for file hosts, cloud drives, mod lockers, and archives — including MEGA (local Rust AES-CTR decryption), Google Drive, **OneDrive & SharePoint** public folders, Dropbox, Hugging Face, MediaFire, pixeldrain, Gofile, DataNodes, BuzzHeavier, 1fichier, TeraBox, SwissTransfer, SourceForge, Modrinth, WeTransfer, and Internet Archive ([full searchable directory](https://mossdownloader.com/supported-sites/)).
+- **Bundled `yt-dlp`, `yt-dlp-ejs`, and `gallery-dl` (3,194+ sites).** Grab public video, audio, and image galleries from YouTube, SoundCloud, Bandcamp, Pinterest, and 3,000+ other sites (optional one-click FFmpeg install in Settings → Media for muxing), plus RSS/Atom feeds, S3/open directories, and unencrypted HLS/DASH streams.
+- **Explore & button-following.** Paste a link, folder, shortlink, or page — MossDL resolves redirects, clicks through mirror pages, "free download" buttons, and countdowns in a controlled browser, and lets you pick exactly what to download. Every skipped button is logged with the reason.
+- **Click'N'Load (CNL / CNL2).** Built-in native Rust listener receives encrypted link containers directly from Click'N'Load buttons.
 
 ### Block the ads on the way
 - **uBlock Origin's filter lists** (EasyList, EasyPrivacy, uBlock filters and badware, Peter Lowe's list), compiled by Brave's ad-block engine inside the transfer core. Ad links never become download candidates, and ads are hidden in the browser MossDL drives.
@@ -89,7 +86,7 @@
 - **RAR** is extracted with your own [7-Zip](https://www.7-zip.org/) if it is installed. No RAR code ships with MossDL.
 
 ### A desktop app that behaves like one
-- Native Windows 11 look with Mica (plus macOS and Linux builds), 26 languages with live switching, interactive onboarding tours, five themes (Midnight, Graphite, Indigo, Evergreen and Daylight) or Match System, adjustable interface scale and row density.
+- **Cross-platform: Windows 10/11 (x64), macOS (Apple Silicon & Intel), and Linux (x64)** — native Rust + Tauri (no JVM, no Electron, no adware bundles), Mica styling on Windows 11, 26 languages with live switching, interactive onboarding tours, five themes (Midnight, Graphite, Indigo, Evergreen and Daylight) or Match System, adjustable interface scale and row density.
 - Explorer-style customizable column headers with an integrated inline filter, tray icon, launch on startup, notifications with sounds, rebindable keyboard shortcuts, an optional clipboard watcher, and a History page that keeps finished downloads across restarts.
 
 <p align="center">
@@ -158,16 +155,31 @@ The full [privacy policy](docs/PRIVACY.md) says the same, for the app and the br
 
 ## How MossDL compares
 
-MossDL isn't the right tool for everything.
+In our reproducible 9-client Windows 11 NVMe benchmark (SHA-256 verified, default client settings), MossDL ranked **#1 of 9** on every unthrottled workload:
 
-**Pick something else if:**
-- **You need torrents or magnet links.** MossDL doesn't support them. Use [qBittorrent](https://github.com/qbittorrent/qBittorrent).
-- **You want a command-line tool for video sites.** [yt-dlp](https://github.com/yt-dlp/yt-dlp) supports thousands of sites and is scriptable.
-- **You need DRM-protected or encrypted streams.** MossDL deliberately doesn't handle them.
+| Rank (1 GiB) | Download Manager | 1 GiB Single | 100 × 10 MiB Batch | Forced 16 MiB Drops | 150 ms Latency | Rate-Limited (8 MiB/s) |
+|---:|---|---:|---:|---:|---:|---:|
+| **#1** | **MossDL (0.2.0)** | **1,206.2 MiB/s (0.85 s)** | **471.3 MiB/s (2.12 s)** | **776.2 MiB/s (0.33 s)** | **412.6 MiB/s (0.62 s)** | 7.8 MiB/s (33.02 s) |
+| #2 | Mister Download Manager (0.5.2) | 895.9 MiB/s (1.14 s) | 225.1 MiB/s (4.44 s) | 213.7 MiB/s (1.20 s) | 135.6 MiB/s (1.89 s) | 7.9 MiB/s (32.36 s) |
+| #3 | Xtreme Download Manager (9.0.12) | 705.9 MiB/s (1.45 s) | 57.5 MiB/s (17.38 s) | 32.9 MiB/s (7.79 s) | 265.7 MiB/s (0.96 s) | 7.9 MiB/s (32.51 s) |
+| #4 | Free Download Manager (6.36.0) | 567.7 MiB/s (1.80 s) | 180.7 MiB/s (5.53 s) | 110.3 MiB/s (2.32 s) | 266.9 MiB/s (0.96 s) | 7.9 MiB/s (32.50 s) |
+| #5 | AB Download Manager (1.11.4) | 365.4 MiB/s (2.80 s) | 71.0 MiB/s (14.08 s) | 119.5 MiB/s (2.14 s) | 192.9 MiB/s (1.33 s) | 7.9 MiB/s (32.23 s) |
+| #6 | Internet Download Manager (6.43.19) | 288.9 MiB/s (3.54 s) | 22.1 MiB/s (45.24 s) | 158.0 MiB/s (1.62 s) | 228.9 MiB/s (1.12 s) | 7.6 MiB/s (33.53 s) |
+| #7 | JDownloader 2 (2.0 r50639) | 260.1 MiB/s (3.94 s) | 212.5 MiB/s (4.71 s) | Failed (0/6) | 216.0 MiB/s (1.19 s) | 1.0 MiB/s (256.48 s) |
+| #8 | Motrix (1.8.19 / aria2 1.36.0) | 233.3 MiB/s (4.39 s) | 141.9 MiB/s (7.05 s) | 208.9 MiB/s (1.23 s) | 168.1 MiB/s (1.52 s) | 6.6 MiB/s (38.86 s) |
+| #9 | aria2 (reference, 1.37.0) | 214.5 MiB/s (4.77 s) | 226.0 MiB/s (4.43 s) | Failed (0/6) | 173.9 MiB/s (1.47 s) | 1.0 MiB/s (256.01 s) |
 
-### Benchmarks
+*Methodology: Interleaved runs against a local Windows 11 NVMe server (Ryzen 7 7840HS, WD_BLACK SN7100X NVMe, CPU-isolated, default client settings, `FILE_FLAG_NO_BUFFERING` direct NVMe writes on MossDL). Real-world CDN/hoster speeds depend on remote throttling, though MossDL `v0.4.0` ships the same Rust `transfer-core` engine with additional skip-probe fast start. Raw CSV/JSON and paired 7/7 head-to-head data vs Mister DM 0.5.2 (1.13×–6.01×): [mossdownloader.com/fastest-download-manager/](https://mossdownloader.com/fastest-download-manager/), [mossdownloader.com/compare/](https://mossdownloader.com/compare/), and [benchmark/METHODOLOGY.md](benchmark/METHODOLOGY.md).*
 
-MossDL was benchmarked against Internet Download Manager, Free Download Manager, JDownloader 2, AB Download Manager, Motrix, Mister Download Manager, XDM and aria2 on Windows against a local server, and `v0.2.0` includes paired head-to-head runs across 7 transfer workloads (all outputs SHA-256 verified). See the [results and per-round data](https://mossdownloader.com/compare/) and the [harness method](benchmark/METHODOLOGY.md).
+- **[MossDL vs IDM](https://mossdownloader.com/idm-alternative/):** **4.17×** faster on 1 GiB files, **21.3×** faster on 100-file batches, **4.91×** faster under connection drops, **1.80×** under 150 ms latency — free GPL-3.0 on Windows, macOS & Linux (vs $24.95+ Windows-only), with 87 native host plugins (incl. OneDrive & SharePoint), bundled `yt-dlp`/`gallery-dl`, and per-download WireGuard.
+- **[MossDL vs JDownloader 2](https://mossdownloader.com/jdownloader-alternative/):** **4.64×** faster on 1 GiB files, **2.22×** faster on batches, **7.8×** faster on rate-limited hosts (1.0 vs 7.8 MiB/s), **3/3 vs 0/6** forced drop recovery — native Rust with **no Java/JVM overhead** and **no adware-bundled installer**, plus Click'N'Load (CNL2), auto-CAPTCHA solving, and uBlock Origin filtering.
+- **[MossDL vs Mister Download Manager (MDM)](https://mossdownloader.com/mister-download-manager-alternative/):** Separate open-source GPL-3.0 Rust projects (`MossDL ≠ MDM`). MossDL won **7/7** paired scenarios vs MDM `0.5.2` (1.13×–6.01×; fresh re-run vs MDM `0.6.0` planned) with 87 hosters, auto-CAPTCHA, and per-task WireGuard.
+
+**Honest trade-offs — pick something else if:**
+- **You need BitTorrent or magnet links.** Use [qBittorrent](https://github.com/qbittorrent/qBittorrent) or FDM.
+- **You need headless CLI scripting or Docker/NAS remote control.** Use standalone [yt-dlp](https://github.com/yt-dlp/yt-dlp) for scripted media (MossDL already **bundles** `yt-dlp`, `yt-dlp-ejs`, and `gallery-dl` for GUI downloads across 3,194+ sites), or `aria2` / JDownloader 2 (`MyJDownloader`) for headless/NAS queues.
+- **You need `.dlc`/`.ccf`/`.rsdf` container decryption or obscure legacy hoster plugins.** JDownloader 2 still has a larger legacy plugin catalog (MossDL supports Click'N'Load CNL/CNL2).
+- **You need DRM-protected or encrypted streams.** MossDL deliberately skips them.
 
 ## Building from source
 

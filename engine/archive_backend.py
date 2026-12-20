@@ -187,7 +187,8 @@ class ArchiveBackend:
 
     def call(self, method: str, params: dict[str, Any], control=None, *,
              watch: Path | None = None, progress: Callable[[int], None] | None = None,
-             progress_detail: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+             progress_detail: Callable[[dict[str, Any]], None] | None = None,
+             timeout: float | None = None) -> dict[str, Any]:
         """Run one worker request.
 
         With `watch` (the staging folder of an extraction) the call has no fixed
@@ -269,7 +270,8 @@ class ArchiveBackend:
             err_reader = threading.Thread(target=_drain_stderr, args=(process.stderr,), daemon=True)
             out_reader.start()
             err_reader.start()
-            deadline = time.time() + self.call_timeout
+            effective_timeout = self.call_timeout if timeout is None else max(0.25, float(timeout))
+            deadline = time.time() + effective_timeout
             last_size, last_change, next_probe = -1, time.monotonic(), 0.0
             while not response_ready.is_set() and process.poll() is None:
                 if control and control.cancel.is_set():
@@ -300,7 +302,7 @@ class ArchiveBackend:
                                 f"({_format_bytes(max(0, last_size))} extracted)")
                 elif time.time() > deadline:
                     self._terminate_process_tree(process)
-                    raise TimeoutError(f"archive-worker did not respond within {self.call_timeout:.0f}s")
+                    raise TimeoutError(f"archive-worker did not respond within {effective_timeout:.0f}s")
                 response_ready.wait(0.05)
             # stdin stays open while the job runs so cancel can be delivered; EOF
             # is what lets the worker leave its read loop and exit.
@@ -393,10 +395,14 @@ class ArchiveBackend:
         policy: dict[str, Any] | None = None,
         *,
         password: str | None = None,
+        no_external: bool = False,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
+        extra = {"no_external": True} if no_external else {}
         return self.call(
             "probe",
-            self._params(path, password_ref=password_ref, password=password, policy=self._archive_policy(policy)),
+            self._params(path, password_ref=password_ref, password=password, policy=self._archive_policy(policy), **extra),
+            timeout=timeout,
         )
 
     def list(

@@ -348,3 +348,74 @@ fn pacing_spaces_link_grabs_and_widens_on_rate_limits() {
     assert_eq!(third["wait_ms"], 1_200);
     assert!(orch.request("orchestrator_host_pace", &json!({ "host": "h.test", "action": "nope" })).is_err());
 }
+
+#[test]
+fn item_width_prober_covers_backlog_flat_gain_pressure_ttl_and_breaker() {
+    use super::item_prober::{CEILING_TTL_MS, COOLDOWN_STEPS_MS, ItemProbeInput, ItemWidthProber, MEASURE_WINDOW_MS, MIN_SETTLE_MS};
+
+    let inp = |now_ms, active, waiting, bps, dead, pressure, retries, breaker, cap| ItemProbeInput {
+        base_floor: 2,
+        global_cap: cap,
+        active_items: active,
+        waiting_items: waiting,
+        aggregate_goodput_bps: bps,
+        dead_streams: dead,
+        pressure_delta: pressure,
+        retries_delta: retries,
+        breaker_cap: breaker,
+        now_ms,
+    };
+
+    // 1. No backlog -> stays Idle at base_floor 2.
+    let mut p = ItemWidthProber::default();
+    let out = p.tick(inp(1_000, 2, 0, 20.0, 0, 0, 0, None, 4));
+    assert_eq!((out.width, out.state_name, out.persist), (2, "idle", false));
+
+    // 2. Flat gain (<10%) -> reverts to 2 and enters 10m cooldown.
+    assert_eq!(p.tick(inp(1_000, 2, 3, 20.0, 0, 0, 0, None, 4)).event, Some("baseline_started"));
+    assert_eq!(p.tick(inp(1_000 + MIN_SETTLE_MS, 2, 3, 20.0, 0, 0, 0, None, 4)).event, None);
+    let started = p.tick(inp(1_000 + MIN_SETTLE_MS + MEASURE_WINDOW_MS, 2, 3, 20.0, 0, 0, 0, None, 4));
+    assert_eq!((started.event, started.width), (Some("probe_started"), 3));
+    let t2 = 1_000 + MIN_SETTLE_MS + MEASURE_WINDOW_MS;
+    p.tick(inp(t2 + MIN_SETTLE_MS, 3, 2, 21.0, 0, 0, 0, None, 4));
+    let flat = p.tick(inp(t2 + MIN_SETTLE_MS + MEASURE_WINDOW_MS, 3, 2, 21.0, 0, 0, 0, None, 4));
+    assert_eq!((flat.event, flat.width, flat.persist, flat.learned_ceiling), (Some("probe_reverted_flat"), 2, true, None));
+    assert_eq!(flat.cooldown_until_ms, t2 + MIN_SETTLE_MS + MEASURE_WINDOW_MS + COOLDOWN_STEPS_MS[0]);
+
+    // 3. >=10% gain promotes up to global_cap (never exceeding global_cap=3).
+    let t3 = flat.cooldown_until_ms + 1_000;
+    p.tick(inp(t3, 2, 2, 20.0, 0, 0, 0, None, 3));
+    p.tick(inp(t3 + MIN_SETTLE_MS, 2, 2, 20.0, 0, 0, 0, None, 3));
+    p.tick(inp(t3 + MIN_SETTLE_MS + MEASURE_WINDOW_MS, 2, 2, 20.0, 0, 0, 0, None, 3));
+    let t4 = t3 + MIN_SETTLE_MS + MEASURE_WINDOW_MS;
+    p.tick(inp(t4 + MIN_SETTLE_MS, 3, 1, 25.0, 0, 0, 0, None, 3));
+    let promoted = p.tick(inp(t4 + MIN_SETTLE_MS + MEASURE_WINDOW_MS, 3, 1, 25.0, 0, 0, 0, None, 3));
+    assert_eq!((promoted.event, promoted.width, promoted.learned_ceiling, promoted.persist), (Some("probe_promoted"), 3, Some(3), true));
+    // Already at global_cap=3: stays Idle.
+    assert_eq!(p.tick(inp(t4 + 40_000, 3, 2, 25.0, 0, 0, 0, None, 3)).state_name, "idle");
+
+    // 4. Breaker supremacy clamps to 1 even with learned_ceiling=3.
+    assert_eq!(p.tick(inp(t4 + 42_000, 3, 2, 25.0, 0, 0, 0, Some(1), 5)).width, 1);
+
+    // 5. Pressure during probe aborts + escalating cooldown + demotes learned ceiling.
+    let mut p2 = ItemWidthProber::default();
+    p2.hydrate(Some(3), 1_000, 0, 2_000);
+    p2.tick(inp(2_000, 3, 2, 30.0, 0, 0, 0, None, 5));
+    p2.tick(inp(2_000 + MIN_SETTLE_MS, 3, 2, 30.0, 0, 0, 0, None, 5));
+    p2.tick(inp(2_000 + MIN_SETTLE_MS + MEASURE_WINDOW_MS, 3, 2, 30.0, 0, 0, 0, None, 5));
+    let aborted = p2.tick(inp(2_000 + MIN_SETTLE_MS + MEASURE_WINDOW_MS + 2_000, 4, 1, 32.0, 0, 1, 0, None, 5));
+    assert_eq!((aborted.event, aborted.width, aborted.learned_ceiling, aborted.persist), (Some("probe_abort_pressure"), 2, None, true));
+
+    // 6. Inconclusive drain aborts without cooldown.
+    let mut p3 = ItemWidthProber::default();
+    p3.tick(inp(1_000, 2, 2, 20.0, 0, 0, 0, None, 4));
+    let drained = p3.tick(inp(3_000, 2, 0, 20.0, 0, 0, 0, None, 4));
+    assert_eq!((drained.event, drained.state_name, drained.cooldown_until_ms), (Some("inconclusive_backlog_drained"), "idle", 0));
+
+    // 7. 24h TTL decay clears learned_ceiling back to base_floor.
+    let mut p4 = ItemWidthProber::default();
+    p4.hydrate(Some(4), 10_000, 0, 20_000);
+    assert_eq!(p4.effective_width(2, 6, None, 20_000), 4);
+    assert_eq!(p4.effective_width(2, 6, None, 10_000 + CEILING_TTL_MS), 2);
+    assert_eq!(p4.learned_ceiling, None);
+}

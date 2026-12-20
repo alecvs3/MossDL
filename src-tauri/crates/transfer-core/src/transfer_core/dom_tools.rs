@@ -306,6 +306,9 @@ const HIGH_INTENT_KEYWORDS: &[&str] = &[
     "download", "direct download", "mirror", "direct link", "get file",
     "save file", "file download", "download now", "click here to download",
     "telecharger", "télécharger", "descargar", "herunterladen", "download file",
+    "baixar", "scarica", "scaricare", "pobierz", "indir",
+    "скачать", "загрузить", "завантажити",
+    "下载", "下載", "ダウンロード", "다운로드", "تحميل",
 ];
 
 const SECONDARY_KEYWORDS: &[&str] = &[
@@ -521,6 +524,9 @@ fn is_content_media_img(
     element_id: &str,
 ) -> bool {
     if src.is_empty() {
+        return false;
+    }
+    if attrs.get("aria-hidden").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
         return false;
     }
     let Ok(parsed) = url::Url::parse(src) else {
@@ -815,9 +821,11 @@ impl DomCleanerState {
             cl.contains("--ads") || cl.contains("--ad") || cl.contains("has-ads") || cl.contains("with-ads") || cl.contains("layout__main")
         });
 
+        let is_mirror_control = matches!(tag_lower.as_str(), "a" | "button")
+            && (attrs.contains_key("data-host") || attrs.contains_key("data-sealed-link"));
         let mut is_ad_element = false;
         let mut reason = String::new();
-        if !is_landmark && !has_layout_ad_mod && (is_cosmetic_ad_attribute(class_attr) || is_cosmetic_ad_attribute(&element_id)) {
+        if !is_landmark && !has_layout_ad_mod && !is_mirror_control && (is_cosmetic_ad_attribute(class_attr) || is_cosmetic_ad_attribute(&element_id)) {
             is_ad_element = true;
             reason = "cosmetic_selector_match".to_string();
         } else if !is_landmark && is_clickjacking_overlay(style) {
@@ -1307,6 +1315,43 @@ impl DomCleanerState {
                 } else {
                     String::new()
                 };
+                let has_custom_payload_attr = data.attrs.iter().any(|(k, v)| {
+                    !v.trim().is_empty()
+                        && !k.starts_with("aria-")
+                        && !matches!(
+                            k.as_str(),
+                            "href"
+                                | "id"
+                                | "class"
+                                | "style"
+                                | "title"
+                                | "target"
+                                | "rel"
+                                | "role"
+                                | "tabindex"
+                                | "name"
+                                | "lang"
+                                | "dir"
+                                | "draggable"
+                                | "hidden"
+                        )
+                });
+                let is_interactive_mirror = is_void
+                    && !full_text.is_empty()
+                    && (data.attrs.contains_key("data-host")
+                        || data.attrs.contains_key("data-sealed-link")
+                        || data.attrs.contains_key("aria-controls")
+                        || data.attrs.contains_key("onclick")
+                        || data
+                            .attrs
+                            .get("target")
+                            .map(|v| v.trim().eq_ignore_ascii_case("_blank"))
+                            .unwrap_or(false)
+                        || data.classes.iter().any(|c| {
+                            let cl = c.to_ascii_lowercase();
+                            cl.contains("download") || cl.contains("mirror")
+                        })
+                        || (!data.id.is_empty() && has_custom_payload_attr));
                 let elem = CleanedElementDto {
                     tag: "a".to_string(),
                     text: full_text,
@@ -1326,7 +1371,7 @@ impl DomCleanerState {
                 };
                 if is_ad {
                     self.stripped_ads.push(elem);
-                } else if !is_void {
+                } else if !is_void || is_interactive_mirror {
                     self.elements.push(elem);
                 }
             }
@@ -1618,38 +1663,139 @@ fn is_social_follow(raw_text: &str) -> bool {
         .any(|p| contains_word_phrase(&normalized, p))
 }
 
+const CAPTCHA_FORM_INPUT_KEYS: &[&str] = &[
+    "cutcaptcha-response",
+    "g-recaptcha-response",
+    "h-captcha-response",
+    "cf-turnstile-response",
+    "pow_data",
+    "pow_nonce",
+    "pow_id",
+    "pow_elapsed",
+    "pow_pauses",
+    "pow_x",
+    "captcha",
+    "captcha_response",
+];
+
+const SECURITY_CHECK_TEXT_PHRASES: &[&str] = &[
+    "security check",
+    "confirm you're not a robot",
+    "confirm you\u{2019}re not a robot",
+    "i am not a robot",
+    "not a robot",
+    "are you a robot",
+    "verify you are human",
+    "prove your humanity",
+    "human verification",
+    "complete the captcha",
+];
+
+fn is_captcha_form_data(tag: &str, method: &str, form_inputs: &BTreeMap<String, String>, text: &str) -> bool {
+    let is_form = tag.eq_ignore_ascii_case("form") || method.eq_ignore_ascii_case("POST");
+    if !is_form {
+        return false;
+    }
+    if form_inputs.keys().any(|k| {
+        let kl = k.to_lowercase();
+        CAPTCHA_FORM_INPUT_KEYS.iter().any(|c| kl == *c)
+    }) {
+        return true;
+    }
+    let tl = text.to_lowercase();
+    SECURITY_CHECK_TEXT_PHRASES.iter().any(|p| tl.contains(p))
+}
+
+fn is_mirror_cta_label(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 100 {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    if PREMIUM_UPSELL_PHRASES.iter().any(|p| lower.contains(p))
+        || is_social_follow(trimmed)
+        || is_ui_chrome_button(trimmed)
+    {
+        return false;
+    }
+    let bracket_tags = [
+        "[resumable]", "[direct]", "[fast]", "[multi]", "[mirror]",
+        "[instant]", "[g-drive]", "[gdrive]", "[high-speed]", "[high speed]",
+    ];
+    if bracket_tags.iter().any(|t| lower.contains(t)) {
+        return true;
+    }
+    // Numbered download/mirror links: "Link 1", "Mirror 2", "Download Link 1"
+    let stripped_dl = lower.strip_prefix("download ").map(str::trim_start).unwrap_or(&lower);
+    if let Some(rest) = stripped_dl
+        .strip_prefix("link")
+        .or_else(|| stripped_dl.strip_prefix("mirror"))
+    {
+        let r = rest.trim_start().strip_prefix('#').unwrap_or(rest.trim_start());
+        if !r.is_empty() && r.len() <= 3 && r.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    let bytes = lower.as_bytes();
+    let is_sep = |b: u8| !b.is_ascii_alphanumeric();
+    let brands = [
+        "filepress", "v-cloud", "vcloud", "v-drive", "vdrive",
+        "vegadrive", "filebee", "gdtot", "hubcloud", "gdflix", "g-drive",
+    ];
+    brands.iter().any(|brand| {
+        let mut from = 0;
+        while let Some(pos) = lower[from..].find(brand) {
+            let start = from + pos;
+            let end = start + brand.len();
+            let left_ok = start == 0 || is_sep(bytes[start - 1]);
+            let right_ok = end == bytes.len() || is_sep(bytes[end]);
+            if left_ok && right_ok {
+                return true;
+            }
+            from = start + 1;
+        }
+        false
+    })
+}
+
 fn find_size_hint(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let len = chars.len();
+    let is_wc = |c: char| c.is_alphanumeric() || c == '_';
     let mut i = 0;
     while i < len {
-        if bytes[i].is_ascii_digit() && (i == 0 || !is_word_char(bytes[i - 1])) {
-            let start = i;
-            while i < len && bytes[i].is_ascii_digit() {
+        if chars[i].1.is_ascii_digit() && (i == 0 || !is_wc(chars[i - 1].1)) {
+            let start_b = chars[i].0;
+            while i < len && chars[i].1.is_ascii_digit() {
                 i += 1;
             }
-            if i < len && bytes[i] == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit() {
+            if i + 1 < len && (chars[i].1 == '.' || chars[i].1 == ',') && chars[i + 1].1.is_ascii_digit() {
                 i += 1;
-                while i < len && bytes[i].is_ascii_digit() {
+                while i < len && chars[i].1.is_ascii_digit() {
                     i += 1;
                 }
             }
             let mut j = i;
-            while j < len && bytes[j].is_ascii_whitespace() {
+            while j < len && chars[j].1.is_whitespace() {
                 j += 1;
             }
             let unit_start = j;
-            while j < len && bytes[j].is_ascii_alphabetic() {
+            while j < len && chars[j].1.is_alphabetic() {
                 j += 1;
             }
-            let unit_lower = text[unit_start..j].to_lowercase();
-            let valid_unit = matches!(
-                unit_lower.as_str(),
-                "kb" | "mb" | "gb" | "tb" | "kib" | "mib" | "gib" | "tib" | "bytes"
-            );
-            let right_ok = j == len || !is_word_char(bytes[j]);
-            if valid_unit && right_ok {
-                return Some(text[start..j].to_string());
+            if j > unit_start && (j == len || !is_wc(chars[j].1)) {
+                let u_start_b = chars[unit_start].0;
+                let end_b = if j < len { chars[j].0 } else { text.len() };
+                let unit_lower = text[u_start_b..end_b].to_lowercase();
+                let valid_unit = matches!(
+                    unit_lower.as_str(),
+                    "kb" | "mb" | "gb" | "tb" | "kib" | "mib" | "gib" | "tib" | "bytes"
+                        | "кб" | "мб" | "гб" | "тб" | "киб" | "миб" | "гиб" | "тиб"
+                        | "байт" | "байта" | "байтов"
+                );
+                if valid_unit {
+                    return Some(text[start_b..end_b].to_string());
+                }
             }
         } else {
             i += 1;
@@ -2109,11 +2255,13 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
     let is_google_form = host == "docs.google.com" && path_lower.contains("/forms/");
     let is_direct_api_download = (path_lower.contains("/api/v1/mods/") && path_lower.ends_with("/download"))
         || (path_lower.contains("/files/") && path_lower.ends_with("/download"));
-    let is_non_download_form = (elem.method.eq_ignore_ascii_case("POST") || elem.tag == "form")
-        && (NON_DOWNLOAD_FORM_PATH_TOKENS.iter().any(|tok| path_lower.contains(tok))
-            || NON_DOWNLOAD_FORM_TEXT_PHRASES.iter().any(|p| text_lower.contains(p))
-            || elem.form_inputs.keys().any(|k| k.eq_ignore_ascii_case("search_block_form"))
-            || elem.form_inputs.get("form_id").map(|v| v.to_lowercase().contains("search")).unwrap_or(false));
+    let is_captcha_form = is_captcha_form_data(&elem.tag, &elem.method, &elem.form_inputs, &elem.text);
+    let is_non_download_form = is_captcha_form
+        || ((elem.method.eq_ignore_ascii_case("POST") || elem.tag == "form")
+            && (NON_DOWNLOAD_FORM_PATH_TOKENS.iter().any(|tok| path_lower.contains(tok))
+                || NON_DOWNLOAD_FORM_TEXT_PHRASES.iter().any(|p| text_lower.contains(p))
+                || elem.form_inputs.keys().any(|k| k.eq_ignore_ascii_case("search_block_form"))
+                || elem.form_inputs.get("form_id").map(|v| v.to_lowercase().contains("search")).unwrap_or(false)));
     let form_echoes_source = elem.tag == "form"
         && !source_url.is_empty()
         && urldefrag(source_url) == urldefrag(&elem.target_url)
@@ -2136,13 +2284,14 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
     let is_locale_switcher = elem.attributes.contains_key("hreflang") || is_cross_locale_same_host;
     let is_premium_upsell = PREMIUM_UPSELL_PHRASES.iter().any(|p| text_lower.contains(p));
 
-    let is_storage = (is_storage_host(&host)
-        && !is_git_non_download
-        && !is_google_form
-        && !is_blob_viewer
-        && !is_non_download_form)
-        || detected_brand_domain.is_some()
-        || is_direct_api_download;
+    let is_storage = !is_captcha_form
+        && ((is_storage_host(&host)
+            && !is_git_non_download
+            && !is_google_form
+            && !is_blob_viewer
+            && !is_non_download_form)
+            || detected_brand_domain.is_some()
+            || is_direct_api_download);
     let is_direct_file = !is_html_page_url
         && !form_echoes_source
         && (DIRECT_FILE_EXTENSIONS
@@ -2164,7 +2313,7 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
     let is_extracted_media = matches!(data_source, "live_dom" | "network_sniff" | "structured_meta")
         && file_kind != "other";
 
-    if (is_storage || is_direct_file) && !is_checksum_sidecar {
+    if ((is_storage && !elem.is_image) || is_direct_file) && !is_checksum_sidecar {
         score += 40;
     }
     if is_resolve_download && !is_blob_viewer && !is_non_download_form {
@@ -2189,6 +2338,8 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
         score += 80;
     } else if file_kind == "documents" && !elem.target_url.is_empty() {
         score += 30;
+    } else if elem.is_image && !elem.target_url.is_empty() {
+        score += 20;
     } else if file_kind != "other" && file_kind != "checksums" && !elem.target_url.is_empty() {
         score += if is_direct_file { 35 } else { 70 };
     }
@@ -2249,21 +2400,56 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
 
     // 2. Button / Keyword Anchor (never grant download keyword boosts to page_media images)
     let is_img_elem = elem.is_image || file_kind == "pictures";
-    let high_intent = !is_img_elem && HIGH_INTENT_KEYWORDS.iter().any(|kw| text_lower.contains(kw));
+    let dom_region_lower = elem.dom_region.to_lowercase();
+    let is_self_get = !source_url.is_empty() && urldefrag(source_url) == urldefrag(&elem.target_url);
+    let mirror_cta = !is_img_elem
+        && !social_follow
+        && !is_premium_upsell
+        && !is_locale_switcher
+        && !is_non_download_form
+        && !is_git_non_download
+        && !is_blob_viewer
+        && !is_repo_doc
+        && !is_checksum_sidecar
+        && !elem.is_ad
+        && !is_ad_domain(&elem.target_url)
+        && !is_share_link(&elem.target_url)
+        && !matches!(dom_region_lower.as_str(), "nav" | "header" | "footer" | "aside")
+        && (elem.target_url.is_empty()
+            || (elem.tag == "a" && !elem.target_url.is_empty() && !is_same_host_get))
+        && is_mirror_cta_label(raw_text);
+    let high_intent = !is_img_elem && (HIGH_INTENT_KEYWORDS.iter().any(|kw| text_lower.contains(kw)) || mirror_cta);
     if detected_brand_domain.is_some() || high_intent {
         score += 25;
     } else if !is_img_elem && SECONDARY_KEYWORDS.iter().any(|kw| text_lower.contains(kw)) {
         score += 10;
     }
 
-    let dom_region_lower = elem.dom_region.to_lowercase();
-    if elem.tag != "a"
-        && elem.target_url.is_empty()
+    if elem.target_url.is_empty()
         && high_intent
         && !raw_text.is_empty()
         && !social_follow
         && !is_ui_chrome_button(raw_text)
         && !matches!(dom_region_lower.as_str(), "nav" | "header" | "footer" | "aside")
+    {
+        score += 25;
+    } else if elem.tag == "a"
+        && !elem.target_url.is_empty()
+        && !is_self_get
+        && ((high_intent && find_size_hint(raw_text).is_some()) || mirror_cta)
+        && !is_img_elem
+        && !social_follow
+        && !is_premium_upsell
+        && !is_locale_switcher
+        && !is_non_download_form
+        && !is_git_non_download
+        && !is_blob_viewer
+        && !is_repo_doc
+        && !is_checksum_sidecar
+        && !elem.is_ad
+        && !is_ad_domain(&elem.target_url)
+        && !is_share_link(&elem.target_url)
+        && matches!(dom_region_lower.as_str(), "main" | "article")
     {
         score += 25;
     }
@@ -2373,10 +2559,24 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
             if elem.target_url.is_empty() { None } else { Some(&elem.target_url) },
         )
     };
+    let is_interactive_js_anchor = elem.tag == "a"
+        && elem.target_url.is_empty()
+        && (!elem.element_id.is_empty()
+            || elem.attributes.contains_key("onclick")
+            || elem
+                .attributes
+                .get("target")
+                .map(|v| v.trim().eq_ignore_ascii_case("_blank"))
+                .unwrap_or(false)
+            || elem.attributes.contains_key("data-host")
+            || elem.attributes.contains_key("data-sealed-link")
+            || elem.attributes.contains_key("aria-controls"));
     let (followable, unfollowable_reason) = if matches!(final_file_kind, "pictures" | "video" | "audio" | "music")
         && !elem.target_url.is_empty()
     {
         (false, Some("Direct media file".to_string()))
+    } else if is_interactive_js_anchor {
+        (true, None)
     } else {
         qualify_followable(&elem.tag, &elem.target_url, source_url, &elem.method)
     };
@@ -2543,6 +2743,7 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
                 } else {
                     item.target_url.to_lowercase()
                 };
+                let is_gate_form = is_captcha_form_data(&raw.tag, &raw.method, &raw.form_inputs, &raw.text);
                 ExploreElementInput {
                     id: item.id.clone(),
                     url: item.target_url.clone(),
@@ -2558,10 +2759,11 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
                     section_heading: raw.section_heading.clone(),
                     spoiler_depth: raw.spoiler_depth,
                     is_image: raw.is_image,
-                    is_direct_file: DIRECT_FILE_EXTENSIONS
-                        .iter()
-                        .any(|ext| target_for_ext.ends_with(ext)),
-                    is_known_hoster: is_storage_host(&item.host),
+                    is_direct_file: !is_gate_form
+                        && DIRECT_FILE_EXTENSIONS
+                            .iter()
+                            .any(|ext| target_for_ext.ends_with(ext)),
+                    is_known_hoster: !is_gate_form && is_storage_host(&item.host),
                     size_bytes: None,
                     base_score: item.score as f64,
                     tag: item.tag.clone(),
@@ -2587,16 +2789,26 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
             .collect();
         let page_has_real = ranked.page_has_real_downloads;
 
-        for item in &mut results {
+        for (raw, item) in unique_elements.iter().zip(results.iter_mut()) {
+            let is_gate_form = is_captcha_form_data(&raw.tag, &raw.method, &raw.form_inputs, &raw.text);
             if let Some(ann) = annotations.get(&item.id) {
-                item.score = if ann.logical_group_id.is_some() {
+                item.score = if is_gate_form {
+                    0
+                } else if ann.logical_group_id.is_some() {
                     item.score.min(ann.score as i32)
                 } else {
                     ann.score as i32
                 };
-                item.payload_role = role_to_str(ann.role).to_string();
+                item.payload_role = if is_gate_form {
+                    "other".to_string()
+                } else {
+                    role_to_str(ann.role).to_string()
+                };
                 item.is_chrome = ann.is_chrome;
-                item.is_best = ann.is_best;
+                item.is_best = !is_gate_form && ann.is_best;
+                if is_gate_form {
+                    item.category = "secondary".to_string();
+                }
                 if let Some(ref gid) = ann.logical_group_id {
                     if !gid.is_empty() {
                         item.logical_group_id = gid.clone();
@@ -2871,5 +3083,46 @@ mod tests {
         assert_eq!(scored[0]["category"], "high_utility");
         assert_eq!(scored[0]["size_hint"], "1.2 GB");
         assert_eq!(scored[0]["filename_hint"], "game.iso");
+    }
+
+    #[test]
+    fn explore_preserves_multilingual_aside_and_sealed_mirrors_and_demotes_decorative_imgs() {
+        let html = r##"
+          <main>
+            <img src="https://files.catbox.moe/deco.png" aria-hidden="true" alt="deco" />
+            <img src="https://img.glitchify.net/shot.png" alt="screenshot" />
+            <button id="ru-dl">Скачать</button>
+            <button id="pt-dl">Baixar</button>
+            <button id="zh-dl">下载</button>
+          </main>
+          <aside class="game-sidebar">
+            <button class="download-accordion-trigger" aria-expanded="false" aria-controls="downloadPanel">Download</button>
+            <a href="#" class="format-download-btn mirror download-ad-trigger mirror-mocha" data-host="mocha" data-sealed-link>Mocha</a>
+          </aside>
+        "##;
+        let clean = handle_dom_clean(&serde_json::json!({
+            "html": html,
+            "base_url": "https://gog-rev.com/games/silksong/"
+        }))
+        .expect("clean ok");
+        let els = clean["elements"].as_array().unwrap();
+        assert!(!els.iter().any(|e| e["target_url"] == "https://files.catbox.moe/deco.png"), "aria-hidden img stripped");
+        assert!(els.iter().any(|e| e["text"] == "Mocha"), "download-ad-trigger sealed mirror preserved");
+
+        let score = handle_dom_score(&serde_json::json!({
+            "elements": clean["elements"],
+            "source_url": "https://gog-rev.com/games/silksong/",
+            "page_title": "Hollow Knight: Silksong"
+        }))
+        .expect("score ok");
+        let scored = score["elements"].as_array().unwrap();
+        for id in ["ru-dl", "pt-dl", "zh-dl"] {
+            let b = scored.iter().find(|e| e["element_id"] == id).expect(id);
+            assert!(b["score"].as_u64().unwrap() >= 50, "{id} score={}", b["score"]);
+        }
+        let aside_btn = scored.iter().find(|e| e["text"] == "Download").unwrap();
+        assert!(!aside_btn["is_chrome"].as_bool().unwrap(), "aside download accordion not demoted to chrome");
+        let shot = scored.iter().find(|e| e["target_url"] == "https://img.glitchify.net/shot.png").unwrap();
+        assert!(shot["score"].as_u64().unwrap() < 70, "screenshot must not be high_utility: {}", shot["score"]);
     }
 }

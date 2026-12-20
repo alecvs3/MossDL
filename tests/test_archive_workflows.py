@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from engine.db import RevisionConflict, TaskStore
 from engine.archive_backend import completion_sentinel_path
@@ -249,6 +250,12 @@ class ArchiveWorkflowTests(unittest.TestCase):
                 self.assertEqual(completed.observed_size, 11)
                 self.assertEqual((output / "safe.txt").read_bytes(), b"safe output")
                 self.assertEqual(service.store.get(task.id).state, "completed")
+                detail = service.store.get(task.id).stage_detail
+                self.assertEqual(detail["job_id"], job.id)
+                self.assertEqual(detail["output_directory"], str(output))
+                completion = next(event for event in service.store.events_since()
+                                  if event["event_type"] == "ArchiveCompleted")
+                self.assertEqual(completion["payload"]["output_directory"], str(output))
                 event_types = [event["event_type"] for event in service.store.events_since()
                                if event["task_id"] == task.id]
                 self.assertIn("ArchiveStarted", event_types)
@@ -398,6 +405,65 @@ class ArchiveWorkflowTests(unittest.TestCase):
             finally:
                 service.close()
 
+
+    def test_archive_password_retry_is_atomic_and_does_not_log_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "locked.rar"
+            source.write_bytes(b"archive fixture")
+            service = EngineService(root)
+            service.secrets = SecretManager(InMemorySecretBackend())
+            backend = _FakeArchiveBackend(needs_user=True)
+            service.archive_backend = backend
+            try:
+                task = DownloadTask("https://fixture.example/locked.rar", temp, id="locked", state="completed")
+                service.store.save(task)
+                job = ArchiveJob("locked-job", task.id, str(source), str(root / "initial"),
+                                 package_key="locked-package", operation="extract")
+                service.store.insert_or_get_archive_job(job)
+                asyncio.run(service._run_archive_job(job.id))
+                waiting = service.store.get_archive_job(job.id)
+                self.assertEqual(waiting.recovery_reason, "password_required")
+                with patch.object(service, "_schedule_archive_job") as schedule, \
+                        patch("engine.service.telemetry_bus.record") as logs:
+                    wrong, right = [
+                        service.dispatch("secret_put", {"kind": "archive_password", "value": value})["credential_ref"]
+                        for value in ("wrong-fixture-pass", "correct-fixture-pass")
+                    ]
+                    retry = {"job_id": job.id, "expected_revision": waiting.revision,
+                             "output_directory": str(root / "changed"), "password_ref": wrong}
+                    with self.assertRaises(ValueError):
+                        service.dispatch("retry_archive_job", {**retry, "password_ref": "wrong-fixture-pass"})
+                    with self.assertRaises(RevisionConflict):
+                        service.dispatch("retry_archive_job", {**retry, "expected_revision": waiting.revision - 1})
+                    self.assertEqual(service.store.get_archive_job(job.id), waiting)
+                    schedule.assert_not_called()
+                    service.dispatch("retry_archive_job", retry)
+                    queued = service.store.get_archive_job(job.id)
+                    self.assertEqual(queued.revision, waiting.revision + 1)
+                    self.assertEqual(queued.password_ref, wrong)
+                    self.assertEqual(Path(queued.output_directory), root / "changed")
+                    with self.assertRaises(ValueError):
+                        service.dispatch("retry_archive_job", retry)
+                    schedule.assert_called_once_with(job.id)
+                    with patch.object(backend, "extract", side_effect=NeedsUser(
+                            "archive password is incorrect", action="archive_password")):
+                        asyncio.run(service._run_archive_job(job.id))
+                    waiting = service.store.get_archive_job(job.id)
+                    self.assertEqual(waiting.recovery_reason, "wrong_password")
+                    service.dispatch("retry_archive_job", {"job_id": job.id, "expected_revision": waiting.revision,
+                                                           "password_ref": right})
+                    backend.needs_user = False
+                    with patch.object(backend, "extract", wraps=backend.extract) as extract:
+                        asyncio.run(service._run_archive_job(job.id))
+                        self.assertEqual(extract.call_args.args[2], right)
+                    self.assertEqual(service.store.get_archive_job(job.id).state, "completed")
+                    self.assertEqual(service.store.get(task.id).state, "completed")
+                    diagnostic = str(logs.call_args_list) + str(service.store.events_since())
+                    for sensitive in ("wrong-fixture-pass", "correct-fixture-pass", wrong, right):
+                        self.assertNotIn(sensitive, diagnostic)
+            finally:
+                service.close()
 
     def test_archive_subfolder_and_cleanup_settings_default_on_and_configurable(self):
         with tempfile.TemporaryDirectory() as temp:

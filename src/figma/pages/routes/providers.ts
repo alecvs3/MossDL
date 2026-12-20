@@ -67,5 +67,8 @@ export function routeLabel(route: RouteProfile | undefined): string {
   if (route.kind === "direct") return "Direct";
   if (isProxyRoute(route)) return route.endpoint?.replace(/^\w+:\/\//, "") ?? route.id;
   const provider = providerById(providerOfRoute(route) ?? "");
-  return provider ? `${provider.name.replace(/ \(.*\)$/, "")} · ${route.region || route.id}` : route.region || route.id;
+  if (!provider) return route.region || route.id;
+  const brand = provider.name.replace(/ \(.*\)$/, "");
+  const region = (route.region || route.id).replace(/^ExpressVPN\s*(?:·|Â·)\s*/i, "");
+  return `${brand} · ${region}`;
 }

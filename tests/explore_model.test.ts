@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { compileSearch } from "../src/figma/pages/explore/exploreSearch.ts";
+import { compileSearch, searchBarKeyAction } from "../src/figma/pages/explore/exploreSearch.ts";
 import { buildTree, siteOf, walk, type ExploreData, type ExploreNode } from "../src/figma/pages/explore/exploreModel.ts";
 import {
-  applySearch, checkState, facetCounts, followablesUnder, initialView, isOpen, selectedFiles, selectedFollowables, setChecked, visibleRows, type ViewState,
+  applySearch, buildRowOffsets, checkState, computeRowWindow, exploreEnterAction, exploreRowHeight, facetCounts, followablesUnder, initialView, isOpen, selectedFiles, selectedFollowables, selectedRemoveTargets, setChecked, visibleRows, type Row, type ViewState,
 } from "../src/figma/pages/explore/exploreView.ts";
 
 const el = (id: string, o: Record<string, unknown>) => ({
@@ -254,6 +254,123 @@ assert.deepEqual(twoHosts.sort(), ["movie.mkv", "v.mp4"]);
   sel = setChecked(sel, [megaup.children[0]], false, initialView);
   assert.equal(checkState(megaup, sel, initialView), "mixed");
   assert.equal(selectedFollowables(igg, sel, initialView).length, 2);
+}
+
+// Ctrl+A / Select All -> Delete removes topmost selected headers (site/source/group)
+// without leaving empty parent shells behind or duplicating child deletions.
+{
+  const allRows = visibleRows(tree, initialView);
+  const allSelected = setChecked(new Set(), allRows.map((r) => r.node), true, initialView);
+  const removeRoots = selectedRemoveTargets(allRows, allSelected);
+  assert.deepEqual(removeRoots.map((n) => n.id), tree.map((r) => r.id));
+  const childOnly = allRows.find((r) => r.node.label === "song.flac")!;
+  assert.deepEqual(selectedRemoveTargets(allRows, new Set([childOnly.node.id])).map((n) => n.label), ["song.flac"]);
+}
+
+// Score-0 UI buttons (search, filter, save preferences) stay in "Other links", never "Possible buttons".
+{
+  const uiChrome = buildTree({
+    ...data,
+    batches: [],
+    crawls: [{
+      id: "ui-btn",
+      url: "https://example.test/post",
+      loading: false,
+      headless: false,
+      startedAt: 1,
+      response: {
+        url: "https://example.test/post",
+        title: "Post",
+        total_elements: 2,
+        ads_stripped: 0,
+        used_headless: false,
+        has_countdown_timer: false,
+        elements: [
+          el("search", { tag: "button", text: "🔍", target_url: "", host: "", score: 0, category: "secondary" }),
+          el("real-btn", { tag: "button", text: "Download", target_url: "", host: "", score: 50, category: "candidate" }),
+          el("js-anchor", { tag: "a", text: "Link 1", target_url: "", host: "", score: 50, category: "candidate", followable: true, element_id: "link1" }),
+        ],
+      } as never,
+    }],
+  });
+  const promising = uiChrome[0].children.find((g) => g.label === "Most promising");
+  const possible = uiChrome[0].children.find((g) => g.label === "Possible buttons");
+  const otherGroup = uiChrome[0].children.find((g) => g.label === "Other links");
+  assert.deepEqual(promising?.children.map((n) => n.id), ["m:ui-btn:real-btn", "m:ui-btn:js-anchor"]);
+  assert.equal(promising?.children[1]?.type, "button", "href-less JS <a> must be typed as button so Follow clicks it instead of re-crawling the page");
+  assert.equal(possible, undefined);
+  assert.deepEqual(otherGroup?.children.map((n) => n.id), ["m:ui-btn:search"]);
+}
+
+// Pressing Enter in the Explore search bar on a text query never jumps into results or triggers downloads.
+{
+  assert.equal(searchBarKeyAction("Enter", "link 1", true), "noop");
+  assert.equal(searchBarKeyAction("Enter", "", true), "noop");
+  assert.equal(searchBarKeyAction("Enter", "https://ddlbase.com/buffalo-66", true), "explore");
+  assert.equal(searchBarKeyAction("ArrowDown", "link 1", true), "enter-results");
+  assert.equal(searchBarKeyAction("ArrowDown", "link 1", false), null);
+  assert.equal(searchBarKeyAction("Escape", "link 1", true), "clear");
+  assert.equal(searchBarKeyAction("Escape", "", true), null);
+}
+
+// Pressing Enter on container/header rows in the Explore tree only toggles expand/collapse, never bulk-downloads.
+{
+  const sourceNode = tree[0];
+  const groupNode = detected;
+  const folderNode = detected.children[0];
+  const fileNode = song!;
+  const otherFile = detected.children.find((n) => n.label === "movie.mkv")!;
+  const multiSelection = [fileNode, otherFile];
+
+  assert.equal(exploreEnterAction(sourceNode, multiSelection), "toggle-open");
+  assert.equal(exploreEnterAction(groupNode, multiSelection), "toggle-open");
+  assert.equal(exploreEnterAction(folderNode, multiSelection), "toggle-open");
+  assert.equal(exploreEnterAction({ ...sourceNode, type: "site" }, multiSelection), "toggle-open");
+  assert.equal(exploreEnterAction(fileNode, []), "primary");
+  assert.equal(exploreEnterAction(fileNode, [fileNode]), "primary");
+  assert.equal(exploreEnterAction(fileNode, multiSelection), "download-selection");
+  assert.equal(exploreEnterAction(btn!, multiSelection), "primary");
+}
+
+// Row windowing math: exact heights, cumulative offsets, binary-search slice, and spacer sum === total height.
+{
+  const makeRow = (type: ExploreNode["type"], depth: number, idx: number): Row => ({
+    node: { id: `r${idx}`, type, label: `r${idx}`, children: [], origin: { kind: "none" } },
+    depth,
+    parent: null,
+    flat: false,
+  });
+  const sample: Row[] = [
+    makeRow("site", 0, 0),
+    makeRow("source", 1, 1),
+    makeRow("group", 2, 2),
+    ...Array.from({ length: 200 }, (_, i) => makeRow("file", 3, i + 3)),
+  ];
+  assert.equal(exploreRowHeight(sample[0]), 46);
+  assert.equal(exploreRowHeight(sample[1]), 36);
+  assert.equal(exploreRowHeight(sample[2]), 26);
+  assert.equal(exploreRowHeight(sample[3]), 30);
+
+  const offsets = buildRowOffsets(sample);
+  assert.equal(offsets.length, sample.length + 1);
+  assert.equal(offsets[0], 0);
+  const totalHeight = offsets[offsets.length - 1];
+  assert.equal(totalHeight, 46 + 36 + 26 + 200 * 30);
+
+  const topWin = computeRowWindow(offsets, 0, 300, 5);
+  assert.equal(topWin.start, 0);
+  assert.equal(topWin.topPad, 0);
+  assert.ok(topWin.end < 30, "top window only mounts visible rows + overscan");
+  const renderedHeightTop = offsets[topWin.end] - offsets[topWin.start];
+  assert.equal(topWin.topPad + renderedHeightTop + topWin.bottomPad, totalHeight);
+
+  const midWin = computeRowWindow(offsets, 3000, 300, 5);
+  assert.ok(midWin.start > 80 && midWin.end < 130);
+  const renderedHeightMid = offsets[midWin.end] - offsets[midWin.start];
+  assert.equal(midWin.topPad + renderedHeightMid + midWin.bottomPad, totalHeight);
+
+  const emptyWin = computeRowWindow([0], 0, 300, 5);
+  assert.deepEqual(emptyWin, { start: 0, end: 0, topPad: 0, bottomPad: 0 });
 }
 
 console.log("Explore model tests passed");

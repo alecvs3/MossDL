@@ -2,7 +2,7 @@
 
 **Decision for Sol.** Prototype a pure allocation function inside the engine. Start with an exact marginal-benefit allocator across admitted jobs and a small size/setup rule within each job. Give the latter a bounded opportunity to challenge a bad prediction. Keep the Bayesian controller in the lab as a comparison. Across 216 confirmation traces it gained no measurable mean advantage over the simpler rule. The most valuable complexity in this experiment was recognizing when the throughput model was wrong.
 
-[Runnable experiment](orchestrator_lab.py)
+[Runnable experiment](orchestrator_lab.py) · [Engine audit and prerequisites](DOWNLOAD_ENGINE_PLAN.md)
 
 ## Engine integration
 

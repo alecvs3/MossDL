@@ -621,3 +621,75 @@ fn router_handles_log_event_and_logs_query_natively_without_waking_python() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dev_log_redacts_embedded_urls_userinfo_bearer_and_headers() {
+    use super::dev_log::redact_string;
+
+    let sample = concat!(
+        "failed url=\"https://user:s3cr3t@cdn.example.com/file.bin?X-Amz-Signature=abc123&sig=xyz&expires=999\" ",
+        "(https://api.example.com/v1?token=tok123&ok=1) ",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig; ",
+        "Cookie: session=abcd1234"
+    );
+    let out = redact_string(sample);
+    for secret in ["s3cr3t", "abc123", "xyz", "tok123", "eyJhbGciOiJIUzI1NiJ9", "abcd1234"] {
+        assert!(!out.contains(secret), "secret '{secret}' leaked in: {out}");
+    }
+    assert!(out.contains("cdn.example.com/file.bin"));
+    assert!(out.contains("ok=1"));
+}
+
+#[test]
+fn dev_log_error_ring_survives_info_flood_and_logs_query_merges_engine_jsonl() {
+    use super::dev_log::{now_utc_iso_and_ms, DevLogSink};
+    use super::router::{RouteDecision, RustControlPlane};
+    use std::sync::Arc;
+
+    let dir = temp_test_dir("error_ring_merge");
+    let sink = DevLogSink::with_limits(&dir, 1024 * 1024, 1, 5);
+    let (_, start_ms) = now_utc_iso_and_ms();
+    sink.record("ERROR", "shell", "shell:test", "critical boom", None, None, None, None, None);
+    for i in 0..10 {
+        sink.record("INFO", "ui", "ui:spam", &format!("msg-{i}"), None, None, None, None, None);
+    }
+    let snap = sink.snapshot_since_ms(start_ms.saturating_sub(1000));
+    assert!(snap.iter().any(|r| r.message == "critical boom"), "error evicted from bundle snapshot");
+
+    let logs_dir = dir.join("logs");
+    let _ = fs::create_dir_all(&logs_dir);
+    let engine_line = json!({
+        "id": 1,
+        "timestamp": "2026-12-19T22:00:00Z",
+        "epoch_ms": start_ms + 5000,
+        "level": "ERROR",
+        "tier": "engine",
+        "subsystem": "engine:provider",
+        "message": "provider 503",
+        "session_id": "s-test",
+        "context": null,
+        "error": null,
+        "duration_ms": null
+    });
+    fs::write(logs_dir.join("engine.jsonl"), format!("{engine_line}\n")).unwrap();
+
+    let emitter = Arc::new(|_: &str, _: serde_json::Value| {});
+    let on_cnl = Arc::new(|_| {});
+    let cp = RustControlPlane::new_with_cnl_port(dir.clone(), 0, emitter, on_cnl);
+    let _ = cp.try_handle_native(
+        "log_event",
+        &json!({ "level": "ERROR", "tier": "ui", "subsystem": "ui:x", "message": "ui boom" }),
+        true,
+    ).unwrap();
+    match cp.try_handle_native("logs_query", &json!({ "min_level": "ERROR", "shell_since_id": 0, "engine_since_id": 0 }), true).unwrap() {
+        RouteDecision::Handled(v) => {
+            let events = v["events"].as_array().unwrap();
+            assert!(events.iter().any(|e| e["message"] == "ui boom" && e["source"] == "shell"));
+            assert!(events.iter().any(|e| e["message"] == "provider 503" && e["source"] == "engine"));
+            assert_eq!(v["engine_max_id"], json!(1));
+        }
+        other => panic!("expected Handled, got {other:?}"),
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

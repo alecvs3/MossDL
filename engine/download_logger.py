@@ -20,10 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-_SECRET_PATTERNS = re.compile(
-    r"(?:authorization|bearer|token|password|secret|credential|api[_-]?key|cookie|session|signature)[\s:=]+([^\s,;&]+)",
-    re.IGNORECASE,
-)
+from .telemetry import redact_text_secrets
 
 
 def _sanitize_log_filename(name: str) -> str:
@@ -34,7 +31,7 @@ def _sanitize_log_filename(name: str) -> str:
 def _redact_secrets(text: str) -> str:
     if not text:
         return ""
-    return _SECRET_PATTERNS.sub(r"[REDACTED]", text)
+    return redact_text_secrets(text)
 
 
 @dataclass
@@ -104,7 +101,8 @@ class DownloadSessionLogger:
         self.streams_count = streams_count
 
         if logs_dir is None:
-            self.logs_dir = Path(__file__).resolve().parents[1] / "download_logs"
+            data_dir_env = os.environ.get("TRANSFER_DATA_DIR") or os.environ.get("MOSSDL_DATA_DIR")
+            self.logs_dir = (Path(data_dir_env) / "logs" / "downloads") if data_dir_env else (Path(__file__).resolve().parents[1] / "download_logs")
         else:
             self.logs_dir = Path(logs_dir)
 
@@ -532,7 +530,7 @@ class DownloadSessionLogger:
         """Generate a clean ASCII-chart, diagnostic breakdown report."""
         lines: list[str] = []
         lines.append("=" * 96)
-        lines.append(f" NEXLOAD VERBOSE DOWNLOAD BENCHMARK & DIAGNOSTIC REPORT")
+        lines.append(f" MOSSDL VERBOSE DOWNLOAD BENCHMARK & DIAGNOSTIC REPORT")
         lines.append("=" * 96)
         lines.append(f"File Name:        {summary['display_name']}")
         lines.append(f"Task ID:          {summary['task_id']}")
@@ -656,7 +654,7 @@ class DownloadSessionLogger:
         # Direct JDownloader 2 Comparison Card
         lines.append(" DIRECT JDOWNLOADER 2 COMPARISON CARD (Paste JDownloader results here)")
         lines.append("-" * 96)
-        lines.append(f" {'Metric':<30} | {'Nexload Engine':<26} | {'JDownloader 2'}")
+        lines.append(f" {'Metric':<30} | {'MossDL Engine':<26} | {'JDownloader 2'}")
         lines.append(f" {'-'*30}-+-{'-'*26}-+-{'-'*34}")
         lines.append(f" {'Peak Speed':<30} | {summary['peak_speed_mb_s']:>8.2f} MB/s               | [           ] MB/s")
         lines.append(f" {'Median Speed (p50)':<30} | {summary['median_speed_mb_s']:>8.2f} MB/s               | [           ] MB/s")

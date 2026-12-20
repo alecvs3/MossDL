@@ -104,6 +104,18 @@ class TestLiveWire(unittest.TestCase):
         self.assertEqual(len(filtered), 1)
         self.assertIn("ix=ix-42", dev_logs.format_event_line(filtered[0]))
 
+    def test_utf8_stdio_handles_cyrillic_and_emoji_on_cp1252(self) -> None:
+        import io
+        import unittest.mock
+
+        raw = io.BytesIO()
+        cp1252_stream = io.TextIOWrapper(raw, encoding="cp1252", errors="strict", newline="\n")
+        with unittest.mock.patch("sys.stdout", cp1252_stream), unittest.mock.patch("sys.stderr", cp1252_stream):
+            dev_logs.configure_utf8_stdio()
+            sys.stdout.write("Скачать 🔴\n")
+            sys.stdout.flush()
+        self.assertEqual(raw.getvalue().decode("utf-8"), "Скачать 🔴\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,21 +32,31 @@ _EXACT_SECRET_KEYS = {
     "authorization",
     "cookie",
     "cookies",
+    "set-cookie",
     "password",
     "token",
     "tokens",
     "secret",
     "secrets",
+    "sig",
     "signature",
     "signed_url",
     "credential",
     "credential_ref",
     "api_key",
     "apikey",
+    "x-api-key",
     "bearer",
     "session",
     "session_id",
     "auth",
+    "key",
+    "expires",
+    "access_token",
+    "refresh_token",
+    "x-amz-signature",
+    "x-amz-credential",
+    "x-amz-security-token",
 }
 
 _SECRET_SUBSTRINGS = {
@@ -61,9 +71,36 @@ _SECRET_SUBSTRINGS = {
     "bearer",
     "authorization",
     "continuation",
+    "signature",
+    "x-amz-",
 }
 
-_URL_PATTERN = re.compile(r"(?i)\b(?:https?|ftp)://[^\s\"'>]+")
+_URL_PATTERN = re.compile(r"(?i)\b(?:https?|ftp)://[^\s\"'<>)\]]+")
+_BEARER_PATTERN = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{6,}")
+_HEADER_SECRET_PATTERN = re.compile(
+    r"(?i)\b((?:authorization|cookie|set-cookie|x-api-key|password|api[_-]?key)\s*[:=]\s*)([^\s,;\"'&]+(?:\s+[^\s,;\"'&]+)?)"
+)
+_INLINE_AUTH_HEADER_PATTERN = re.compile(
+    r"(?i)\b((?:authorization|cookie|set-cookie|x-api-key)\s*:\s*)([^\r\n;]+)"
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    k_lower = key.lower()
+    return k_lower in _EXACT_SECRET_KEYS or any(sub in k_lower for sub in _SECRET_SUBSTRINGS)
+
+
+def redact_text_secrets(text: str) -> str:
+    """Scrub URLs (userinfo + sensitive query params), Bearer tokens, and auth headers in free text."""
+    if not text:
+        return text
+    if "://" in text:
+        text = _URL_PATTERN.sub(lambda m: _redact_url_query_tokens(m.group(0)), text)
+    if ":" in text or "=" in text or "bearer" in text.lower():
+        text = _INLINE_AUTH_HEADER_PATTERN.sub(r"\1[REDACTED]", text)
+        text = _BEARER_PATTERN.sub(r"\1[REDACTED]", text)
+        text = _HEADER_SECRET_PATTERN.sub(lambda m: f"{m.group(1)}[REDACTED]", text)
+    return text
 
 
 def redact_telemetry_data(value: Any) -> Any:
@@ -72,48 +109,46 @@ def redact_telemetry_data(value: Any) -> Any:
         sanitized: dict[str, Any] = {}
         for k, v in value.items():
             k_str = str(k)
-            k_lower = k_str.lower()
-            is_secret = (
-                k_lower in _EXACT_SECRET_KEYS
-                or any(sub in k_lower for sub in _SECRET_SUBSTRINGS)
-            )
-            if is_secret:
+            if _is_sensitive_key(k_str):
                 sanitized[k_str] = "[REDACTED]"
             else:
                 sanitized[k_str] = redact_telemetry_data(v)
         return sanitized
 
-
     if isinstance(value, (list, tuple, set)):
         return [redact_telemetry_data(item) for item in value]
 
     if isinstance(value, str):
-        if value.startswith(("http://", "https://", "ftp://")):
+        if value.startswith(("http://", "https://", "ftp://")) and " " not in value:
             return _redact_url_query_tokens(value)
-        # Redact URLs embedded in free-form text messages
-        if "://" in value:
-            return _URL_PATTERN.sub(lambda m: _redact_url_query_tokens(m.group(0)), value)
-        return value
+        return redact_text_secrets(value)
 
     return value
 
 
 def _redact_url_query_tokens(url_str: str) -> str:
-    """Scrub sensitive query parameters while keeping domain and clean path intact."""
+    """Scrub URL userinfo passwords and sensitive query parameters while preserving host/path."""
     try:
         parsed = urlsplit(url_str)
-        if not parsed.query:
-            return url_str
-        query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
-        sanitized_pairs = []
-        for qk, qv in query_pairs:
-            qk_lower = qk.lower()
-            if qk_lower in _EXACT_SECRET_KEYS or any(s in qk_lower for s in _SECRET_SUBSTRINGS):
-                sanitized_pairs.append((qk, "[REDACTED]"))
+        netloc = parsed.netloc
+        if "@" in netloc:
+            userinfo, hostinfo = netloc.rsplit("@", 1)
+            if ":" in userinfo:
+                user, _pw = userinfo.split(":", 1)
+                netloc = f"{user}:[REDACTED]@{hostinfo}"
             else:
-                sanitized_pairs.append((qk, qv))
-        new_query = urlencode(sanitized_pairs)
-        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment))
+                netloc = f"[REDACTED]@{hostinfo}"
+        if not parsed.query:
+            if netloc == parsed.netloc:
+                return url_str
+            return urlunsplit((parsed.scheme, netloc, parsed.path, "", parsed.fragment))
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        sanitized_pairs = [
+            (qk, "[REDACTED]") if _is_sensitive_key(qk) else (qk, qv)
+            for qk, qv in query_pairs
+        ]
+        new_query = urlencode(sanitized_pairs, safe="[]")
+        return urlunsplit((parsed.scheme, netloc, parsed.path, new_query, parsed.fragment))
     except Exception:
         return "<url-redacted>"
 
@@ -150,6 +185,40 @@ def bind_log_context(
             _current_task_id.reset(tok_task)
         if tok_ix is not None:
             _current_interaction_id.reset(tok_ix)
+
+
+def extract_correlation_task_id(params: Any) -> Optional[str]:
+    """Extract the best correlation entity ID from RPC params (task, batch, archive job, challenge, node)."""
+    if not isinstance(params, dict):
+        return None
+    for key in ("task_id", "id", "job_id", "batch_id", "challenge_id", "node_id"):
+        val = params.get(key)
+        if isinstance(val, str) and val:
+            return val
+    ids = params.get("ids")
+    if isinstance(ids, (list, tuple)) and ids and isinstance(ids[0], str) and ids[0]:
+        return ids[0]
+    return None
+
+
+def spawn_thread_with_context(
+    target: Callable[..., Any],
+    *,
+    args: tuple[Any, ...] = (),
+    kwargs: Optional[dict[str, Any]] = None,
+    name: Optional[str] = None,
+    daemon: bool = True,
+) -> threading.Thread:
+    """Spawn a worker thread inheriting active telemetry contextvars (req_id, task_id, interaction_id)."""
+    ctx = contextvars.copy_context()
+    kw = dict(kwargs or {})
+
+    def _runner() -> Any:
+        return ctx.run(target, *args, **kw)
+
+    t = threading.Thread(target=_runner, name=name, daemon=daemon)
+    t.start()
+    return t
 
 
 @dataclass(slots=True)
@@ -423,7 +492,7 @@ class EngineTelemetryBus:
         """Enqueue a structured log event for the persistent background disk writer."""
         if not self._log_file:
             return
-        if event.level == "DEBUG" and os.environ.get("MOSSDL_DEBUG_TELEMETRY") != "1":
+        if event.level in {"DEBUG", "TRACE"} and os.environ.get("MOSSDL_DEBUG_TELEMETRY") != "1":
             return
         if not self._writer_started:
             self._writer_started = True

@@ -118,6 +118,8 @@ function applyArchivePayload(
     "total_files",
     "speed_bps",
     "error",
+    "output_directory",
+    "recovery_reason",
     "job_id",
   ]) {
     if (key in payload && payload[key] !== undefined && payload[key] !== null) detail[key] = payload[key];

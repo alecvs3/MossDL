@@ -19,6 +19,7 @@ export async function openDownloadedFile(
   item: FileLocationLike,
   fallbackDir?: string | null
 ): Promise<boolean> {
+  if (item.extractedDirectory) return openDownloadFolder(item);
   if (!canOpenDownloadedFile(item, fallbackDir)) {
     toast("File is not finished yet", { tone: "danger" });
     return false;

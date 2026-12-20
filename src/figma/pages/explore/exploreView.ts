@@ -215,6 +215,30 @@ export function selectedFiles(tree: ExploreNode[], selected: Set<string>, view: 
   return [...out.values()];
 }
 
+/**
+ * Topmost visible nodes covered by a selection, so Delete removes selected
+ * site/page/folder headers and unfollowable rows without leaving shells behind.
+ */
+export function selectedRemoveTargets(rows: Row[], selected: Set<string>): ExploreNode[] {
+  const out: ExploreNode[] = [];
+  const chosen = new Set<string>();
+  const rowById = new Map(rows.map((r) => [r.node.id, r]));
+  const hasSelectedAncestor = (row: Row): boolean => {
+    let parent = row.parent;
+    while (parent) {
+      if (chosen.has(parent.id) || selected.has(parent.id)) return true;
+      parent = rowById.get(parent.id)?.parent ?? null;
+    }
+    return false;
+  };
+  for (const row of rows) {
+    if (!selected.has(row.node.id) || hasSelectedAncestor(row)) continue;
+    chosen.add(row.node.id);
+    out.push(row.node);
+  }
+  return out;
+}
+
 /** Every followable link/button the selection covers, de-duplicated. */
 export function selectedFollowables(tree: ExploreNode[], selected: Set<string>, view: ViewState): ExploreNode[] {
   const out = new Map<string, ExploreNode>();
@@ -244,5 +268,83 @@ export function summarize(n: ExploreNode, view: ViewState) {
     size: files.reduce((sum, f) => sum + (f.size ?? 0), 0),
     best: files.reduce((m, f) => Math.max(m, f.match ?? 0), 0),
     pages: n.type === "site" ? n.children.length : 0,
+  };
+}
+
+export type ExploreEnterAction = "download-selection" | "toggle-open" | "primary";
+
+/**
+ * Resolves what pressing Enter on a focused Explore tree row should do.
+ * Container/header rows always toggle expand/collapse and never bulk-download.
+ */
+export function exploreEnterAction(node: ExploreNode, selection: readonly ExploreNode[]): ExploreEnterAction {
+  if (node.type === "site" || node.type === "source" || node.type === "group" || node.type === "folder") {
+    return "toggle-open";
+  }
+  if (selection.length > 1 && selection.some((s) => s.id === node.id)) {
+    return "download-selection";
+  }
+  return "primary";
+}
+
+/** Exact vertical footprint (height + top margin) matching explore.css for row windowing. */
+export function exploreRowHeight(row: Row): number {
+  const { type } = row.node;
+  if (type === "site" || (type === "source" && row.depth === 0)) return 46;
+  if (type === "source") return 36;
+  if (type === "group") return 26;
+  return 30;
+}
+
+/** Cumulative pixel offsets (length = rows.length + 1) for O(log N) row windowing. */
+export function buildRowOffsets(rows: readonly Row[]): number[] {
+  const offsets = new Array<number>(rows.length + 1);
+  offsets[0] = 0;
+  for (let i = 0; i < rows.length; i++) {
+    offsets[i + 1] = offsets[i] + exploreRowHeight(rows[i]);
+  }
+  return offsets;
+}
+
+export interface RowWindow {
+  start: number;
+  end: number;
+  topPad: number;
+  bottomPad: number;
+}
+
+/** Computes the visible [start, end) slice and top/bottom spacer heights for virtualized rendering. */
+export function computeRowWindow(offsets: readonly number[], scrollTop: number, viewportHeight: number, overscan = 12): RowWindow {
+  const count = Math.max(0, offsets.length - 1);
+  if (count === 0) return { start: 0, end: 0, topPad: 0, bottomPad: 0 };
+  const total = offsets[count];
+  const top = Math.max(0, scrollTop);
+  const bottom = top + Math.max(1, viewportHeight);
+
+  // Binary search for first row whose bottom edge exceeds `top`.
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid + 1] <= top) lo = mid + 1;
+    else hi = mid;
+  }
+  const start = Math.max(0, lo - overscan);
+
+  // Binary search for first row whose top edge exceeds `bottom`.
+  lo = start;
+  hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid] < bottom) lo = mid + 1;
+    else hi = mid;
+  }
+  const end = Math.min(count, lo + overscan);
+
+  return {
+    start,
+    end,
+    topPad: offsets[start],
+    bottomPad: Math.max(0, total - offsets[end]),
   };
 }

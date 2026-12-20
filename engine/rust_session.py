@@ -42,13 +42,19 @@ def find_transfer_core() -> Path | None:
     cached = _CORE_PATH_CACHE
     if cached is not None and cached[0] == configured and cached[1] is not None and cached[1].is_file():
         return cached[1]
-    candidates = [Path(configured)] if configured else []
+    if configured:
+        cfg_path = Path(configured)
+        if cfg_path.is_file():
+            _CORE_PATH_CACHE = (configured, cfg_path)
+            return cfg_path
     name = "transfer-core.exe" if os.name == "nt" else "transfer-core"
     root = Path(__file__).resolve().parents[1]
+    candidates: list[Path] = []
     for base in (root, Path.cwd()):
         candidates.append(base / "src-tauri" / "target" / "release" / name)
         candidates.append(base / "src-tauri" / "target" / "debug" / name)
-    found = next((path for path in candidates if path and path.is_file()), None)
+    existing = [path for path in candidates if path and path.is_file()]
+    found = max(existing, key=lambda p: p.stat().st_mtime) if existing else None
     if found is not None:
         _CORE_PATH_CACHE = (configured, found)
     return found

@@ -250,6 +250,9 @@ class HostConcurrencyProfile:
     breaker: HostPressureBreaker = field(default_factory=HostPressureBreaker)
     ceiling_set_at: float = 0.0
     ceiling_locked: bool = False
+    learned_item_ceiling: Optional[int] = None
+    learned_item_set_at: float = 0.0
+    item_probe_cooldown_until: float = 0.0
 
 
 class HostConcurrencyAuditor:
@@ -415,6 +418,9 @@ class HostConcurrencyAuditor:
                     "rejection_reasons": clean_reasons,
                     "ceiling_set_at": p.ceiling_set_at,
                     "ceiling_locked": p.ceiling_locked,
+                    "learned_item_ceiling": p.learned_item_ceiling,
+                    "learned_item_set_at": p.learned_item_set_at,
+                    "item_probe_cooldown_until": p.item_probe_cooldown_until,
                     "breaker": p.breaker.to_payload(),
                 }
         try:
@@ -440,6 +446,9 @@ class HostConcurrencyAuditor:
                 {
                     "ceiling_set_at": prof.ceiling_set_at,
                     "ceiling_locked": prof.ceiling_locked,
+                    "learned_item_ceiling": prof.learned_item_ceiling,
+                    "learned_item_set_at": prof.learned_item_set_at,
+                    "item_probe_cooldown_until": prof.item_probe_cooldown_until,
                     **prof.breaker.to_payload(),
                 },
                 sort_keys=True,
@@ -489,6 +498,11 @@ class HostConcurrencyAuditor:
                                 payload.get("ceiling_set_at") or r.get("updated_at") or now
                             )
                             prof.ceiling_locked = bool(payload.get("ceiling_locked") or False)
+                            raw_item_ceil = payload.get("learned_item_ceiling")
+                            prof.learned_item_ceiling = int(raw_item_ceil) if raw_item_ceil else None
+                            prof.learned_item_set_at = float(payload.get("learned_item_set_at") or 0.0)
+                            item_cd = float(payload.get("item_probe_cooldown_until") or 0.0)
+                            prof.item_probe_cooldown_until = item_cd if item_cd > now else 0.0
                             if prof.breaker.cooldown_until > now and prof.breaker.state == BREAKER_FROZEN:
                                 prof.cooldown_until = max(prof.cooldown_until, prof.breaker.cooldown_until)
                     loaded = True
@@ -511,6 +525,11 @@ class HostConcurrencyAuditor:
                         prof.breaker = HostPressureBreaker.from_payload(pdata.get("breaker"))
                         prof.ceiling_set_at = float(pdata.get("ceiling_set_at") or 0.0)
                         prof.ceiling_locked = bool(pdata.get("ceiling_locked") or False)
+                        raw_item_ceil = pdata.get("learned_item_ceiling")
+                        prof.learned_item_ceiling = int(raw_item_ceil) if raw_item_ceil else None
+                        prof.learned_item_set_at = float(pdata.get("learned_item_set_at") or 0.0)
+                        item_cd = float(pdata.get("item_probe_cooldown_until") or 0.0)
+                        prof.item_probe_cooldown_until = item_cd if item_cd > now else 0.0
                         if prof.breaker.cooldown_until > now and prof.breaker.state == BREAKER_FROZEN:
                             prof.cooldown_until = max(prof.cooldown_until, prof.breaker.cooldown_until)
                 loaded = True
@@ -533,6 +552,23 @@ class HostConcurrencyAuditor:
             if clean not in self._profiles:
                 self._profiles[clean] = HostConcurrencyProfile(host=clean)
             return self._profiles[clean]
+
+    def record_learned_item_ceiling(
+        self,
+        host: str,
+        ceiling: Optional[int],
+        set_at: float,
+        cooldown_until: float = 0.0,
+    ) -> None:
+        clean = host.lower().strip()
+        if not clean:
+            return
+        with self._lock:
+            prof = self._profiles.setdefault(clean, HostConcurrencyProfile(host=clean))
+            prof.learned_item_ceiling = int(ceiling) if ceiling and int(ceiling) >= 1 else None
+            prof.learned_item_set_at = float(set_at) if prof.learned_item_ceiling else 0.0
+            prof.item_probe_cooldown_until = float(cooldown_until) if cooldown_until > time.time() else 0.0
+        self.save_profile(clean)
 
     def list_profiles(self) -> list[HostConcurrencyProfile]:
         with self._lock:

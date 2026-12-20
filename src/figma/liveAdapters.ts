@@ -1,7 +1,8 @@
+import { extractionFolders } from "../lib/extractionFolders.ts";
 import type { LinkGrabberEntry, Task, TaskState, UiSettings } from "../api";
 import type { DownloadStatus, DownloadWithHistory } from "./FigmaApp";
 import { getMultiPartFolder } from "../lib/multipart.ts";
-import { stageProgressBytes } from "./types.ts";
+import { isActiveStage, isStoppedTransfer, stageProgressBytes } from "./types.ts";
 import { bestTitle, extractUrlCandidates } from "../lib/titleScorer.ts";
 import { formatBytes, formatDuration, formatShortTime } from "../lib/format.ts";
 import { tr } from "../lib/i18nBridge.ts";
@@ -163,13 +164,32 @@ const STATE_STATUS: Record<TaskState, DownloadStatus> = {
   canceled: "cancelled",
 };
 
-export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): DownloadWithHistory {
+function slotLabel(reason: unknown): string {
+  switch (reason) {
+    case "storage": return tr("downloads.status.storageSlot", "Waiting for storage host");
+    case "host": return tr("downloads.status.hostSlot", "Waiting for host");
+    case "provider": return tr("downloads.status.providerSlot", "Waiting for provider");
+    case "rate": return tr("downloads.status.rateSlot", "Waiting for rate limit");
+    default: return tr("downloads.status.transferSlot", "Waiting for slot");
+  }
+}
+
+export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], extractedDirectory?: string): DownloadWithHistory {
   const state = task.state;
   const status = STATE_STATUS[state] ?? "queued";
+  const stopped = isStoppedTransfer({ status, stage: task.stage ?? undefined, stageDetail: task.stage_detail ?? undefined });
+  if (stopped && isActiveStage(task.stage)) {
+    task = { ...task, stage: null, stage_detail: {}, stage_entered_at: null };
+  }
 
-  const activeSolver = task.user_challenge?.solver_active && task.stage !== "hoster_wait_timer" && task.stage !== "direct_link_acquired"
+  const activeSolver = !stopped && task.user_challenge?.solver_active && task.stage !== "hoster_wait_timer" && task.stage !== "direct_link_acquired"
     ? solverProgress(task.user_challenge.solver_stage, task.user_challenge.solver_engine) : undefined;
-  const stageDerived = activeSolver || stageDetailedStatus(task, state);
+  const phase = state === "downloading" ? task.stage_detail?.transfer_phase : undefined;
+  const waiting = phase === "waiting_slot" || (!phase && state === "downloading" && task.user_challenge?.waiting_storage_slot);
+  const stageDerived = activeSolver || (waiting
+    ? slotLabel(task.stage_detail?.wait_reason)
+    : phase === "connecting" ? tr("downloads.status.connectingTransfer", "Connecting")
+    : stageDetailedStatus(task, state));
   let detailedStatus: string | undefined;
   if (stageDerived) detailedStatus = stageDerived;
   else if (state === "queued") {
@@ -177,7 +197,7 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
     const localizedWait = waitCode ? tr(`errors.queueWait.${waitCode}`, task.queue_wait?.label || "") : task.queue_wait?.label;
     detailedStatus = task.user_challenge?.primed ? tr("downloads.status.queued", "Primed (Ready)") : localizedWait || tr("downloads.status.queued", "Starting");
   }
-  else if (state === "downloading") detailedStatus = task.user_challenge?.waiting_storage_slot ? tr("downloads.status.waiting", "Primed (Waiting for slot)") : tr("downloads.status.downloading", "Downloading");
+  else if (state === "downloading") detailedStatus = tr("downloads.status.downloading", "Downloading");
   else if (state === "preflight") detailedStatus = tr("downloads.status.resolving", "Preparing");
   else if (state === "verifying") detailedStatus = tr("downloads.status.verifying", "Verifying");
   else if (state === "postprocessing") detailedStatus = tr("downloads.status.extracting", "Extracting");
@@ -206,11 +226,12 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
     provider: task.provider,
     // The backend records the resolved item's actual containing directory;
     // use it for UI actions while retaining the task root as a fallback.
-    destination: task.folder_path || task.destination,
+    extractedDirectory,
+    destination: extractedDirectory || task.folder_path || task.destination,
     size: mb(task.size),
     downloaded: task.size ? Math.min(mb(task.completed_bytes), mb(task.size)) : mb(task.completed_bytes),
-    speed: mb(task.speed_bytes_per_second),
-    eta: etaLabel(task.eta_seconds),
+    speed: stopped ? 0 : mb(task.speed_bytes_per_second),
+    eta: etaLabel(stopped ? null : task.eta_seconds),
     status,
     type: extension(task),
     category: task.category ?? null,
@@ -220,7 +241,7 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
     rawState: task.state,
     detailedStatus,
     stage: task.stage || undefined,
-    stageDetail: task.stage_detail || undefined,
+    stageDetail: waiting && !phase ? { ...task.stage_detail, transfer_phase: "waiting_slot" } : task.stage_detail || undefined,
     stageEnteredAt: task.stage_entered_at ?? undefined,
     error: task.error,
     pausedReason: task.paused_reason,
@@ -235,11 +256,13 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = []): Do
   };
 }
 
-export function tasksToFigmaDownloads(tasks: Task[], history: Record<string, number[]> = {}): DownloadWithHistory[] {
-  return tasks.map((task) => taskToFigmaDownload(task, history[task.id] || []));
+export function tasksToFigmaDownloads(tasks: Task[], history: Record<string, number[]> = {}, legacy = new Map<string, string>()): DownloadWithHistory[] {
+  const folders = extractionFolders(tasks, legacy);
+  return tasks.map((task) => taskToFigmaDownload(task, history[task.id] || [], folders.get(task.id)));
 }
 
-export function tasksToFigmaHistory(tasks: Task[]) {
+export function tasksToFigmaHistory(tasks: Task[], legacy = new Map<string, string>()) {
+  const folders = extractionFolders(tasks, legacy);
   return tasks
     .filter((task) => ["completed", "failed", "canceled"].includes(task.state))
     .map((task) => {
@@ -259,7 +282,8 @@ export function tasksToFigmaHistory(tasks: Task[]) {
         error: task.error || null,
         type: extension(task),
         category: task.category ?? null,
-        savedTo: task.folder_path || task.destination || "—",
+        extractedDirectory: folders.get(task.id),
+        savedTo: folders.get(task.id) || task.folder_path || task.destination || "—",
         url: task.source_url,
         provider: task.provider,
       };

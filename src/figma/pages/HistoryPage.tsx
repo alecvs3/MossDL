@@ -38,7 +38,7 @@ type RowProps = {
 function ActivityChips({ counts }: { counts?: TaskActivityCounts[string] }) {
   const { t } = useTranslation();
   if (!counts || (!counts.captchas && !counts.hops)) {
-    return <span style={{ fontSize: "9.5px", color: "var(--ink-20)" }}>—</span>;
+    return <span style={{ fontSize: "9.5px", color: "var(--ink-20)" }}>â€”</span>;
   }
   return (
     <span className="flex items-center gap-1" style={{ fontVariantNumeric: "tabular-nums" }}>
@@ -123,7 +123,7 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
         onDoubleClick={(event) => {
           event.stopPropagation();
           if (item.status === "completed" && item.savedTo) {
-            void openDownloadedFile({ name: item.name, destination: item.savedTo, status: item.status });
+            void openDownloadedFile({ ...item, destination: item.savedTo });
           } else {
             onToggle();
           }
@@ -206,26 +206,26 @@ function HistoryRow({ item, selected, expanded, counts, onToggle, onSelect, onRe
               </button>
             ) : item.status === "completed" && item.savedTo ? (
               <div className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                <button
+                {!item.extractedDirectory && (<button
                   type="button"
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn row-action-btn-primary"
                   title={t("exploreExt.historyOpenFile")}
                   aria-label={t("exploreExt.historyOpenFileAria", { name: item.name })}
                   onClick={(event) => {
                     event.stopPropagation();
-                    void openDownloadedFile({ name: item.name, destination: item.savedTo, status: item.status });
+                    void openDownloadedFile({ ...item, destination: item.savedTo });
                   }}
                 >
                   <Icon d={ic.externalLink} size={9} />
-                </button>
+                </button>)}
                 <button
                   type="button"
                   className="w-5 h-5 rounded flex items-center justify-center row-action-btn"
-                  title={t("exploreExt.historyShowInFolder")}
+                  title={item.extractedDirectory ? "Open extracted folder" : t("exploreExt.historyShowInFolder")}
                   aria-label={t("exploreExt.historyShowInFolderAria", { name: item.name })}
                   onClick={(event) => {
                     event.stopPropagation();
-                    void revealDownloadedFile({ name: item.name, destination: item.savedTo, status: item.status });
+                    void revealDownloadedFile({ ...item, destination: item.savedTo });
                   }}
                 >
                   <Icon d={ic.folder} size={9} />
@@ -253,7 +253,7 @@ function PackageGroup({ pkg, children, statusSummary, columns, selectedIds, onSe
   const failed = pkg.items.some((item) => item.status === "failed");
   const totalSize = pkg.items.reduce((sum, item) => sum + (item.size || 0), 0);
   const allSelected = pkg.items.length > 0 && pkg.items.every((item) => selectedIds.includes(item.id));
-  const folderItem = pkg.items.find((item) => item.savedTo);
+  const folderItem = pkg.items.find(item => item.extractedDirectory) ?? pkg.items.find(item => item.savedTo);
   return (
     <div className={`hist-card package${allSelected ? " selected" : ""}${open ? " expanded" : ""}`} style={{ "--hist-accent": failed ? "var(--danger)" : "var(--success)" } as React.CSSProperties}>
       <div
@@ -314,7 +314,7 @@ function PackageGroup({ pkg, children, statusSummary, columns, selectedIds, onSe
                   aria-label={t("exploreExt.historyOpenPackageFolderAria", { name: pkg.name })}
                   onClick={(event) => {
                     event.stopPropagation();
-                    void openDownloadFolder({ name: folderItem.name, destination: folderItem.savedTo, status: folderItem.status });
+                    void openDownloadFolder({ ...folderItem, destination: folderItem.savedTo });
                   }}
                 >
                   <Icon d={ic.folder} size={9} />
@@ -565,7 +565,7 @@ export function HistoryPage({
             {t("exploreExt.historyClearCompleted")}
           </button>
           <button type="button" onClick={clearSelection} className="history-clear" aria-label={t("exploreExt.historyClearSelectionAria")}>
-            ×
+            Ã—
           </button>
         </div>
       )}

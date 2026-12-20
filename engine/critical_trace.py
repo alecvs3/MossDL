@@ -230,7 +230,18 @@ def start(output_dir: str | Path, *, run_id: str | None = None,
             raise RuntimeError("a critical trace session is already active")
         _session = CriticalTraceSession(output_dir, run_id, attributes, queue_size)
         _session.record("state", "trace.start", attributes={"wall_anchor_ns": _session.started_wall_ns})
-        return _session.summary()
+        summary = _session.summary()
+    try:
+        from .telemetry import telemetry_bus
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="engine:trace",
+            message=f"Critical trace started ({summary['run_id']})",
+            context={"run_id": summary["run_id"], "trace_path": summary["trace_path"]},
+        )
+    except Exception:
+        pass
+    return summary
 
 
 def stop() -> dict[str, Any]:
@@ -240,7 +251,18 @@ def stop() -> dict[str, Any]:
             return {"active": False}
         session = _session
         _session = None
-    return session.close()
+    summary = session.close()
+    try:
+        from .telemetry import telemetry_bus
+        telemetry_bus.record(
+            level="INFO" if summary.get("valid") else "WARN",
+            subsystem="engine:trace",
+            message=f"Critical trace stopped ({summary.get('run_id')}, accepted={summary.get('accepted_events')}, dropped={summary.get('dropped_events')})",
+            context=summary,
+        )
+    except Exception:
+        pass
+    return summary
 
 
 def active() -> bool:

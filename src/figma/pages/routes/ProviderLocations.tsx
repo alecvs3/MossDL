@@ -19,13 +19,14 @@ export { healthDot, latencyClass } from "./ConnectionPanel";
 
 type Data = ReturnType<typeof useConnections>;
 
-export function ProviderLocations({ entry, provider, data, activeId, settings, onUse, onSettingChange, onImportMore, onMenu }: {
+export function ProviderLocations({ entry, provider, data, activeId, settings, onUse, onActivated, onSettingChange, onImportMore, onMenu }: {
   entry: { id: string; name: string; kind?: "direct" | "custom"; routes: RouteProfile[] };
   provider?: Provider;
   data: Data;
   activeId: string;
   settings: RouteSettings;
   onUse: (r: RouteProfile) => void;
+  onActivated: (id: string) => void;
   onSettingChange: (key: keyof RouteSettings, value: string | boolean) => void;
   onImportMore: () => void;
   onMenu: (x: number, y: number, items: MenuEntry[], label: string) => void;
@@ -47,8 +48,12 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
 
   const nextBest = async () => {
     const next = await data.nextBest(activeId);
-    if (next) { onUse(next); setPickedId(next.id); toast(t("routesExt.downloadsNowUse", { name: next.region || next.id }), { tone: "ok" }); }
-    else toast(t("routesExt.noOtherHealthyConnection"));
+    if (next) {
+      // route_next_healthy already activated and health-checked this route; do not reconnect a second time.
+      onActivated(next.id);
+      setPickedId(next.id);
+      toast(t("routesExt.downloadsNowUse", { name: next.region || next.id }), { tone: "ok" });
+    } else toast(t("routesExt.noOtherHealthyConnection"));
   };
 
   const rowMenu = (r: RouteProfile): MenuEntry[] => [
@@ -159,7 +164,7 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
         pickedHealth={picked ? data.health[picked.id] : undefined}
         active={active}
         activeHealth={active ? data.health[active.id] : undefined}
-        inUse={Boolean(picked && isActive(picked) && data.health[picked.id]?.healthy)}
+        inUse={Boolean(picked && isActive(picked))}
         canDisconnect={Boolean(active && active.kind !== "direct" && direct)}
         settings={settings}
         onConnect={() => picked && onUse(picked)}

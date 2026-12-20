@@ -1,6 +1,8 @@
 import React, { useCallback, useRef, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { stoppedExtraction, type DownloadWithHistory, type Page } from "../types";
+import { archiveTargets } from "../archiveTargets";
+import { ArchivePrompt, ArchivePasswordDialog, type PasswordRequest } from "../components/ArchivePasswordDialog";
+import { type DownloadWithHistory, type Page, type SettingsTarget } from "../types";
 import {
   captchaBannerCopy,
   captchaTypeLabel,
@@ -78,7 +80,7 @@ export function DownloadsPage({
   onFocusChange?: (id: string | null) => void;
   selectedIds?: string[];
   onSelectionChange?: (ids: string[]) => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (target?: Omit<SettingsTarget, "nonce">) => void;
   onPrioritize?: (id: string) => void;
   onPickDirectory?: () => Promise<string | null>;
   onOpenFolder?: (path: string) => void;
@@ -114,6 +116,8 @@ export function DownloadsPage({
   const [pkgCollapsed, setPkgCollapsed] = useState<Record<string, boolean>>({});
   const togglePkgCollapsed = (key: string) =>
     setPkgCollapsed((prev) => ({ ...prev, [key]: !(prev[key] ?? true) }));
+  const [passwordRequest, setPasswordRequest] = useState<PasswordRequest | null>(null);
+  const [archiveError, setArchiveError] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; d: DownloadWithHistory; packageTaskIds?: string[] } | null>(null);
   const [renameState, setRenameState] = useState<{ id: string; value: string } | null>(null);
   const sheet = sheetId ? downloads.find((x) => x.id === sheetId) ?? null : null;
@@ -190,6 +194,7 @@ export function DownloadsPage({
     : [ctxMenu.d.id];
   const ctxTargets = ctxIds.flatMap((id) => taskById(id) ?? []);
 
+  const ctxJobs = ctxMenu ? archiveTargets(ctxTargets, downloads) : [];
   const needsUserTasks = useMemo(
     () => viewDownloads.filter((d) => d.status === "needs_user" || d.rawState === "needs_user"),
     [viewDownloads]
@@ -280,7 +285,7 @@ export function DownloadsPage({
         onOpenSettings?.();
         break;
       case "folder": {
-        const d = downloads.find((item) => item.id === id);
+        const d = ctxTargets.find(item => item.extractedDirectory) ?? downloads.find((item) => item.id === id);
         if (!d) break;
         if (targetIds.length === 1 && d.status === "completed") {
           void revealDownloadedFile(d, defaultSavePath);
@@ -314,16 +319,20 @@ export function DownloadsPage({
       case "remove":
         promptDelete(targetIds);
         break;
+      case "archive-password":
       case "retry-extract":
       case "extract-elsewhere": {
-        // The engine owns the job; the row only names it (stage_detail.job_id).
-        const stopped = targetIds.flatMap((tid) => taskById(tid) ?? []).map(stoppedExtraction).find(Boolean);
-        if (!stopped) break;
-        if (action === "retry-extract") {
-          void retryArchiveJob(stopped.jobId);
-        } else {
-          void onPickDirectory?.().then((folder) => (folder ? retryArchiveJob(stopped.jobId, folder) : null));
-        }
+        const retry = async () => {
+          const directory = action === "extract-elsewhere" ? await onPickDirectory?.() : undefined;
+          if (action === "extract-elsewhere" && !directory) return;
+          const jobs = ctxJobs.filter(job => job.password);
+          if (jobs.length) setPasswordRequest({ jobs, directory: directory || undefined });
+          if (action !== "archive-password") {
+            await Promise.all(ctxJobs.filter(job => !job.password)
+              .map(job => retryArchiveJob(job.jobId, directory || undefined)));
+          }
+        };
+        void retry().catch(() => setArchiveError(true));
         break;
       }
       default:
@@ -496,13 +505,18 @@ export function DownloadsPage({
     }
   }, []);
   const handleOpenPackageFolder = useCallback((tasks: DownloadWithHistory[]) => {
-    if (tasks[0]) void openDownloadFolder(tasks[0], latestRef.current.defaultSavePath);
+    const folder = tasks.find(item => item.extractedDirectory) ?? tasks[0];
+    if (folder) void openDownloadFolder(folder, latestRef.current.defaultSavePath);
   }, []);
 
 
 
   return (
-    <>
+    <ArchivePrompt.Provider value={setPasswordRequest}>
+      {passwordRequest && <ArchivePasswordDialog request={passwordRequest} close={() => setPasswordRequest(null)} />}
+      {archiveError && <button role="alert" className="dlg-button" onClick={() => setArchiveError(false)}>
+        Could not restart extraction. Check the job status. Dismiss
+      </button>}
       {ctxMenu && (
         <ActionMenu
           x={ctxMenu.x}
@@ -513,7 +527,8 @@ export function DownloadsPage({
             ctxTargets,
             Boolean(ctxMenu.packageTaskIds && ctxMenu.packageTaskIds.length > 1),
             (action) => handleCtxAction(action, ctxMenu.d.id, ctxTargets.map((d) => d.id)),
-            defaultSavePath
+            defaultSavePath,
+            ctxJobs
           )}
         />
       )}
@@ -943,9 +958,10 @@ export function DownloadsPage({
           defaultSavePath={defaultSavePath}
           onClose={() => setSheetId(null)}
           onOpenFolder={onOpenFolder}
+          onOpenSettings={onOpenSettings}
           onNavigate={onNavigate}
         />
       </div>
-    </>
+    </ArchivePrompt.Provider>
   );
 }

@@ -40,9 +40,9 @@ export function ago(ms?: number): string {
   return i18n.t("exploreExt.timeDayAgo", { count: Math.round(s / 86400) });
 }
 
-export function ExploreRow({
+export const ExploreRow = React.memo(function ExploreRow({
   row, columns, check, directlySelected, open, focused, fresh, queued, summary, onToggleOpen, onCheck, onPrimary, onMenu,
-  canDownloadFolder,
+  canDownloadFolder, onRowMouseDown, onRowDoubleClick, onRowContextMenu,
 }: {
   row: Row;
   columns: ColumnLayout;
@@ -56,10 +56,13 @@ export function ExploreRow({
   /** Totals for header rows (site, page, group). */
   summary?: ReturnType<typeof summarize>;
   canDownloadFolder?: boolean;
-  onToggleOpen: () => void;
-  onCheck: (e: React.MouseEvent) => void;
-  onPrimary: () => void;
-  onMenu: (e: React.MouseEvent) => void;
+  onToggleOpen: (n: ExploreNode) => void;
+  onCheck: (n: ExploreNode, e: React.MouseEvent) => void;
+  onPrimary: (n: ExploreNode) => void;
+  onMenu: (n: ExploreNode, e: React.MouseEvent) => void;
+  onRowMouseDown?: (n: ExploreNode, e: React.MouseEvent) => void;
+  onRowDoubleClick?: (n: ExploreNode, e: React.MouseEvent) => void;
+  onRowContextMenu?: (n: ExploreNode, e: React.MouseEvent) => void;
 }) {
   const { t } = useTranslation();
   const n = row.node;
@@ -111,6 +114,9 @@ export function ExploreRow({
       aria-selected={rowSelected}
       aria-label={label}
       data-row-id={n.id}
+      onMouseDown={onRowMouseDown ? (e) => onRowMouseDown(n, e) : undefined}
+      onDoubleClick={onRowDoubleClick ? (e) => onRowDoubleClick(n, e) : undefined}
+      onContextMenu={onRowContextMenu ? (e) => onRowContextMenu(n, e) : undefined}
     >
       <ColumnCells
         layout={columns}
@@ -119,7 +125,7 @@ export function ExploreRow({
             <span
               className={`xp-check ${check}`}
               data-check
-              onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); onCheck(e); }}
+              onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); onCheck(n, e); }}
               title={check === "on" ? t("exploreExt.rowUnselect") : t("exploreExt.rowSelect")}
               aria-hidden="true"
             />
@@ -128,7 +134,7 @@ export function ExploreRow({
             <div className="xp-name" style={{ paddingLeft: row.depth * INDENT }}>
               <span
                 className={`xp-chev${hasKids ? "" : " none"}${open ? " open" : ""}`}
-                onMouseDown={(e) => { e.stopPropagation(); if (hasKids) onToggleOpen(); }}
+                onMouseDown={(e) => { e.stopPropagation(); if (hasKids) onToggleOpen(n); }}
                 title={open ? t("exploreExt.rowCollapse") : t("exploreExt.rowExpand")}
                 aria-hidden="true"
               >
@@ -171,12 +177,12 @@ export function ExploreRow({
             <span className="xp-acts">
               {canPrimary && (
                 <button type="button" className="xp-act-primary" tabIndex={-1} title={primaryLabel} aria-label={primaryLabel}
-                  onClick={(e) => { e.stopPropagation(); onPrimary(); }}>
+                  onClick={(e) => { e.stopPropagation(); onPrimary(n); }}>
                   <Icon d={canFollow ? ic.play : ic.download} size={12} />
                 </button>
               )}
               <button type="button" className="xp-act-menu" tabIndex={-1} title={t("exploreExt.rowMoreActionsTitle")} aria-label={t("exploreExt.rowMoreActionsAria")}
-                onClick={(e) => { e.stopPropagation(); onMenu(e); }}>
+                onClick={(e) => { e.stopPropagation(); onMenu(n, e); }}>
                 <Icon d={ic.dots} size={12} />
               </button>
             </span>
@@ -185,4 +191,4 @@ export function ExploreRow({
       />
     </div>
   );
-}
+});

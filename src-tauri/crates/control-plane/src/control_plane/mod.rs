@@ -4,6 +4,7 @@
 pub mod aria2_rpc;
 pub mod aria2_server;
 pub mod dev_log;
+pub mod dev_log_redact;
 #[cfg(feature = "direct-http")]
 pub mod direct_url;
 #[cfg(not(feature = "direct-http"))]

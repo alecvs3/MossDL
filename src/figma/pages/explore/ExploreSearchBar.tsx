@@ -1,10 +1,10 @@
 // Explore's search bar: filters the tree as you type, with property filters
-// (see exploreSearch.ts). Enter moves to the results; a pasted address explores.
+// (see exploreSearch.ts). ArrowDown moves to the results; a pasted address explores on Enter.
 import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon, ic } from "../../icons";
 import { ActionMenu } from "../../ui/ActionMenu";
-import { asUrl, SEARCH_HELP } from "./exploreSearch";
+import { asUrl, SEARCH_HELP, searchBarKeyAction } from "./exploreSearch";
 
 export function ExploreSearchBar({ query, canEnter, inputRef, onChange, onExplore, onEnterResults }: {
   query: string;
@@ -31,16 +31,19 @@ export function ExploreSearchBar({ query, canEnter, inputRef, onChange, onExplor
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape" && query) {
-      e.preventDefault();
+    const action = searchBarKeyAction(e.key, query, canEnter);
+    if (!action) return;
+    e.preventDefault();
+    if (action === "clear") {
       e.stopPropagation();
       onChange("");
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      if (url) { onExplore(url); onChange(""); }
-      else if (canEnter) onEnterResults();
-    } else if (e.key === "ArrowDown" && canEnter) {
-      e.preventDefault();
+    } else if (action === "explore" && url) {
+      e.stopPropagation();
+      onExplore(url);
+      onChange("");
+    } else if (action === "noop") {
+      e.stopPropagation();
+    } else if (action === "enter-results") {
       onEnterResults();
     }
   };

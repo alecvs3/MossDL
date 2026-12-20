@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -53,6 +54,48 @@ def is_alert_event(ev: dict[str, Any], slow_ms: float) -> bool:
     return False
 
 
+def _tail_engine_jsonl(
+    engine_path: Path,
+    stop_event: threading.Event,
+    *,
+    alerts_only: bool,
+    slow_ms: float,
+    print_lock: threading.Lock,
+) -> None:
+    """Tail Python's engine.jsonl alongside Rust's SSE stream so WARN/ERROR/stalls surface live."""
+    pos = engine_path.stat().st_size if engine_path.is_file() else 0
+    while not stop_event.is_set():
+        if not engine_path.is_file():
+            time.sleep(0.25)
+            continue
+        try:
+            size = engine_path.stat().st_size
+            if size < pos:
+                pos = 0  # file rotated
+            if size > pos:
+                with engine_path.open("rb") as fh:
+                    fh.seek(pos)
+                    chunk = fh.read()
+                    pos = fh.tell()
+                for raw in chunk.splitlines():
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    if alerts_only and not is_alert_event(ev, slow_ms):
+                        continue
+                    with print_lock:
+                        print(dev_logs.format_event_line(ev), flush=True)
+        except OSError:
+            pass
+        time.sleep(0.15)
+
+
 def stream_live(
     logs_dir: Path,
     *,
@@ -76,6 +119,18 @@ def stream_live(
     url = f"http://127.0.0.1:{port}/stream?replay={replay}"
     print(f"[LiveWire] Connected to 127.0.0.1:{port} (session={meta.get('session_id')}, pid={meta.get('pid')})", flush=True)
 
+    stop_event = threading.Event()
+    print_lock = threading.Lock()
+    seen_keys: set[tuple[str, Any, Any]] = set()
+    tail_thread = threading.Thread(
+        target=_tail_engine_jsonl,
+        args=(logs_dir / "engine.jsonl", stop_event),
+        kwargs={"alerts_only": alerts_only, "slow_ms": slow_ms, "print_lock": print_lock},
+        name="livewire-engine-tail",
+        daemon=True,
+    )
+    tail_thread.start()
+
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
     try:
         with urllib.request.urlopen(req, timeout=None) as resp:
@@ -90,18 +145,28 @@ def stream_live(
                     ev = json.loads(payload)
                 except json.JSONDecodeError:
                     continue
+                dedupe_key = (str(ev.get("tier") or ""), ev.get("id"), ev.get("epoch_ms"))
+                if dedupe_key in seen_keys:
+                    continue
+                seen_keys.add(dedupe_key)
+                if len(seen_keys) > 4000:
+                    seen_keys.clear()
                 if alerts_only and not is_alert_event(ev, slow_ms):
                     continue
-                print(dev_logs.format_event_line(ev), flush=True)
+                with print_lock:
+                    print(dev_logs.format_event_line(ev), flush=True)
                 if exit_on_bundle and ev.get("subsystem") == "livewire:bundle":
                     ctx = ev.get("context") if isinstance(ev.get("context"), dict) else {}
-                    print(f"[LiveWire] Bundle ready: {ctx.get('bundle_path')}", flush=True)
+                    with print_lock:
+                        print(f"[LiveWire] Bundle ready: {ctx.get('bundle_path')}", flush=True)
                     return 0
     except KeyboardInterrupt:
         return 0
     except (urllib.error.URLError, ConnectionError, OSError) as exc:
         print(f"[LiveWire] Stream disconnected: {exc}", file=sys.stderr)
         return 1
+    finally:
+        stop_event.set()
     return 0
 
 
@@ -133,6 +198,7 @@ def cmd_bundles(logs_dir: Path, show_latest: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    dev_logs.configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="MossDL LiveWire live co-pilot watcher & performance analyzer.")
     parser.add_argument("--dir", help="Override data_dir or logs directory.")
     parser.add_argument("--alerts-only", action="store_true", help="Only print WARN/ERROR, bundles, Python wakes, and slow clicks.")

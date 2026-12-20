@@ -32,8 +32,8 @@ const ACCOUNT_PROVIDERS: Record<string, AuthKind> = {
   windscribe: "conf_seed",
 };
 
-export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChange }: {
-  data: Data; activeId: string; onUse: (r: RouteProfile) => void;
+export function ConnectionsTab({ data, activeId, onUse, onActivated, settings, onSettingChange }: {
+  data: Data; activeId: string; onUse: (r: RouteProfile) => void; onActivated: (id: string) => void;
   settings: RouteSettings; onSettingChange: (key: keyof RouteSettings, value: string | boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -107,7 +107,7 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
       { label: t("routesExt.checkEveryLocation"), icon: ic.refreshCw, onSelect: () => void data.checkMany(e.routes) },
       { label: t("routesExt.useNextHealthyConnection"), icon: ic.swap, onSelect: async () => {
         const next = await data.nextBest(activeId);
-        if (next) { onUse(next); toast(t("routesExt.downloadsNowUse", { name: next.region || next.id }), { tone: "ok" }); }
+        if (next) { onActivated(next.id); toast(t("routesExt.downloadsNowUse", { name: next.region || next.id }), { tone: "ok" }); }
         else toast(t("routesExt.noOtherHealthyConnection"));
       } },
       "-",
@@ -184,6 +184,7 @@ export function ConnectionsTab({ data, activeId, onUse, settings, onSettingChang
             activeId={activeId}
             settings={settings}
             onUse={onUse}
+            onActivated={onActivated}
             onSettingChange={onSettingChange}
             onImportMore={() => setShowGuide(true)}
             onMenu={(x, y, items, label) => setMenu({ x, y, items, label })}

@@ -2,6 +2,7 @@
 // downloads, packages, and history items across the UI.
 
 export interface FileLocationLike {
+  extractedDirectory?: string;
   name?: string | null;
   destination?: string | null;
   status?: string | null;
@@ -35,7 +36,7 @@ export function resolveDownloadFilePath(
   item: FileLocationLike | null | undefined,
   fallbackDir?: string | null
 ): string | null {
-  if (!item) return null;
+  if (!item || item.extractedDirectory) return null;
   const dest = normalizeDirPath(item.destination || fallbackDir || "");
   if (!dest) return null;
 
@@ -54,6 +55,7 @@ export function resolveDownloadFolderPath(
   item: FileLocationLike | null | undefined,
   fallbackDir?: string | null
 ): string | null {
+  if (item?.extractedDirectory) return item.extractedDirectory;
   if (!item) return fallbackDir ? normalizeDirPath(fallbackDir) || null : null;
   const dest = normalizeDirPath(item.destination || fallbackDir || "");
   if (!dest) return null;

@@ -94,6 +94,23 @@ console.log("--- Running Multipart UI State Tests ---");
   assert.equal(taskToFigmaDownload(makeTask("failed")).detailedStatus, "Failed");
   assert.equal(taskToFigmaDownload(makeTask("canceled")).detailedStatus, "Cancelled");
 
+  // A pause may retain the final transport sample and lifecycle stage in SQLite.
+  for (const [state, bucket] of [
+    ["paused", "waiting"], ["failed", "failed"], ["canceled", "failed"], ["completed", "completed"],
+  ] as const) {
+    const snapshot = { ...makeTask(state, "downloading"), speed_bytes_per_second: 8000000, eta_seconds: 593 };
+    const row = taskToFigmaDownload(snapshot);
+    assert.equal(row.detailedStatus, taskToFigmaDownload(makeTask(state)).detailedStatus);
+    assert.equal(row.speed, 0);
+    assert.equal(row.eta, "—");
+    assert.equal(row.stage, undefined);
+    assert.equal(snapshot.stage, "downloading");
+    for (const part of [row, { ...row, stage: "downloading" }]) {
+      assert.equal(downloadBucket(part), bucket);
+      assert.equal(packageBucket([part]), bucket);
+    }
+  }
+
   // Check stage overrides
   assert.equal(taskToFigmaDownload(makeTask("downloading", "unraring_pending")).detailedStatus, "Waiting for archive parts");
   assert.equal(taskToFigmaDownload(makeTask("postprocessing", "unraring_extracting")).detailedStatus, "Extracting");

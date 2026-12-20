@@ -147,3 +147,13 @@ export function compileSearch(query: string): CompiledSearch {
 
 /** A single pasted address: Enter explores it instead of searching for it. */
 export const asUrl = (query: string): string | null => (/^https?:\/\/\S+$/i.test(query.trim()) ? query.trim() : null);
+
+export type SearchBarKeyAction = "clear" | "explore" | "enter-results" | "noop";
+
+/** Keydown action for the Explore search bar. Text Enter is always a no-op (never jumps into results or triggers downloads). */
+export function searchBarKeyAction(key: string, query: string, canEnter: boolean): SearchBarKeyAction | null {
+  if (key === "Escape" && query) return "clear";
+  if (key === "Enter") return asUrl(query) ? "explore" : "noop";
+  if (key === "ArrowDown" && canEnter) return "enter-results";
+  return null;
+}

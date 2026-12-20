@@ -132,6 +132,23 @@ def _is_challenge_interstitial_title(title: str) -> bool:
     return any(marker in low for marker in _INTERSTITIAL_TITLE_MARKERS)
 
 
+def interstitial_cleared(
+    *,
+    saw_interstitial: bool,
+    is_interstitial_now: bool,
+    has_widget_now: bool,
+    saw_step_advance: bool,
+    title: str,
+) -> bool:
+    """Return True once the page has left a challenge interstitial and shows no active widget."""
+    cleaned = (title or "").strip()
+    if not saw_interstitial or is_interstitial_now or has_widget_now or saw_step_advance:
+        return False
+    if not cleaned or cleaned.lower().startswith("loading "):
+        return False
+    return True
+
+
 async def hide_ads(page: Any, blocker: Any) -> int:
     """Hide the elements the filter lists' cosmetic rules match on this page.
 
@@ -1009,17 +1026,23 @@ class BrowserSolverDaemon:
                         resolved = True
                         harvested_cookies = cookies
                         break
+                elif interstitial_cleared(
+                    saw_interstitial=saw_cloudflare_interstitial,
+                    is_interstitial_now=is_interstitial_now,
+                    has_widget_now=has_turnstile_widget,
+                    saw_step_advance=saw_step_advance,
+                    title=title,
+                ):
+                    resolved = True
+                    harvested_cookies = cookies
+                    break
+                elif "cf_clearance" in cookies and not has_turnstile_widget and not is_interstitial_now and not saw_step_advance:
+                    resolved = True
+                    harvested_cookies = cookies
+                    break
                 elif has_turnstile_widget or saw_turnstile or saw_step_advance:
                     await asyncio.sleep(0.3)
                     continue
-                elif "cf_clearance" in cookies:
-                    resolved = True
-                    harvested_cookies = cookies
-                    break
-                elif saw_cloudflare_interstitial and (not is_interstitial_now and title != ""):
-                    resolved = True
-                    harvested_cookies = cookies
-                    break
                 elif elapsed >= 5.0 and not saw_turnstile and not saw_step_advance and not has_turnstile_widget and not is_interstitial_now:
                     resolved = True
                     harvested_cookies = cookies
@@ -1042,11 +1065,12 @@ class BrowserSolverDaemon:
                         cache_solved_html(url, solved_html)
                 except Exception:
                     pass
-                clearance_cache.set_clearance(
-                    url,
-                    harvested_cookies,
-                    user_agent=ua_val,
-                )
+                if harvested_cookies:
+                    clearance_cache.set_clearance(
+                        url,
+                        harvested_cookies,
+                        user_agent=ua_val,
+                    )
                 if captured_direct_url and not direct_url_matches_request(url, captured_direct_url):
                     telemetry_bus.record(
                         level="ERROR",
@@ -1312,6 +1336,13 @@ class BrowserSolverDaemon:
             return future.result(timeout=timeout_seconds)
         except concurrent.futures.TimeoutError:
             future.cancel()
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:button_follower",
+                message=f"[FOLLOW_TIMEOUT] follow_download timed out after {timeout_seconds:.0f}s",
+                context={"url": url, "timeout_seconds": timeout_seconds, "has_hint": bool(button_hint)},
+                tier="engine",
+            )
             return {"start_url": url, "final_url": url, "direct_url": None, "hops": [], "rejected": [],
                     "captcha": False, "error": f"gave up after {timeout_seconds:.0f}s"}
 
@@ -1522,6 +1553,20 @@ class BrowserSolverDaemon:
                     pass
 
             page.on("response", _on_response)
+            captured_download: dict[str, str] = {}
+
+            def _on_download(dl: Any) -> None:
+                try:
+                    captured_download["url"] = str(dl.url or "")
+                    captured_download["suggested_filename"] = str(dl.suggested_filename or "")
+                except Exception:
+                    pass
+                try:
+                    asyncio.create_task(dl.cancel())
+                except Exception:
+                    pass
+
+            page.on("download", _on_download)
 
             async def _filter_route(route: Any) -> None:
                 req_url = route.request.url
@@ -1537,7 +1582,33 @@ class BrowserSolverDaemon:
                 await route.continue_()
 
             await page.route("**/*", _filter_route)
-            response = await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000))
+            try:
+                response = await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000))
+            except Exception as nav_exc:
+                if "download is starting" not in str(nav_exc).lower():
+                    raise
+                cookies_dict: dict[str, str] = {}
+                user_agent = ""
+                try:
+                    for c in await ctx.cookies():
+                        name, val = c.get("name"), c.get("value")
+                        if name and val is not None:
+                            cookies_dict[str(name)] = str(val)
+                    user_agent = str(await page.evaluate("() => navigator.userAgent") or "")
+                except Exception:
+                    pass
+                dl_url = captured_download.get("url") or url
+                return {
+                    "is_direct_download": True,
+                    "download_url": dl_url,
+                    "suggested_filename": captured_download.get("suggested_filename") or "",
+                    "headers": last_nav_headers,
+                    "cookies": cookies_dict,
+                    "user_agent": user_agent,
+                    "engine": engine_name,
+                    "final_url": dl_url,
+                    "status": last_nav_status,
+                }
             if last_nav_status is None and response is not None:
                 last_nav_status = response.status
                 try:

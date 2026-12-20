@@ -147,6 +147,63 @@ class _FormExtractor(HTMLParser):
             self._current_form = None
 
 
+_XFILESHARING_FILE_PATH_RE = re.compile(r"^/[a-z0-9]{12}/[^/]+$", re.I)
+_AD_MACRO_TOKENS = ("{xapp}", "{xuid}", "{xpid}", "{xsid}", "{ag_custom_src_clickid}", "{ag_custom_src_net}")
+_AD_CAMPAIGN_MARKERS = ("tablink_", "adbuster", "popunder")
+
+
+def is_cloudflare_utility_url(url: str) -> bool:
+    """Return True for Cloudflare utility/email-protection links and dash.cloudflare.com."""
+    if not url:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host == "dash.cloudflare.com" or host.endswith(".dash.cloudflare.com"):
+        return True
+    path_low = (parsed.path or "").lower()
+    if path_low.startswith("/cdn-cgi/"):
+        return True
+    if parsed.query:
+        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        for key, vals in params.items():
+            if key.lower() == "utm_source" and any(v.lower() == "email_protection" for v in vals):
+                return True
+    return False
+
+
+def _is_ad_interstitial_url(url: str) -> bool:
+    """Detect general tablink/popunder/ad-lander redirect URLs without site hardcoding."""
+    if not url:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if not parsed.query:
+        return False
+    decoded_q = urllib.parse.unquote(parsed.query).lower()
+    if any(tok in decoded_q for tok in _AD_MACRO_TOKENS):
+        return True
+    params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    lower_keys = {k.lower() for k in params}
+    for key in ("utm_campaign", "utm_content", "utm_source"):
+        vals = params.get(key) or params.get(key.upper()) or []
+        if any(any(m in v.lower() for m in _AD_CAMPAIGN_MARKERS) for v in vals):
+            return True
+    if {"bnid", "land", "crid", "zid"}.issubset(lower_keys):
+        return True
+    return False
+
+
+def _host_matches_any(host: str, domains: set[str] | frozenset[str]) -> bool:
+    """Exact or subdomain boundary match so `notmega.nz.example` never spoofs `mega.nz`."""
+    host = (host or "").lower().rstrip(".")
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
 class RecursiveShortlinkResolver:
     """
     Advanced recursive shortlink unraveller.
@@ -250,6 +307,28 @@ class RecursiveShortlinkResolver:
                 progress_callback(hop)
             return hop
 
+        # Reject Cloudflare utility/email-protection links and dash.cloudflare.com immediately.
+        if is_cloudflare_utility_url(current_url):
+            hop = HopResult(
+                hop_number=1,
+                input_url=current_url,
+                output_url=current_url,
+                strategy="cloudflare_utility_rejected",
+                status="aborted",
+                error=f"Refused Cloudflare utility or email-protection link: {current_url}",
+            )
+            telemetry_bus.record(
+                level="INFO",
+                subsystem="provider:shortlink",
+                message="[SHORTLINK_CF_UTILITY_REJECTED] refusing Cloudflare utility URL",
+                context={"url": current_url, "hop": 1},
+                tier="engine",
+            )
+            hops.append(hop)
+            if progress_callback:
+                progress_callback(hop)
+            return start_url, hops
+
         # Check dedicated plugin match before terminal heuristic on GET
         if method.upper() != "POST" and _check_plugin_handoff(current_url, 1) is not None:
             return current_url, hops
@@ -266,6 +345,7 @@ class RecursiveShortlinkResolver:
 
         visited_urls: set[str] = set()
         last_page_url: str | None = None
+        last_content_type = ""
         hops_limit = max_hops or self.max_hops
         telemetry_bus.record(
             level="INFO",
@@ -288,17 +368,35 @@ class RecursiveShortlinkResolver:
                 already_visited = normalized_key in visited_urls
 
             if already_visited:
+                ct_low = last_content_type.lower()
+                is_html_or_ad = (
+                    _is_ad_interstitial_url(current_url)
+                    or "text/html" in ct_low
+                    or "xhtml" in ct_low
+                )
+                err_msg = f"Circular redirect loop detected at {current_url}"
+                if current_url != start_url and is_html_or_ad:
+                    err_msg = f"Unresolved HTML/ad redirect loop detected at {current_url}"
+                    telemetry_bus.record(
+                        level="WARN",
+                        subsystem="provider:shortlink",
+                        message="[SHORTLINK_UNRESOLVED_LOOP] refusing HTML/ad redirect target",
+                        context={"start_url": start_url, "loop_url": current_url, "content_type": last_content_type},
+                        tier="engine",
+                    )
                 hop = HopResult(
                     hop_number=hop_index,
                     input_url=current_url,
                     output_url=current_url,
                     strategy="loop_detected",
                     status="loop_detected",
-                    error=f"Circular redirect loop detected at {current_url}",
+                    error=err_msg,
                 )
                 hops.append(hop)
                 if progress_callback:
                     progress_callback(hop)
+                if current_url != start_url and is_html_or_ad:
+                    current_url = start_url
                 break
 
             if active_session is not None:
@@ -420,6 +518,7 @@ class RecursiveShortlinkResolver:
                 else:
                     status_code, content_type, headers, body = fetch_res
                     final_url = current_url
+                last_content_type = str(content_type or "")
             except Exception as exc:
                 hop = HopResult(
                     hop_number=hop_index,
@@ -442,6 +541,27 @@ class RecursiveShortlinkResolver:
             elif final_url and final_url != current_url:
                 next_url = final_url
 
+            if next_url and is_cloudflare_utility_url(next_url):
+                hop = HopResult(
+                    hop_number=hop_index,
+                    input_url=current_url,
+                    output_url=next_url,
+                    strategy="cloudflare_utility_rejected",
+                    status="aborted",
+                    error=f"Refused redirect to Cloudflare utility page: {next_url}",
+                )
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="provider:shortlink",
+                    message="[SHORTLINK_CF_UTILITY_REJECTED] refusing redirect to Cloudflare utility URL",
+                    context={"start_url": start_url, "url": next_url, "hop": hop_index},
+                    tier="engine",
+                )
+                hops.append(hop)
+                if progress_callback:
+                    progress_callback(hop)
+                current_url = start_url
+                break
             if next_url and next_url != current_url and is_safe_external_url(next_url):
                 parsed_next = urllib.parse.urlsplit(next_url)
                 if ("drive.google.com" in (parsed_next.hostname or "")) and ("tab=" in parsed_next.query or parsed_next.path in {"", "/"}):
@@ -600,7 +720,36 @@ class RecursiveShortlinkResolver:
                 current_url = next_candidate
                 continue
 
-            # No further intermediate links found in HTML; current_url is final
+            # No further intermediate links found in HTML; guard ad/HTML landing pages honestly.
+            if current_url != start_url and _is_ad_interstitial_url(current_url):
+                hop = HopResult(
+                    hop_number=hop_index,
+                    input_url=current_url,
+                    output_url=start_url,
+                    strategy="ad_interstitial_rejected",
+                    status="aborted",
+                    error=f"Rejected ad/tablink interstitial redirect at {current_url}",
+                )
+                hops.append(hop)
+                if progress_callback:
+                    progress_callback(hop)
+                current_url = start_url
+            elif (
+                hop_index == 1
+                and ("text/html" in _ct_low or "xhtml" in _ct_low)
+                and _XFILESHARING_FILE_PATH_RE.match(urllib.parse.urlsplit(current_url).path or "")
+            ):
+                hop = HopResult(
+                    hop_number=hop_index,
+                    input_url=current_url,
+                    output_url=current_url,
+                    strategy="html_landing_page",
+                    status="aborted",
+                    error=f"URL returned an HTML page instead of a direct file: {current_url}",
+                )
+                hops.append(hop)
+                if progress_callback:
+                    progress_callback(hop)
             break
 
         if not hops or hops[-1].strategy != "plugin_handoff":
@@ -711,8 +860,13 @@ class RecursiveShortlinkResolver:
         """Picks the candidate link most likely to be the destination file host."""
         curr_host = (urllib.parse.urlsplit(current_url).hostname or "").lower()
 
-        pool = [link for link in candidate_links
-                if not is_navigation_noise(link) and urllib.parse.urldefrag(link).url != urllib.parse.urldefrag(current_url).url]
+        pool = [
+            link for link in candidate_links
+            if not is_navigation_noise(link)
+            and not _is_ad_interstitial_url(link)
+            and not is_cloudflare_utility_url(link)
+            and urllib.parse.urldefrag(link).url != urllib.parse.urldefrag(current_url).url
+        ]
         if len(pool) != len(candidate_links) or not pool:
             telemetry_bus.record(level="DEBUG", subsystem="provider:shortlink",
                                  message="[SHORTLINK_FILTER] navigation or self links",
@@ -739,7 +893,7 @@ class RecursiveShortlinkResolver:
         host = (parsed.hostname or "").lower()
         if host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}:
             return True
-        if any(known in host for known in (_KNOWN_STORAGE_HOSTS | _SOCIAL_MEDIA_HOSTS)):
+        if _host_matches_any(host, _KNOWN_STORAGE_HOSTS | _SOCIAL_MEDIA_HOSTS):
             return True
         if host.startswith(("dl.", "cdn.", "storage.", "direct.", "downloads.")):
             return True
@@ -751,6 +905,8 @@ class RecursiveShortlinkResolver:
             return True
         path = parsed.path.lower()
         if any(path.endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS):
+            if _XFILESHARING_FILE_PATH_RE.match(path):
+                return False
             return True
         query = parsed.query.lower()
         if any(ext in query for ext in _DIRECT_FILE_EXTENSIONS):

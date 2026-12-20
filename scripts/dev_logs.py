@@ -72,13 +72,27 @@ def load_session_meta(logs_dir: Path) -> dict[str, Any] | None:
         return None
 
 
-def _read_jsonl(path: Path, source_rank: int) -> list[tuple[int, int, int, dict[str, Any]]]:
+def _read_jsonl(
+    path: Path,
+    source_rank: int,
+    *,
+    tail_bytes: int | None = None,
+    min_epoch_ms: int | None = None,
+    max_epoch_ms: int | None = None,
+) -> list[tuple[int, int, int, dict[str, Any]]]:
     if not path.is_file():
         return []
     rows: list[tuple[int, int, int, dict[str, Any]]] = []
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
-        for idx, line in enumerate(fh):
-            line = line.strip()
+    with path.open("rb") as fh:
+        if tail_bytes is not None:
+            size = fh.seek(0, os.SEEK_END)
+            if size > tail_bytes:
+                fh.seek(size - tail_bytes)
+                fh.readline()  # discard partial leading line
+            else:
+                fh.seek(0)
+        for idx, raw in enumerate(fh):
+            line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
             try:
@@ -88,6 +102,10 @@ def _read_jsonl(path: Path, source_rank: int) -> list[tuple[int, int, int, dict[
             if not isinstance(obj, dict):
                 continue
             epoch_ms = int(obj.get("epoch_ms") or 0)
+            if min_epoch_ms is not None and epoch_ms < min_epoch_ms:
+                continue
+            if max_epoch_ms is not None and epoch_ms > max_epoch_ms:
+                continue
             rows.append((epoch_ms, source_rank, idx, obj))
     return rows
 
@@ -97,6 +115,30 @@ def load_merged_events(logs_dir: Path) -> list[dict[str, Any]]:
     rows = _read_jsonl(logs_dir / "shell.jsonl", 0) + _read_jsonl(logs_dir / "engine.jsonl", 1)
     rows.sort(key=lambda r: (r[0], r[1], r[2]))
     return [r[3] for r in rows]
+
+
+def load_merged_events_window(
+    logs_dir: Path,
+    *,
+    min_epoch_ms: int,
+    max_epoch_ms: int,
+    tail_bytes: int = 2 * 1024 * 1024,
+) -> list[dict[str, Any]]:
+    """Load cross-tier events within [min_epoch_ms, max_epoch_ms], reading tail chunk first."""
+    shell_p = logs_dir / "shell.jsonl"
+    engine_p = logs_dir / "engine.jsonl"
+
+    def _load_one(path: Path, rank: int) -> list[tuple[int, int, int, dict[str, Any]]]:
+        if not path.is_file():
+            return []
+        rows = _read_jsonl(path, rank, tail_bytes=tail_bytes, min_epoch_ms=min_epoch_ms, max_epoch_ms=max_epoch_ms)
+        if not rows and path.stat().st_size > tail_bytes:
+            rows = _read_jsonl(path, rank, tail_bytes=None, min_epoch_ms=min_epoch_ms, max_epoch_ms=max_epoch_ms)
+        return rows
+
+    merged = _load_one(shell_p, 0) + _load_one(engine_p, 1)
+    merged.sort(key=lambda r: (r[0], r[1], r[2]))
+    return [r[3] for r in merged]
 
 
 def filter_events(
@@ -197,10 +239,34 @@ def render_summary(events: list[dict[str, Any]], session_meta: dict[str, Any] | 
         for ev in slowest:
             lines.append("  " + format_event_line(ev))
 
+    extras: list[str] = []
+    dl_dir = logs_dir / "downloads"
+    if dl_dir.is_dir():
+        dl_count = sum(1 for _ in dl_dir.glob("*.json"))
+        if dl_count:
+            extras.append(f"download_logs={dl_count} ({dl_dir})")
+    nh_log = logs_dir / "native_host.log"
+    if nh_log.is_file():
+        extras.append(f"native_host.log={nh_log.stat().st_size}B")
+    if extras:
+        lines.append("\nAuxiliary Logs: " + ", ".join(extras))
+
     return "\n".join(lines)
 
 
+def configure_utf8_stdio() -> None:
+    """Reconfigure stdout/stderr to UTF-8 on Windows so emojis/non-ASCII never crash cp1252."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Query MossDL unified dev logs (shell.jsonl + engine.jsonl).")
     parser.add_argument("--dir", help="Override data_dir or logs directory.")
     parser.add_argument("--path", action="store_true", help="Print resolved logs directory and exit.")

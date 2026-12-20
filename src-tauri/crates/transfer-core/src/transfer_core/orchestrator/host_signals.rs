@@ -7,6 +7,7 @@
 use serde_json::{json, Value};
 
 use super::host_control::{CircuitBreaker, CircuitState};
+use super::item_prober::ItemProbeInput;
 use super::Inner;
 
 fn breaker<'a>(inner: &'a mut Inner, host: &str, route_id: &str, stage: &str) -> Result<&'a mut CircuitBreaker, String> {
@@ -153,6 +154,73 @@ pub(super) fn host_pace(inner: &mut Inner, params: &Value, now_ms: u64) -> Resul
     }))
 }
 
+/// `orchestrator_item_width_tick`: advance the self-tuning A/B item-concurrency prober.
+pub(super) fn item_width_tick(inner: &mut Inner, params: &Value, now_ms: u64) -> Result<Value, String> {
+    let host = params.get("host").and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
+    if host.is_empty() {
+        return Err("item width tick needs a host".into());
+    }
+    let route_id = params.get("route_id").and_then(Value::as_str).unwrap_or("direct").to_string();
+    let base_floor = params.get("base_floor").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+    let global_cap = params.get("global_cap").and_then(Value::as_u64).unwrap_or(base_floor as u64).max(1) as usize;
+    let active_items = params.get("active_items").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let waiting_items = params.get("waiting_items").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let aggregate_goodput_bps = params.get("aggregate_goodput_bps").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+    let dead_streams = params.get("dead_streams").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let pressure_delta = params.get("pressure_delta").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let retries_delta = params.get("retries_delta").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let ctrl = inner.host_ctrl(&host, &route_id);
+    let cb_active = [&ctrl.ctrl_cb, &ctrl.data_cb]
+        .iter()
+        .any(|cb| (cb.state == CircuitState::Open && now_ms < cb.open_until_ms) || cb.state == CircuitState::HalfOpen);
+    let breaker_cap = cb_active.then_some(1);
+    let out = ctrl.item_prober.tick(ItemProbeInput {
+        base_floor,
+        global_cap,
+        active_items,
+        waiting_items,
+        aggregate_goodput_bps,
+        dead_streams,
+        pressure_delta,
+        retries_delta,
+        breaker_cap,
+        now_ms,
+    });
+    Ok(json!({
+        "host": host,
+        "route_id": route_id,
+        "width": out.width,
+        "state": out.state_name,
+        "event": out.event,
+        "gain_ratio": out.gain_ratio,
+        "persist": out.persist,
+        "learned_ceiling": out.learned_ceiling,
+        "learned_set_at_ms": out.learned_set_at_ms,
+        "cooldown_until_ms": out.cooldown_until_ms,
+    }))
+}
+
+/// `orchestrator_hydrate_item_ceiling`: restore persisted ceiling/cooldown after startup or restart.
+pub(super) fn hydrate_item_ceiling(inner: &mut Inner, params: &Value, now_ms: u64) -> Result<Value, String> {
+    let host = params.get("host").and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
+    if host.is_empty() {
+        return Err("hydrate item ceiling needs a host".into());
+    }
+    let route_id = params.get("route_id").and_then(Value::as_str).unwrap_or("direct").to_string();
+    let learned = params.get("learned_ceiling").and_then(Value::as_u64).map(|v| v as usize);
+    let set_at_ms = params.get("learned_set_at_ms").and_then(Value::as_u64).unwrap_or(0);
+    let cooldown_until_ms = params.get("cooldown_until_ms").and_then(Value::as_u64).unwrap_or(0);
+    let ctrl = inner.host_ctrl(&host, &route_id);
+    ctrl.item_prober.hydrate(learned, set_at_ms, cooldown_until_ms, now_ms);
+    Ok(json!({
+        "host": host,
+        "route_id": route_id,
+        "learned_ceiling": ctrl.item_prober.learned_ceiling,
+        "cooldown_until_ms": ctrl.item_prober.cooldown_until_ms,
+        "state": ctrl.item_prober.state_name(),
+    }))
+}
+
 /// `orchestrator_host_status`: which hosts are cooling down right now, and for how long.
 pub(super) fn host_status(inner: &Inner, now_ms: u64) -> Value {
     let hosts: Vec<Value> = inner
@@ -173,6 +241,9 @@ pub(super) fn host_status(inner: &Inner, now_ms: u64) -> Value {
                 "cooling_down": open_until > 0,
                 "data_width": ctrl.data_ctrl.effective_width(),
                 "remaining_ms": open_until.saturating_sub(now_ms),
+                "learned_item_ceiling": ctrl.item_prober.learned_ceiling,
+                "item_probe_state": ctrl.item_prober.state_name(),
+                "item_probe_cooldown_until_ms": ctrl.item_prober.cooldown_until_ms,
             })
         })
         .collect();

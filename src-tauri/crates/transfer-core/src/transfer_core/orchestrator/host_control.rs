@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::item_prober::ItemWidthProber;
+
 const MIN_BACKOFF_MS: u64 = 2_000;
 const MAX_BACKOFF_MS: u64 = 90_000;
 const MARGINAL_GAIN_THRESHOLD: f64 = 0.06;
@@ -366,6 +368,8 @@ pub struct HostController {
     pub data_ctrl: DataPlaneController,
     pub data_cb: CircuitBreaker,
     pub jit: JitPipelineEstimator,
+    #[serde(default)]
+    pub item_prober: ItemWidthProber,
 }
 
 impl HostController {

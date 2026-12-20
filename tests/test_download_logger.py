@@ -90,7 +90,7 @@ class TestDownloadLogger(unittest.TestCase):
             # Verify human-readable report content
             with open(out["readable_log"], "r", encoding="utf-8") as f:
                 text = f.read()
-            self.assertIn("NEXLOAD VERBOSE DOWNLOAD BENCHMARK & DIAGNOSTIC REPORT", text)
+            self.assertIn("MOSSDL VERBOSE DOWNLOAD BENCHMARK & DIAGNOSTIC REPORT", text)
             self.assertIn("SECOND-BY-SECOND SPEED TIMELINE (ASCII Graph)", text)
             self.assertIn("File Name:", text)
             self.assertIn("KEY PERFORMANCE & STABILITY METRICS (Direct vs JDownloader Comparison)", text)

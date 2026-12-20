@@ -1,3 +1,5 @@
+import { ArchivePasswordButton } from "./ArchivePasswordDialog";
+import { archiveTarget } from "../archiveTargets";
 // One download row for every row size. Small, medium and large differ only in
 // height and density; all three render through the shared column layout, so
 // they honour the same column order, widths and hidden columns as the header.
@@ -6,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import { HostCell, ProgressCell, SizeCell, progressTone } from "../ui/DownloadCells";
 import { KindTile } from "../ui/KindTile";
 import type { DownloadStatus, DownloadWithHistory } from "../types";
-import { archiveProgress, fmtBytes, isArchiveStage, isGenuinelyDownloading, pct } from "../types";
+import { archiveProgress, fmtBytes, isArchiveStage, isGenuinelyDownloading, isTransferRunning, pct } from "../types";
 import { Icon, ic, detectProvider, providerLabel } from "../icons";
 import { ColumnCells, type ColumnLayout } from "../ui/ColumnHeader";
 import { StatusBadge } from "../ui/StatusBadge";
@@ -81,6 +83,7 @@ export function isSameDownloadData(a: DownloadWithHistory, b: DownloadWithHistor
     a.url === b.url &&
     a.provider === b.provider &&
     a.destination === b.destination &&
+    a.extractedDirectory === b.extractedDirectory &&
     a.added === b.added &&
     a.type === b.type &&
     a.category === b.category &&
@@ -205,7 +208,7 @@ export const DownloadRow = React.memo(function DownloadRow({
               )}
             </div>
           ),
-          status: (
+          status: archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : (
             <StatusBadge
               status={d.status}
               rawState={d.rawState}
@@ -255,14 +258,14 @@ export const DownloadRow = React.memo(function DownloadRow({
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onToggle(); }}
                   className={`${btn} rounded flex items-center justify-center row-action-btn row-action-btn-primary`}
-                  title={live ? t("shellExt.toolbarPause") : t("shellExt.toolbarResume")}
-                  aria-label={live ? t("shellExt.pauseItem", { name: d.name }) : t("shellExt.resumeItem", { name: d.name })}
+                  title={isTransferRunning(d) ? t("shellExt.toolbarPause") : t("shellExt.toolbarResume")}
+                  aria-label={isTransferRunning(d) ? t("shellExt.pauseItem", { name: d.name }) : t("shellExt.resumeItem", { name: d.name })}
                 >
-                  <Icon d={live ? ic.pause : ic.play} size={iconSize} />
+                  <Icon d={isTransferRunning(d) ? ic.pause : ic.play} size={iconSize} />
                 </button>
               ) : d.status === "completed" ? (
                 <>
-                  {onOpenFile && (
+                  {onOpenFile && !d.extractedDirectory && (
                     <button
                       type="button"
                       onClick={(e) => { e.stopPropagation(); onOpenFile(); }}
@@ -278,7 +281,7 @@ export const DownloadRow = React.memo(function DownloadRow({
                       type="button"
                       onClick={(e) => { e.stopPropagation(); onRevealFolder(); }}
                       className={`${btn} rounded flex items-center justify-center row-action-btn`}
-                      title={t("shellExt.showInFolder")}
+                      title={d.extractedDirectory ? "Open extracted folder" : t("shellExt.showInFolder")}
                       aria-label={t("shellExt.showItemInFolder", { name: d.name })}
                     >
                       <Icon d={ic.folder} size={iconSize} />

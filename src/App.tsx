@@ -69,6 +69,7 @@ import { performTaskAction } from "./lib/transferActions";
 import { applyEngineEvents, extractArchiveChoices, type ArchiveChoice } from "./lib/engineEvents";
 import { isActiveStage, type HistoryItem } from "./figma/types";
 import FigmaAppSurface, { type AppSettings as FigmaAppSettings } from "./figma/FigmaApp";
+import { useLegacyOutputs } from "./lib/useLegacyOutputs";
 import { tasksToFigmaDownloads, tasksToFigmaHistory, resolveDestinationWithPackage } from "./figma/liveAdapters";
 import { useSpeedHistory } from "./hooks/useSpeedHistory";
 import { settingDefinition, validateSetting } from "./figma/settingsSchema";
@@ -294,13 +295,32 @@ export default function App() {
             console.warn("[App] Engine event fetch failed; relying on snapshot resync:", eventsError);
             return [];
           }),
-          listCaptureBatches(50).catch(() => []),
+          listCaptureBatches(50).catch((batchesError) => {
+            console.warn("[App] Capture batch fetch failed; preserving previous batches:", batchesError);
+            return null;
+          }),
         ]);
         if (snapshot.section_revisions) {
-          snapshotRevisionsRef.current = {
-            ...snapshotRevisionsRef.current,
-            ...snapshot.section_revisions,
-          };
+          const prevRevs = snapshotRevisionsRef.current;
+          const nextRevs = snapshot.section_revisions;
+          const counterRegressed = Object.entries(nextRevs).some(([key, nextVal]) => {
+            const prevVal = prevRevs[key];
+            if (typeof prevVal !== "string" || typeof nextVal !== "string") return false;
+            const prevParts = prevVal.split(":");
+            const nextParts = nextVal.split(":");
+            if (prevParts.length !== nextParts.length) return false;
+            if (!prevParts.every((p) => /^\d+$/.test(p)) || !nextParts.every((p) => /^\d+$/.test(p))) return false;
+            return nextParts.some((p, i) => Number(p) < Number(prevParts[i]));
+          });
+          if (counterRegressed) {
+            snapshotRevisionsRef.current = {};
+            pendingRefreshRef.current = true;
+          } else {
+            snapshotRevisionsRef.current = {
+              ...prevRevs,
+              ...nextRevs,
+            };
+          }
         }
         if (snapshot.tasks !== undefined && events.length > 0) {
           // Apply durable deltas on top of the snapshot in a single state update;
@@ -425,10 +445,12 @@ export default function App() {
             }
           }
         }
-        const nextBatchesSig = captureBatchesSignature(batches);
-        if (nextBatchesSig !== captureBatchesSigRef.current) {
-          captureBatchesSigRef.current = nextBatchesSig;
-          setCaptureBatches(batches);
+        if (batches !== null) {
+          const nextBatchesSig = captureBatchesSignature(batches);
+          if (nextBatchesSig !== captureBatchesSigRef.current) {
+            captureBatchesSigRef.current = nextBatchesSig;
+            setCaptureBatches(batches);
+          }
         }
 
         if (snapshot.settings !== undefined) {
@@ -523,7 +545,10 @@ export default function App() {
         schedule();
       }, delay);
     };
-    void refresh();
+    if (Date.now() - lastRefreshRef.current >= 250) {
+      lastRefreshRef.current = Date.now();
+      void refresh();
+    }
     schedule();
     const onVisible = () => {
       if (timerId !== undefined) {
@@ -545,15 +570,16 @@ export default function App() {
   }, [refresh, hasActiveTransfers]);
 
   const { i18n, t } = useTranslation();
-  const figmaDownloads = useMemo(() => tasksToFigmaDownloads(tasks, speedHistory), [tasks, speedHistory, i18n.language]);
+  const legacyOutputs = useLegacyOutputs(tasks, historyRecords);
+  const figmaDownloads = useMemo(() => tasksToFigmaDownloads(tasks, speedHistory, legacyOutputs), [tasks, speedHistory, legacyOutputs, i18n.language]);
   // Live finished tasks (fresh) over the recorded history (lasting), one row per download.
   // Skip recomputing on every 500ms tasks tick while the History tab is inactive.
   const figmaHistory = useMemo(() => {
     if (page !== "history") return EMPTY_HISTORY;
     const live = new Map(tasks.map((t) => [t.id, t]));
     const merged = [...tasks, ...historyRecords.filter((h) => !live.has(h.id))];
-    return tasksToFigmaHistory(merged);
-  }, [page, tasks, historyRecords, i18n.language]);
+    return tasksToFigmaHistory(merged, legacyOutputs);
+  }, [page, tasks, historyRecords, legacyOutputs, i18n.language]);
   const figmaSettings = useMemo<FigmaAppSettings>(() => ({
     autoStart: Boolean(readSetting(uiSettings, "general", "autoStart", true)),
     systemTray: Boolean(readSetting(uiSettings, "general", "systemTray", true)),
@@ -657,6 +683,9 @@ export default function App() {
       packagePartCount?: number;
       packageKind?: "archive" | "collection";
       mirrorHost?: string;
+      referrer?: string;
+      pageUrl?: string;
+      passwordHints?: string[];
     }
   ) {
     setBusy(true);
@@ -687,6 +716,9 @@ export default function App() {
           packagePartCount: archiveOptions?.packagePartCount,
           packageKind: archiveOptions?.packageKind,
           mirrorHost: archiveOptions?.mirrorHost,
+          referrer: archiveOptions?.referrer,
+          pageUrl: archiveOptions?.pageUrl,
+          passwordHints: archiveOptions?.passwordHints,
         }
       );
       await startTask(task);

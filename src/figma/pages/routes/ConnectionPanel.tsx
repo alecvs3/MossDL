@@ -68,7 +68,7 @@ export function ConnectionPanel({ picked, pickedHealth, active, activeHealth, in
         </div>
         <button type="button" className="btn-accent cx-side-primary" disabled={!picked || inUse || pickedHealth?.checking} onClick={onConnect}
           title={inUse ? t("routesExt.currentlyInUse") : t("routesExt.sendDownloadsThrough", { name: name(picked) })}>
-          <Icon d={ic.play} size={12} /> <span className="truncate" title={inUse ? t("routesExt.inUse") : t("routesExt.connectTo", { name: name(picked) })}>{inUse ? t("routesExt.inUse") : t("routesExt.connectTo", { name: name(picked) })}</span>
+          <Icon d={pickedHealth?.checking ? ic.refreshCw : ic.play} size={12} /> <span className="truncate" title={inUse ? t("routesExt.inUse") : pickedHealth?.checking ? t("routesExt.connecting") : t("routesExt.connectTo", { name: name(picked) })}>{inUse ? t("routesExt.inUse") : pickedHealth?.checking ? t("routesExt.connecting") : t("routesExt.connectTo", { name: name(picked) })}</span>
         </button>
         <div className="cx-side-row">
           <button type="button" className="ui-btn" disabled={!canDisconnect} onClick={onDisconnect} title={t("routesExt.disconnectTitle")}>

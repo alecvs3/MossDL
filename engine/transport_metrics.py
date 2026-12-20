@@ -2,26 +2,19 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-
-_SENSITIVE_KEY = re.compile(r"(?:authorization|cookie|password|token|secret|signed.?url|credential|signature|api.?key)", re.I)
-_URL = re.compile(r"(?:https?|ftp)://[^\s\"']+", re.I)
+from .telemetry import redact_telemetry_data
 
 
 def _redact(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {str(key): "[redacted]" if _SENSITIVE_KEY.search(str(key)) else _redact(item)
-                for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_redact(item) for item in value]
-    if isinstance(value, str):
-        return _URL.sub("[redacted-url]", value)[:1000]
-    return value
+    cleaned = redact_telemetry_data(value)
+    if isinstance(cleaned, str):
+        return cleaned[:1000]
+    return cleaned
 
 
 @dataclass(slots=True)

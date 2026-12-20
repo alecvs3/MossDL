@@ -684,7 +684,8 @@ class TaskStore:
                 """UPDATE tasks SET completed_bytes=?, size=?, speed_bytes_per_second=?,
                    average_speed_bytes_per_second=?, eta_seconds=?, telemetry_updated_at=?,
                    integrity_state=?, stage=?, stage_detail_json=?, stage_entered_at=?,
-                   stage_history_json=?, user_challenge_json=?, updated_at=CAST(strftime('%s','now') AS REAL)
+                   stage_history_json=?, user_challenge_json=?, started_at=COALESCE(started_at, ?),
+                   updated_at=CAST(strftime('%s','now') AS REAL)
                    WHERE id=?""",
                 (task.completed_bytes, task.size, task.speed_bytes_per_second,
                  task.average_speed_bytes_per_second, task.eta_seconds,
@@ -692,7 +693,7 @@ class TaskStore:
                  task.stage, json.dumps(self._strip_ephemeral(task.stage_detail or {})),
                  task.stage_entered_at,
                  json.dumps((task.stage_history or [])[-MAX_STAGE_HISTORY:]),
-                 json.dumps(self._strip_ephemeral(task.user_challenge or {})),
+                 json.dumps(self._strip_ephemeral(task.user_challenge or {})), task.started_at,
                  task.id))
             self.db.commit()
             self._tasks_rev += 1
@@ -1846,7 +1847,8 @@ class TaskStore:
             row["recovery_reason"], int(row["revision"] or 0), row["staging_path"])
 
     def transition_archive_job(self, job_id: str, state: str, *, error: str | None = None,
-                               expected_revision: int | None = None, recovery_reason: str | None = None) -> ArchiveJob:
+                               expected_revision: int | None = None, recovery_reason: str | None = None,
+                               password_ref: str | None = None, output_directory: str | None = None) -> ArchiveJob:
         with self._lock:
             row = self.db.execute("SELECT * FROM archive_jobs WHERE id=?", (job_id,)).fetchone()
             if not row:
@@ -1859,11 +1861,21 @@ class TaskStore:
             job.state = state
             job.error = error
             job.recovery_reason = recovery_reason if recovery_reason is not None else job.recovery_reason
+            if password_ref is not None:
+                job.password_ref = password_ref
+            if output_directory is not None:
+                job.output_directory = output_directory
             job.revision += 1
             job.attempt += 1 if state == "running" else 0
             now = time.time()
-            self.db.execute("UPDATE archive_jobs SET state=?,error=?,recovery_reason=?,revision=?,attempt=?,updated_at=? WHERE id=?",
-                            (job.state, job.error, job.recovery_reason, job.revision, job.attempt, now, job.id))
+            changed = self.db.execute(
+                """UPDATE archive_jobs SET state=?,error=?,recovery_reason=?,revision=?,attempt=?,updated_at=?,
+                   password_ref=?,output_directory=? WHERE id=? AND revision=?""",
+                (job.state, job.error, job.recovery_reason, job.revision, job.attempt, now,
+                 job.password_ref, job.output_directory, job.id, job.revision - 1))
+            if not changed.rowcount:
+                self.db.rollback()
+                raise RevisionConflict("archive job revision conflict")
             self.db.commit()
             return job
 

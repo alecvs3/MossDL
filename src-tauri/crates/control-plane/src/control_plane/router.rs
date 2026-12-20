@@ -169,11 +169,36 @@ impl RustControlPlane {
         } else {
             None
         };
+        let direct = super::direct_transfer::RustDirectTransferHost::default();
+        let _ = direct.dev_log.set(Arc::clone(&dev_log));
+        if let Some(ref st) = store {
+            st.attach_dev_log(Arc::clone(&dev_log));
+        }
+        dev_log.record(
+            "INFO",
+            "control_plane",
+            "env:startup",
+            &format!("RustControlPlane initialized ({}/{}, {})", std::env::consts::OS, std::env::consts::ARCH, if cfg!(debug_assertions) { "debug" } else { "release" }),
+            None,
+            None,
+            None,
+            Some(json!({
+                "app_version": env!("CARGO_PKG_VERSION"),
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "build_mode": if cfg!(debug_assertions) { "debug" } else { "release" },
+                "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+                "store_ready": store.is_some(),
+                "livewire_enabled": livewire.is_some(),
+                "data_dir": data_dir.to_string_lossy(),
+            })),
+            None,
+        );
         Self {
             data_dir,
             _instance_lock: instance_lock,
             store: RwLock::new(store.map(Arc::new)),
-            direct: Default::default(),
+            direct,
             cnl,
             aria2,
             tutorial_demo,
@@ -206,6 +231,7 @@ impl RustControlPlane {
         let db_path = self.data_dir.join("downloads.sqlite3");
         if matches!(RustTaskStore::check_schema_status(&db_path), Ok(SchemaStatus::Ready { .. })) {
             if let Ok(st) = RustTaskStore::open(&db_path) {
+                st.attach_dev_log(Arc::clone(&self.dev_log));
                 let enable_cnl = cnl_enabled_in_store(&st);
                 if let Ok(mut guard) = self.store.write() {
                     *guard = Some(Arc::new(st));
@@ -259,7 +285,7 @@ impl RustControlPlane {
                 return Ok(RouteDecision::Handled(status));
             }
             "aria2_stop" => return Ok(RouteDecision::Handled(self.aria2.stop())),
-            "livewire_status" | "livewire_save_bundle" | "log_event" => {
+            "livewire_status" | "livewire_save_bundle" | "log_event" | "logs_query" | "logs_clear" => {
                 if let Some(log_res) = self.try_handle_logs(method, params) {
                     return Ok(RouteDecision::Handled(log_res));
                 }
@@ -273,6 +299,27 @@ impl RustControlPlane {
                 if let Some(decision) = self.direct.control(store, &self.events, &self.disk_ledger, method, params)? {
                     return Ok(decision);
                 }
+            }
+        }
+        if self.direct.path.get().is_some()
+            && matches!(method, "intake_analyze" | "inspect_url" | "add_task")
+        {
+            if method == "add_task" && add_task_requires_python(params) {
+                return Ok(RouteDecision::ForwardToPython { reason: "requires_password_or_origin_context" });
+            }
+            let guard = self.store.read().map_err(|_| "store poisoned")?;
+            if let Some(store) = guard.as_ref() {
+                let decision = self.direct.intake(store, method, params)?;
+                if python_running {
+                    if let RouteDecision::ForwardToPython { reason } = &decision {
+                        self.dev_log.record(
+                            "INFO", "control_plane", "cp:route",
+                            &format!("method='{method}' -> ForwardToPython (reason={reason})"),
+                            None, None, None, Some(json!({ "method": method, "reason": reason })), None,
+                        );
+                    }
+                }
+                return Ok(decision);
             }
         }
         if python_running {
@@ -317,9 +364,6 @@ impl RustControlPlane {
         };
 
         match method {
-            "intake_analyze" | "inspect_url" | "add_task" if self.direct.path.get().is_some() => {
-                self.direct.intake(store, method, params)
-            }
             "ui_snapshot" => Ok(RouteDecision::Handled(snapshot::build_ui_snapshot(store, params, self.cnl.status(), true)?)),
             "api_info" => Ok(RouteDecision::Handled(native_api_info())),
             "list_events" => {
@@ -549,13 +593,63 @@ impl RustControlPlane {
                 }
             }
             "logs_query" => {
-                let since_id = params.get("since_id").and_then(Value::as_u64);
+                let shell_since = params
+                    .get("shell_since_id")
+                    .or_else(|| params.get("since_id"))
+                    .and_then(Value::as_u64);
+                let engine_since = params.get("engine_since_id").and_then(Value::as_u64);
                 let min_level = params.get("min_level").and_then(Value::as_str);
                 let subsystem = params.get("subsystem").and_then(Value::as_str);
                 let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
-                let events = self.dev_log.query(since_id, min_level, subsystem, limit);
-                let count = events.len();
-                Some(json!({ "events": events, "count": count }))
+                let min_w = min_level.map(crate::control_plane::dev_log::level_weight).unwrap_or(0);
+
+                let shell_events = self.dev_log.query(shell_since, min_level, subsystem, limit);
+                let shell_max_id = self.dev_log.max_id().max(shell_since.unwrap_or(0));
+                let (engine_events, engine_max_id) = crate::control_plane::dev_log_redact::read_engine_jsonl_tail(
+                    &self.data_dir,
+                    None,
+                    engine_since,
+                    min_w,
+                    |sub| {
+                        subsystem
+                            .map(|f| crate::control_plane::dev_log::subsystem_matches(sub, f))
+                            .unwrap_or(true)
+                    },
+                    2 * 1024 * 1024,
+                    limit,
+                );
+                let mut merged: Vec<Value> = Vec::with_capacity(shell_events.len() + engine_events.len());
+                let mut sources: Vec<&str> = vec!["shell"];
+                for ev in shell_events {
+                    if let Ok(mut val) = serde_json::to_value(ev) {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("source".into(), Value::String("shell".into()));
+                        }
+                        merged.push(val);
+                    }
+                }
+                if !engine_events.is_empty() || self.data_dir.join("logs").join("engine.jsonl").is_file() {
+                    sources.push("engine");
+                    merged.extend(engine_events);
+                }
+                merged.sort_by_key(|v| {
+                    (
+                        v.get("epoch_ms").and_then(Value::as_u64).unwrap_or(0),
+                        v.get("source").and_then(Value::as_str) == Some("engine"),
+                        v.get("id").and_then(Value::as_u64).unwrap_or(0),
+                    )
+                });
+                if limit > 0 && merged.len() > limit {
+                    merged = merged.split_off(merged.len() - limit);
+                }
+                let count = merged.len();
+                Some(json!({
+                    "events": merged,
+                    "count": count,
+                    "shell_max_id": shell_max_id,
+                    "engine_max_id": engine_max_id,
+                    "sources": sources,
+                }))
             }
             "logs_clear" => {
                 self.dev_log.clear();
@@ -846,6 +940,27 @@ fn cnl_enabled_in_store(store: &RustTaskStore) -> bool {
     store.get_settings().ok()
         .and_then(|s| s.get("general").and_then(|g| g.get("clickNLoad").or_else(|| g.get("cnlEnabled"))).and_then(Value::as_bool))
         .unwrap_or(false)
+}
+
+fn add_task_requires_python(params: &Value) -> bool {
+    if params.get("password_ref").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+        return true;
+    }
+    if params.get("referrer").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+        return true;
+    }
+    if params.get("password_hints").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+        return true;
+    }
+    if params
+        .get("browser_context")
+        .and_then(|v| v.get("page_url"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    false
 }
 
 fn native_api_info() -> Value {

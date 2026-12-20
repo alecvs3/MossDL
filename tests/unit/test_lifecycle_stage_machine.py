@@ -232,6 +232,7 @@ class TestCoordinatorMapping(unittest.TestCase):
         self.service.store.get = MagicMock(return_value=task)
         self.service._on_captcha_coordinator(task.id, "manual_required", {"challenge_id": "ch-1"})
         self.assertEqual(task.stage, "captcha_challenge_detected")
+        self.assertFalse(task.stage_history[-1]["forced"])
         self.assertTrue(task.stage_detail["manual_required"])
 
 

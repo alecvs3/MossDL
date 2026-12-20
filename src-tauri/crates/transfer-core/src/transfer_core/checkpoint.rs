@@ -110,13 +110,14 @@ impl Journal {
     }
 
     pub fn save(&self, file: &File) -> Result<(), String> {
-        file.sync_data().map_err(|e| e.to_string())?;
+        file.sync_data().map_err(|e| format!("checkpoint data sync failed: {e}"))?;
         let temporary = self.path.with_extension("json.tmp");
-        let mut out = File::create(&temporary).map_err(|e| e.to_string())?;
-        out.write_all(&serde_json::to_vec(self).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        out.sync_all().map_err(|e| e.to_string())?;
+        let mut out = File::create(&temporary).map_err(|e| format!("checkpoint create failed: {e}"))?;
+        out.write_all(&serde_json::to_vec(self).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("checkpoint write failed: {e}"))?;
+        out.sync_all().map_err(|e| format!("checkpoint journal sync failed: {e}"))?;
         drop(out);
-        replace(&temporary, &self.path)
+        replace(&temporary, &self.path).map_err(|e| format!("checkpoint replace failed: {e}"))
     }
 }
 

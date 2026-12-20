@@ -58,8 +58,8 @@ STAGE_TRANSITIONS: dict[str, set[str]] = {
     # path the task actually took.
     "captcha_challenge_detected": {"resolving_metadata", "captcha_solving", "captcha_verifying",
                                    "direct_link_acquired", "downloading", "failed"},
-    "captcha_solving": {"resolving_metadata", "hoster_wait_timer", "captcha_verifying", "direct_link_acquired",
-                        "downloading", "failed"},
+    "captcha_solving": {"resolving_metadata", "hoster_wait_timer", "captcha_challenge_detected",
+                        "captcha_verifying", "direct_link_acquired", "downloading", "failed"},
     "captcha_verifying": {"resolving_metadata", "hoster_wait_timer", "captcha_challenge_detected",
                           "captcha_solving", "direct_link_acquired", "downloading", "failed"},
     "direct_link_acquired": {"downloading", "failed"},

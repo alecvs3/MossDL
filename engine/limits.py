@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
+from .admission_queue import AdmissionQueue
 from .errors import DownloadCanceled, DownloadPaused, NeedsUser
 from .reliability import FailureClass, classify_failure
+from .storage_concurrency import ResizableSemaphore
 
 logger = logging.getLogger(__name__)
 
@@ -412,7 +414,7 @@ class AdaptiveHostWindow:
         self.host = (host or "").lower()
         self.circuit: AdaptiveCircuitBreaker | None = None
         self._auditor = auditor
-        self._condition = asyncio.Condition()
+        self._admission = AdmissionQueue()
 
     def _auditor_ref(self):
         if self._auditor is not None:
@@ -449,9 +451,8 @@ class AdaptiveHostWindow:
         return max(1, min(width, limit))
 
     async def acquire(self) -> None:
-        async with self._condition:
-            await self._condition.wait_for(lambda: self.in_flight < self.effective_window())
-            self.in_flight += 1
+        await self._admission.wait_for(lambda: self.in_flight < self.effective_window())
+        self.in_flight += 1
 
     async def warm_start(self, initial_window: int) -> None:
         """Open a prepared segmented transfer at its configured width.
@@ -459,14 +460,13 @@ class AdaptiveHostWindow:
         A frozen breaker caps the window at its baseline; warming a host must
         never reopen past the freeze.
         """
-        async with self._condition:
-            requested = min(self.ceiling, max(1, int(initial_window)))
-            limit = self.frozen_limit()
-            if limit is None:
-                self.window = max(self.window, requested)
-            else:
-                self.window = max(1, min(requested, limit, self.effective_window()))
-            self._condition.notify_all()
+        requested = min(self.ceiling, max(1, int(initial_window)))
+        limit = self.frozen_limit()
+        if limit is None:
+            self.window = max(self.window, requested)
+        else:
+            self.window = max(1, min(requested, limit, self.effective_window()))
+        self._admission.wake_head()
 
     async def release(
         self,
@@ -483,21 +483,20 @@ class AdaptiveHostWindow:
         ``bytes_transferred`` and ``seconds`` describe the finished slot so the
         Rust width controller can judge whether the extra stream paid off.
         """
-        async with self._condition:
-            active_width = self.in_flight
-            self.in_flight = max(0, self.in_flight - 1)
-            if success is None:
-                self._condition.notify_all()
-                return
-            if success:
-                self.successes += 1
-                if self.successes >= max(2, self.window * 2):
-                    self.window = min(self.ceiling, self.window + 1)
-                    self.successes = 0
-            else:
-                self.window = max(1, (self.window + 1) // 2)
+        active_width = self.in_flight
+        self.in_flight = max(0, self.in_flight - 1)
+        if success is None:
+            self._admission.wake_head()
+            return
+        if success:
+            self.successes += 1
+            if self.successes >= max(2, self.window * 2):
+                self.window = min(self.ceiling, self.window + 1)
                 self.successes = 0
-            self._condition.notify_all()
+        else:
+            self.window = max(1, (self.window + 1) // 2)
+            self.successes = 0
+        self._admission.wake_head()
         severe = throttle or status_code == 429 or bool(retry_after and retry_after > 0)
         if self._auditor is None and self.host:
             from .host_control import host_control
@@ -525,17 +524,24 @@ class AdaptiveHostWindow:
 
 
 def item_admission_limit(static_limit: int, verified_ceiling: int | None,
-                         breaker_limit: int | None) -> int:
+                         breaker_limit: int | None, *,
+                         learned_item_ceiling: int | None = None,
+                         global_cap: int | None = None) -> int:
     """Combine optimistic capacity with authoritative pressure evidence.
 
-    A historical success ceiling may demonstrate more capacity than a static
-    fallback.  It must not narrow the fallback: old runs may have observed only
-    one stream because an upstream gate admitted only one.  Explicit breaker
-    evidence (429/403/cooldown) is the sole narrowing input.
+    A historical success ceiling or self-tuned A/B ceiling may demonstrate more
+    capacity than a static fallback.  It must not narrow the fallback: old runs
+    may have observed only one stream because an upstream gate admitted only
+    one.  Explicit breaker evidence (429/403/cooldown) is the sole narrowing
+    input.
     """
     limit = max(1, int(static_limit))
     if verified_ceiling is not None:
         limit = max(limit, max(1, int(verified_ceiling)))
+    if learned_item_ceiling is not None:
+        limit = max(limit, max(1, int(learned_item_ceiling)))
+    if global_cap is not None:
+        limit = min(limit, max(1, int(global_cap)))
     if breaker_limit is not None:
         limit = min(limit, max(1, int(breaker_limit)))
     return limit
@@ -560,7 +566,7 @@ class ResourceManager:
     hosts: dict[str, AdaptiveHostWindow] = field(default_factory=dict)
     request_buckets: dict[str, AsyncTokenBucket] = field(default_factory=dict)
     circuits: dict[str, AdaptiveCircuitBreaker] = field(default_factory=dict)
-    provider_slots: dict[str, asyncio.Semaphore] = field(default_factory=dict)
+    provider_slots: dict[str, ResizableSemaphore] = field(default_factory=dict)
     # Width each provider slot was built at. Without this the slot is created
     # once, at whatever limit happened to apply to the FIRST item, and can never
     # widen again -- so a provider whose host ceiling later rises stays pinned to
@@ -660,37 +666,58 @@ class ResourceManager:
             for circuit in self.circuits.values():
                 await circuit.reset()
 
+    def provider_slot_waiters(self, provider: str) -> int:
+        slot = self.provider_slots.get(str(provider or "").lower())
+        return slot.waiters if slot is not None else 0
+
+    def resize_item_slot(self, provider: str, target_width: int) -> None:
+        """Resize a provider item gate (shrink or grow) without stranding holders."""
+        pid = str(provider or "").lower()
+        if not pid:
+            return
+        width = max(1, int(target_width))
+        slot = self.provider_slots.get(pid)
+        if slot is not None:
+            slot.resize(width)
+            self.provider_slot_widths[pid] = width
+        prefix = f"{pid}:"
+        with self.adaptive._condition:
+            changed = False
+            for key, state in self.adaptive._states.items():
+                if key.startswith(prefix):
+                    if int(state["ceiling"]) != width:
+                        state["ceiling"] = width
+                        state["concurrency"] = width if width > int(state["concurrency"]) else min(int(state["concurrency"]), width)
+                        changed = True
+            if changed:
+                self.adaptive._condition.notify_all()
+
     @asynccontextmanager
     async def item_slot(self, item):
         """Reserve provider/account capacity for the whole resolved item."""
-        from .concurrency_auditor import concurrency_auditor
         provider = str(getattr(item, "provider", "unknown") or "unknown").lower()
         target_host = (urlsplit(getattr(item, "direct_url", "") or getattr(item, "source_url", "")).hostname or "").lower()
-        
+
         static_limit = self.policy.provider_limits.get(provider, self.policy.per_provider_transfers)
-        verified_ceiling = (
-            concurrency_auditor.get_profile(target_host).verified_ceiling
-            if target_host else None
-        )
-        from .host_control import host_control
-        breaker_limit = host_control.admission_limit(target_host) if target_host else None
-        limit = item_admission_limit(static_limit, verified_ceiling, breaker_limit)
+        if target_host:
+            from .host_control import host_control
+            global_cap = max(static_limit, int(self.policy.max_active_tasks))
+            limit = host_control.item_admission_width(target_host, static_limit, global_cap=global_cap)
+        else:
+            limit = item_admission_limit(static_limit, None, None)
         async with self._provider_lock:
             width = max(1, limit)
             provider_slot = self.provider_slots.get(provider)
             if provider_slot is None:
-                provider_slot = asyncio.Semaphore(width)
+                provider_slot = ResizableSemaphore(width)
                 self.provider_slots[provider] = provider_slot
                 self.provider_slot_widths[provider] = width
             else:
-                # Grow only. The first item of a package often arrives before its
-                # storage host is known, so it opens the slot at the provider's
-                # static fallback; every later item then has to be able to widen
-                # it once the host's real ceiling is established.
+                # Grow only on entry so an unknown-host sibling cannot shrink
+                # an established slot; explicit reverts/pressure use resize_item_slot.
                 opened_at = self.provider_slot_widths.get(provider, width)
                 if width > opened_at:
-                    for _ in range(width - opened_at):
-                        provider_slot.release()
+                    provider_slot.resize(width)
                     self.provider_slot_widths[provider] = width
             account_ref = (getattr(item, "metadata", {}) or {}).get("account_ref")
             account_key = f"{provider}:{account_ref}" if account_ref else None
@@ -730,7 +757,7 @@ class ResourceManager:
             if account_acquired and account_slot is not None:
                 account_slot.release()
             if provider_acquired:
-                provider_slot.release()
+                await provider_slot.release()
 
     async def _acquire_permit(self, key: str, **options) -> AdaptivePermit:
         """Wait for an adaptive permit; cancelling the wait cannot strand one.

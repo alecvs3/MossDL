@@ -5337,6 +5337,9 @@ dependencies = [
 name = "transfer-manager"
 version = "0.4.1"
 dependencies = [
+ "base64 0.22.1",
+ "crc32fast",
+ "flate2",
  "mossdl-control-plane",
  "mossdl-native-host",
  "rfd",

@@ -1,4 +1,4 @@
-use super::{DirectProbeMeta, RouteDecision, RustDirectTransferHost, RustTaskStore};
+use super::{resolve_route, RouteCheck, DirectProbeMeta, RouteDecision, RustDirectTransferHost, RustTaskStore};
 use crate::control_plane::plugin_matcher::{PluginIndexMatcher, UrlMatchOutcome};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::OnceLock, time::Duration};
@@ -70,13 +70,6 @@ pub(super) fn file_name(name: &str) -> bool {
         )
 }
 
-pub(super) fn direct_settings(s: &Value) -> bool {
-    s["routes"]["activeLocation"] == "direct"
-        && s["routes"]["routeType"] == "Direct"
-        && s["network"]["proxy"] == false
-        && s["network"]["speedLimit"] == false
-}
-
 impl RustDirectTransferHost {
     pub fn intake(
         &self,
@@ -84,14 +77,25 @@ impl RustDirectTransferHost {
         method: &str,
         p: &Value,
     ) -> Result<RouteDecision, String> {
-        let fallback = |reason| Ok(RouteDecision::ForwardToPython { reason });
+        let fallback = |reason: &'static str| {
+            self.log(
+                "DEBUG",
+                "direct:intake",
+                &format!("method='{method}' -> ForwardToPython (reason={reason})"),
+                None,
+                Some(json!({ "method": method, "reason": reason })),
+            );
+            Ok(RouteDecision::ForwardToPython { reason })
+        };
         let url = p["url"].as_str().unwrap_or_default();
         if !candidate(url) {
             return fallback("provider_or_non_file");
         }
-        if !direct_settings(&store.get_settings()?) {
-            return fallback("route_or_bandwidth_policy");
-        }
+        let route = match resolve_route(store, &store.get_settings()?, p["route_profile_id"].as_str())? {
+            RouteCheck::Ready(r) => r,
+            RouteCheck::Fallback(reason) => return fallback(reason),
+            RouteCheck::Blocked(err) => return Err(err),
+        };
         if p["duplicate_strategy"]
             .as_str()
             .is_some_and(|s| s != "skip")
@@ -110,12 +114,18 @@ impl RustDirectTransferHost {
                         | "package_subfolder"
                         | "subfolder_applied"
                         | "delete_archives_after_extract"
+                        | "route_profile_id"
                 )
             })
         }) {
             return fallback("advanced_task_options");
         }
-        let Ok(rx) = self.request("probe", json!({"url":url})) else {
+        self.verify_system_vpn_egress(&route)?;
+        let mut probe_params = json!({"url": url});
+        if let Some(proxy) = route.proxy_url.as_deref() {
+            probe_params["proxy"] = json!(proxy);
+        }
+        let Ok(rx) = self.request("probe", probe_params) else {
             return fallback("direct_core_unavailable");
         };
         let Ok(reply) = rx.recv_timeout(Duration::from_secs(15)) else {
@@ -157,8 +167,15 @@ impl RustDirectTransferHost {
             meta.filename = name.to_owned();
         }
         let dir = PathBuf::from(p["destination"].as_str().unwrap_or_default());
-        if !dir.is_absolute() || !direct_settings(&store.get_settings()?) {
+        if !dir.is_absolute() {
             return fallback("direct_destination_or_policy");
+        }
+        match resolve_route(store, &store.get_settings()?, p["route_profile_id"].as_str())? {
+            RouteCheck::Ready(after)
+                if after.profile_id == route.profile_id && after.proxy_url == route.proxy_url => {}
+            RouteCheck::Ready(_) => return fallback("route_changed_during_probe"),
+            RouteCheck::Fallback(reason) => return fallback(reason),
+            RouteCheck::Blocked(err) => return Err(err),
         }
         let path = dir.join(&meta.filename);
         if path.symlink_metadata().is_ok()
@@ -170,7 +187,7 @@ impl RustDirectTransferHost {
         {
             return fallback("duplicate_destination");
         }
-        match store.add_direct(url, &dir, &meta)? {
+        match store.add_direct(url, &dir, &meta, &route.profile_id)? {
             Some(task) => Ok(RouteDecision::Handled(task)),
             None => fallback("duplicate_task"),
         }

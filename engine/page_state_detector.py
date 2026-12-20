@@ -16,12 +16,177 @@ from .telemetry import telemetry_bus
 _MONETIZED_HOSTS = (
     "linkvertise.com", "direct-link.net", "link-hub.net", "link-target.net",
     "link-center.net", "lootlabs.gg", "loot-link.com", "bstlar.com", "ouo.io",
+    "cuty.io", "cuttty.com",
 )
 
 
 def is_monetized_gate_host(url: str) -> bool:
     host = ElementScorer.extract_host(url).rstrip(".")
     return any(host == domain or host.endswith("." + domain) for domain in _MONETIZED_HOSTS)
+
+
+_TRUSTED_NON_MONETIZER_HOSTS = (
+    "github.com", "gitlab.com", "sourceforge.net", "archive.org", "modrinth.com",
+    "curseforge.com", "nexusmods.com", "itch.io", "huggingface.co", "pypi.org",
+    "npmjs.com", "crates.io", "debian.org", "ubuntu.com", "kernel.org",
+)
+_DIRECT_FILE_EXT_RE = re.compile(
+    r"\.(?:zip|rar|7z|tar|gz|tgz|bz2|xz|iso|img|bin|exe|msi|dmg|pkg|apk|ipa|deb|rpm|"
+    r"mkv|mp4|webm|avi|mov|mp3|flac|wav|pdf|epub|torrent)(?:$|[?#])",
+    re.I,
+)
+_VISIBLE_FILENAME_RE = re.compile(
+    r"\b[\w.-]{2,80}\.(?:zip|rar|7z|mkv|mp4|iso|img|exe|msi|dmg|apk|bin|tar\.gz)\b",
+    re.I,
+)
+_VISIBLE_FILESIZE_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:MB|GB|TB|MiB|GiB|TiB)\b", re.I)
+_ENABLED_DL_CTA_RE = re.compile(
+    r"\b(?:free\s+download|slow\s+download|direct\s+download|start\s+download|"
+    r"download\s+now|download\s+file|get\s+file|regular\s+download)\b",
+    re.I,
+)
+_PUBLISHER_MONETIZER_RE = re.compile(
+    r"\b(?:payout\s+rates?|payment\s+rates?|cpm\s+rates?|earn\s+money|"
+    r"monetize\s+(?:your\s+)?links?|shrink\s+(?:and|&)\s+earn|publisher\s+rates?)\b",
+    re.I,
+)
+_ADS_FOR_ACCESS_RE = re.compile(
+    r"\b(?:free\s+access\s+with\s+ads|continue\s+with\s+ads|watch\s+ads(?:\s+and\s+complete)?|"
+    r"discover\s+interesting\s+articles|complete\s+(?:the\s+)?(?:ads?|tasks?|steps?)\s+to\s+(?:continue|unlock)|"
+    r"disable\s+(?:your\s+)?ad[- ]?block(?:er)?\s+to\s+continue)\b",
+    re.I,
+)
+_AD_SCRIPT_DISABLED_SUBMIT_RE = re.compile(
+    r"<button\b[^>]*\b(?:aria-disabled\s*=\s*[\"']true[\"']|disabled\b)[^>]*>"
+    r"[\s\S]{0,240}?(?:loading|please\s+wait|checking)",
+    re.I,
+)
+_AD_WAIT_ATTR_RE = re.compile(r"\bdata-(?:wait-for|held-by|claimed-by)\s*=", re.I)
+_OPAQUE_SHORT_SLUG_RE = re.compile(r"^/[A-Za-z0-9_-]{3,16}/?$")
+
+
+def monetized_gate_features(
+    url: str,
+    html: str = "",
+    *,
+    candidates: list[dict[str, Any]] | None = None,
+    blocked_ads: int = 0,
+    popups_blocked: int = 0,
+    plugin_matched: bool = False,
+) -> dict[str, Any]:
+    """Extract interpretable structural features for monetized ad-wall detection (also reusable for GBDT training)."""
+    host = ElementScorer.extract_host(url).rstrip(".") if url else ""
+    path = urlsplit(url).path if url else ""
+    sample = (html or "")[:65536]
+    cand_list = candidates or []
+
+    known_host = is_monetized_gate_host(url)
+    trusted_host = any(host == d or host.endswith("." + d) for d in _TRUSTED_NON_MONETIZER_HOSTS)
+    direct_file_candidate = any(
+        _DIRECT_FILE_EXT_RE.search(str(c.get("href") or ""))
+        for c in cand_list
+    )
+    enabled_download_cta = any(
+        c.get("visible", True)
+        and not c.get("disabled", False)
+        and _ENABLED_DL_CTA_RE.search(str(c.get("text") or ""))
+        for c in cand_list
+    )
+    # Strip <script>/<style> noise before checking file metadata or copy
+    text_sample = re.sub(r"<(?:script|style)\b[\s\S]*?</(?:script|style)>", " ", sample, flags=re.I)
+    file_metadata_present = bool(_VISIBLE_FILENAME_RE.search(text_sample) and _VISIBLE_FILESIZE_RE.search(text_sample))
+
+    publisher_chrome = bool(_PUBLISHER_MONETIZER_RE.search(text_sample))
+    ads_for_access = bool(_ADS_FOR_ACCESS_RE.search(text_sample))
+    ad_script_disabled_submit = bool(
+        _AD_SCRIPT_DISABLED_SUBMIT_RE.search(sample)
+        or (_AD_WAIT_ATTR_RE.search(sample) and "aria-disabled" in sample.lower())
+        or any(
+            c.get("visible", True)
+            and c.get("disabled", False)
+            and c.get("tag") == "button"
+            and re.search(r"\b(?:loading|please\s+wait)\b", str(c.get("text") or ""), re.I)
+            for c in cand_list
+        )
+    )
+    opaque_short_slug = bool(path and _OPAQUE_SHORT_SLUG_RE.match(path) and "." not in path)
+    high_ad_pressure = blocked_ads >= 5 or popups_blocked >= 2
+
+    return {
+        "known_host": known_host,
+        "plugin_matched": plugin_matched,
+        "trusted_host": trusted_host,
+        "direct_file_candidate": direct_file_candidate,
+        "enabled_download_cta": enabled_download_cta,
+        "file_metadata_present": file_metadata_present,
+        "publisher_chrome": publisher_chrome,
+        "ads_for_access": ads_for_access,
+        "ad_script_disabled_submit": ad_script_disabled_submit,
+        "opaque_short_slug": opaque_short_slug,
+        "high_ad_pressure": high_ad_pressure,
+        "blocked_ads": int(blocked_ads),
+        "popups_blocked": int(popups_blocked),
+    }
+
+
+def classify_monetized_gate(
+    url: str,
+    html: str = "",
+    *,
+    candidates: list[dict[str, Any]] | None = None,
+    blocked_ads: int = 0,
+    popups_blocked: int = 0,
+    plugin_matched: bool = False,
+) -> dict[str, Any]:
+    """High-precision, domain-agnostic monetized ad-gate classifier with hard anti-false-positive vetoes."""
+    feats = monetized_gate_features(
+        url,
+        html,
+        candidates=candidates,
+        blocked_ads=blocked_ads,
+        popups_blocked=popups_blocked,
+        plugin_matched=plugin_matched,
+    )
+    # Hard vetoes: never misclassify a real file download or supported filehoster.
+    if feats["plugin_matched"]:
+        return {"is_monetized_gate": False, "score": 0, "families": 0, "vetoed_by": "plugin_matched", "features": feats}
+    if feats["direct_file_candidate"]:
+        return {"is_monetized_gate": False, "score": 0, "families": 0, "vetoed_by": "direct_file_candidate", "features": feats}
+    if feats["known_host"]:
+        return {"is_monetized_gate": True, "score": 6, "families": 3, "vetoed_by": None, "features": feats}
+    if feats["trusted_host"]:
+        return {"is_monetized_gate": False, "score": 0, "families": 0, "vetoed_by": "trusted_host", "features": feats}
+    if feats["enabled_download_cta"]:
+        return {"is_monetized_gate": False, "score": 0, "families": 0, "vetoed_by": "enabled_download_cta", "features": feats}
+    if feats["file_metadata_present"]:
+        return {"is_monetized_gate": False, "score": 0, "families": 0, "vetoed_by": "file_metadata_present", "features": feats}
+
+    score = 0
+    families = 0
+    if feats["publisher_chrome"]:
+        score += 2
+        families += 1
+    if feats["ads_for_access"]:
+        score += 2
+        families += 1
+    c_score = (
+        int(feats["ad_script_disabled_submit"])
+        + int(feats["opaque_short_slug"])
+        + int(feats["high_ad_pressure"])
+    )
+    if c_score > 0:
+        score += c_score
+        families += 1
+
+    # Require >= 2 independent evidence families AND score >= 4 for unknown hosts.
+    is_gate = families >= 2 and score >= 4
+    return {
+        "is_monetized_gate": is_gate,
+        "score": score,
+        "families": families,
+        "vetoed_by": None,
+        "features": feats,
+    }
 
 
 _BLOCK_STATUSES = frozenset({401, 403, 429, 503})
@@ -60,16 +225,16 @@ _WAF_BODY_RULES: list[tuple[str, str | None, re.Pattern[str]]] = [
     ("perimeterx_challenge", "perimeterx", re.compile(r"px-captcha|human security", re.I)),
     ("vercel_checkpoint", "vercel", re.compile(r"vercel security checkpoint", re.I)),
     ("fastly_checkpoint", "fastly", re.compile(r"\bfastly-error\b", re.I)),
-    ("monetized_ad_gate", "linkvertise", re.compile(r"free access with ads|linkvertise\.com/assets|discover interesting articles.*linkvertise", re.I | re.S)),
+    ("monetized_ad_gate", "linkvertise", re.compile(r"free access with ads|watch ads and complete captcha|continue with ads|linkvertise\.com/assets|discover interesting articles.*linkvertise", re.I | re.S)),
     ("pow_gate", "pow_gate", re.compile(r"\banubis\b|anubis_challenge|\bgoaway\b|making sure you['’]?re not a bot|proof of work", re.I)),
-    ("captcha_gate", None, re.compile(r"are you a robot|verify you are human|prove your humanity|hcaptcha\.com/1/api\.js|g-recaptcha|arkoselabs\.com|funcaptcha", re.I)),
+    ("captcha_gate", None, re.compile(r"are you a robot|confirm you['’]?re not a robot|verify you are human|prove your humanity|hcaptcha\.com/1/api\.js|g-recaptcha|cutcaptcha|arkoselabs\.com|funcaptcha", re.I)),
     ("reddit_block", "reddit", re.compile(r"whoa there, pardner|you've been blocked by network security|please wait a few minutes before you try again", re.I)),
     ("js_challenge_form", None, re.compile(r"document\.forms\[0\].{0,200}(?:onsubmit|submit\()", re.I | re.S)),
 ]
 
 _CAPTCHA_BODY_RE = re.compile(
     r"hcaptcha\.com/1/api\.js|g-recaptcha|arkoselabs\.com|funcaptcha|"
-    r"verify you are human|are you a robot|prove your humanity|"
+    r"verify you are human|are you a robot|confirm you['’]?re not a robot|prove your humanity|cutcaptcha|"
     r"px-captcha|geo\.captcha-delivery\.com|aws-waf-captcha",
     re.I,
 )

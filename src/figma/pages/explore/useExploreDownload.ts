@@ -24,6 +24,7 @@ export interface DownloadDeps {
   onLinkEnqueue?: (ids: string[]) => Promise<void>;
   onPickDirectory?: () => Promise<string | null>;
   onShowDownloads?: () => void;
+  getCrawlForId?: (crawlId: string) => { url: string; response?: { url?: string; password_hints?: string[] } } | undefined;
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -54,6 +55,17 @@ export function useExploreDownload(deps: DownloadDeps, followControl: (node: Exp
         if (!targetUrl) continue;
         let displayName = f.label;
         const archiveOptions: import("../../types").ArchiveDownloadOptions = {};
+        if (f.origin.kind === "matrix") {
+          const crawl = deps.getCrawlForId?.(f.origin.crawlId);
+          const pageUrl = crawl?.response?.url || crawl?.url;
+          if (pageUrl) {
+            archiveOptions.pageUrl = pageUrl;
+            archiveOptions.referrer = pageUrl;
+          }
+          if (crawl?.response?.password_hints?.length) {
+            archiveOptions.passwordHints = crawl.response.password_hints;
+          }
+        }
         if (matrixEl?.media_options) {
           archiveOptions.mediaOptions = matrixEl.media_options;
         }

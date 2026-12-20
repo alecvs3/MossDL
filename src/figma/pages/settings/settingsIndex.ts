@@ -50,6 +50,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: G, section: "Downloads", label: "Auto-extract downloaded archives", sub: "Automatically extract .rar, .zip, .7z, .tar, and multi-part archives when downloads finish", words: "rar zip 7z tar gz archive extract auto unpack unrar", toggle: "autoExtractArchives" },
   { tab: G, section: "Downloads", label: "Keep multi-part archives in their own folder", sub: "Save, extract, and group multi-part archive files inside a single package folder", words: "rar zip package subfolder extract group", toggle: "packageSubfolder" },
   { tab: G, section: "Downloads", label: "Delete archive parts after extraction", sub: "Remove .rar and split archive part files once extraction succeeds", words: "rar zip cleanup remove part files archive", toggle: "deleteArchivesAfterExtract" },
+  { tab: G, section: "Downloads", label: "Auto-try saved & hinted archive passwords", sub: "Header-encrypted archives only; tries up to 5 candidates once with no external 7-Zip fallback", words: "archive password hint site remember auto try", toggle: "autoTrySitePasswords" },
   { tab: G, section: "Downloads", label: "Host cooldown decisions", sub: "Which engine decides when a busy site needs a break", words: "rust python breaker cooldown rate limit 429 throttle shadow compare" },
 
   { tab: M, section: "Default Format & Quality", label: "Default media mode", sub: "Download full video with audio, audio track only, or video only", words: "youtube ytdlp yt-dlp video audio mp3 mp4" },

@@ -56,6 +56,23 @@ class ExploreCaptchaTests(unittest.TestCase):
             self.action.assert_called_once_with("")
         self.assertEqual(self.solver.solve.await_count, 3)
 
+    def test_solved_without_cookies_or_direct_url_keeps_manual_fallback_and_logs_flags(self):
+        self.solver.solve = AsyncMock(return_value={
+            "success": True,
+            "cookies": {},
+            "turnstile_token": "tok_example",
+            "direct_url": "",
+        })
+        recorded = []
+        with patch("engine.explore_captcha.telemetry_bus.record", side_effect=lambda **kw: recorded.append(kw)):
+            self.assertIs(self.attempt(self.gate), self.gate)
+        self.action.assert_called_once_with("")
+        msg_ctx = next(r["context"] for r in recorded if "No reusable browser session" in r["message"])
+        self.assertEqual(msg_ctx["success"], True)
+        self.assertEqual(msg_ctx["has_cookies"], False)
+        self.assertEqual(msg_ctx["has_direct_url"], False)
+        self.assertEqual(msg_ctx["has_turnstile_token"], True)
+
     def test_follow_redirect_keeps_login_separate(self):
         target = "https://other.example/check"
         result = {"captcha": True, "final_url": target}

@@ -183,6 +183,10 @@ export function useConnections(initial: RouteProfile[]) {
       });
       if (!res.connected && res.health?.error) {
         toast(`Could not connect to ${route.region || route.id}: ${res.health.error}`, { tone: "danger" });
+      } else if (res.connected) {
+        const ip = res.health?.public_ip ? ` · ${res.health.public_ip}` : "";
+        const label = route.region || route.id;
+        toast(res.already_connected ? `Already connected to ${label}${ip}` : `Switched to ${label}${ip}`, { tone: "ok" });
       }
       return res.connected;
     } catch (e) {

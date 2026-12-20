@@ -44,7 +44,8 @@ export type ProcessCategory =
   | "DOM_CRAWLER"
   | "SHORTLINKS_TIMERS"
   | "BROWSER_CAPTCHA"
-  | "VPN_ROUTES";
+  | "VPN_ROUTES"
+  | "SHELL_UI_LIVEWIRE";
 
 const PROCESS_CATEGORIES = [
   { id: "ALL", labelKey: "exploreExt.devLogCatAll", icon: "📋", subsystems: [] },
@@ -65,14 +66,22 @@ const PROCESS_CATEGORIES = [
       "provider:",
       "engine:browser_solver",
       "engine:concurrency",
+      "direct:",
+      "archive:",
+      "transfer_core:",
     ],
   },
-  { id: "TRANSFERS_STALLS", labelKey: "exploreExt.devLogCatTransfers", icon: "⚡", subsystems: ["engine:transfer", "engine:download", "engine:scheduler", "engine:limits", "engine:storage", "engine:concurrency"] },
+  { id: "TRANSFERS_STALLS", labelKey: "exploreExt.devLogCatTransfers", icon: "⚡", subsystems: ["engine:transfer", "engine:download", "engine:scheduler", "engine:limits", "engine:storage", "engine:concurrency", "direct:", "transfer_core:"] },
   { id: "DOM_CRAWLER", labelKey: "exploreExt.devLogCatDomCrawler", icon: "🌐", subsystems: ["engine:crawler", "engine:dom_cleaner", "engine:matrix", "engine:grabber"] },
   { id: "SHORTLINKS_TIMERS", labelKey: "exploreExt.devLogCatShortlinks", icon: "⏳", subsystems: ["provider:shortlink", "engine:shortlink", "engine:bypass", "engine:resolver"] },
-  { id: "BROWSER_CAPTCHA", labelKey: "exploreExt.devLogCatBrowserCaptcha", icon: "🤖", subsystems: ["engine:captcha", "engine:flaresolverr", "engine:playwright", "browser:capture", "engine:browser_solver"] },
+  { id: "BROWSER_CAPTCHA", labelKey: "exploreExt.devLogCatBrowserCaptcha", icon: "🤖", subsystems: ["engine:captcha", "engine:flaresolverr", "engine:playwright", "browser:capture", "engine:browser_solver", "native_host:"] },
   { id: "VPN_ROUTES", labelKey: "exploreExt.devLogCatVpnRoutes", icon: "🛡️", subsystems: ["engine:routes", "engine:proxy", "engine:socks5", "engine:vpn"] },
+  { id: "SHELL_UI_LIVEWIRE", labelKey: "exploreExt.devLogCatShell", icon: "🖥️", subsystems: ["shell:", "cp:", "ui:", "livewire:", "env:", "engine:stderr", "native_host:"] },
 ] as const satisfies readonly { id: ProcessCategory; labelKey: string; icon: string; subsystems: readonly string[] }[];
+
+function eventRowKey(ev: LogEvent): string {
+  return `${ev.source ?? ev.tier ?? "log"}:${ev.id}:${ev.epoch_ms}`;
+}
 
 export function DevLogConsole({
   standalone = false,
@@ -87,10 +96,11 @@ export function DevLogConsole({
   const [selectedSubsystem, setSelectedSubsystem] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
-  const [expandedRowId, setExpandedRowId] = useState<number | null>(null);
+  const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const [copiedNotification, setCopiedNotification] = useState<string | null>(null);
 
-  const lastSeqIdRef = useRef<number>(0);
+  const shellCursorRef = useRef<number>(0);
+  const engineCursorRef = useRef<number>(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const userScrolledUpRef = useRef<boolean>(false);
 
@@ -100,25 +110,37 @@ export function DevLogConsole({
     }
   }, [initialLevel]);
 
-  // Periodic polling
+  // Periodic polling with independent shell + engine cursors so waking Python mid-session never skips logs
   const fetchLogs = useCallback(async () => {
     try {
       const res = await logsQuery({
-        since_id: lastSeqIdRef.current > 0 ? lastSeqIdRef.current : undefined,
+        shell_since_id: shellCursorRef.current > 0 ? shellCursorRef.current : undefined,
+        engine_since_id: engineCursorRef.current > 0 ? engineCursorRef.current : undefined,
         limit: 250,
       });
       if (res && res.events && res.events.length > 0) {
         setEvents((prev) => {
-          const existingIds = new Set(prev.map((e) => e.id));
-          const newEntries = res.events.filter((e) => !existingIds.has(e.id));
+          const existingKeys = new Set(prev.map(eventRowKey));
+          const newEntries = res.events.filter((e) => !existingKeys.has(eventRowKey(e)));
           if (newEntries.length === 0) return prev;
-          const combined = [...prev, ...newEntries];
+          const combined = [...prev, ...newEntries].sort((a, b) => a.epoch_ms - b.epoch_ms || a.id - b.id);
           return combined.slice(-5000); // retain latest 5,000 in frontend
         });
-
-        const maxId = Math.max(...res.events.map((e) => e.id));
-        if (maxId > lastSeqIdRef.current) {
-          lastSeqIdRef.current = maxId;
+      }
+      if (typeof res?.shell_max_id === "number" && res.shell_max_id > shellCursorRef.current) {
+        shellCursorRef.current = res.shell_max_id;
+      }
+      if (typeof res?.engine_max_id === "number" && res.engine_max_id > engineCursorRef.current) {
+        engineCursorRef.current = res.engine_max_id;
+      }
+      if (res?.events?.length && res.shell_max_id == null && res.engine_max_id == null) {
+        for (const ev of res.events) {
+          const isEngine = ev.source === "engine" || ev.tier === "engine";
+          if (isEngine) {
+            if (ev.id > engineCursorRef.current) engineCursorRef.current = ev.id;
+          } else if (ev.id > shellCursorRef.current) {
+            shellCursorRef.current = ev.id;
+          }
         }
       }
     } catch {
@@ -233,7 +255,8 @@ export function DevLogConsole({
     try {
       await logsClear();
       setEvents([]);
-      lastSeqIdRef.current = 0;
+      shellCursorRef.current = 0;
+      engineCursorRef.current = 0;
       setExpandedRowId(null);
     } catch {
       // Ignore
@@ -603,7 +626,7 @@ export function DevLogConsole({
               }}
             >
               <span>{cat.icon}</span>
-              <span>{t(cat.labelKey)}</span>
+              <span>{cat.id === "SHELL_UI_LIVEWIRE" ? t(cat.labelKey, { defaultValue: "Shell / UI" }) : t(cat.labelKey)}</span>
             </button>
           );
         })}
@@ -653,13 +676,14 @@ export function DevLogConsole({
           </div>
         ) : (
           filteredEvents.map((ev) => {
-            const isExpanded = expandedRowId === ev.id;
+            const rowKey = eventRowKey(ev);
+            const isExpanded = expandedRowId === rowKey;
             const lvl = ev.level.toUpperCase();
             const colors = LEVEL_COLORS[lvl] || LEVEL_COLORS.INFO;
 
             return (
               <div
-                key={ev.id}
+                key={rowKey}
                 style={{
                   borderBottom: "1px solid var(--line-05)",
                   backgroundColor: isExpanded ? "rgba(255,255,255,0.04)" : "transparent",
@@ -667,7 +691,7 @@ export function DevLogConsole({
               >
                 {/* Row Header */}
                 <div
-                  onClick={() => setExpandedRowId(isExpanded ? null : ev.id)}
+                  onClick={() => setExpandedRowId(isExpanded ? null : rowKey)}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -703,6 +727,15 @@ export function DevLogConsole({
                     }}
                   >
                     {lvl}
+                  </span>
+                  <span
+                    style={{
+                      color: "#94a3b8",
+                      fontSize: "10px",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {ev.tier}
                   </span>
                   <span
                     style={{

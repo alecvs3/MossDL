@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getActiveInteractionId } from "./livewire/tracker";
 
-export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+export type LogLevel = "TRACE" | "DEBUG" | "INFO" | "WARNING" | "WARN" | "ERROR" | "CRITICAL" | "FATAL";
 
 export interface LogErrorDetails {
   type: string;
@@ -20,6 +20,8 @@ export interface LogEvent {
   session_id?: string;
   req_id?: string;
   task_id?: string;
+  interaction_id?: string;
+  source?: "shell" | "engine" | string;
   context?: Record<string, unknown> | null;
   error?: LogErrorDetails | null;
   duration_ms?: number | null;
@@ -27,6 +29,8 @@ export interface LogEvent {
 
 export interface LogQueryOptions {
   since_id?: number;
+  shell_since_id?: number;
+  engine_since_id?: number;
   min_level?: LogLevel;
   subsystem?: string;
   limit?: number;
@@ -36,6 +40,9 @@ export interface LogQueryOptions {
 export interface LogQueryResponse {
   events: LogEvent[];
   count: number;
+  shell_max_id?: number;
+  engine_max_id?: number;
+  sources?: string[];
 }
 
 export interface LogExportResponse {
@@ -82,7 +89,15 @@ export async function emitLog(
   if (isLoggingActive) {
     return;
   }
-  const repeat = repeatSuppression(`${level}|${subsystem}|${message}`);
+  const taskHint = typeof context?.task_id === "string"
+    ? context.task_id
+    : (typeof context?.id === "string" ? context.id : "");
+  const errHint = error instanceof Error
+    ? `${error.name}:${error.message.slice(0, 80)}`
+    : (error && typeof error === "object"
+        ? String((error as Record<string, unknown>).type ?? (error as Record<string, unknown>).name ?? "")
+        : "");
+  const repeat = repeatSuppression(`${level}|${subsystem}|${taskHint}|${errHint}|${message}`);
   if (repeat.skip) {
     return;
   }

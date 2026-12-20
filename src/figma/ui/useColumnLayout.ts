@@ -223,16 +223,18 @@ export function useColumnLayout(storageKey: string, defs: ColumnDef[]): ColumnLa
     setState(defaultState(defs));
   }, [defs]);
 
-  return {
+  const isDefault = useMemo(() => isDefaultState(defs, state), [defs, state]);
+
+  return useMemo(() => ({
     defs,
     state,
     ...rendered,
     attachContainer,
-    isDefault: useMemo(() => isDefaultState(defs, state), [defs, state]),
+    isDefault,
     setState,
     preview,
     reset,
     fitColumn,
     fitAll,
-  };
+  }), [defs, state, rendered, attachContainer, isDefault, preview, reset, fitColumn, fitAll]);
 }

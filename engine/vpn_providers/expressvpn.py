@@ -120,7 +120,7 @@ def install_app() -> dict[str, Any]:
     raise RuntimeError("Automatic install is unavailable on this system; use the direct download link.")
 
 
-def status() -> dict[str, Any]:
+def status(*, include_regions: bool = True) -> dict[str, Any]:
     exe = find_cli()
     install_url = INSTALL_URLS.get(sys.platform, "https://www.expressvpn.com/latest")
     install_info = _auto_install_info()
@@ -164,8 +164,9 @@ def status() -> dict[str, Any]:
             vpn_ip = "" if v_out.strip().lower() == "unknown" else v_out.strip()
             _, p_out, _ = _run(["get", "pubip"], timeout=6.0)
             pub_ip = "" if p_out.strip().lower() == "unknown" else p_out.strip()
-            _, r_out, _ = _run(["get", "regions"], timeout=8.0)
-            regions = [ln.strip() for ln in r_out.splitlines() if ln.strip() and ln.strip().lower() != "smart"]
+            if include_regions:
+                _, r_out, _ = _run(["get", "regions"], timeout=8.0)
+                regions = [ln.strip() for ln in r_out.splitlines() if ln.strip() and ln.strip().lower() != "smart"]
         return {
             "installed": True,
             "cli_path": exe,
@@ -175,7 +176,7 @@ def status() -> dict[str, Any]:
             "vpn_ip": vpn_ip,
             "pub_ip": pub_ip,
             "regions": regions,
-            "regions_loading": bool(parsed["logged_in"] and not regions),
+            "regions_loading": bool(parsed["logged_in"] and include_regions and not regions),
             **install_info,
             **parsed,
         }
@@ -224,18 +225,19 @@ def logout() -> dict[str, Any]:
     return status()
 
 
-def connect_saved(profile_id: str) -> str | None:
-    """Return the region started here, or None for an existing connection."""
+def connect_saved_with_status(profile_id: str) -> tuple[str | None, dict[str, Any]]:
+    """Return (started_region_or_None, status_dict) to avoid a second serial CLI poll."""
     # The setup panel slugs the whole display label. Rotation slugs only the CLI region.
     slug = profile_id.removeprefix("sys-expressvpn-").removeprefix("expressvpn-")
-    current = status()
+    is_smart = slug == "smart" or slug.startswith("smart-")
+    current = status(include_regions=not is_smart)
     if not current.get("logged_in"):
         raise RuntimeError(current.get("error") or "Install ExpressVPN and sign in before connecting.")
 
     def normalized(name: str) -> str:
         return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
-    if slug == "smart" or slug.startswith("smart-"):
+    if is_smart:
         target = "smart"
     else:
         target = next((r for r in current["regions"] if normalized(r) == slug), None)
@@ -244,11 +246,17 @@ def connect_saved(profile_id: str) -> str | None:
     if current["connected"]:
         region = normalized(current["region"])
         if region == normalized(target) or (target == "smart" and region.startswith("smart-")):
-            return None
+            return None, current
     result = connect(target)
     if not result.get("connected"):
         raise RuntimeError(result.get("error") or "ExpressVPN did not confirm the connection.")
-    return result["region"]
+    return result["region"], result
+
+
+def connect_saved(profile_id: str) -> str | None:
+    """Return the region started here, or None for an existing connection."""
+    started, _ = connect_saved_with_status(profile_id)
+    return started
 
 
 def connect(region: str | None = None) -> dict[str, Any]:
