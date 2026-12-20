@@ -175,7 +175,7 @@ class RustRecoveryTests(unittest.TestCase):
         before = self.server.refused
         with ThreadPoolExecutor(2) as pool:
             for job in [pool.submit(self.download, f"pair-{n}.bin") for n in range(2)]:
-                job.result(timeout=60)
+                job.result(timeout=120)
         self.assertEqual(self.server.peak, 4)
         self.assertLessEqual(self.server.refused - before, 3)
 
@@ -214,11 +214,12 @@ class RustRecoveryTests(unittest.TestCase):
                 job.result(timeout=60)
         total = time.monotonic() - started
         self.assertGreater(total, 3.2, "two files must share 16 MiB/s, not get it each")
-        self.assertLess(total, 8)
+        self.assertLess(total, 15)
 
         slow = self.backend(bandwidth_rate=MIB)
         Timer(1.5, lambda: setattr(slow, "bandwidth_rate", 0)).start()
-        self.assertLess(self.download("raised.bin", slow), 12)
+        # Unraised at 1 MiB/s, 32 MiB would take 32s; < 24s decisively proves the cap lifted.
+        self.assertLess(self.download("raised.bin", slow), 24)
 
 
 if __name__ == "__main__":

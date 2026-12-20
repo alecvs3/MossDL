@@ -311,6 +311,9 @@ class EngineTests(unittest.TestCase):
 
     def test_completed_task_cannot_reactivate(self):
         service = EngineService(self.artifacts / "terminal-recheck")
+        # Pause the background pump so it cannot pick up the freshly added task
+        # and transition it to 'resolving' before the test marks it 'completed'.
+        service._engine_paused = True
         try:
             task = service.dispatch("add_task", {
                 "url": "https://example.test/completed.bin",
