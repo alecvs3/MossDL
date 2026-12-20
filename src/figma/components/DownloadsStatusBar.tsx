@@ -3,7 +3,7 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
 import type { DownloadWithHistory } from "../types";
-import { isGenuinelyDownloading } from "../types";
+import { BYTES_PER_MB, isGenuinelyDownloading } from "../types";
 import { formatBytes, formatSpeed } from "../../lib/format";
 import { Icon, ic } from "../icons";
 
@@ -19,8 +19,9 @@ export function DownloadsStatusBar({ downloads, selectedCount }: { downloads: Do
     [count((d) => d.status === "completed"), t("downloads.status.completed").toLowerCase()],
     [count((d) => d.status === "error"), t("downloads.status.failed").toLowerCase(), "bad"],
   ];
-  const total = downloads.reduce((sum, d) => sum + (d.size || 0), 0);
-  const speed = active.reduce((sum, d) => sum + (d.speed || 0), 0);
+  // The desktop projection represents size and speed in MiB and MiB/s.
+  const total = downloads.reduce((sum, d) => sum + (d.size || 0), 0) * BYTES_PER_MB;
+  const speed = active.reduce((sum, d) => sum + (d.speed || 0), 0) * BYTES_PER_MB;
   return (
     <div className="dl-status" role="status" aria-live="off">
       <span>

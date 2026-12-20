@@ -565,7 +565,7 @@ export interface PackageProgress {
   stageCarrier: boolean;
 }
 
-const BYTES_PER_MB = 1024 * 1024;
+export const BYTES_PER_MB = 1024 * 1024;
 
 /**
  * Package-level aggregate progress. View-model sizes are MEGABYTES (see
