@@ -282,7 +282,7 @@ export function DownloadsPage({
         targetIds.forEach((tid) => onPrioritize?.(tid));
         break;
       case "directory":
-        onOpenSettings?.();
+        onOpenSettings?.({ tab: "general", anchor: "Default save location" });
         break;
       case "folder": {
         const d = ctxTargets.find(item => item.extractedDirectory) ?? downloads.find((item) => item.id === id);

@@ -257,7 +257,7 @@ export function DownloadSheet({
                     : undefined;
                   onClose();
                   if (onOpenSettings) {
-                    onOpenSettings({ tab: "accounts", provider: mapped, openAdd: true });
+                    onOpenSettings({ tab: "accounts", provider: mapped, openAdd: true, anchor: "Provider & Hoster Accounts" });
                   } else {
                     onNavigate?.("settings");
                   }

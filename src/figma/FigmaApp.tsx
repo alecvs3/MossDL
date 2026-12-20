@@ -702,7 +702,7 @@ export default function FigmaApp(props: FigmaAppProps) {
         onOpenMediaSettings={() => {
           setAddWindowOpen(false);
           setCapturedIntake(null);
-          onPageChange("settings");
+          openSettings({ tab: "media", anchor: "Default media mode" });
         }}
       />
       <ToastHost />

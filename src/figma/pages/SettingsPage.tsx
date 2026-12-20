@@ -73,14 +73,21 @@ export function SettingsPage({
 
   useEffect(() => {
     if (!found) return;
-    const row = (name?: string) => name ? document.querySelector<HTMLElement>(`[data-setting="${CSS.escape(name)}"]`) : null;
-    const el = row(found.anchor) ?? row(found.label) ?? row(found.under);
-    if (!el) return;
-    el.scrollIntoView({ block: "center" });
-    el.classList.add("setting-found");
-    const done = () => el.classList.remove("setting-found");
-    el.addEventListener("animationend", done, { once: true });
-    return () => { el.removeEventListener("animationend", done); done(); };
+    let cleanup: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      const row = (name?: string) => name ? document.querySelector<HTMLElement>(`[data-setting="${CSS.escape(name)}"]`) : null;
+      const el = row(found.anchor) ?? row(found.label) ?? row(found.under);
+      if (!el) return;
+      el.scrollIntoView({ block: "center" });
+      el.classList.add("setting-found");
+      const done = () => el.classList.remove("setting-found");
+      el.addEventListener("animationend", done, { once: true });
+      cleanup = () => { el.removeEventListener("animationend", done); done(); };
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      cleanup?.();
+    };
   }, [found]);
   const [captchaConfirm, setCaptchaConfirm] = useState(false);
   const [connectingTo, setConnectingTo] = useState<string | null>(null);
@@ -160,6 +167,8 @@ export function SettingsPage({
 
   useEffect(() => {
     if (!target) return;
+    setQuery("");
+    setPluginQuery("");
     setTab(target.tab);
     if (target.tab === "accounts") {
       setAccountError(null);
@@ -172,6 +181,12 @@ export function SettingsPage({
       if (target.provider && supported.has(target.provider)) {
         setNewAccProvider(target.provider);
       }
+    }
+    const anchor = target.anchor ?? (target.tab === "accounts" && target.openAdd ? "Provider & Hoster Accounts" : undefined);
+    if (anchor) {
+      setFound({ tab: target.tab, section: "", label: anchor, anchor });
+    } else {
+      setFound(null);
     }
   }, [target?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 

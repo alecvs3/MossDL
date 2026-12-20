@@ -25,6 +25,7 @@ export interface SettingsTarget {
   tab: SettingsTab | "plugins";
   provider?: string;
   openAdd?: boolean;
+  anchor?: string;
   nonce: number;
 }
 

@@ -1372,3 +1372,6 @@ Three concurrent Claude Code sessions ran after `6cffd3e` and hit the 5-hour usa
 
 ### 2026-12-20 — MediaFire integrity fix
 - Resolve file names from the direct MediaFire URL and keep landing-page content metadata off the payload. Verify actual bytes before rejecting a stale HTML MIME type; the provider and integrity regression tests passed (12/12).
+
+### 2026-12-20 — Settings links from download actions
+- Open the matching media, account or default-save-location settings section, clearing stale filters and scrolling to the requested setting. Typecheck, 32 frontend tests and UI guardrails passed.
