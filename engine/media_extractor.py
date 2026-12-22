@@ -16,6 +16,7 @@ from typing import Any
 
 from . import route_http
 from .media_tools import _sanitize_filename, normalize_media_options
+from .sponsor_segments import sponsor_ranges
 from .models import ResolvedItem
 
 logger = logging.getLogger(__name__)
@@ -603,6 +604,7 @@ class MediaExtractor:
         audio_fmt = opts["mediaAudioFormat"]
         audio_bitrate = opts["mediaAudioBitrate"]
         embed_meta = bool(opts["mediaEmbedMetadata"])
+        cuts = sponsor_ranges(info) if opts["mediaSkipSponsors"] and ffmpeg_available else []
 
         progressive = [f for f in formats if f["is_video"] and f["is_audio"] and not f.get("is_hls")]
         video_only = [f for f in formats if f["is_video"] and not f["is_audio"] and not f.get("is_hls")]
@@ -641,6 +643,8 @@ class MediaExtractor:
                 "media_tags": media_tags_dict,
                 "embed_metadata": embed_meta,
             }
+            if cuts:
+                meta["cut_ranges"] = cuts
             if track_role:
                 meta["media_track"] = track_role
             rel_path = ""

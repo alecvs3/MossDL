@@ -7,6 +7,7 @@ import { hostOfUrl } from "./ui/SiteIcon";
 import { formatBytes } from "../lib/format";
 import { AddUrlWindow } from "./components/AddUrlWindow";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { LowStorageDialog, isLowStorageTask } from "./components/LowStorageDialog";
 import { Icon, ic } from "./icons";
 import { useHotkeys } from "./hooks/useHotkeys";
 import { useTrayCommands } from "./hooks/useTrayCommands";
@@ -37,6 +38,7 @@ const DevLogDrawer = lazy(() =>
 const TourOverlay = lazy(() =>
   import("./tours/TourOverlay").then((m) => ({ default: m.TourOverlay }))
 );
+import { downloadDuplicateKey } from "./types";
 import type {
   Download,
   DownloadWithHistory,
@@ -381,7 +383,7 @@ export default function FigmaApp(props: FigmaAppProps) {
   const handleDeduplicate = () => {
     const seen = new Map<string, string>(); // key → first id kept
     for (const d of downloads) {
-      const key = (d as { source_fingerprint?: string }).source_fingerprint || `${d.url}|${d.size}`;
+      const key = downloadDuplicateKey(d);
       if (seen.has(key)) {
         onRemoveTask?.(d.id);
       } else {
@@ -438,6 +440,27 @@ export default function FigmaApp(props: FigmaAppProps) {
     const selectedSet = new Set(selectedDownloadIds);
     return downloads.map((item) => ({ ...item, selected: selectedSet.has(item.id) }));
   }, [downloads, selectedDownloadIds]);
+
+  const [dismissedLowStorageIds, setDismissedLowStorageIds] = useState<Set<string>>(() => new Set());
+  const lowStorageTasks = useMemo(
+    () => downloads.filter(isLowStorageTask),
+    [downloads]
+  );
+  const visibleLowStorageTasks = useMemo(
+    () => lowStorageTasks.filter((t) => !dismissedLowStorageIds.has(t.id)),
+    [lowStorageTasks, dismissedLowStorageIds]
+  );
+  useEffect(() => {
+    if (dismissedLowStorageIds.size === 0) return;
+    const activeIds = new Set(lowStorageTasks.map((t) => t.id));
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of dismissedLowStorageIds) {
+      if (activeIds.has(id)) next.add(id);
+      else changed = true;
+    }
+    if (changed) setDismissedLowStorageIds(next);
+  }, [lowStorageTasks, dismissedLowStorageIds]);
 
   // Derive whether a captcha solve is in progress — engine is source of truth
   const solvingCaptcha = useMemo(() => {
@@ -636,6 +659,30 @@ export default function FigmaApp(props: FigmaAppProps) {
           onCancel={() => setDeletePrompt(null)}
         />
       )}
+      <LowStorageDialog
+        tasks={visibleLowStorageTasks}
+        onKeepPaused={() => {
+          setDismissedLowStorageIds((prev) => {
+            const next = new Set(prev);
+            for (const task of visibleLowStorageTasks) next.add(task.id);
+            return next;
+          });
+        }}
+        onOpenFolder={onOpenFolder}
+        onRetry={(ids) => {
+          setDismissedLowStorageIds((prev) => {
+            const next = new Set(prev);
+            for (const id of ids) next.delete(id);
+            return next;
+          });
+          if (ids.length === 1) {
+            const task = downloads.find((d) => d.id === ids[0]);
+            if (task) onTaskAction?.(task, "resume");
+          } else if (ids.length > 1) {
+            onBulkAction?.("resume", ids);
+          }
+        }}
+      />
       <ConfirmDialog
         open={clearPrompt}
         title={finishedCount === 1 ? t("shellExt.clearFinishedTitleOne") : t("shellExt.clearFinishedTitleMany", { count: finishedCount })}
@@ -688,6 +735,7 @@ export default function FigmaApp(props: FigmaAppProps) {
           mediaSubtitles: props.settings.mediaSubtitles,
           mediaSubtitleLang: props.settings.mediaSubtitleLang,
           mediaEmbedMetadata: props.settings.mediaEmbedMetadata,
+          mediaSkipSponsors: props.settings.mediaSkipSponsors,
           mediaPlaylist: props.settings.mediaPlaylist,
           mediaFfmpegPath: props.settings.mediaFfmpegPath,
           mediaCookiesBrowser: props.settings.mediaCookiesBrowser,

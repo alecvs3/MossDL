@@ -219,7 +219,8 @@
       "waitingPart1": "Oczekiwanie na Część 1",
       "gettingMetadata": "Pobieranie metadanych",
       "pausedOnClose": "Wstrzymano przy zamknięciu MossDL; naciśnij Wznów, aby kontynuować",
-      "partialMissing": "Brak pliku częściowego na dysku; naciśnij Wznów, aby rozpocząć od nowa"
+      "partialMissing": "Brak pliku częściowego na dysku; naciśnij Wznów, aby rozpocząć od nowa",
+      "repairing": "Naprawianie"
     },
     "actions": {
       "pause": "Wstrzymaj",
@@ -426,6 +427,56 @@
       "queue_window": "Poza zaplanowanym oknem",
       "scheduled": "Zaplanowano na później",
       "host_cooldown": "Przerwa dla hosta"
+    },
+    "failure": {
+      "removed": {
+        "title": "Pliku już nie ma",
+        "help": "Strona usunęła lub przeniosła ten plik. Poszukaj innego linku."
+      },
+      "login": {
+        "title": "Wymagane logowanie",
+        "help": "Ta strona wymaga konta. Dodaj je w Ustawieniach i spróbuj ponownie."
+      },
+      "denied": {
+        "title": "Strona odmówiła dostępu",
+        "help": "Plik może być prywatny lub zablokowany w Twoim regionie. Otwórz stronę w przeglądarce, aby to sprawdzić."
+      },
+      "busy": {
+        "title": "Osiągnięto limit pobierania",
+        "help": "Strona ogranicza pobieranie. Odczekaj chwilę i spróbuj ponownie."
+      },
+      "expired": {
+        "title": "Link wygasł",
+        "help": "Skopiuj nowy link ze strony i dodaj go ponownie."
+      },
+      "network": {
+        "title": "Nie można połączyć się ze stroną",
+        "help": "Sprawdź połączenie i spróbuj ponownie. Strona może też nie działać."
+      },
+      "disk": {
+        "title": "Dysk pełny",
+        "help": "Zwolnij miejsce i spróbuj ponownie."
+      },
+      "folder": {
+        "title": "Nie można zapisać w folderze",
+        "help": "Zamknij programy używające tego pliku lub pobierz do innego folderu."
+      },
+      "content": {
+        "title": "Uszkodzony lub niewłaściwy plik",
+        "help": "Otrzymany plik nie jest oczekiwanym plikiem. Spróbuj ponownie lub poszukaj innego linku."
+      },
+      "unsupported": {
+        "title": "Nieobsługiwane",
+        "help": "Plik jest zabezpieczony przed kopiowaniem lub ma format, którego nie można pobrać."
+      },
+      "route": {
+        "title": "VPN lub proxy nie działa",
+        "help": "Pobieranie zatrzymano, ponieważ wybrane połączenie nie działa. Sprawdź je i spróbuj ponownie."
+      },
+      "ffmpeg": {
+        "title": "Wymagany FFmpeg",
+        "help": "Zainstaluj FFmpeg w ustawieniach multimediów i spróbuj ponownie."
+      }
     }
   },
   "settingsExt": {
@@ -741,7 +792,9 @@
     "accountStateHealthy": "sprawne",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Pomijaj segmenty sponsorowane",
+    "mediaSkipSponsorsSub": "Wycina sponsorowane fragmenty z filmów YouTube na podstawie danych społeczności SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Akceleracja:",
@@ -1419,7 +1472,29 @@
     "devLogContextJsonLabel": "Kontekst JSON",
     "devLogCopyJson": "Kopiuj JSON",
     "devLogRawEventLabel": "Surowe zdarzenie",
-    "devLogCopyRawEventJson": "Kopiuj JSON zdarzenia"
+    "devLogCopyRawEventJson": "Kopiuj JSON zdarzenia",
+    "requestChance": "{{match}}% szans, że to plik, o który prosisz",
+    "requestClear": "Wyczyść to, czego szukasz",
+    "requestLabel": "Czego szukasz?",
+    "requestPlaceholder": "Czego szukasz? (opcjonalnie)",
+    "requestStop": "Zatrzymaj",
+    "requestSwitch": "Opisz plik, którego chcesz (funkcja próbna)",
+    "requestSwitchFailed": "Nie udało się zapisać tego ustawienia: {{error}}",
+    "requestTitle": "Przykład: wersja przenośna dla Windows. Eksploracja sprawdza potem kilka stron i ocenia każdy plik.",
+    "why_chip_match": "Właściwy typ procesora",
+    "why_chip_other": "Inny typ procesora",
+    "why_excluded_word": "Zawiera coś, co zostało przez Ciebie wykluczone",
+    "why_form_match": "Właściwy rodzaj pakietu",
+    "why_form_other": "Inny rodzaj pakietu",
+    "why_name_match": "Nazwa pasuje",
+    "why_newest_version": "Najnowsza wersja tutaj",
+    "why_older_version": "Starsza wersja",
+    "why_same_site": "W tej samej witrynie",
+    "why_system_match": "Właściwy system",
+    "why_system_other": "Inny system",
+    "why_test_version": "Wersja testowa",
+    "why_version_match": "Wersja, o którą prosisz",
+    "why_version_other": "Inna wersja"
   },
   "routesExt": {
     "otherWireGuard": "Inny WireGuard",
@@ -1918,5 +1993,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Lista pobierania była uszkodzona. MossDL przywrócił wszystko, co dało się odczytać, i zachował uszkodzony plik."
   }
 }

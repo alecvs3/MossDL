@@ -1,5 +1,6 @@
 use super::*;
 use crate::control_plane::direct_url::DirectProbeMeta;
+use crate::control_plane::failure_reason;
 
 impl RustTaskStore {
     pub(crate) fn add_direct(
@@ -27,15 +28,28 @@ impl RustTaskStore {
             .map_err(|e| e.to_string())
     }
 
-    pub(crate) fn start_direct(&self, id: &str, revision: i64) -> Result<(), String> {
+    pub(crate) fn start_direct(&self, id: &str, revision: i64) -> Result<i64, String> {
         let conn = self.conn.lock().map_err(|_| "store poisoned")?;
-        let n=conn.execute("UPDATE tasks SET state='downloading',error=NULL,paused_reason=NULL,
-      started_at=?1,updated_at=?1,finished_at=NULL,attempt_count=attempt_count+1,revision=revision+1
-      WHERE id=?2 AND revision=?3 AND backend='rust-direct' AND state IN ('paused','failed','canceled')",
-     params![now_secs(),id,revision]).map_err(|e|e.to_string())?;
-        if n != 1 {
-            return Err("task changed or already running".into());
-        }
+        let attempt = conn.query_row(
+            "UPDATE tasks SET state='downloading',error=NULL,paused_reason=NULL,
+             started_at=?1,updated_at=?1,finished_at=NULL,attempt_count=attempt_count+1,revision=revision+1
+             WHERE id=?2 AND revision=?3 AND backend='rust-direct' AND state IN ('paused','failed','canceled')
+             RETURNING attempt_count",
+            params![now_secs(), id, revision],
+            |row| row.get(0),
+        ).optional().map_err(|e| e.to_string())?.ok_or("task changed or already running")?;
+        self.tasks_rev.fetch_add(1, Ordering::Relaxed);
+        Ok(attempt)
+    }
+
+    pub(crate) fn explain_pause(&self, id: &str, attempt: i64, reason: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "store poisoned")?;
+        conn.execute(
+            "UPDATE tasks SET paused_reason=?1, revision=revision+1, updated_at=?2
+             WHERE id=?3 AND attempt_count=?4 AND state='paused'",
+            params![reason, now_secs(), id, attempt],
+        )
+        .map_err(|e| e.to_string())?;
         self.tasks_rev.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -43,6 +57,7 @@ impl RustTaskStore {
     pub(crate) fn update_direct(
         &self,
         id: &str,
+        attempt: i64,
         state: &str,
         bytes: Option<u64>,
         total: Option<u64>,
@@ -55,10 +70,15 @@ impl RustTaskStore {
         let n=tx.execute("UPDATE tasks SET state=?1,completed_bytes=coalesce(?2,completed_bytes),
         size=coalesce(?3,size),speed_bytes_per_second=?4,error=?5,updated_at=?6,telemetry_updated_at=?6,
         finished_at=CASE WHEN ?1='completed' THEN ?6 END,
-        revision=revision+(?1!='downloading') WHERE id=?7 AND backend='rust-direct' AND state='downloading'",
-        params![state,bytes,total,speed,error,now,id]).map_err(|e|e.to_string())?;
+        revision=revision+(?1!='downloading') WHERE id=?7 AND attempt_count=?8 AND backend='rust-direct' AND state='downloading'",
+        params![state,bytes,total,speed,error,now,id,attempt]).map_err(|e|e.to_string())?;
         if n != 1 {
             return Err("lost ownership of direct task".into());
+        }
+        if state == "failed" {
+            let detail = serde_json::json!({ "failure_code": failure_reason::classify(error.unwrap_or("")) });
+            tx.execute("UPDATE tasks SET stage_detail_json=?1 WHERE id=?2", params![detail.to_string(), id])
+                .map_err(|e| e.to_string())?;
         }
         if state == "completed" {
             let record = tx
@@ -68,6 +88,9 @@ impl RustTaskStore {
         params![id,now,record.to_string()]).map_err(|e|e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        if state != "downloading" {
+            self.clear_live_progress(id, attempt);
+        }
         self.tasks_rev.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }

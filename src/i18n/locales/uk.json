@@ -219,7 +219,8 @@
       "waitingPart1": "Очікування частини 1",
       "gettingMetadata": "Отримання метаданих",
       "pausedOnClose": "Призупинено під час закриття MossDL; натисніть «Відновити», щоб продовжити",
-      "partialMissing": "Незавершений файл відсутній на диску; натисніть «Відновити», щоб почати знову"
+      "partialMissing": "Незавершений файл відсутній на диску; натисніть «Відновити», щоб почати знову",
+      "repairing": "Відновлення"
     },
     "actions": {
       "pause": "Призупинити",
@@ -426,6 +427,56 @@
       "queue_window": "Поза розкладом",
       "scheduled": "Заплановано на пізніше",
       "host_cooldown": "Пауза хоста"
+    },
+    "failure": {
+      "removed": {
+        "title": "Файлу більше немає",
+        "help": "Сайт видалив або перемістив цей файл. Пошукайте інше посилання."
+      },
+      "login": {
+        "title": "Потрібен вхід",
+        "help": "Цей сайт вимагає облікового запису. Додайте його в налаштуваннях і повторіть спробу."
+      },
+      "denied": {
+        "title": "Сайт відмовив у доступі",
+        "help": "Файл може бути приватним або заблокованим у вашому регіоні. Відкрийте сторінку в браузері, щоб перевірити."
+      },
+      "busy": {
+        "title": "Досягнуто ліміту завантажень",
+        "help": "Сайт обмежує завантаження. Зачекайте трохи й повторіть спробу."
+      },
+      "expired": {
+        "title": "Термін дії посилання минув",
+        "help": "Скопіюйте нове посилання із сайту й додайте його знову."
+      },
+      "network": {
+        "title": "Не вдається зв'язатися із сайтом",
+        "help": "Перевірте з'єднання й повторіть спробу. Можливо, сайт також не працює."
+      },
+      "disk": {
+        "title": "Диск заповнено",
+        "help": "Звільніть місце й повторіть спробу."
+      },
+      "folder": {
+        "title": "Не вдається зберегти в папку",
+        "help": "Закрийте програми, що використовують файл, або завантажте в іншу папку."
+      },
+      "content": {
+        "title": "Пошкоджений або не той файл",
+        "help": "Отримано не той файл, що очікувався. Повторіть спробу або пошукайте інше посилання."
+      },
+      "unsupported": {
+        "title": "Не підтримується",
+        "help": "Файл захищено від копіювання або його формат неможливо завантажити."
+      },
+      "route": {
+        "title": "VPN або проксі не працює",
+        "help": "Завантаження зупинено, бо вибране з'єднання не працює. Перевірте його й повторіть спробу."
+      },
+      "ffmpeg": {
+        "title": "Потрібен FFmpeg",
+        "help": "Установіть FFmpeg у налаштуваннях медіа й повторіть спробу."
+      }
     }
   },
   "settingsExt": {
@@ -741,7 +792,9 @@
     "accountStateHealthy": "справний",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Пропускати спонсорські вставки",
+    "mediaSkipSponsorsSub": "Вирізає спонсорські частини з відео YouTube за даними спільноти SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Прискорення:",
@@ -1419,7 +1472,29 @@
     "devLogContextJsonLabel": "Контекст JSON",
     "devLogCopyJson": "Копіювати JSON",
     "devLogRawEventLabel": "Вихідна подія",
-    "devLogCopyRawEventJson": "Копіювати JSON події"
+    "devLogCopyRawEventJson": "Копіювати JSON події",
+    "requestChance": "Імовірність, що це потрібний вам файл: {{match}}%",
+    "requestClear": "Очистити опис того, що ви шукаєте",
+    "requestLabel": "Що ви шукаєте?",
+    "requestPlaceholder": "Що ви шукаєте? (необов’язково)",
+    "requestStop": "Стоп",
+    "requestSwitch": "Описати потрібний файл (пробна функція)",
+    "requestSwitchFailed": "Не вдалося зберегти це налаштування: {{error}}",
+    "requestTitle": "Приклад: портативна версія для Windows. Потім програма перевірить кілька сторінок і оцінить кожен файл.",
+    "why_chip_match": "Відповідний тип процесора",
+    "why_chip_other": "Інший тип процесора",
+    "why_excluded_word": "Містить те, що ви виключили",
+    "why_form_match": "Відповідний вид пакета",
+    "why_form_other": "Інший вид пакета",
+    "why_name_match": "Назва збігається",
+    "why_newest_version": "Найновіша версія тут",
+    "why_older_version": "Старіша версія",
+    "why_same_site": "На тому самому сайті",
+    "why_system_match": "Відповідна система",
+    "why_system_other": "Інша система",
+    "why_test_version": "Тестова версія",
+    "why_version_match": "Запитана версія",
+    "why_version_other": "Інша версія"
   },
   "routesExt": {
     "otherWireGuard": "Інший WireGuard",
@@ -1918,5 +1993,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Список завантажень було пошкоджено. MossDL відновив усе, що вдалося прочитати, і зберіг пошкоджений файл."
   }
 }

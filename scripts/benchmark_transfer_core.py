@@ -164,7 +164,7 @@ def print_comparison_diff(current_report: Any, baseline_path: str | Path) -> Non
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run deterministic custom/Rust/aria2 transfer benchmarks")
+    parser = argparse.ArgumentParser(description="Run deterministic local MossDL Rust benchmarks")
     parser.add_argument("--scenario", default="all",
                         choices=("all", *CORE_SCENARIOS, *FIXTURE_CASES),
                         help="core scenario or fixture behavior case")
@@ -173,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jsonl", action="store_true", help="write one normalized result per line")
     parser.add_argument("--summary", action="store_true", help="print the concise human summary")
     parser.add_argument("--no-summary", action="store_true", help="suppress the human summary")
+    parser.add_argument("--quick", action="store_true",
+                        help="use serial 8 MiB uncapped local transfers and small diagnostic fixtures")
     parser.add_argument("--uncapped", action="store_true",
                         help="run benchmarks with uncapped fixture rate (0 delay)")
     parser.add_argument("--no-progress", action="store_true",
@@ -190,13 +192,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.live_url and not args.authorize_live:
         parser.error("--authorized-live-url requires --authorize-live")
     progress_bar = None if args.no_progress else TerminalProgressBar()
-    runner = BenchmarkRunner(args.output_dir, uncapped=args.uncapped, progress_callback=progress_bar)
+    options = {"payload_size": 8 * 1024 * 1024} if args.quick else {}
+    runner = BenchmarkRunner(args.output_dir, uncapped=args.uncapped or args.quick,
+                             progress_callback=progress_bar, **options)
     try:
         report = runner.run(
             args.scenario,
             authorized_live_url=args.live_url,
             authorize_live=args.authorize_live,
-            threaded=not args.no_threaded,
+            threaded=not (args.no_threaded or args.quick),
         )
     finally:
         if progress_bar:

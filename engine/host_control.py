@@ -563,5 +563,45 @@ class HostControl:
                     self._status_at = 0.0
         return cleared
 
+    # -- unified facade (eliminates direct concurrency_auditor callers) --------
+
+    def attach_store(self, store: Any, data_dir: Any) -> None:
+        concurrency_auditor.attach_store(store, data_dir)
+
+    def save_all_profiles(self) -> None:
+        for prof in concurrency_auditor.list_profiles():
+            concurrency_auditor.save_profile(prof.host)
+
+    def close(self) -> None:
+        concurrency_auditor.close()
+
+    def get_profile(self, host: str) -> Any:
+        return concurrency_auditor.get_profile(host)
+
+    def verified_ceiling(self, host: str) -> int:
+        return int(concurrency_auditor.get_profile(host).verified_ceiling)
+
+    def cooldown_remaining(self, host: str) -> tuple[float, str]:
+        """Return (remaining_seconds, state_label) using the active host-control mode."""
+        if self.mode() == "python":
+            snap = concurrency_auditor.breaker_snapshot(host)
+            return max(0.0, float(snap.get("cooldown_remaining") or 0.0)), str(snap.get("state") or "normal")
+        status = self.cooldown(host)
+        if status.in_cooldown:
+            return max(0.0, float(status.remaining_seconds)), status.state
+        return 0.0, status.state
+
+    def record_stream_started(self, host: str, stream_id: str) -> None:
+        concurrency_auditor.record_stream_started(host, stream_id)
+        concurrency_auditor.detect_preemption(host, stream_id)
+
+    def record_stream_progress(self, host: str, stream_id: str, byte_count: int, speed_bps: float) -> None:
+        concurrency_auditor.update_stream_progress(host, stream_id, byte_count, speed_bps)
+
+    def record_speed_dip(
+        self, host: str, stream_id: str, current_speed: float, baseline_speed: float, reason: str
+    ) -> None:
+        concurrency_auditor.record_speed_dip(host, stream_id, current_speed, baseline_speed, reason)
+
 
 host_control = HostControl()

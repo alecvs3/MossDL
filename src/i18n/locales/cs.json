@@ -219,7 +219,8 @@
       "waitingPart1": "Čekání na část 1",
       "gettingMetadata": "Získávání metadat",
       "pausedOnClose": "Pozastaveno při zavření MossDL; stiskněte Pokračovat pro obnovení",
-      "partialMissing": "Částečný soubor na disku chybí; stiskněte Pokračovat pro nový start"
+      "partialMissing": "Částečný soubor na disku chybí; stiskněte Pokračovat pro nový start",
+      "repairing": "Opravuje se"
     },
     "actions": {
       "pause": "Pozastavit",
@@ -426,6 +427,56 @@
       "queue_window": "Mimo naplánovaný čas",
       "scheduled": "Naplánováno na později",
       "host_cooldown": "Čekání na hostitele"
+    },
+    "failure": {
+      "removed": {
+        "title": "Soubor už neexistuje",
+        "help": "Web tento soubor smazal nebo přesunul. Najděte jiný odkaz."
+      },
+      "login": {
+        "title": "Je nutné přihlášení",
+        "help": "Tento web vyžaduje účet. Přidejte ho v Nastavení a zkuste to znovu."
+      },
+      "denied": {
+        "title": "Web odmítl přístup",
+        "help": "Soubor může být soukromý nebo ve vaší oblasti blokovaný. Ověřte to otevřením stránky v prohlížeči."
+      },
+      "busy": {
+        "title": "Dosažen limit stahování",
+        "help": "Web omezuje stahování. Chvíli počkejte a zkuste to znovu."
+      },
+      "expired": {
+        "title": "Platnost odkazu vypršela",
+        "help": "Zkopírujte z webu nový odkaz a přidejte ho znovu."
+      },
+      "network": {
+        "title": "Web není dostupný",
+        "help": "Zkontrolujte připojení a zkuste to znovu. Web může být také mimo provoz."
+      },
+      "disk": {
+        "title": "Disk je plný",
+        "help": "Uvolněte místo a zkuste to znovu."
+      },
+      "folder": {
+        "title": "Do složky nelze ukládat",
+        "help": "Zavřete programy, které soubor používají, nebo stahujte do jiné složky."
+      },
+      "content": {
+        "title": "Poškozený nebo nesprávný soubor",
+        "help": "Stažený soubor není ten očekávaný. Zkuste to znovu nebo najděte jiný odkaz."
+      },
+      "unsupported": {
+        "title": "Není podporováno",
+        "help": "Soubor je chráněn proti kopírování nebo je ve formátu, který nelze stáhnout."
+      },
+      "route": {
+        "title": "VPN nebo proxy nefunguje",
+        "help": "Stahování se zastavilo, protože zvolené připojení nefunguje. Zkontrolujte ho a zkuste to znovu."
+      },
+      "ffmpeg": {
+        "title": "Je potřeba FFmpeg",
+        "help": "Nainstalujte FFmpeg v nastavení médií a zkuste to znovu."
+      }
     }
   },
   "settingsExt": {
@@ -741,7 +792,9 @@
     "accountStateHealthy": "v pořádku",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Přeskočit sponzorované části",
+    "mediaSkipSponsorsSub": "Vystřihne sponzorované části z videí YouTube podle komunitních dat SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Akcelerace:",
@@ -1419,7 +1472,29 @@
     "devLogContextJsonLabel": "Kontext JSON",
     "devLogCopyJson": "Kopírovat JSON",
     "devLogRawEventLabel": "Surová událost",
-    "devLogCopyRawEventJson": "Kopírovat JSON události"
+    "devLogCopyRawEventJson": "Kopírovat JSON události",
+    "requestChance": "{{match}}% pravděpodobnost, že jde o požadovaný soubor",
+    "requestClear": "Vymazat, co hledáte",
+    "requestLabel": "Co hledáte?",
+    "requestPlaceholder": "Co hledáte? (nepovinné)",
+    "requestStop": "Zastavit",
+    "requestSwitch": "Popsat požadovaný soubor (zkušební funkce)",
+    "requestSwitchFailed": "Toto nastavení se nepodařilo uložit: {{error}}",
+    "requestTitle": "Příklad: přenosná verze pro Windows. Prozkoumání pak projde několik stránek a ohodnotí každý soubor.",
+    "why_chip_match": "Správný typ procesoru",
+    "why_chip_other": "Jiný typ procesoru",
+    "why_excluded_word": "Obsahuje něco, co jste vyloučili",
+    "why_form_match": "Správný druh balíčku",
+    "why_form_other": "Jiný druh balíčku",
+    "why_name_match": "Název odpovídá",
+    "why_newest_version": "Nejnovější verze zde",
+    "why_older_version": "Starší verze",
+    "why_same_site": "Na stejném webu",
+    "why_system_match": "Správný systém",
+    "why_system_other": "Jiný systém",
+    "why_test_version": "Testovací verze",
+    "why_version_match": "Požadovaná verze",
+    "why_version_other": "Jiná verze"
   },
   "routesExt": {
     "otherWireGuard": "Jiný WireGuard",
@@ -1918,5 +1993,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Seznam stahování byl poškozený. MossDL obnovil vše, co se dalo přečíst, a poškozený soubor uchoval."
   }
 }

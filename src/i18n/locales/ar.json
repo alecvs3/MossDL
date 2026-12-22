@@ -232,7 +232,8 @@
       "waitingPart1": "بانتظار الجزء 1",
       "gettingMetadata": "جارٍ جلب البيانات الوصفية",
       "pausedOnClose": "توقف مؤقتًا عند إغلاق MossDL؛ اضغط استئناف للمتابعة",
-      "partialMissing": "الملف الجزئي مفقود من القرص؛ اضغط استئناف لإعادة البدء"
+      "partialMissing": "الملف الجزئي مفقود من القرص؛ اضغط استئناف لإعادة البدء",
+      "repairing": "جارٍ الإصلاح"
     },
     "actions": {
       "pause": "إيقاف مؤقت",
@@ -439,6 +440,56 @@
       "queue_window": "خارج الفترة المجدولة",
       "scheduled": "مجدول لوقت لاحق",
       "host_cooldown": "فترة تهدئة المضيف"
+    },
+    "failure": {
+      "removed": {
+        "title": "الملف لم يعد موجودًا",
+        "help": "حذف الموقع هذا الملف أو نقله. ابحث عن رابط آخر."
+      },
+      "login": {
+        "title": "يلزم تسجيل الدخول",
+        "help": "يتطلب هذا الموقع حسابًا. أضفه في الإعدادات ثم أعد المحاولة."
+      },
+      "denied": {
+        "title": "رفض الموقع الوصول",
+        "help": "قد يكون الملف خاصًا أو محظورًا في منطقتك. افتح الصفحة في المتصفح للتحقق."
+      },
+      "busy": {
+        "title": "تم بلوغ حد التنزيل",
+        "help": "يقيّد الموقع التنزيلات. انتظر قليلًا ثم أعد المحاولة."
+      },
+      "expired": {
+        "title": "انتهت صلاحية الرابط",
+        "help": "انسخ رابطًا جديدًا من الموقع وأضفه مرة أخرى."
+      },
+      "network": {
+        "title": "تعذر الوصول إلى الموقع",
+        "help": "تحقق من اتصالك ثم أعد المحاولة. قد يكون الموقع متوقفًا أيضًا."
+      },
+      "disk": {
+        "title": "القرص ممتلئ",
+        "help": "وفّر بعض المساحة ثم أعد المحاولة."
+      },
+      "folder": {
+        "title": "تعذر الحفظ في المجلد",
+        "help": "أغلق البرامج التي تستخدم الملف أو نزّله إلى مجلد آخر."
+      },
+      "content": {
+        "title": "ملف تالف أو غير صحيح",
+        "help": "ما وصل ليس الملف المتوقع. أعد المحاولة أو ابحث عن رابط آخر."
+      },
+      "unsupported": {
+        "title": "غير مدعوم",
+        "help": "الملف محمي من النسخ أو بتنسيق لا يمكن تنزيله."
+      },
+      "route": {
+        "title": "VPN أو الوكيل لا يعمل",
+        "help": "توقف التنزيل لأن الاتصال المحدد لا يعمل. تحقق منه ثم أعد المحاولة."
+      },
+      "ffmpeg": {
+        "title": "يلزم FFmpeg",
+        "help": "ثبّت FFmpeg من إعدادات الوسائط ثم أعد المحاولة."
+      }
     }
   },
   "tours": {
@@ -848,7 +899,9 @@
     "accountStateHealthy": "سليم",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "تخطي المقاطع الدعائية",
+    "mediaSkipSponsorsSub": "يقص الأجزاء الدعائية من فيديوهات YouTube باستخدام بيانات مجتمع SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "التسريع:",
@@ -1526,7 +1579,29 @@
     "devLogContextJsonLabel": "سياق JSON",
     "devLogCopyJson": "نسخ JSON",
     "devLogRawEventLabel": "الحدث الخام",
-    "devLogCopyRawEventJson": "نسخ JSON للحدث الخام"
+    "devLogCopyRawEventJson": "نسخ JSON للحدث الخام",
+    "requestChance": "احتمال {{match}}% أن يكون هذا هو الملف الذي طلبته",
+    "requestClear": "مسح ما تبحث عنه",
+    "requestLabel": "عمّ تبحث؟",
+    "requestPlaceholder": "عمّ تبحث؟ (اختياري)",
+    "requestStop": "إيقاف",
+    "requestSwitch": "صِف الملف الذي تريده (تجريبي)",
+    "requestSwitchFailed": "تعذّر حفظ هذا الإعداد: {{error}}",
+    "requestTitle": "مثال: نسخة محمولة لنظام Windows. بعد ذلك يفحص «استكشاف» بضع صفحات ويقيّم كل ملف.",
+    "why_chip_match": "نوع المعالج مناسب",
+    "why_chip_other": "نوع معالج مختلف",
+    "why_excluded_word": "يحتوي على شيء استبعدته",
+    "why_form_match": "نوع الحزمة مناسب",
+    "why_form_other": "نوع حزمة مختلف",
+    "why_name_match": "الاسم مطابق",
+    "why_newest_version": "أحدث إصدار هنا",
+    "why_older_version": "إصدار أقدم",
+    "why_same_site": "على الموقع نفسه",
+    "why_system_match": "نظام التشغيل مناسب",
+    "why_system_other": "نظام تشغيل مختلف",
+    "why_test_version": "إصدار تجريبي",
+    "why_version_match": "الإصدار الذي طلبته",
+    "why_version_other": "إصدار مختلف"
   },
   "routesExt": {
     "otherWireGuard": "WireGuard آخر",
@@ -1922,5 +1997,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "كانت قائمة التنزيلات تالفة. استعاد MossDL كل ما أمكن قراءته واحتفظ بالملف التالف."
   }
 }

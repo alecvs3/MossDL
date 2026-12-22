@@ -11,6 +11,7 @@ from __future__ import annotations
 import atexit
 import inspect
 import json
+import hashlib
 import os
 import platform
 import re
@@ -32,6 +33,17 @@ from .remote_zip import RangeNotSupportedError, extract_remote_zip_filtered
 from .telemetry import telemetry_bus
 
 NODE_LTS_VERSION = "v22.14.0"
+# From nodejs.org/dist/v22.14.0/SHASUMS256.txt. Change them together with the version.
+_NODE_CHECKSUMS = {
+    "node-v22.14.0-darwin-arm64.tar.xz": "4e845cb71b4e897289312743b2e31c405a8a48720655404d82a4dce23fc43527",
+    "node-v22.14.0-darwin-x64.tar.xz": "deb5b211c25f3f803cd49c1c3fc3964e6c3725546d7d9608d994270388dcbf02",
+    "node-v22.14.0-linux-arm64.tar.xz": "08bfbf538bad0e8cbb0269f0173cca28d705874a67a22f60b57d99dc99e30050",
+    "node-v22.14.0-linux-x64.tar.xz": "69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec",
+    "node-v22.14.0-win-arm64.zip": "2d71f5f9b2fffa33baa108c07d74b0d24e0c3dd8f441d567772ae0e3dd4b1a22",
+    "node-v22.14.0-win-x64.zip": "55b639295920b219bb2acbcfa00f90393a2789095b7323f79475c9f34795f217",
+    "win-arm64/node.exe": "b37c6950508f266d066deb91abe2050fcd3f19e34c86ca89eed72efb40090b57",
+    "win-x64/node.exe": "33b1bc1a8aca11fd5a4f2699e51019c63c0af30cf437701d07af69be7706771b",
+}
 MIN_NODE_MAJOR = 20
 _MANIFEST_NAME = ".mossdl_node_status.json"
 _VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
@@ -297,15 +309,12 @@ def _platform_archive_name(version: str = NODE_LTS_VERSION) -> tuple[str, str]:
     return f"node-{version}-{tag}.tar.xz", "/bin/node"
 
 
-def _fetch_expected_sha256(base_url: str, filename: str, timeout: float = 15.0) -> Optional[str]:
+def _fetch_checksums(base_url: str, timeout: float = 15.0) -> dict[str, str]:
     req = urllib.request.Request(f"{base_url}/SHASUMS256.txt", headers={"User-Agent": "Mozilla/5.0 MossDL/1.0"})
     with route_http.urlopen(req, timeout=timeout) as resp:
         text = resp.read().decode("utf-8", errors="replace")
-    for line in text.splitlines():
-        parts = line.strip().split()
-        if len(parts) >= 2 and parts[1].lstrip("*") == filename:
-            return parts[0].lower()
-    return None
+    lines = (line.split() for line in text.splitlines())
+    return {parts[1].lstrip("*"): parts[0].lower() for parts in lines if len(parts) >= 2}
 
 
 def ensure_node_driver(
@@ -354,12 +363,21 @@ def _ensure_node_driver_unlocked(
     dist_base = (base_url or f"https://nodejs.org/dist/{version}").rstrip("/")
     archive_url = f"{dist_base}/{archive_name}"
 
-    _notify(5, f"Verifying checksum for Node.js {version}...")
-    expected_sha = _fetch_expected_sha256(dist_base, archive_name)
+    checksums = _NODE_CHECKSUMS
+    if base_url is not None or version != NODE_LTS_VERSION:
+        _notify(5, f"Fetching checksums for Node.js {version}...")
+        checksums = _fetch_checksums(dist_base)
+    expected_sha = checksums.get(archive_name)
+    if not expected_sha:
+        raise RuntimeError(f"No checksum is published for {archive_name}")
+    # Windows archives are "node-<version>-win-x64.zip"; the program alone is listed as "win-x64/node.exe".
+    binary_sha = checksums.get(f"{archive_name.removeprefix(f'node-{version}-').removesuffix('.zip')}/{bin_name}")
 
     if archive_name.endswith(".zip"):
         used_range = False
         try:
+            if not binary_sha:
+                raise RangeNotSupportedError(f"no checksum for {bin_name} alone")
             _notify(12, f"Fetching only {bin_name} from {archive_name} via HTTP Range...")
             extract_remote_zip_filtered(
                 archive_url,
@@ -370,6 +388,9 @@ def _ensure_node_driver_unlocked(
                 rename_member=lambda _name: bin_name,
             )
             used_range = dest_bin.is_file()
+            if used_range and hashlib.sha256(dest_bin.read_bytes()).hexdigest() != binary_sha:
+                dest_bin.unlink(missing_ok=True)
+                raise RuntimeError(f"SHA-256 mismatch for {bin_name} from {archive_url}")
         except RangeNotSupportedError:
             used_range = False
 

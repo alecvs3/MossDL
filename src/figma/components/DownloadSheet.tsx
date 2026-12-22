@@ -14,6 +14,7 @@ import { engine, nextHealthyRoute } from "../../api";
 import { canOpenDownloadedFile, resolveDownloadFilePath } from "../../lib/filePaths";
 import { cleanDisplayPath } from "../../lib/chartMath";
 import { openDownloadedFile, openDownloadedFileWith, revealDownloadedFile } from "../fileActions";
+import { FailureNotice } from "./FailureNotice";
 import { TransferSpeedChart } from "./TransferSpeedChart";
 
 export function DownloadSheet({
@@ -194,6 +195,7 @@ export function DownloadSheet({
       </div>
 
       <div className="flex-1 overflow-y-auto">
+        {d && !quota && <FailureNotice d={d} onClose={onClose} onOpenSettings={onOpenSettings} onNavigate={onNavigate} />}
         {/* Quota / 429 Recovery Alert Banner â€” only on real engine quota signals */}
         {d && quota && (
           <div

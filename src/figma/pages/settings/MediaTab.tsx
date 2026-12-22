@@ -198,6 +198,18 @@ export function MediaTab({
       </SettingRow>
 
       <SettingRow
+        settingId="Skip sponsor segments"
+        label={t("settingsExt.mediaSkipSponsors")}
+        sub={ffOk ? t("settingsExt.mediaSkipSponsorsSub") : t("settingsExt.mediaRequiresFfmpeg")}
+      >
+        <Toggle
+          on={(settings.mediaSkipSponsors ?? false) && ffOk}
+          disabled={!ffOk}
+          onToggle={() => { if (ffOk) set("mediaSkipSponsors", !settings.mediaSkipSponsors); }}
+        />
+      </SettingRow>
+
+      <SettingRow
         settingId="Playlist links"
         label={t("settingsExt.mediaPlaylist")}
         sub={t("settingsExt.mediaPlaylistSub")}

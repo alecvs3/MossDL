@@ -26,136 +26,8 @@ fn temp_test_dir(label: &str) -> PathBuf {
 
 /// Exact schema v8 DDL matching `engine/db.py:TaskStore.__init__`.
 fn create_v8_db(db_path: &PathBuf) -> Connection {
-    let conn = Connection::open(db_path).expect("open sqlite db");
-    conn.execute_batch(
-        r#"
-        PRAGMA journal_mode=WAL;
-        PRAGMA foreign_keys=ON;
-        CREATE TABLE tasks (
-          id TEXT PRIMARY KEY, source_url TEXT NOT NULL, destination TEXT NOT NULL,
-          display_name TEXT, password_ref TEXT, provider TEXT, state TEXT NOT NULL,
-          size INTEGER, completed_bytes INTEGER NOT NULL DEFAULT 0, error TEXT,
-          retry_count INTEGER NOT NULL DEFAULT 0, resolved_json TEXT NOT NULL DEFAULT '[]',
-          route_profile_id TEXT, alternates_json TEXT NOT NULL DEFAULT '[]',
-          priority INTEGER NOT NULL DEFAULT 0, queue_id TEXT NOT NULL DEFAULT 'default',
-          queue_order INTEGER NOT NULL DEFAULT 0, scheduled_at REAL, paused_reason TEXT,
-          category TEXT, duplicate_strategy TEXT NOT NULL DEFAULT 'skip',
-          source_fingerprint TEXT, finished_at REAL, user_action TEXT,
-          user_challenge_json TEXT NOT NULL DEFAULT '{}',
-          request_headers_json TEXT NOT NULL DEFAULT '{}', referrer TEXT,
-          browser_context_json TEXT NOT NULL DEFAULT '{}',
-          selection_json TEXT NOT NULL DEFAULT 'null', account_ref TEXT,
-          revision INTEGER NOT NULL DEFAULT 0, lease_id TEXT, heartbeat_at REAL,
-          recovery_reason TEXT, integrity_json TEXT NOT NULL DEFAULT '{}',
-          folder_path TEXT, speed_bytes_per_second REAL NOT NULL DEFAULT 0,
-          average_speed_bytes_per_second REAL NOT NULL DEFAULT 0, eta_seconds REAL,
-          backend TEXT, attempt_count INTEGER NOT NULL DEFAULT 0, started_at REAL,
-          telemetry_updated_at REAL, integrity_state TEXT NOT NULL DEFAULT 'unverified',
-          package_key TEXT, package_part_number INTEGER, package_part_count INTEGER,
-          package_leader_id TEXT, stage TEXT, stage_detail_json TEXT NOT NULL DEFAULT '{}',
-          stage_entered_at REAL, stage_history_json TEXT NOT NULL DEFAULT '[]',
-          created_at REAL NOT NULL DEFAULT 1700000000.0,
-          updated_at REAL NOT NULL DEFAULT 1700000000.0
-        );
-        CREATE TABLE download_history(task_id TEXT PRIMARY KEY, finished_at REAL NOT NULL, record_json TEXT NOT NULL);
-        CREATE TABLE queues (
-          id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-          paused INTEGER NOT NULL DEFAULT 0, max_active INTEGER, start_hour INTEGER,
-          end_hour INTEGER, created_at REAL NOT NULL, updated_at REAL NOT NULL
-        );
-        CREATE TABLE archive_jobs (
-          id TEXT PRIMARY KEY, task_id TEXT, input_path TEXT NOT NULL,
-          output_directory TEXT NOT NULL, format TEXT, password_ref TEXT,
-          policy_json TEXT NOT NULL, state TEXT NOT NULL,
-          progress_bytes INTEGER NOT NULL DEFAULT 0, error TEXT,
-          created_at REAL NOT NULL, updated_at REAL NOT NULL, package_key TEXT,
-          operation TEXT NOT NULL DEFAULT 'join_verify',
-          part_manifest_json TEXT NOT NULL DEFAULT '[]', expected_size INTEGER,
-          observed_size INTEGER, expected_digest TEXT, observed_digest TEXT,
-          attempt INTEGER NOT NULL DEFAULT 0, recovery_reason TEXT,
-          revision INTEGER NOT NULL DEFAULT 0, staging_path TEXT
-        );
-        CREATE TABLE settings (
-          key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at REAL NOT NULL
-        );
-        CREATE TABLE link_grabber (
-          id TEXT PRIMARY KEY, url TEXT NOT NULL, normalized_url TEXT NOT NULL UNIQUE,
-          source TEXT NOT NULL DEFAULT 'clipboard', source_context TEXT,
-          state TEXT NOT NULL DEFAULT 'pending', provider_id TEXT, title TEXT,
-          error TEXT, selected INTEGER NOT NULL DEFAULT 0,
-          created_at REAL NOT NULL, updated_at REAL NOT NULL
-        );
-        CREATE TABLE capture_batches (
-          batch_id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
-          protocol_version TEXT NOT NULL, extension_origin TEXT NOT NULL,
-          page_origin TEXT NOT NULL, page_url TEXT, session_ref TEXT,
-          candidates_json TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'pending',
-          acknowledged INTEGER NOT NULL DEFAULT 0,
-          imported_task_ids_json TEXT NOT NULL DEFAULT '[]',
-          created_at REAL NOT NULL, updated_at REAL NOT NULL
-        );
-        CREATE TABLE provider_accounts (
-          id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, label TEXT NOT NULL,
-          credential_ref TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-          state TEXT NOT NULL DEFAULT 'unknown', expires_at REAL, quota_bytes INTEGER,
-          used_bytes INTEGER NOT NULL DEFAULT 0, last_error TEXT, updated_at REAL NOT NULL,
-          config_json TEXT NOT NULL DEFAULT '{}', account_type TEXT NOT NULL DEFAULT 'credential',
-          last_checked_at REAL, quota_reset_at REAL, health_json TEXT NOT NULL DEFAULT '{}',
-          refresh_state TEXT NOT NULL DEFAULT 'unknown', scope_json TEXT NOT NULL DEFAULT '[]',
-          quarantine_until REAL, priority INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE route_profiles (
-          id TEXT PRIMARY KEY, kind TEXT NOT NULL, endpoint TEXT, credential_ref TEXT,
-          region TEXT, healthcheck_url TEXT, enabled INTEGER NOT NULL DEFAULT 1,
-          config_json TEXT NOT NULL
-        );
-        CREATE TABLE bandwidth_profiles (
-          id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'global',
-          scope_key TEXT, rate_bytes_per_second INTEGER NOT NULL DEFAULT 0,
-          windows_json TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1,
-          updated_at REAL NOT NULL
-        );
-        CREATE TABLE notification_sinks (
-          id TEXT PRIMARY KEY, kind TEXT NOT NULL, endpoint TEXT NOT NULL,
-          credential_ref TEXT, enabled INTEGER NOT NULL DEFAULT 1,
-          event_types_json TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL
-        );
-        CREATE TABLE plugin_health (
-          plugin_id TEXT PRIMARY KEY, version TEXT, enabled INTEGER NOT NULL DEFAULT 1,
-          quarantined INTEGER NOT NULL DEFAULT 0, failure_count INTEGER NOT NULL DEFAULT 0,
-          last_error TEXT, updated_at REAL NOT NULL
-        );
-        CREATE TABLE provider_health_snapshots (
-          provider_id TEXT PRIMARY KEY, success_rate REAL NOT NULL DEFAULT 0,
-          total_attempts INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0,
-          failure_categories_json TEXT NOT NULL DEFAULT '{}', last_known_version TEXT,
-          quarantined INTEGER NOT NULL DEFAULT 0, last_error TEXT, checked_at REAL
-        );
-        CREATE TABLE event_outbox (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, task_id TEXT,
-          payload_json TEXT NOT NULL, dedupe_key TEXT UNIQUE,
-          created_at REAL NOT NULL, published_at REAL
-        );
-        CREATE TABLE captcha_challenges (
-          id TEXT PRIMARY KEY, task_id TEXT, provider_id TEXT NOT NULL,
-          captcha_type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-          params_json TEXT NOT NULL DEFAULT '{}', solution_json TEXT, solver_id TEXT,
-          error TEXT, timeout_seconds REAL NOT NULL DEFAULT 90.0,
-          created_at REAL NOT NULL, expires_at REAL NOT NULL, resolved_at REAL,
-          retry_count INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE resolution_cache (
-          cache_key TEXT PRIMARY KEY, source_url TEXT NOT NULL, provider_id TEXT,
-          item_id TEXT, metadata_json TEXT NOT NULL DEFAULT '{}', expires_at REAL,
-          refresh_policy TEXT NOT NULL, updated_at REAL NOT NULL
-        );
-        INSERT INTO queues(id,name,enabled,paused,created_at,updated_at)
-        VALUES ('default','Default',1,0,1700000000.0,1700000000.0);
-        PRAGMA user_version = 8;
-        "#,
-    )
-    .expect("create v8 schema");
-    conn
+    drop(RustTaskStore::open_or_bootstrap(db_path).expect("bootstrap v8 schema"));
+    Connection::open(db_path).expect("open sqlite db")
 }
 
 #[test]
@@ -504,9 +376,18 @@ fn startup_recovery_clear_on_startup_removes_tasks_and_parts_but_keeps_completed
     fs::write(&done_file, b"completed-data").unwrap();
     fs::write(&part_file, b"partial-data").unwrap();
     fs::write(&ranges_file, b"{}").unwrap();
+    let browser_partial = dl_dir.join("half.iso.crdownload");
+    let outside_partial = dir.join("escape.iso.part");
+    fs::write(&browser_partial, b"mine").unwrap();
+    fs::write(&outside_partial, b"mine").unwrap();
 
     let dl_str = dl_dir.to_string_lossy().to_string();
     let conn = create_v8_db(&db_path);
+    conn.execute(
+        "INSERT INTO tasks (id, source_url, destination, display_name, state, completed_bytes)
+         VALUES ('t_escape', 'https://example.com/escape', ?1, '../escape.iso', 'paused', 0)",
+        [&dl_str],
+    ).unwrap();
     conn.execute(
         "INSERT INTO tasks (id, source_url, destination, display_name, state, completed_bytes)
          VALUES ('t_done', 'https://example.com/done', ?1, 'done.iso', 'completed', 14)",
@@ -522,12 +403,14 @@ fn startup_recovery_clear_on_startup_removes_tasks_and_parts_but_keeps_completed
     let store = RustTaskStore::open(&db_path).unwrap();
     store.update_settings(&json!({ "general": { "clearOnStartup": true } })).unwrap();
     let rep = store.recover_on_startup().unwrap();
-    assert_eq!(rep.cleared_tasks, 2);
+    assert_eq!(rep.cleared_tasks, 3);
     assert_eq!(rep.removed_partial_files, 2);
     assert!(store.list_tasks().unwrap().is_empty());
     assert!(done_file.exists(), "completed file on disk must NEVER be deleted");
     assert!(!part_file.exists(), "incomplete .part file should be cleaned up");
     assert!(!ranges_file.exists(), "incomplete .part.ranges.json should be cleaned up");
+    assert!(browser_partial.exists(), "a browser's partial must never be deleted");
+    assert!(outside_partial.exists(), "cleanup must stay inside the download folder");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -583,10 +466,16 @@ fn router_handles_log_event_and_logs_query_natively_without_waking_python() {
     use std::sync::Arc;
 
     let dir = temp_test_dir("router_logs");
+    // Seed a legacy v5 DB so store remains None (NeedsMigration) — log_event must STILL not wake Python.
+    let db_path = dir.join("downloads.sqlite3");
+    {
+        let conn = Connection::open(&db_path).expect("open v5 db");
+        conn.execute_batch("PRAGMA user_version = 5;").expect("set v5");
+    }
     let emitter = Arc::new(|_: &str, _: serde_json::Value| {});
     let on_cnl = Arc::new(|_| {});
-    // DB intentionally missing so store is None — log_event must STILL not wake Python.
     let cp = RustControlPlane::new_with_cnl_port(dir.clone(), 0, emitter, on_cnl);
+    assert!(!cp.is_store_ready(), "legacy v5 DB must defer migration to Python");
 
     let res = cp.try_handle_native(
         "log_event",
@@ -691,5 +580,99 @@ fn dev_log_error_ring_survives_info_flood_and_logs_query_merges_engine_jsonl() {
         other => panic!("expected Handled, got {other:?}"),
     }
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fresh_empty_profile_bootstraps_v8_schema_without_waking_python() {
+    use super::router::{RouteDecision, RustControlPlane};
+    use std::sync::Arc;
+
+    let dir = temp_test_dir("fresh_bootstrap");
+    let emitter = Arc::new(|_: &str, _: serde_json::Value| {});
+    let on_cnl = Arc::new(|_| {});
+    let cp = RustControlPlane::new_with_cnl_port(dir.clone(), 0, emitter, on_cnl);
+
+    assert!(cp.is_store_ready(), "empty profile must bootstrap natively in Rust");
+    assert!(!cp.needs_eager_python(), "empty profile must not require eager Python");
+    assert_eq!(
+        RustTaskStore::check_schema_status(dir.join("downloads.sqlite3")).unwrap(),
+        SchemaStatus::Ready { version: CURRENT_SCHEMA_VERSION }
+    );
+
+    let snap = cp.try_handle_native("ui_snapshot", &json!({}), false).unwrap();
+    match snap {
+        RouteDecision::Handled(v) => {
+            assert_eq!(v["tasks"], json!([]));
+            assert!(v["queues"].as_array().is_some_and(|q| q.iter().any(|x| x["id"] == "default")));
+        }
+        other => panic!("expected Handled ui_snapshot on fresh profile, got {other:?}"),
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn external_setting_write_does_not_invalidate_tasks_snapshot_and_queue_index_avoids_temp_sort() {
+    let dir = temp_test_dir("ext_rev_and_index");
+    let db_path = dir.join("downloads.sqlite3");
+    let ext = create_v8_db(&db_path);
+    let store = RustTaskStore::open(&db_path).expect("open store");
+    let cnl = json!({"running": false});
+
+    // Verify EXPLAIN QUERY PLAN uses idx_tasks_queue without a temporary B-tree sort.
+    let plan: String = ext
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT * FROM tasks ORDER BY queue_id, priority DESC, queue_order, created_at",
+            [],
+            |r| r.get::<_, String>(3),
+        )
+        .expect("explain query plan");
+    assert!(
+        plan.contains("idx_tasks_queue") && !plan.contains("TEMP B-TREE"),
+        "expected sort-free idx_tasks_queue plan, got: {plan}"
+    );
+
+    let snap1 = build_ui_snapshot(&store, &json!({ "sections": ["tasks", "settings"] }), cnl.clone(), false).unwrap();
+    let revs1 = snap1["section_revisions"].clone();
+
+    // Another connection writes an unrelated setting: data_version bumps, but tasks must stay unchanged.
+    ext.execute(
+        "INSERT OR REPLACE INTO settings(key, value_json, updated_at) VALUES ('probe_key', 'true', 1700000001.0)",
+        [],
+    )
+    .unwrap();
+    let snap2 = build_ui_snapshot(
+        &store,
+        &json!({ "sections": ["tasks", "settings"], "known_revisions": revs1 }),
+        cnl.clone(),
+        false,
+    )
+    .unwrap();
+    assert!(
+        snap2["unchanged_sections"].as_array().unwrap().contains(&json!("tasks")),
+        "unrelated external setting write must not invalidate tasks"
+    );
+    assert!(snap2.get("tasks").is_none());
+    assert!(snap2.get("settings").is_some());
+
+    // Another connection mutates tasks: tasks MUST invalidate immediately.
+    ext.execute(
+        "INSERT INTO tasks(id, source_url, destination, state, updated_at) VALUES ('ext-1', 'https://example.com/x.bin', '/tmp', 'queued', 1700000002.0)",
+        [],
+    )
+    .unwrap();
+    let snap3 = build_ui_snapshot(
+        &store,
+        &json!({ "sections": ["tasks"], "known_revisions": snap2["section_revisions"] }),
+        cnl,
+        false,
+    )
+    .unwrap();
+    assert_eq!(snap3["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(snap3["tasks"][0]["id"], "ext-1");
+
+    drop(ext);
+    drop(store);
     let _ = fs::remove_dir_all(&dir);
 }

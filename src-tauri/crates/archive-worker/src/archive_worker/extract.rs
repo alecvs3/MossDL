@@ -243,7 +243,7 @@ pub fn extract_zip(
             return Err(err);
         }
         pool.finish()?;
-        let outcome = promote(&staging, output)?;
+        let outcome = promote(Path::new(&params.path), &staging, output)?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
     if result.is_err() {
@@ -359,7 +359,7 @@ pub fn extract_sevenz(
             return Err(map_7z_error(err, pw_str));
         }
         pool.finish()?;
-        let outcome = promote(&staging, output)?;
+        let outcome = promote(Path::new(&params.path), &staging, output)?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
     if result.is_err() {
@@ -465,7 +465,7 @@ pub fn extract_tar(
         pool.finish()?;
         let effective_free = fs2_free(&root).ok().map(|f| f.saturating_add(budget.bytes));
         check_output_budget(budget.bytes, effective_free, &params.policy, &root)?;
-        let outcome = promote(&staging, output)?;
+        let outcome = promote(Path::new(&params.path), &staging, output)?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
     if result.is_err() {
@@ -517,7 +517,7 @@ pub fn extract_single_compressed(
         }
         let effective_free = fs2_free(&root).ok().map(|f| f.saturating_add(budget.bytes));
         check_output_budget(budget.bytes, effective_free, &params.policy, &root)?;
-        let outcome = promote(&staging, output)?;
+        let outcome = promote(Path::new(&params.path), &staging, output)?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
     if result.is_err() {
@@ -569,7 +569,7 @@ pub fn extract_rar(
         if budget.bytes > budget.max_bytes {
             return Err("archive output-size limit exceeded".into());
         }
-        let outcome = promote(&staging, output)?;
+        let outcome = promote(Path::new(&params.path), &staging, output)?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
     if result.is_err() {

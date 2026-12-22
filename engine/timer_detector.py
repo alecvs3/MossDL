@@ -32,6 +32,8 @@ class TimerCandidate:
     selector: str | None = None
     valid: bool = True
     note: str = ""
+    enforcement: str = "unknown"  # "server_hard" | "server_signed" | "client_likely" | "unknown"
+    disqualifier: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -42,6 +44,34 @@ class TimerCandidate:
             "selector": self.selector,
             "valid": self.valid,
             "note": self.note,
+            "enforcement": self.enforcement,
+            "disqualifier": self.disqualifier,
+        }
+
+
+@dataclass(frozen=True)
+class TimerClassification:
+    """Enforcement classification and anti-bot gating decision for one page."""
+
+    has_timer: bool
+    seconds: int
+    enforcement: str  # "server_hard" | "server_signed" | "client_likely" | "unknown" | "none"
+    anti_bot_marker: str | None
+    can_fast_forward: bool
+    disqualifier: str | None
+    best: TimerCandidate | None
+    candidates: tuple[TimerCandidate, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "has_timer": self.has_timer,
+            "seconds": self.seconds,
+            "enforcement": self.enforcement,
+            "anti_bot_marker": self.anti_bot_marker,
+            "can_fast_forward": self.can_fast_forward,
+            "disqualifier": self.disqualifier,
+            "best": self.best.to_dict() if self.best else None,
+            "candidate_count": len(self.candidates),
         }
 
 
@@ -72,6 +102,7 @@ class TimerDetector:
 
     # Candidate confidences (higher wins)
     _CONF_HEADER = 0.97
+    _CONF_SIGNED_TOKEN = 0.96
     _CONF_BODY_JSON = 0.94
     _CONF_JSON_EMBEDDED = 0.90
     _CONF_META_REFRESH = 0.88
@@ -83,6 +114,28 @@ class TimerDetector:
     _CONF_JS_FUNC = 0.58
     _CONF_JS_TIMEOUT = 0.52
     _CONF_TEXT_WAIT = 0.45
+
+    # Anti-bot markers that strictly disallow timer/clock injection
+    _ANTI_BOT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+        ("cf_turnstile", re.compile(r"(?:challenges\.cloudflare\.com|cf-turnstile)", re.IGNORECASE)),
+        ("cf_challenge", re.compile(r"/cdn-cgi/challenge-platform", re.IGNORECASE)),
+        ("hcaptcha", re.compile(r"(?:hcaptcha\.com/1/api\.js|data-sitekey=[\"'][^\"']+[\"'][^>]*h-captcha|class=[\"'][^\"']*h-captcha)", re.IGNORECASE)),
+        ("recaptcha", re.compile(r"(?:google\.com/recaptcha|class=[\"'][^\"']*g-recaptcha)", re.IGNORECASE)),
+    )
+
+    # Signed wait token format: <unix_ts_10d>.<wait_seconds>.<hex_sig>=16+
+    _SIGNED_TOKEN_RE = re.compile(
+        r'(?:dl[-_]?token|wait[-_]?token|timer[-_]?token|data-token)["\']?'
+        r'(?:\s*[:=]\s*["\']?|\s+[^>]{0,80}?value\s*=\s*["\'])'
+        r'(\d{10})\.(\d{1,4})\.([a-f0-9]{16,})',
+        re.IGNORECASE,
+    )
+
+    # Known ad/tracker script fragments where setTimeout is never a download countdown
+    _AD_SCRIPT_HINT_RE = re.compile(
+        r"(?:gtag|googletagmanager|analytics|adsbygoogle|doubleclick|popunder|clarity\.ms|hotjar|matomo)",
+        re.IGNORECASE,
+    )
 
     # 1. HTTP Headers
     _HEADER_KEYS = ("retry-after", "x-wait", "x-cooldown", "x-timer", "x-wait-time")
@@ -160,6 +213,7 @@ class TimerDetector:
 
         cls._collect_header_candidates(candidates, headers)
         if text:
+            cls._collect_signed_token_candidates(candidates, text)
             cls._collect_meta_candidates(candidates, text)
             cls._collect_json_candidates(candidates, text)
             cls._collect_vue_candidates(candidates, text)
@@ -217,6 +271,92 @@ class TimerDetector:
     # Collectors
     # ------------------------------------------------------------------
     @classmethod
+    def detect_anti_bot(
+        cls,
+        text: str | None,
+        headers: Mapping[str, str] | None = None,
+    ) -> str | None:
+        """Return the first anti-bot / CAPTCHA marker found, or ``None``."""
+        if headers:
+            server = str({str(k).lower(): str(v) for k, v in headers.items()}.get("cf-mitigated", "")).lower()
+            if server == "challenge":
+                return "cf_challenge"
+        if not text:
+            return None
+        for label, pattern in cls._ANTI_BOT_PATTERNS:
+            if pattern.search(text):
+                return label
+        return None
+
+    @classmethod
+    def classify_page(
+        cls,
+        text: str | None,
+        headers: Mapping[str, str] | None = None,
+    ) -> TimerClassification:
+        """Classify whether a detected timer is server-enforced, signed, or client-only."""
+        anti_bot = cls.detect_anti_bot(text, headers)
+        candidates = cls.detect_candidates(text, headers)
+        best = cls.best_candidate(candidates)
+
+        if best is None:
+            return TimerClassification(
+                has_timer=False,
+                seconds=0,
+                enforcement="none",
+                anti_bot_marker=anti_bot,
+                can_fast_forward=False,
+                disqualifier=anti_bot or "no_timer_detected",
+                best=None,
+                candidates=tuple(candidates),
+            )
+
+        valid_enforcements = {c.enforcement for c in candidates if c.valid}
+        if "server_hard" in valid_enforcements:
+            enforcement = "server_hard"
+            disqualifier = "server_hard_timer"
+        elif "server_signed" in valid_enforcements:
+            enforcement = "server_signed"
+            disqualifier = "server_signed_token"
+        elif anti_bot:
+            enforcement = best.enforcement
+            disqualifier = f"anti_bot:{anti_bot}"
+        elif best.enforcement == "client_likely":
+            enforcement = "client_likely"
+            disqualifier = None
+        else:
+            enforcement = "unknown"
+            disqualifier = "ambiguous_enforcement"
+
+        return TimerClassification(
+            has_timer=True,
+            seconds=best.seconds,
+            enforcement=enforcement,
+            anti_bot_marker=anti_bot,
+            can_fast_forward=(enforcement == "client_likely" and anti_bot is None),
+            disqualifier=disqualifier,
+            best=best,
+            candidates=tuple(candidates),
+        )
+
+    @classmethod
+    def _collect_signed_token_candidates(cls, candidates: list[TimerCandidate], text: str) -> None:
+        for m in cls._SIGNED_TOKEN_RE.finditer(text):
+            seconds = int(m.group(2))
+            valid = cls.MIN_SECONDS <= seconds <= cls.MAX_SECONDS
+            candidates.append(TimerCandidate(
+                source="signed_token",
+                seconds=seconds,
+                confidence=cls._CONF_SIGNED_TOKEN if valid else 0.0,
+                raw=f"dl_token:<ts>.{seconds}.<sig>",
+                selector="signed_token",
+                valid=valid,
+                note="" if valid else "out_of_range",
+                enforcement="server_signed",
+                disqualifier="server_signed_token" if valid else None,
+            ))
+
+    @classmethod
     def _collect_header_candidates(cls, candidates: list[TimerCandidate], headers: Mapping[str, str] | None) -> None:
         if not headers:
             return
@@ -236,6 +376,8 @@ class TimerDetector:
                 selector=key,
                 valid=valid,
                 note=note if not valid else "",
+                enforcement="server_hard",
+                disqualifier="server_hard_header" if valid else None,
             ))
 
     @staticmethod
@@ -267,6 +409,7 @@ class TimerDetector:
                 selector='meta[http-equiv="refresh"]',
                 valid=valid,
                 note="" if valid else "out_of_range",
+                enforcement="client_likely",
             ))
 
     @classmethod
@@ -285,6 +428,8 @@ class TimerDetector:
                         selector=path,
                         valid=valid,
                         note="" if valid else "out_of_range",
+                        enforcement="server_hard",
+                        disqualifier="server_hard_json" if valid else None,
                     ))
             except Exception:
                 pass
@@ -299,6 +444,8 @@ class TimerDetector:
                 selector=str(m.group(1)).lower(),
                 valid=valid,
                 note="" if valid else "out_of_range",
+                enforcement="server_hard",
+                disqualifier="server_hard_json" if valid else None,
             ))
 
     @classmethod
@@ -331,6 +478,7 @@ class TimerDetector:
                     selector="download-countdown",
                     valid=valid,
                     note="" if valid else "out_of_range",
+                    enforcement="client_likely",
                 ))
 
     @classmethod
@@ -345,6 +493,7 @@ class TimerDetector:
                 raw=m.group(0),
                 valid=valid,
                 note="" if valid else "out_of_range",
+                enforcement="client_likely",
             ))
 
     @classmethod
@@ -359,6 +508,7 @@ class TimerDetector:
                 raw=m.group(0),
                 valid=valid,
                 note="" if valid else "out_of_range",
+                enforcement="client_likely",
             ))
 
     @classmethod
@@ -379,18 +529,25 @@ class TimerDetector:
                     raw=m.group(0),
                     valid=valid,
                     note="" if valid else "out_of_range",
+                    enforcement="client_likely",
                 ))
         for m in cls._JS_TIMEOUT_RE.finditer(text):
+            ctx_start = max(0, m.start() - 120)
+            ctx_end = min(len(text), m.end() + 120)
+            window = text[ctx_start:ctx_end]
+            is_ad_noise = bool(cls._AD_SCRIPT_HINT_RE.search(window))
             milliseconds = int(m.group(1))
             seconds = milliseconds // 1000
-            valid = cls.MIN_SECONDS <= seconds <= cls.MAX_SECONDS
+            valid = (not is_ad_noise) and (cls.MIN_SECONDS <= seconds <= cls.MAX_SECONDS)
             candidates.append(TimerCandidate(
                 source="js_variable",
                 seconds=seconds,
                 confidence=cls._CONF_JS_TIMEOUT if valid else 0.0,
                 raw=m.group(0),
                 valid=valid,
-                note="" if valid else "out_of_range",
+                note="ad_tracker_context" if is_ad_noise else ("" if valid else "out_of_range"),
+                enforcement="client_likely" if valid else "unknown",
+                disqualifier="ad_tracker_context" if is_ad_noise else None,
             ))
 
     @classmethod
@@ -409,6 +566,7 @@ class TimerDetector:
                     raw=m.group(0),
                     valid=valid,
                     note="" if valid else "out_of_range",
+                    enforcement="unknown",
                 ))
 
     @classmethod

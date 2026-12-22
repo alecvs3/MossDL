@@ -224,7 +224,8 @@
       "waitingPart1": "Wachten op Deel 1",
       "gettingMetadata": "Metadata ophalen",
       "pausedOnClose": "Gepauzeerd bij het sluiten van MossDL; druk op Hervatten om door te gaan",
-      "partialMissing": "Gedeeltelijk bestand ontbreekt op schijf; druk op Hervatten om opnieuw te starten"
+      "partialMissing": "Gedeeltelijk bestand ontbreekt op schijf; druk op Hervatten om opnieuw te starten",
+      "repairing": "Repareren"
     },
     "actions": {
       "pause": "Pauzeren",
@@ -431,6 +432,56 @@
       "queue_window": "Buiten gepland venster",
       "scheduled": "Gepland voor later",
       "host_cooldown": "Host-afkoelperiode"
+    },
+    "failure": {
+      "removed": {
+        "title": "Bestand bestaat niet meer",
+        "help": "De site heeft dit bestand verwijderd of verplaatst. Zoek een andere link."
+      },
+      "login": {
+        "title": "Aanmelden vereist",
+        "help": "Deze site vereist een account. Voeg het toe in Instellingen en probeer het opnieuw."
+      },
+      "denied": {
+        "title": "Toegang geweigerd door de site",
+        "help": "Het bestand is mogelijk privé of geblokkeerd in je regio. Open de pagina in je browser om dit te controleren."
+      },
+      "busy": {
+        "title": "Downloadlimiet bereikt",
+        "help": "De site beperkt downloads. Wacht even en probeer het opnieuw."
+      },
+      "expired": {
+        "title": "Link verlopen",
+        "help": "Kopieer een nieuwe link van de site en voeg die opnieuw toe."
+      },
+      "network": {
+        "title": "Site niet bereikbaar",
+        "help": "Controleer je verbinding en probeer het opnieuw. De site kan ook offline zijn."
+      },
+      "disk": {
+        "title": "Schijf vol",
+        "help": "Maak ruimte vrij en probeer het opnieuw."
+      },
+      "folder": {
+        "title": "Kan niet opslaan in de map",
+        "help": "Sluit programma's die het bestand gebruiken of download naar een andere map."
+      },
+      "content": {
+        "title": "Beschadigd of verkeerd bestand",
+        "help": "Dit is niet het verwachte bestand. Probeer het opnieuw of zoek een andere link."
+      },
+      "unsupported": {
+        "title": "Niet ondersteund",
+        "help": "Het bestand is beveiligd tegen kopiëren of heeft een formaat dat niet kan worden gedownload."
+      },
+      "route": {
+        "title": "VPN of proxy werkt niet",
+        "help": "De download is gestopt omdat de gekozen verbinding niet werkt. Controleer die en probeer het opnieuw."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg vereist",
+        "help": "Installeer FFmpeg in de media-instellingen en probeer het opnieuw."
+      }
     }
   },
   "tours": {
@@ -840,7 +891,9 @@
     "useProxyServerSub": "Downloads via een proxy routeren",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Gesponsorde stukken overslaan",
+    "mediaSkipSponsorsSub": "Knipt gesponsorde delen uit YouTube-video's met de communitygegevens van SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Versnelling:",
@@ -1466,6 +1519,14 @@
     "mediaRecommended": "Aanbevolen",
     "mediaRecommendedLower": "aanbevolen",
     "mediaSourceFallback": "Bronmedia",
+    "requestChance": "{{match}}% kans dat dit het gevraagde bestand is",
+    "requestClear": "Wissen wat je zoekt",
+    "requestLabel": "Wat zoek je?",
+    "requestPlaceholder": "Wat zoek je? (optioneel)",
+    "requestStop": "Stoppen",
+    "requestSwitch": "Beschrijf het bestand dat je wilt (proef)",
+    "requestSwitchFailed": "Kon deze instelling niet opslaan: {{error}}",
+    "requestTitle": "Voorbeeld: draagbare versie voor Windows. Verkennen bekijkt dan een paar pagina's en beoordeelt elk bestand.",
     "rowAddToDownloads": "Toevoegen aan Downloads",
     "rowBestMatch": "Beste overeenkomst",
     "rowCollapse": "Samenvouwen",
@@ -1518,7 +1579,21 @@
     "verifySiteStepCapture": "Wanneer de bestemming opent, stuur deze naar MossDL met Capture of plak de link in Verkennen.",
     "verifySiteStepHelp": "Probeer de oorspronkelijke pagina opnieuw als de site je voortgang onthoudt.",
     "verifySiteStepInstruction": "Voltooi de vereiste stap van de site in je browser.",
-    "verifyTrustCapture": "Als je deze site vertrouwt, gebruik dan “Inloggegevens van deze site delen” van MossDL Capture op de downloadsite. Dit geeft MossDL toegang tot die sessie. Probeer deze pagina daarna opnieuw."
+    "verifyTrustCapture": "Als je deze site vertrouwt, gebruik dan “Inloggegevens van deze site delen” van MossDL Capture op de downloadsite. Dit geeft MossDL toegang tot die sessie. Probeer deze pagina daarna opnieuw.",
+    "why_chip_match": "Juiste processortype",
+    "why_chip_other": "Ander processortype",
+    "why_excluded_word": "Bevat iets dat je hebt uitgesloten",
+    "why_form_match": "Juiste soort pakket",
+    "why_form_other": "Ander soort pakket",
+    "why_name_match": "Naam komt overeen",
+    "why_newest_version": "Nieuwste versie hier",
+    "why_older_version": "Oudere versie",
+    "why_same_site": "Op dezelfde site",
+    "why_system_match": "Juiste besturingssysteem",
+    "why_system_other": "Ander besturingssysteem",
+    "why_test_version": "Testversie",
+    "why_version_match": "Gevraagde versie",
+    "why_version_other": "Andere versie"
   },
   "routesExt": {
     "aSiteFallback": "Een site",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Je downloadlijst was beschadigd. MossDL heeft alles hersteld wat nog leesbaar was en het beschadigde bestand bewaard."
   }
 }

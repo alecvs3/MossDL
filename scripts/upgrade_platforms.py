@@ -1,0 +1,344 @@
+"""How each system installs MossDL and how a test talks to its window."""
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+INVOKE = "window.__TAURI_INTERNALS__.invoke('engine_request', {method, params})"
+READY = "return !!(window.__TAURI_INTERNALS__ && document.querySelector('#root') && document.querySelector('#root').childElementCount)"
+
+
+def run(*command: object, ok: tuple[int, ...] = (0,), timeout: float = 300) -> str:
+    done = subprocess.run([str(part) for part in command], capture_output=True, text=True, errors="replace", timeout=timeout)
+    if done.returncode not in ok:
+        raise RuntimeError(f"{command[0]} exited with {done.returncode}: {(done.stdout + done.stderr)[-1500:]}")
+    return done.stdout
+
+
+def one(folder: Path, pattern: str) -> Path:
+    found = sorted(folder.glob(pattern))
+    if len(found) != 1:
+        raise RuntimeError(f"expected one {pattern} in {folder}, found {[p.name for p in found]}")
+    return found[0]
+
+
+def version_in(name: str) -> str:
+    return re.search(r"\d+\.\d+\.\d+", name).group()
+
+
+def poll(action, seconds: float, what: str):
+    deadline, last = time.monotonic() + seconds, None
+    while time.monotonic() < deadline:
+        try:
+            value = action()
+            if value:
+                return value
+        except Exception as error:  # not started yet; reported below if it never is
+            last = error
+        time.sleep(0.2)
+    raise RuntimeError(f"{what} within {seconds:.0f} s; last error: {last}")
+
+
+# --- Windows: WebView2 speaks the Chrome DevTools protocol -------------------
+
+class WindowsApp:
+    def __init__(self, exe: Path) -> None:
+        from playwright.sync_api import sync_playwright
+        started = time.monotonic()
+        self.profile = Path(tempfile.mkdtemp(prefix="webview-"))
+        env = {**os.environ, "WEBVIEW2_USER_DATA_FOLDER": str(self.profile),
+               "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=0"}
+        self.process = subprocess.Popen([str(exe)], env=env)
+        self.driver = sync_playwright().start()
+        port = self.profile / "EBWebView" / "DevToolsActivePort"
+        try:
+            browser = poll(lambda: self.driver.chromium.connect_over_cdp(
+                f"http://127.0.0.1:{port.read_text().split()[0]}"), 60, "no window")
+            self.page = poll(lambda: browser.contexts[0].pages[0], 20, "no page")
+            self.page.wait_for_function(f"(() => {{ {READY} }})()", timeout=60_000)
+        except BaseException:
+            self.quit()
+            raise
+        self.ready_seconds = time.monotonic() - started
+
+    def call(self, method: str, **params):
+        return self.page.evaluate(f"([method, params]) => {INVOKE}", [method, params])
+
+    def screenshot(self, path: Path) -> None:
+        self.page.screenshot(path=str(path))
+
+    def quit(self) -> None:
+        if self.driver:
+            subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"], capture_output=True)
+            self.driver.stop()
+            self.driver = None
+            time.sleep(2)
+
+
+UNINSTALL_KEYS = [(root, key) for root in ("HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE")
+                  for key in (r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                              r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")]
+
+
+def windows_entries() -> list[dict]:
+    import winreg
+    entries = []
+    for root, base in UNINSTALL_KEYS:
+        try:
+            parent = winreg.OpenKey(getattr(winreg, root), base)
+        except FileNotFoundError:
+            continue
+        for index in range(winreg.QueryInfoKey(parent)[0]):
+            key = winreg.OpenKey(parent, winreg.EnumKey(parent, index))
+            values = {name: value for name, value, _ in (winreg.EnumValue(key, i) for i in range(winreg.QueryInfoKey(key)[1]))}
+            if values.get("DisplayName") == "MossDL":
+                entries.append(values)
+    return entries
+
+
+class Windows:
+    has_driver = True
+
+    def __init__(self, kind: str, old: Path, new: Path) -> None:
+        self.name, self.old, self.new = kind, old, new
+        self.versions = version_in(old.name), version_in(new.name)
+
+    def _install(self, package: Path) -> None:
+        if self.name == "nsis":
+            run(package, "/S")
+        else:
+            run("msiexec", "/i", package, "/qn", "/norestart", ok=(0, 3010))
+
+    def install_old(self) -> None:
+        self._install(self.old)
+
+    def upgrade(self, _app) -> None:
+        self._install(self.new)
+
+    def installed_version(self) -> str:
+        return " and ".join(str(entry.get("DisplayVersion")) for entry in windows_entries())
+
+    def _exe(self) -> Path:
+        roots = [os.environ["LOCALAPPDATA"], os.environ["ProgramFiles"]]
+        return next(p for p in (Path(root) / "MossDL" / "MossDL.exe" for root in roots) if p.is_file())
+
+    def launch(self) -> WindowsApp:
+        return WindowsApp(self._exe())
+
+    def uninstall(self) -> None:
+        if self.name == "nsis":
+            folder = self._exe().parent
+            run(folder / "uninstall.exe", "/S", f"_?={folder}")
+        else:
+            run("msiexec", "/x", self.new, "/qn", "/norestart", ok=(0, 3010))
+
+    def leftovers(self) -> list[str]:
+        left = [f"registry: {entry.get('DisplayVersion')}" for entry in windows_entries()]
+        for root in (os.environ["LOCALAPPDATA"], os.environ["ProgramFiles"]):
+            folder = Path(root) / "MossDL"
+            # `_?=` keeps the uninstaller itself, which is how it can be waited for.
+            left += [str(p) for p in folder.rglob("*") if p.is_file() and p.name != "uninstall.exe"][:10]
+        return left
+
+    def reset(self) -> None:
+        subprocess.run(["taskkill", "/IM", "MossDL.exe", "/T", "/F"], capture_output=True)
+
+
+# --- Linux: WebKitGTK is driven through tauri-driver --------------------------
+
+class LinuxApp:
+    def __init__(self, exe: Path) -> None:
+        started = time.monotonic()
+        self.driver = subprocess.Popen(["tauri-driver"])
+        self.session = None
+        try:
+            options = {"browserName": "wry", "tauri:options": {"application": str(exe)}}
+            poll(lambda: self._http("GET", "/status"), 20, "tauri-driver did not start")
+            self.session = self._http("POST", "/session", {"capabilities": {"alwaysMatch": options}})["sessionId"]
+            self._run("POST", "/timeouts", {"script": 60_000})
+            poll(lambda: self._run("POST", "/execute/sync", {"script": READY, "args": []}), 60, "no page")
+        except BaseException:
+            self.quit()
+            raise
+        self.ready_seconds = time.monotonic() - started
+
+    def _http(self, verb: str, path: str, body: dict | None = None):
+        request = urllib.request.Request("http://127.0.0.1:4444" + path, method=verb,
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=90) as reply:
+                return json.loads(reply.read())["value"]
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(f"{path}: {error.read()[:600]!r}") from error
+
+    def _run(self, verb: str, path: str, body: dict | None = None):
+        return self._http(verb, f"/session/{self.session}{path}", body)
+
+    def call(self, method: str, **params):
+        script = f"const [method, params, done] = arguments; {INVOKE}.then(v => done({{v}}), e => done({{e: String(e)}}))"
+        reply = self._run("POST", "/execute/async", {"script": script, "args": [method, params]})
+        if "e" in reply:
+            raise RuntimeError(f"{method}: {reply['e']}")
+        return reply["v"]
+
+    def screenshot(self, path: Path) -> None:
+        import base64
+        path.write_bytes(base64.b64decode(self._run("GET", "/screenshot")))
+
+    def quit(self) -> None:
+        if self.driver is None:
+            return
+        try:
+            if self.session:
+                self._run("DELETE", "")
+        except (RuntimeError, OSError) as error:
+            print(f"     the session was already closed: {error}")
+        self.driver.kill()
+        self.driver.wait(10)
+        self.driver = None
+        subprocess.run(["pkill", "-x", "MossDL"], capture_output=True)
+        time.sleep(2)
+
+
+class Debian:
+    name = "deb"
+    has_driver = True
+
+    def __init__(self, old: Path, new: Path) -> None:
+        self.old, self.new = old, new
+        self.versions = version_in(old.name), version_in(new.name)
+
+    def install_old(self) -> None:
+        run("sudo", "apt-get", "install", "-y", self.old)
+
+    def upgrade(self, _app) -> None:
+        run("sudo", "apt-get", "install", "-y", self.new)
+
+    def installed_version(self) -> str:
+        return run("dpkg-query", "-W", "-f", "${Version}", self._package())
+
+    def _package(self) -> str:
+        return run("dpkg-deb", "-f", self.new, "Package").strip()
+
+    def launch(self) -> LinuxApp:
+        return LinuxApp(Path("/usr/bin/MossDL"))
+
+    def uninstall(self) -> None:
+        run("sudo", "apt-get", "purge", "-y", self._package())
+
+    def leftovers(self) -> list[str]:
+        return [p for p in ("/usr/bin/MossDL", "/usr/lib/MossDL") if Path(p).exists()]
+
+    def reset(self) -> None:
+        subprocess.run(["pkill", "-x", "MossDL"], capture_output=True)
+
+
+# --- macOS: no tool can drive WKWebView, so its database is checked instead -----
+
+class MacApp:
+    def __init__(self, exe: Path) -> None:
+        started = time.monotonic()
+        self.data = Path.home() / "Library/Application Support/ai.transfer.manager/downloads.sqlite3"
+        self.process = subprocess.Popen([str(exe)])
+        try:
+            script = Path(__file__).with_name("mac_window.swift")
+            run("swift", script, self.process.pid, timeout=90)
+            poll(self.data.is_file, 20, "no database")
+        except BaseException:
+            self.quit()
+            raise
+        self.ready_seconds = time.monotonic() - started
+
+    def screenshot(self, path: Path) -> None:
+        time.sleep(3)
+        run("screencapture", "-x", path)
+
+    def write_history(self, folder: Path, url: str) -> None:
+        """What a person leaves behind: a setting, a finished and a paused download."""
+        with sqlite3.connect(self.data) as db:
+            row = db.execute("SELECT value_json FROM settings WHERE key='ui_settings'").fetchone()
+            settings = json.loads(row[0]) if row else {}
+            settings.setdefault("network", {})["connectionsPerFile"] = 3
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('ui_settings', ?, ?)", (json.dumps(settings), time.time()))
+            for name in ("completed", "paused"):
+                db.execute("INSERT INTO tasks (id, source_url, destination, display_name, state) VALUES (?, ?, ?, ?, ?)",
+                           (name, f"{url}/{name}.bin", str(folder), f"{name}.bin", name))
+        db.close()
+
+    def read_history(self) -> tuple[int, dict[str, str], str]:
+        db = sqlite3.connect(self.data)
+        settings = json.loads(db.execute("SELECT value_json FROM settings WHERE key='ui_settings'").fetchone()[0])
+        states = dict(db.execute("SELECT id, state FROM tasks"))
+        health = db.execute("PRAGMA integrity_check").fetchone()[0]
+        db.close()
+        return settings["network"]["connectionsPerFile"], states, health
+
+    def quit(self) -> None:
+        self.process.terminate()
+        try:
+            self.process.wait(20)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(10)
+
+
+class Mac:
+    name = "dmg"
+    has_driver = False
+    app = Path("/Applications/MossDL.app")
+
+    def __init__(self, old: Path, new: Path) -> None:
+        self.old, self.new = old, new
+        self.versions = version_in(old.name), version_in(new.name)
+
+    def _install(self, image: Path) -> None:
+        mount = Path(tempfile.mkdtemp())
+        run("hdiutil", "attach", image, "-readonly", "-nobrowse", "-mountpoint", mount, "-quiet")
+        try:
+            if self.app.exists():
+                shutil.rmtree(self.app)
+            run("ditto", mount / "MossDL.app", self.app)
+        finally:
+            run("hdiutil", "detach", mount, "-quiet")
+
+    def install_old(self) -> None:
+        self._install(self.old)
+
+    def upgrade(self, app: MacApp) -> None:
+        app.quit()  # Finder refuses to replace a running app
+        self._install(self.new)
+
+    def installed_version(self) -> str:
+        return plistlib.loads((self.app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
+
+    def launch(self) -> MacApp:
+        return MacApp(self.app / "Contents/MacOS/MossDL")
+
+    def uninstall(self) -> None:
+        shutil.rmtree(self.app)
+
+    def leftovers(self) -> list[str]:
+        return [str(self.app)] if self.app.exists() else []
+
+    def reset(self) -> None:
+        subprocess.run(["pkill", "-x", "MossDL"], capture_output=True)
+
+
+def for_this_system(old: Path, new: Path) -> list:
+    if sys.platform == "win32":
+        return [Windows("nsis", one(old, "*-setup.exe"), one(new, "*-setup.exe")),
+                Windows("msi", one(old, "*.msi"), one(new, "*.msi"))]
+    if sys.platform == "darwin":
+        return [Mac(one(old, "*.dmg"), one(new, "*.dmg"))]
+    return [Debian(one(old, "*.deb"), one(new, "*.deb"))]

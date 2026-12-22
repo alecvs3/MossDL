@@ -1110,8 +1110,8 @@ class HostConcurrencyAuditor:
                 prof.breaker.state = BREAKER_PROBATION
                 prof.breaker.probe_started_at = now
             if prof.breaker.state == BREAKER_PROBATION:
-                recovered = self._advance_probation_locked(
-                    prof, task_id or "resolve", now, bytes_delta=0, completed_range=True,
+                recovered = self._note_probe_success_locked(
+                    prof, task_id or "resolve", bytes_delta=0, completed_range=True, at=now,
                 )
         if recovered:
             self.save_profile(clean)

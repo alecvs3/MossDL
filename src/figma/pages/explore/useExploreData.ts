@@ -2,6 +2,7 @@
 // Results are kept exactly as the engine returned them; the tree is derived.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  cancelExploreSearch,
   crawlPageMatrix,
   followDownload,
   resolveShortlink,
@@ -13,6 +14,7 @@ import {
 import { useSolverProgress } from "./useSolverProgress";
 import { emitLog } from "../../../lib/telemetry";
 import type { CrawlRecord, ExploreNode } from "./exploreModel";
+import { searchNotice } from "./exploreRated";
 import { belongsToCrawl, maxCrawlSeq, readExploreSession, writeExploreSession } from "./exploreSession";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -24,7 +26,7 @@ export interface ExploreBanner {
   verificationUrl?: string;
   gateType?: string;
   retryFollow?: { node: ExploreNode; autoExploreFinal: boolean };
-  retry?: { crawlId: string; url: string; sourceUrl?: string };
+  retry?: { crawlId: string; url: string; sourceUrl?: string; wanted?: string };
 }
 
 export function useExploreData() {
@@ -37,7 +39,7 @@ export function useExploreData() {
   const [banner, setBanner] = useState<ExploreBanner | null>(null);
   const seq = useRef(maxCrawlSeq(initialSession.crawls));
   const hasMountedRef = useRef(false);
-  const { progress, track } = useSolverProgress();
+  const { progress, track, requestsFor } = useSolverProgress();
 
   // Persist Explore state across dev reloads & restarts; never clear on unmount.
   useEffect(() => {
@@ -55,15 +57,18 @@ export function useExploreData() {
     setBanner({ text: `“${label}” is the final item — ${reason}`, tone: "info" });
   }, []);
 
-  const runCrawl = useCallback(async (id: string, url: string, headless: boolean, auth?: ExploreAuthPayload, sourceUrl?: string) => {
+  const runCrawl = useCallback(async (id: string, url: string, headless: boolean, auth?: ExploreAuthPayload, sourceUrl?: string, wanted?: string) => {
     try {
-      const response = await track(id, (request) => crawlPageMatrix(url, headless, auth, sourceUrl, request));
+      const response = await track(id, (request) => crawlPageMatrix(url, headless, auth, sourceUrl, request, wanted));
       setCrawls((all) => all.map((c) => (c.id === id ? { ...c, response, loading: false, error: undefined } : c)));
       if (response.gated && response.terminal_reason) {
         setBanner({
           text: response.terminal_reason, tone: "warn", verificationUrl: response.verification_url || response.url || url,
-          gateType: response.gate_type ?? "verification_gate", retry: { crawlId: id, url, sourceUrl },
+          gateType: response.gate_type ?? "verification_gate", retry: { crawlId: id, url, sourceUrl, wanted },
         });
+      } else if (wanted) {
+        const notice = searchNotice(response);
+        if (notice) setBanner(notice);
       }
       return response;
     } catch (error) {
@@ -98,16 +103,16 @@ export function useExploreData() {
   }, []);
 
   /** Explores a page. Exploring the same URL from the same place refreshes it in place. */
-  const explore = useCallback((url: string, options: { headless?: boolean; parentId?: string; sourceUrl?: string; auth?: ExploreAuthPayload } = {}) => {
+  const explore = useCallback((url: string, options: { headless?: boolean; parentId?: string; sourceUrl?: string; auth?: ExploreAuthPayload; request?: string } = {}) => {
     const headless = Boolean(options.headless);
-    const dedupeKey = `${options.parentId ?? ""}::${url}::${headless ? 1 : 0}`;
+    const dedupeKey = `${options.parentId ?? ""}::${url}::${headless ? 1 : 0}::${options.request ?? ""}`;
     const inflight = inflightCrawlsRef.current.get(dedupeKey);
     if (inflight) {
       return inflight;
     }
     const existing = crawlsRef.current.find((c) => c.url === url && c.parentId === options.parentId);
     const id = existing?.id ?? `x${++seq.current}`;
-    const record: CrawlRecord = { id, url, parentId: options.parentId, loading: true, headless, startedAt: Date.now() };
+    const record: CrawlRecord = { id, url, parentId: options.parentId, loading: true, headless, startedAt: Date.now(), request: options.request };
     let next: CrawlRecord[];
     if (existing) {
       const stale = collectDescendantCrawlIds(id);
@@ -115,18 +120,34 @@ export function useExploreData() {
       // Drop stale child crawls under the refreshed parent while keeping `id` in place.
       next = crawlsRef.current
         .filter((c) => c.id === id || !stale.has(c.id))
-        .map((c) => (c.id === id ? { ...c, loading: true, headless, error: undefined } : c));
+        .map((c) => (c.id === id ? {
+          ...c, loading: true, headless, error: undefined, request: options.request,
+          // An answer to a different question must not stay on screen while the new one is worked out.
+          response: c.request === options.request ? c.response : undefined,
+        } : c));
     } else {
       next = [...crawlsRef.current, record];
     }
     crawlsRef.current = next;
     setCrawls(next);
-    const promise = runCrawl(id, url, headless, options.auth, options.sourceUrl).finally(() => {
+    const promise = runCrawl(id, url, headless, options.auth, options.sourceUrl, options.request).finally(() => {
       inflightCrawlsRef.current.delete(dedupeKey);
     });
     inflightCrawlsRef.current.set(dedupeKey, promise);
     return promise;
   }, [clearCrawlDerivedState, collectDescendantCrawlIds, runCrawl]);
+
+  /** Asks the engine to stop; the running call then returns what it had found. */
+  const stopSearch = useCallback(async (crawlId: string) => {
+    for (const request of requestsFor(crawlId)) {
+      try {
+        await cancelExploreSearch(request);
+      } catch (error) {
+        void emitLog("WARNING", "ui:explore", "Could not stop the search", { crawlId }, error);
+        setBanner({ text: `Could not stop the search — ${message(error)}`, tone: "warn" });
+      }
+    }
+  }, [requestsFor]);
 
   const removeCrawl = useCallback((crawlId: string) => {
     const doomed = collectDescendantCrawlIds(crawlId);
@@ -144,7 +165,7 @@ export function useExploreData() {
     }
     const el = n.origin.kind === "matrix" ? n.origin.element : null;
     // A script-only button has no URL: start from its page; the follower finds it.
-    const pageUrl = n.origin.kind === "matrix" ? crawlsRef.current.find((c) => c.id === (n.origin as { crawlId: string }).crawlId)?.url : undefined;
+    const pageUrl = n.type === "button" && el?.found_on ? el.found_on : n.origin.kind === "matrix" ? crawlsRef.current.find((c) => c.id === (n.origin as { crawlId: string }).crawlId)?.url : undefined;
     const target = n.url || pageUrl;
     if (!target) {
       void emitLog("WARNING", "ui:explore", "Follow skipped: no target URL", { nodeId: n.id, label: n.label });
@@ -252,8 +273,8 @@ export function useExploreData() {
       ? { ...c, loading: true, headless: true, error: undefined } : c));
     // Resolve saved access in the engine for this URL. Never carry the toolbar's
     // credentials from the previous site into a redirect or a child crawl.
-    await runCrawl(retry.crawlId, retry.url, true, { use_saved: true }, retry.sourceUrl);
+    await runCrawl(retry.crawlId, retry.url, true, { use_saved: true }, retry.sourceUrl, retry.wanted);
   }, [banner, explore, follow, runCrawl, showBanner]);
 
-  return { crawls, progress, resolutions, resolveErrors, resolving, terminalNodes, banner, dismissBanner, showBanner, explore, follow, removeCrawl, retryVerification };
+  return { crawls, progress, resolutions, resolveErrors, resolving, terminalNodes, banner, dismissBanner, showBanner, explore, stopSearch, follow, removeCrawl, retryVerification };
 }

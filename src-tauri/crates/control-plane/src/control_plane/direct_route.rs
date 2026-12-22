@@ -107,9 +107,11 @@ pub(super) fn resolve_route(
         if lower_id.contains("tailscale") {
             return Ok(RouteCheck::Fallback("tailscale_check_requires_python"));
         }
-        let adapters = detect_up_vpn_adapters();
-        let matched = adapter_matches_profile(profile_id, &adapters);
-        if !matched {
+        if cfg!(target_os = "macos") {
+            // Only the engine can list macOS tunnel interfaces.
+            return Ok(RouteCheck::Fallback("macos_vpn_check_requires_python"));
+        }
+        if !system_vpn_up(profile_id) {
             return Ok(RouteCheck::Blocked(format!(
                 "System VPN '{profile_id}' adapter is disconnected or not active."
             )));
@@ -258,6 +260,11 @@ fn check_expressvpn_ready(profile_id: &str, expected_label: &str) -> Result<Opti
     Ok(pub_ip)
 }
 
+/// Whether the VPN app's network adapter for this route is connected right now.
+pub(super) fn system_vpn_up(profile_id: &str) -> bool {
+    adapter_matches_profile(profile_id, &detect_up_vpn_adapters())
+}
+
 pub(super) fn adapter_matches_profile(profile_id: &str, up_adapters: &[String]) -> bool {
     let specific: Vec<String> = profile_id
         .to_ascii_lowercase()
@@ -335,7 +342,9 @@ fn detect_up_vpn_adapters() -> Vec<String> {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let state = std::fs::read_to_string(entry.path().join("operstate")).unwrap_or_default();
-            if matches!(state.trim(), "up" | "unknown") && VPN_ADAPTER_TOKENS.iter().any(|t| name.contains(t)) {
+            // 65534: a tunnel such as tun0 or wg0, whatever its name. Tunnels report "unknown" when up.
+            let tunnel = std::fs::read_to_string(entry.path().join("type")).is_ok_and(|t| t.trim() == "65534");
+            if matches!(state.trim(), "up" | "unknown") && (tunnel || VPN_ADAPTER_TOKENS.iter().any(|t| name.contains(t))) {
                 out.push(name);
             }
         }

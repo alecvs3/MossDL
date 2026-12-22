@@ -12,6 +12,7 @@ import re
 import urllib.parse
 from typing import Any
 
+from . import route_http
 from .extractor_index import lookup_url
 from .media_classifier import sanitize_segment
 from .models import ResolvedItem
@@ -129,6 +130,12 @@ class GalleryExtractor:
             logger.info("[GALLERY_DL] no extractor matched %s", url)
             return None
 
+        # Raises when the selected route is unusable. The instance override keeps
+        # concurrent galleries on different routes apart.
+        proxy = route_http.active_proxy()
+        configured = extr.config
+        extr.config = lambda key, default=None: (
+            proxy if key == "proxy" else False if key == "proxy-env" else configured(key, default))
         extr.initialize()
         category = str(getattr(extr, "category", "") or "gallery")
         headers: dict[str, str] = {}

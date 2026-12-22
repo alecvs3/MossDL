@@ -26,6 +26,8 @@ mod dom_tools;
 mod explore_features;
 #[path = "transfer_core/explore_gbdt.rs"]
 mod explore_gbdt;
+#[path = "transfer_core/explore_pick/mod.rs"]
+mod explore_pick;
 #[path = "transfer_core/explore_ranker.rs"]
 mod explore_ranker;
 #[path = "transfer_core/telemetry_sink.rs"]
@@ -72,6 +74,8 @@ mod session;
 mod storage;
 #[path = "transfer_core/tunnel/mod.rs"]
 mod tunnel;
+#[path = "transfer_core/stream_record.rs"]
+mod stream_record;
 #[path = "transfer_core/validator_check.rs"]
 mod validator_check;
 #[path = "transfer_core/wanted.rs"]
@@ -318,6 +322,14 @@ const SKIP_PROBE_FALLBACK_PREFIX: &str = "SKIP_PROBE_FALLBACK:";
 enum SkipProbeDecision {
     Use { size: u64 },
     Disqualified { reason: &'static str },
+}
+
+fn file_version(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(reqwest::header::ETAG)
+        .or_else(|| headers.get(reqwest::header::LAST_MODIFIED))
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
 }
 
 fn evaluate_skip_probe(
@@ -614,12 +626,7 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
     let size = content_range_total(response.headers())
         .or(response.content_length().filter(|size| *size > 0))
         .or(params.size);
-    let validator = response
-        .headers()
-        .get(reqwest::header::ETAG)
-        .or_else(|| response.headers().get(reqwest::header::LAST_MODIFIED))
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.to_string());
+    let validator = file_version(response.headers());
     let server_digests = http_guards::parse_server_digests(response.headers());
     if !server_digests.is_empty() {
         eprintln!("[SERVER_DIGEST_HINT] parsed {} server-announced digest header(s)", server_digests.len());
@@ -821,7 +828,7 @@ async fn download_range(
     sink: writer::Sink,
     trackers: scheduler::Trackers,
     range_scheduler: Arc<scheduler::RangeScheduler>,
-    expected_validator: Option<Arc<String>>,
+    version: checkpoint::FileVersion,
     metrics: Arc<ranges::Metrics>,
     retire: Arc<session::TransferControl>,
     initial: Option<reqwest::Response>,
@@ -910,7 +917,7 @@ async fn download_range(
                     reqwest::header::RANGE,
                     format!("bytes={current_offset}-{req_end}"),
                 );
-            if let Some(tag) = expected_validator.as_deref().filter(|tag| tag.starts_with('"')) {
+            if let Some(tag) = version.get().and_then(Option::as_deref).filter(|tag| tag.starts_with('"')) {
                 req = req.header(reqwest::header::IF_RANGE, tag);
             }
             let sent = tokio::select! {
@@ -1033,16 +1040,15 @@ async fn download_range(
             }
             return Err("invalid Content-Range".into());
         }
-        if let Some(expected) = expected_validator.as_ref() {
-            let actual = response
-                .headers()
-                .get(reqwest::header::ETAG)
-                .or_else(|| response.headers().get(reqwest::header::LAST_MODIFIED))
-                .and_then(|v| v.to_str().ok());
-            if let Some(actual_val) = actual {
-                if expected.as_str() != actual_val {
-                    return Err("validator changed".into());
+        let actual = file_version(response.headers());
+        let expected = version.get_or_init(|| actual.clone());
+        if let (Some(expected), Some(actual)) = (expected, &actual) {
+            if expected != actual {
+                if params.skip_probe_active {
+                    eprintln!("[SKIP_PROBE_FALLBACK] slot at {current_offset}: the file's version tag differs between responses; falling back");
+                    return Err(format!("{SKIP_PROBE_FALLBACK_PREFIX}validator_changed"));
                 }
+                return Err("validator changed".into());
             }
         }
         let mut stream = response.bytes_stream();
@@ -1258,12 +1264,31 @@ async fn download_single(
             .and_then(|v| v.to_str())
             .unwrap_or("download")
     ));
+    let mut record = stream_record::Record::open(&part)?;
+    let result = stream_to_part(client, params, request_headers, destination, &part, &mut record, initial).await;
+    match &result {
+        Ok(_) => record.finish(),
+        Err(_) => record.save(),
+    }
+    result
+}
+
+async fn stream_to_part(
+    client: &Client,
+    params: &DownloadParams,
+    request_headers: &HeaderMap,
+    destination: &Path,
+    part: &Path,
+    record: &mut stream_record::Record,
+    initial: Option<reqwest::Response>,
+) -> Result<SingleOutcome, String> {
     let mut transform = params.transform.as_ref().map(TransformSpec::cipher).transpose()?;
     let mut backoff = Backoff::default();
     // The probe's response streams from byte 0, so it is only usable when
     // there is no partial file to resume.
     let mut initial = initial;
-    for attempt in 0..=params.max_retries {
+    // One more round than the retries allow, for starting over when the file changed.
+    for attempt in 0..=params.max_retries + 1 {
         params.check_control()?;
         let offset = fs::metadata(&part).await.map(|v| v.len()).unwrap_or(0);
         let prefetched = initial.take();
@@ -1276,6 +1301,9 @@ async fn download_single(
             let mut request = client.get(&params.url).headers(request_headers.clone());
             if offset > 0 {
                 request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+                if let Some(tag) = record.if_range() {
+                    request = request.header(reqwest::header::IF_RANGE, tag);
+                }
             }
             match params.interruptible(request.send()).await? {
                 Ok(response) => response,
@@ -1319,6 +1347,14 @@ async fn download_single(
             if !content_range.starts_with(&format!("bytes {offset}-")) {
                 return Err("invalid Content-Range for resumed download".into());
             }
+            if !record.continues(content_range_total(response.headers()), &file_version(response.headers())) {
+                eprintln!("[STREAM_RESTART] the file changed on the server since {offset} bytes were saved; starting over");
+                record.discard()?;
+                continue;
+            }
+        } else {
+            let size = content_range_total(response.headers()).or(response.content_length());
+            record.begin(size, file_version(response.headers()));
         }
         let raw_file = if resumed {
             OpenOptions::new()
@@ -1419,6 +1455,7 @@ async fn download_single(
                     if last_report.elapsed() >= Duration::from_millis(250) {
                         let reported = effective_size.map(|s| total.min(s)).unwrap_or(total);
                         emit_progress(params.transfer_id(), reported, effective_size);
+                        record.save();
                         last_report = Instant::now();
                     }
                     if let Some(expected) = effective_size {
@@ -1786,8 +1823,13 @@ async fn download(
             || (effective_files >= 2
                 && size <= BATCH_SINGLE_STREAM_MAX_BYTES
                 && (params.max_segments / effective_files <= 1 || queued_bytes > size.saturating_mul(2)));
+        // Continue a partial the way it was started, or its progress is lost.
+        let partial = stream_record::partial(&part_path);
+        let keep_stream = partial == stream_record::Partial::Stream && size <= BATCH_SINGLE_STREAM_MAX_BYTES;
         let use_ranges = probe.ranges
-            && (params.max_range_bytes.is_some_and(|n| n > 0)
+            && !keep_stream
+            && (partial == stream_record::Partial::Segmented
+                || params.max_range_bytes.is_some_and(|n| n > 0)
                 || (size > params.min_segment_size && !batch_saturated));
         if batch_saturated && probe.ranges && size > params.min_segment_size {
             range_policy::decision(
@@ -1836,14 +1878,16 @@ async fn download(
         let cap = link.cap();
         let (dest_file, unbuffered, allocated_size) =
             writer::open_part_file(&part_path, size, params.transfer_id())?;
-        let identity = probe
-            .validator
-            .as_ref()
-            .filter(|v| !v.starts_with("W/"))
+        let version = checkpoint::FileVersion::default();
+        if !params.skip_probe_active {
+            let _ = version.set(probe.validator.clone());
+        }
+        let identity = checkpoint::strong(&probe.validator)
             .or(params.checksum.as_ref())
             .map(|v| format!("{size}:{v}"))
             .unwrap_or_else(|| format!("{size}:{}", params.relative_path));
-        let journal = checkpoint::Journal::open(journal_path.clone(), &dest_file, size, identity);
+        let journal = checkpoint::Journal::open(journal_path.clone(), &dest_file, size, identity)
+            .follow(version.clone());
         let preexisting_journal = journal.completed() > 0;
         let remaining = size.saturating_sub(journal.completed());
         let worthwhile = remaining.div_ceil(MIN_INITIAL_RANGE).max(1) as usize;
@@ -1911,7 +1955,7 @@ async fn download(
             total_size: size,
             fresh_start: !preexisting_journal,
             pending,
-            validator: probe.validator,
+            version,
             initial: probe_stream,
             sink: writer_tx,
             hold: &hold,
@@ -2046,10 +2090,13 @@ async fn download(
             (bytes, String::new(), None, None)
         };
         finalize_completed_file(&part_path, &destination, &params)?;
-        if journal_written || preexisting_journal {
-            if let Err(error) = fs::remove_file(&journal_path).await {
-                if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("[CHECKPOINT_CLEANUP] {error}");
+        if journal_written || has_partial_state {
+            // The .tmp is left when an earlier helper was stopped during a save.
+            for stale in [journal_path.clone(), journal_path.with_extension("json.tmp")] {
+                if let Err(error) = fs::remove_file(&stale).await {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        eprintln!("[CHECKPOINT_CLEANUP] {}: {error}", stale.display());
+                    }
                 }
             }
         }
@@ -2496,6 +2543,13 @@ async fn async_main() {
                 session::emit(&match result {
                     Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
                     Err(message) => error_response(request.id, "EXPLORE_GBDT_FAILED", &message),
+                });
+            }
+            "explore_pick" => {
+                let result = explore_pick::handle_request(&request.params);
+                session::emit(&match result {
+                    Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
+                    Err(message) => error_response(request.id, "EXPLORE_PICK_FAILED", &message),
                 });
             }
             "dom_clean" => {

@@ -26,7 +26,7 @@ pub struct RustControlPlane {
     data_dir: PathBuf,
     _instance_lock: Option<EngineInstanceLock>,
     store: RwLock<Option<Arc<RustTaskStore>>>,
-    direct: super::direct_transfer::RustDirectTransferHost,
+    pub(super) direct: super::direct_transfer::RustDirectTransferHost,
     cnl: CnlServer,
     aria2: Aria2Server,
     tutorial_demo: TutorialDemoServer,
@@ -34,6 +34,8 @@ pub struct RustControlPlane {
     dev_log: Arc<DevLogSink>,
     livewire: Option<Arc<LiveWireHub>>,
     disk_ledger: Arc<DiskLedger>,
+    /// Why the data cannot be used at all, in words for the person using MossDL.
+    startup_problem: Option<String>,
 }
 
 impl RustControlPlane {
@@ -65,72 +67,7 @@ impl RustControlPlane {
     ) -> Self {
         let dev_log = Arc::new(DevLogSink::new(&data_dir));
         let db_path = data_dir.join("downloads.sqlite3");
-        let (instance_lock, store) = match RustTaskStore::check_schema_status(&db_path) {
-            Ok(SchemaStatus::Ready { version }) => match EngineInstanceLock::acquire_in_dir(&data_dir) {
-                Ok(lock) => match RustTaskStore::open(&db_path) {
-                    Ok(st) => {
-                        match st.recover_on_startup() {
-                            Ok(rep) => {
-                                if rep.any_db_mutations() || rep.removed_partial_files > 0 || rep.cleaned_stray_temps > 0 {
-                                    let msg = format!(
-                                        "Startup recovery: cleared={}, paused={}, reset_missing={}, leases={}, removed_parts={}, stray_temps={}",
-                                        rep.cleared_tasks, rep.paused_interrupted, rep.reset_missing_partials,
-                                        rep.released_leases, rep.removed_partial_files, rep.cleaned_stray_temps
-                                    );
-                                    eprintln!("[ControlPlane] {msg}");
-                                    dev_log.record("INFO", "control_plane", "cp:recovery", &msg, None, None, None, Some(json!({
-                                        "cleared_tasks": rep.cleared_tasks,
-                                        "paused_interrupted": rep.paused_interrupted,
-                                        "reset_missing_partials": rep.reset_missing_partials,
-                                        "released_leases": rep.released_leases,
-                                        "removed_partial_files": rep.removed_partial_files,
-                                        "cleaned_stray_temps": rep.cleaned_stray_temps,
-                                    })), None);
-                                }
-                            }
-                            Err(err) => {
-                                eprintln!("[ControlPlane] Startup recovery warning: {err}");
-                                dev_log.record("WARN", "control_plane", "cp:recovery", &format!("Startup recovery warning: {err}"), None, None, None, None, None);
-                            }
-                        }
-                        let ready_msg = format!("Ready (schema v{version}, db={})", db_path.display());
-                        eprintln!("[ControlPlane] {ready_msg}");
-                        dev_log.record("INFO", "control_plane", "cp:startup", &ready_msg, None, None, None, Some(json!({ "schema_version": version })), None);
-                        (Some(lock), Some(st))
-                    }
-                    Err(err) => {
-                        eprintln!("[ControlPlane] SQLite open failed: {err}");
-                        dev_log.record("ERROR", "control_plane", "cp:startup", &format!("SQLite open failed: {err}"), None, None, None, None, None);
-                        (None, None)
-                    }
-                },
-                Err(err) => {
-                    eprintln!("[ControlPlane] Instance lock unavailable: {err}");
-                    dev_log.record("WARN", "control_plane", "cp:startup", &format!("Instance lock unavailable: {err}"), None, None, None, None, None);
-                    (None, None)
-                }
-            },
-            Ok(SchemaStatus::Missing) => {
-                eprintln!("[ControlPlane] DB missing — deferring bootstrap to Python");
-                dev_log.record("INFO", "control_plane", "cp:startup", "DB missing — deferring bootstrap to Python", None, None, None, None, None);
-                (None, None)
-            }
-            Ok(SchemaStatus::NeedsMigration { version }) => {
-                if let Ok(Some(bak)) = RustTaskStore::snapshot_before_migration(&db_path, version) {
-                    eprintln!("[ControlPlane] Saved pre-migration DB snapshot: {}", bak.display());
-                    dev_log.record("INFO", "control_plane", "cp:backup", "Saved pre-migration DB snapshot", None, None, None, Some(json!({ "from_version": version, "backup": bak.display().to_string() })), None);
-                }
-                let msg = format!("Schema v{version} needs migration — deferring to Python");
-                eprintln!("[ControlPlane] {msg}");
-                dev_log.record("INFO", "control_plane", "cp:startup", &msg, None, None, None, Some(json!({ "schema_version": version })), None);
-                (None, None)
-            }
-            Err(err) => {
-                eprintln!("[ControlPlane] Schema probe failed: {err} — deferring to Python");
-                dev_log.record("WARN", "control_plane", "cp:startup", &format!("Schema probe failed: {err} — deferring to Python"), None, None, None, None, None);
-                (None, None)
-            }
-        };
+        let (instance_lock, store, startup_problem) = super::startup::open_store(&data_dir, &db_path, &dev_log);
 
         let cnl = CnlServer::new_with_runtime(DEFAULT_CNL_HOST, cnl_port, on_cnl_batch, runtime_handle);
         let aria2 = Aria2Server::new(db_path.clone());
@@ -197,6 +134,7 @@ impl RustControlPlane {
         Self {
             data_dir,
             _instance_lock: instance_lock,
+            startup_problem,
             store: RwLock::new(store.map(Arc::new)),
             direct,
             cnl,
@@ -221,7 +159,43 @@ impl RustControlPlane {
     pub fn disk_ledger(&self) -> &DiskLedger { &self.disk_ledger }
     pub fn is_store_ready(&self) -> bool { self.store.read().map(|g| g.is_some()).unwrap_or(false) }
     pub fn owns_instance_lock(&self) -> bool { self._instance_lock.is_some() }
-    pub fn needs_eager_python(&self) -> bool { !self.is_store_ready() }
+    pub fn needs_eager_python(&self) -> bool { !self.is_store_ready() && self.startup_problem.is_none() }
+    /// The clipboard watcher runs in the engine, so the engine has to stay awake for it.
+    pub fn watches_clipboard(&self) -> bool {
+        cfg!(windows)
+            && matches!(self.store(), Ok(Some(store)) if store.flag("clipboard_watcher_enabled").unwrap_or(false))
+    }
+    pub(super) fn store(&self) -> Result<Option<Arc<RustTaskStore>>, String> {
+        Ok(self.store.read().map_err(|_| "store poisoned")?.clone())
+    }
+
+    /// The engine process is gone. Pause what it was running; with `no_successor`, also fail its extractions.
+    pub fn engine_stopped(&self, no_successor: bool) {
+        let result = self.store().and_then(|store| match store {
+            Some(store) => Ok((
+                store.pause_engine_tasks()?,
+                if no_successor { store.fail_engine_archive_jobs()? } else { 0 },
+            )),
+            None => Ok((0, 0)),
+        });
+        let (level, message) = match result {
+            Ok((0, 0)) => return,
+            Ok((tasks, jobs)) => ("WARN", format!("Engine stopped: paused {tasks} download(s), failed {jobs} extraction(s)")),
+            Err(err) => ("ERROR", format!("Could not recover after the engine stopped: {err}")),
+        };
+        self.dev_log.record(level, "control_plane", "cp:recovery", &message, None, None, None, None, None);
+    }
+
+    /// "Clear completed when closing" for the native side, which is all there is while the engine sleeps.
+    pub fn clear_on_exit(&self) {
+        let cleared = self.store().and_then(|store| match store {
+            Some(store) if store.get_settings()?["general"]["clearOnExit"] == true => store.clear_completed_tasks(),
+            _ => Ok(Vec::new()),
+        });
+        if let Err(err) = cleared {
+            self.dev_log.record("ERROR", "control_plane", "cp:exit", &format!("Clear on exit failed: {err}"), None, None, None, None, None);
+        }
+    }
 
     /// Attach `RustTaskStore` after Python finishes creating/migrating schema v8.
     pub fn try_attach_store(&self) -> bool {
@@ -256,12 +230,7 @@ impl RustControlPlane {
         let _ = self.try_attach_store();
         let guard = self.store.read().map_err(|_| "store rwlock poisoned".to_string())?;
         if let Some(ref st) = *guard {
-            st.ingest_cnl_batch(
-                &batch.urls,
-                batch.package.as_deref(),
-                batch.source_url.as_deref(),
-                &batch.passwords,
-            )
+            st.ingest_cnl_batch(batch)
         } else {
             Err("control-plane store not ready for CNL batch ingestion".to_string())
         }
@@ -273,6 +242,12 @@ impl RustControlPlane {
         }
         if let Some(cnl_res) = self.try_handle_cnl(method, params, python_running) {
             return Ok(RouteDecision::Handled(cnl_res));
+        }
+        if let Some(problem) = &self.startup_problem {
+            // Every engine start would fail the same way, so say why instead of trying each time.
+            if !matches!(method, "log_event" | "logs_query" | "logs_clear" | "livewire_status" | "livewire_save_bundle") {
+                return Err(problem.clone());
+            }
         }
         match method {
             "aria2_status" => return Ok(RouteDecision::Handled(self.aria2.status())),
@@ -288,6 +263,24 @@ impl RustControlPlane {
             "livewire_status" | "livewire_save_bundle" | "log_event" | "logs_query" | "logs_clear" => {
                 if let Some(log_res) = self.try_handle_logs(method, params) {
                     return Ok(RouteDecision::Handled(log_res));
+                }
+            }
+            "check_destination_collision" => {
+                return Ok(RouteDecision::Handled(check_destination_collision_native(params)));
+            }
+            "history_list" | "history_clear" => {
+                let guard = self.store.read().map_err(|_| "store poisoned")?;
+                if let Some(store) = guard.as_ref() {
+                    if method == "history_list" {
+                        let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(2000) as usize;
+                        return Ok(RouteDecision::Handled(Value::Array(store.list_history(limit)?)));
+                    }
+                    let task_ids: Option<Vec<String>> = params
+                        .get("task_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect());
+                    let removed = store.clear_history(task_ids.as_deref())?;
+                    return Ok(RouteDecision::Handled(json!({ "removed": removed })));
                 }
             }
             _ => {}
@@ -373,10 +366,12 @@ impl RustControlPlane {
             }
             "ack_event" | "event_acknowledge" => {
                 if let Some(eid) = params.get("id").or_else(|| params.get("event_id")).and_then(Value::as_i64) {
+                    store.acknowledge_events(&[eid])?;
                     return Ok(RouteDecision::Handled(json!({ "acknowledged": eid })));
                 }
                 if let Some(arr) = params.get("event_ids").and_then(Value::as_array) {
                     let ids: Vec<i64> = arr.iter().filter_map(Value::as_i64).collect();
+                    store.acknowledge_events(&ids)?;
                     return Ok(RouteDecision::Handled(json!({ "acknowledged": ids })));
                 }
                 Err("event id is required".into())
@@ -384,6 +379,11 @@ impl RustControlPlane {
             "get_settings" | "ui_settings_get" => Ok(RouteDecision::Handled(store.get_settings()?)),
             "update_settings" | "ui_settings_update" => {
                 let patch = params.get("settings").unwrap_or(params);
+                if patch_changes_route(patch) {
+                    // Only the engine can validate and activate a route. Storing the setting
+                    // here would show a proxy as on while downloads still went out directly.
+                    return Ok(RouteDecision::ForwardToPython { reason: "route_change_requires_python" });
+                }
                 let updated = store.update_settings(patch)?;
                 self.sync_cnl_from_patch(patch);
                 Ok(RouteDecision::Handled(updated))
@@ -405,6 +405,14 @@ impl RustControlPlane {
                     }
                 }
                 Ok(RouteDecision::Handled(val))
+            }
+            "list_tasks" => Ok(RouteDecision::Handled(Value::Array(store.list_tasks()?))),
+            "clear_completed_tasks" => {
+                let ids = store.clear_completed_tasks()?;
+                Ok(RouteDecision::Handled(json!({
+                    "deleted": ids.len(),
+                    "affected_ids": ids,
+                })))
             }
             "list_queues" => Ok(RouteDecision::Handled(Value::Array(store.list_queues()?))),
             "list_archive_jobs" => Ok(RouteDecision::Handled(Value::Array(
@@ -461,14 +469,32 @@ impl RustControlPlane {
             }
             "set_task_options" => {
                 let obj = params.as_object();
-                let only_rename = obj.is_some_and(|m| {
-                    m.contains_key("display_name")
-                        && m.keys().all(|k| matches!(k.as_str(), "id" | "display_name" | "expected_revision"))
+                let supported = obj.is_some_and(|m| {
+                    m.contains_key("id")
+                        && m.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "id"
+                                    | "display_name"
+                                    | "priority"
+                                    | "queue_id"
+                                    | "queue_order"
+                                    | "scheduled_at"
+                                    | "category"
+                                    | "duplicate_strategy"
+                                    | "expected_revision"
+                            )
+                        })
                 });
-                if only_rename {
+                if let (true, Some(m)) = (supported, obj) {
                     let id = params.get("id").and_then(Value::as_str).ok_or("task id is required")?;
-                    let name = params.get("display_name").and_then(Value::as_str).ok_or("display_name is required")?;
-                    escalate_if_active(method, store.rename_idle_task(id, name))
+                    if m.contains_key("display_name") && store.get_task(id)?.is_some_and(|t| {
+                        t["state"] == "completed" && t["destination"].as_str().is_some_and(|d| Path::new(d).is_file())
+                    }) {
+                        // The engine also renames the file.
+                        return Ok(RouteDecision::ForwardToPython { reason: "renames_finished_file" });
+                    }
+                    escalate_if_active(method, store.update_idle_task_options(id, m))
                 } else {
                     Ok(RouteDecision::ForwardToPython { reason: "requires_python_engine" })
                 }
@@ -700,11 +726,11 @@ impl RustControlPlane {
             return Ok(RouteDecision::Handled(json!({ "affected_ids": [], "skipped": [{ "id": "", "reason": "no task id specified" }] })));
         };
 
-        let mut snapshots: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+        let mut snapshots: std::collections::HashMap<String, (Value, Vec<(PathBuf, bool)>)> = std::collections::HashMap::new();
         if delete_files {
             for id in &ids {
                 if let Ok(Some(task)) = store.get_task(id) {
-                    snapshots.insert(id.clone(), task);
+                    snapshots.insert(id.clone(), (task, store.task_files(id)?));
                 }
             }
         }
@@ -717,8 +743,8 @@ impl RustControlPlane {
                 if delete_files && !deleted_ids.is_empty() {
                     let mut paths_to_remove: Vec<PathBuf> = Vec::new();
                     for id in &deleted_ids {
-                        if let Some(task) = snapshots.get(id) {
-                            collect_task_disk_paths(task, download_root.as_deref(), &mut paths_to_remove);
+                        if let Some((task, records)) = snapshots.get(id) {
+                            collect_task_disk_paths(task, records, download_root.as_deref(), &mut paths_to_remove);
                         }
                     }
                     match win_fs::recycle_or_delete_paths(&paths_to_remove, to_recycle_bin) {
@@ -772,7 +798,13 @@ impl RustControlPlane {
     }
 }
 
-fn safe_join_rel(base: &Path, rel: &str) -> Option<PathBuf> {
+fn patch_changes_route(patch: &Value) -> bool {
+    [("network", "proxy"), ("network", "proxyAddr"), ("routes", "activeLocation"), ("routes", "routeType")]
+        .iter()
+        .any(|(section, key)| patch.get(section).and_then(|s| s.get(key)).is_some())
+}
+
+pub(crate) fn safe_join_rel(base: &Path, rel: &str) -> Option<PathBuf> {
     let rp = Path::new(rel.trim());
     if rp.as_os_str().is_empty() {
         return None;
@@ -843,32 +875,29 @@ fn collect_completed_task_paths(store: &RustTaskStore) -> Result<Vec<(String, Pa
     Ok(out)
 }
 
-fn collect_task_disk_paths(task: &Value, download_root: Option<&Path>, out: &mut Vec<PathBuf>) {
-    const SIDECARS: &[&str] = &[
-        ".part",
-        ".part.ranges.json",
-        ".part.ranges.json.tmp",
-        ".ranges.json",
-        ".ranges.json.tmp",
-        ".tmp",
-        ".partial",
-        ".aria2",
-        ".crdownload",
-    ];
+/// Partials of the task, plus finished files it created. An unfinished task without records
+/// may share its name with a file that belongs to the user or another task, so that file stays.
+fn collect_task_disk_paths(task: &Value, records: &[(PathBuf, bool)], download_root: Option<&Path>, out: &mut Vec<PathBuf>) {
+    let finals_by_name = records.is_empty() && task.get("state").and_then(Value::as_str) == Some("completed");
     let safe_join = safe_join_rel;
+    // Provider paths may name only a folder (or "."). Other files can live there, so
+    // directories are never deletion targets; this matches Python's file-only cleanup.
+    let is_deletable = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_dir());
     let push_with_sidecars = |target: PathBuf, out: &mut Vec<PathBuf>| {
         if let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) {
-            for suffix in SIDECARS {
+            for suffix in super::recovery::PARTIAL_SUFFIXES {
                 let sidecar = target.with_file_name(format!("{name}{suffix}"));
-                if std::fs::symlink_metadata(&sidecar).is_ok() {
+                if is_deletable(&sidecar) {
                     out.push(sidecar);
                 }
             }
         }
-        if std::fs::symlink_metadata(&target).is_ok() {
+        if finals_by_name && is_deletable(&target) {
             out.push(target);
         }
     };
+
+    out.extend(records.iter().filter(|(path, created)| *created && is_deletable(path)).map(|(path, _)| path.clone()));
 
     let dest_str = task.get("destination").and_then(Value::as_str).unwrap_or("").trim();
     if dest_str.is_empty() {
@@ -961,6 +990,64 @@ fn add_task_requires_python(params: &Value) -> bool {
         return true;
     }
     false
+}
+
+fn check_destination_collision_native(params: &Value) -> Value {
+    let dest_str = params
+        .get("destination")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let filename = params
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if dest_str.is_empty() || filename.is_empty() {
+        return json!({
+            "exists": false,
+            "primary_exists": false,
+            "suggested_name": Value::Null,
+            "existing_items": [],
+        });
+    }
+    let dest = PathBuf::from(dest_str);
+    let target = dest.join(filename);
+    let primary_exists = target.exists();
+    let mut existing_items: Vec<Value> = Vec::new();
+    if let Some(items) = params.get("items").and_then(Value::as_array) {
+        for it in items.iter().filter_map(Value::as_str) {
+            if !it.is_empty() && dest.join(it).exists() {
+                existing_items.push(json!(it));
+            }
+        }
+    }
+    let exists = primary_exists || !existing_items.is_empty();
+    let mut suggested_name: Option<String> = None;
+    if exists {
+        let stem = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(filename);
+        let suffix = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|ext| format!(".{ext}"))
+            .unwrap_or_default();
+        for counter in 1..1000 {
+            let candidate_name = format!("{stem} ({counter}){suffix}");
+            if !dest.join(&candidate_name).exists() {
+                suggested_name = Some(candidate_name);
+                break;
+            }
+        }
+    }
+    json!({
+        "exists": exists,
+        "primary_exists": primary_exists,
+        "suggested_name": suggested_name,
+        "existing_items": existing_items,
+    })
 }
 
 fn native_api_info() -> Value {
@@ -1572,26 +1659,11 @@ mod tests {
     }
 
     fn seed_v8_db(dir: &Path) {
-        let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+        let db_path = dir.join("downloads.sqlite3");
+        drop(RustTaskStore::open_or_bootstrap(&db_path).expect("bootstrap v8 schema"));
+        let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
-            "PRAGMA user_version = 8;\
-             CREATE TABLE settings(key TEXT PRIMARY KEY, value_json TEXT, updated_at REAL);\
-             CREATE TABLE queues(id TEXT PRIMARY KEY, name TEXT, enabled INTEGER, paused INTEGER, max_active INTEGER, start_hour INTEGER, end_hour INTEGER, created_at REAL, updated_at REAL);\
-             CREATE TABLE tasks(id TEXT PRIMARY KEY, source_url TEXT, display_name TEXT, destination TEXT, state TEXT, queue_id TEXT, priority INTEGER, queue_order INTEGER, revision INTEGER, created_at REAL, updated_at REAL, request_headers_json TEXT, alternates_json TEXT, user_challenge_json TEXT, selection_json TEXT, integrity_json TEXT, stage_detail_json TEXT, stage_history_json TEXT, resolved_json TEXT, browser_context_json TEXT);\
-             CREATE TABLE link_grabber(id TEXT PRIMARY KEY, url TEXT, normalized_url TEXT, source TEXT, source_context TEXT, state TEXT, provider_id TEXT, title TEXT, error TEXT, selected INTEGER, created_at REAL, updated_at REAL);\
-             CREATE TABLE provider_accounts(id TEXT PRIMARY KEY, provider_id TEXT, enabled INTEGER, config_json TEXT, health_json TEXT, scope_json TEXT);\
-             CREATE TABLE route_profiles(id TEXT PRIMARY KEY, config_json TEXT);\
-             CREATE TABLE bandwidth_profiles(id TEXT PRIMARY KEY, scope TEXT, name TEXT, enabled INTEGER, windows_json TEXT);\
-             CREATE TABLE notification_sinks(id TEXT PRIMARY KEY, enabled INTEGER, event_types_json TEXT, endpoint TEXT);\
-             CREATE TABLE plugin_health(plugin_id TEXT PRIMARY KEY, enabled INTEGER, quarantined INTEGER);\
-             CREATE TABLE provider_health_snapshots(provider_id TEXT PRIMARY KEY, failure_categories_json TEXT, quarantined INTEGER);\
-             CREATE TABLE archive_jobs(id TEXT PRIMARY KEY, task_id TEXT, state TEXT, updated_at REAL);\
-             CREATE TABLE capture_batches(batch_id TEXT PRIMARY KEY, request_id TEXT, protocol_version TEXT, extension_origin TEXT, page_origin TEXT, page_url TEXT, session_ref TEXT, candidates_json TEXT, state TEXT, acknowledged INTEGER, imported_task_ids_json TEXT, created_at REAL, updated_at REAL);\
-             CREATE TABLE event_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT, task_id TEXT, payload_json TEXT, dedupe_key TEXT, created_at REAL, published_at REAL);\
-             CREATE TABLE download_history(task_id TEXT PRIMARY KEY, finished_at REAL NOT NULL, record_json TEXT NOT NULL);\
-             CREATE TABLE captcha_challenges(id TEXT PRIMARY KEY, task_id TEXT);\
-             CREATE TABLE resolution_cache(source_url TEXT PRIMARY KEY);\
-             INSERT INTO tasks(id,source_url,display_name,destination,state,queue_id,priority,queue_order,revision,created_at,updated_at) VALUES ('idle-1','https://example.com/a.zip','a.zip','/tmp/a.zip','paused','default',0,0,1,1.0,1.0),('active-1','https://example.com/b.zip','b.zip','/tmp/b.zip','downloading','default',0,1,1,1.0,1.0);",
+            "INSERT INTO tasks(id,source_url,display_name,destination,state,queue_id,priority,queue_order,revision,created_at,updated_at) VALUES ('idle-1','https://example.com/a.zip','a.zip','/tmp/a.zip','paused','default',0,0,1,1.0,1.0),('active-1','https://example.com/b.zip','b.zip','/tmp/b.zip','downloading','default',0,1,1,1.0,1.0);",
         ).unwrap();
     }
 
@@ -1620,6 +1692,11 @@ mod tests {
         let dir = temp_dir("escalate");
         seed_v8_db(&dir);
         let cp = make_cp(dir.clone());
+        // Mark active-1 as downloading *after* startup recovery (which pauses interrupted tasks).
+        Connection::open(dir.join("downloads.sqlite3"))
+            .unwrap()
+            .execute("UPDATE tasks SET state = 'downloading' WHERE id = 'active-1'", [])
+            .unwrap();
         assert_eq!(cp.try_handle_native("add_url", &json!({"url":"https://x.com"}), false).unwrap(), RouteDecision::ForwardToPython { reason: "requires_python_engine" });
         assert_eq!(cp.try_handle_native("explore_fetch", &json!({}), false).unwrap(), RouteDecision::ForwardToPython { reason: "requires_python_engine" });
         assert_eq!(cp.try_handle_native("pause_task", &json!({"id":"active-1"}), false).unwrap(), RouteDecision::ForwardToPython { reason: "active_task_mutation" });
@@ -1652,13 +1729,17 @@ mod tests {
 
         let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
         conn.execute(
-            "UPDATE tasks SET destination = ?1 WHERE id = 'idle-1'",
+            "UPDATE tasks SET state = 'completed', destination = ?1 WHERE id = 'idle-1'",
             [dl_dir.to_string_lossy().as_ref()],
         )
         .unwrap();
         drop(conn);
 
         let cp = make_cp(dir.clone());
+        Connection::open(dir.join("downloads.sqlite3"))
+            .unwrap()
+            .execute("UPDATE tasks SET state = 'downloading' WHERE id = 'active-1'", [])
+            .unwrap();
         let dir_res = cp.try_handle_native("get_download_directory", &json!({}), false).unwrap();
         match dir_res {
             RouteDecision::Handled(v) => {
@@ -1687,6 +1768,102 @@ mod tests {
         }
         assert!(!artifact.exists());
         assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn delete_with_resolved(label: &str, resolved: Value) -> (PathBuf, PathBuf) {
+        let dir = temp_dir(label);
+        seed_v8_db(&dir);
+        let root = dir.join("downloads");
+        std::fs::create_dir_all(root.join("Album")).unwrap();
+        std::fs::write(root.join("unrelated.txt"), b"keep").unwrap();
+        std::fs::write(root.join("Album").join("mine.bin"), b"task").unwrap();
+        std::fs::write(root.join("Album").join("other.bin"), b"keep").unwrap();
+        Connection::open(dir.join("downloads.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET state = 'completed', destination = ?1, resolved_json = ?2 WHERE id = 'idle-1'",
+                [root.to_string_lossy().as_ref(), resolved.to_string().as_str()],
+            )
+            .unwrap();
+        make_cp(dir.clone())
+            .try_handle_native("delete_task", &json!({"id":"idle-1","delete_files":true,"recycle":false}), false)
+            .unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn delete_never_removes_the_download_root() {
+        for rel in [".", "./", "Album/."] {
+            let (dir, root) = delete_with_resolved("delete_root", json!([{"relative_path": rel, "display_name": "mine.bin"}]));
+            assert!(root.join("unrelated.txt").exists(), "relative_path {rel:?} removed the download root");
+            assert!(root.join("Album").join("other.bin").exists(), "relative_path {rel:?} removed a sibling file");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn route_changes_always_reach_the_engine() {
+        let dir = temp_dir("route_patch");
+        seed_v8_db(&dir);
+        let cp = make_cp(dir.clone());
+        for patch in [
+            json!({"network": {"proxy": true}}),
+            json!({"network": {"proxyAddr": "127.0.0.1:8080"}}),
+            json!({"routes": {"activeLocation": "direct"}}),
+            json!({"routes": {"routeType": "SOCKS5"}}),
+        ] {
+            assert_eq!(
+                cp.try_handle_native("ui_settings_update", &json!({"settings": patch}), false).unwrap(),
+                RouteDecision::ForwardToPython { reason: "route_change_requires_python" }
+            );
+        }
+        let RouteDecision::Handled(settings) = cp.try_handle_native("get_settings", &json!({}), false).unwrap() else { panic!("settings are native") };
+        assert_eq!(settings["network"]["proxy"], false, "an unapplied proxy must not look saved");
+        assert!(matches!(cp.try_handle_native("ui_settings_update", &json!({"settings": {"network": {"connectionsPerFile": 4}}}), false).unwrap(), RouteDecision::Handled(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_only_removes_finished_files_the_task_created() {
+        // (state, recorded as created) -> the file named like the task survives
+        for (state, record, survives) in [
+            ("paused", None, true),
+            ("completed", Some(false), true),
+            ("completed", Some(true), false),
+            ("completed", None, false),
+        ] {
+            let dir = temp_dir("delete_owned");
+            seed_v8_db(&dir);
+            let root = dir.join("downloads");
+            std::fs::create_dir_all(&root).unwrap();
+            for name in ["a.zip", "a.zip.part", "a.zip.crdownload"] {
+                std::fs::write(root.join(name), b"x").unwrap();
+            }
+            let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+            conn.execute("UPDATE tasks SET state = ?1, destination = ?2 WHERE id = 'idle-1'", [state, root.to_string_lossy().as_ref()]).unwrap();
+            if let Some(created) = record {
+                conn.execute(
+                    "INSERT INTO task_files(task_id, path, created) VALUES ('idle-1', ?1, ?2)",
+                    rusqlite::params![root.join("a.zip").to_string_lossy().as_ref(), created],
+                ).unwrap();
+            }
+            drop(conn);
+            make_cp(dir.clone())
+                .try_handle_native("delete_task", &json!({"id":"idle-1","delete_files":true,"recycle":false}), false)
+                .unwrap();
+            assert_eq!(root.join("a.zip").exists(), survives, "{state} {record:?}");
+            assert!(!root.join("a.zip.part").exists(), "{state} {record:?}");
+            assert!(root.join("a.zip.crdownload").exists(), "a browser's partial was removed");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn delete_with_folder_only_path_keeps_other_files_in_that_folder() {
+        let (dir, root) = delete_with_resolved("delete_folder", json!([{"relative_path": "Album", "display_name": "mine.bin"}]));
+        assert!(!root.join("Album").join("mine.bin").exists());
+        assert!(root.join("Album").join("other.bin").exists(), "a sibling file was removed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1812,11 +1989,11 @@ mod tests {
             other => panic!("expected Handled, got {other:?}"),
         }
 
-        // Still escalates when Python is running.
-        assert_eq!(
+        // history_list stays native even when Python is running; browser_sessions_list still escalates.
+        assert!(matches!(
             cp.try_handle_native("history_list", &json!({}), true).unwrap(),
-            RouteDecision::ForwardToPython { reason: "python_running" }
-        );
+            RouteDecision::Handled(Value::Array(arr)) if arr.len() == 2
+        ));
         assert_eq!(
             cp.try_handle_native("browser_sessions_list", &json!({}), true).unwrap(),
             RouteDecision::ForwardToPython { reason: "python_running" }
@@ -1956,6 +2133,108 @@ mod tests {
             cp.try_handle_native("camoufox_status", &json!({ "sandbox_dir": "/tmp/mossdl-fresh-1" }), false).unwrap(),
             RouteDecision::ForwardToPython { reason: "sandbox_attach_requires_python" }
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_queue_history_collision_and_options_work_without_waking_python() {
+        let dir = temp_dir("native_wave2");
+        seed_v8_db(&dir);
+        let dl_dir = dir.join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        std::fs::write(dl_dir.join("movie.mp4"), b"abc").unwrap();
+
+        let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks(id,source_url,display_name,destination,state,queue_id,priority,queue_order,revision,created_at,updated_at)
+             VALUES ('done-1','https://example.com/c.bin','c.bin','/tmp','completed','default',0,2,1,1.0,1.0);
+             INSERT INTO download_history(task_id,finished_at,record_json)
+             VALUES ('done-1',1700000000.0,'{\"id\":\"done-1\",\"state\":\"completed\"}'),
+                    ('done-2',1700000001.0,'{\"id\":\"done-2\",\"state\":\"completed\"}');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let cp = make_cp(dir.clone());
+
+        // 1. check_destination_collision works natively even when python_running=true.
+        match cp
+            .try_handle_native(
+                "check_destination_collision",
+                &json!({ "destination": dl_dir.to_string_lossy(), "filename": "movie.mp4" }),
+                true,
+            )
+            .unwrap()
+        {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["exists"], json!(true));
+                assert_eq!(v["primary_exists"], json!(true));
+                assert_eq!(v["suggested_name"], json!("movie (1).mp4"));
+            }
+            other => panic!("expected Handled collision check, got {other:?}"),
+        }
+
+        // 2. history_list and history_clear work natively even when python_running=true.
+        match cp.try_handle_native("history_list", &json!({ "limit": 10 }), true).unwrap() {
+            RouteDecision::Handled(v) => assert_eq!(v.as_array().unwrap().len(), 2),
+            other => panic!("expected Handled history_list, got {other:?}"),
+        }
+        match cp
+            .try_handle_native("history_clear", &json!({ "task_ids": ["done-1"] }), true)
+            .unwrap()
+        {
+            RouteDecision::Handled(v) => assert_eq!(v["removed"], json!(1)),
+            other => panic!("expected Handled history_clear, got {other:?}"),
+        }
+        match cp.try_handle_native("history_clear", &json!({}), true).unwrap() {
+            RouteDecision::Handled(v) => assert_eq!(v["removed"], json!(1)),
+            other => panic!("expected Handled full history_clear, got {other:?}"),
+        }
+
+        // 3. list_tasks & clear_completed_tasks work natively without Python.
+        match cp.try_handle_native("list_tasks", &json!({}), false).unwrap() {
+            RouteDecision::Handled(v) => assert_eq!(v.as_array().unwrap().len(), 3),
+            other => panic!("expected Handled list_tasks, got {other:?}"),
+        }
+        match cp.try_handle_native("clear_completed_tasks", &json!({}), false).unwrap() {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["deleted"], json!(1));
+                assert_eq!(v["affected_ids"], json!(["done-1"]));
+            }
+            other => panic!("expected Handled clear_completed_tasks, got {other:?}"),
+        }
+
+        // 4. Multi-field set_task_options works natively on idle tasks and rejects invalid values.
+        match cp
+            .try_handle_native(
+                "set_task_options",
+                &json!({
+                    "id": "idle-1",
+                    "priority": 5,
+                    "category": "video",
+                    "duplicate_strategy": "rename",
+                    "expected_revision": 1
+                }),
+                false,
+            )
+            .unwrap()
+        {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["priority"], json!(5));
+                assert_eq!(v["category"], json!("video"));
+                assert_eq!(v["duplicate_strategy"], json!("rename"));
+                assert_eq!(v["revision"], json!(2));
+            }
+            other => panic!("expected Handled set_task_options, got {other:?}"),
+        }
+        assert!(cp
+            .try_handle_native(
+                "set_task_options",
+                &json!({ "id": "idle-1", "duplicate_strategy": "bogus" }),
+                false,
+            )
+            .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

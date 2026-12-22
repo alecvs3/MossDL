@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from engine import route_http
 from engine.errors import ProviderMappedError
 
 USER_AGENT = (
@@ -103,7 +104,7 @@ class Session:
 
     def __init__(self, secrets: dict[str, Any] | None = None, timeout: float = 25.0) -> None:
         self.jar = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        self.opener = route_http.opener(urllib.request.HTTPCookieProcessor(self.jar))
         self.timeout = timeout
         self.extra_headers: dict[str, str] = {"User-Agent": USER_AGENT}
         if secrets and secrets.get("cookie"):

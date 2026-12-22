@@ -54,7 +54,7 @@ pub fn build_ui_snapshot(
         .get_setting("ui_settings_revision")?
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let db_ver = store.db_data_version()?;
+    let db_ver = store.sync_external_revisions()?;
 
     let mut result = Map::new();
     result.insert("revision".into(), json!(settings_rev));
@@ -64,7 +64,7 @@ pub fn build_ui_snapshot(
     for sec in requested {
         match sec {
             "tasks" => {
-                let rev = format!("{}:0:{}", store.tasks_revision(), db_ver);
+                let rev = format!("{}:{}", store.tasks_revision(), store.live_progress_revision());
                 check_static_section(
                     "tasks",
                     Value::String(rev),
@@ -76,7 +76,7 @@ pub fn build_ui_snapshot(
                 )?;
             }
             "linkgrabber" => {
-                let rev = format!("{}:{}", store.links_revision(), db_ver);
+                let rev = format!("{}", store.links_revision());
                 check_static_section(
                     "linkgrabber",
                     Value::String(rev),

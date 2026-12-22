@@ -187,7 +187,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
         else:
             print(f"Routing checks for {len(changed)} changed file(s)...", flush=True)
             selected: list[CheckSpec] = [root_hygiene]
-            touched_py = any(p.startswith(("engine/", "tests/")) and p.endswith(".py") for p in changed)
+            touched_py = any(p.startswith(("engine/", "tests/", "benchmark/explore_corpus/")) and p.endswith(".py") for p in changed)
             touched_fe = any(p.startswith(("src/", "i18n/")) or (p.startswith("tests/") and p.endswith((".ts", ".mjs"))) for p in changed)
             touched_rust = any(p.startswith("src-tauri/") for p in changed)
             touched_ext = any(p.startswith("browser_extension/") for p in changed)
@@ -211,7 +211,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
                     and not p.startswith(("tests/canary/vcr/", "tests/chaos/"))
                     and (ROOT / p).is_file()
                 ]
-                touched_engine = any(p.startswith("engine/") for p in changed)
+                touched_engine = any(p.startswith(("engine/", "benchmark/explore_corpus/")) for p in changed)
                 selected.append(contract_scanner)
                 if changed_test_mods and not touched_engine and not touched_shared:
                     selected.append(CheckSpec(

@@ -53,7 +53,7 @@ pub struct Run<'a> {
     pub total_size: u64,
     pub fresh_start: bool,
     pub pending: Vec<(u64, u64)>,
-    pub validator: Option<String>,
+    pub version: super::checkpoint::FileVersion,
     pub initial: Option<Response>,
     pub sink: writer::Sink,
     pub hold: &'a writer::Hold,
@@ -94,7 +94,7 @@ impl Run<'_> {
             total_size,
             fresh_start,
             pending,
-            validator,
+            version,
             mut initial,
             sink,
             hold,
@@ -110,7 +110,6 @@ impl Run<'_> {
         let transfer = params.transfer_id();
         let remaining: u64 = pending.iter().map(|&(a, b)| b - a + 1).sum();
         let scheduler = Arc::new(RangeScheduler::new(&[], planner::MIB));
-        let validator = validator.map(Arc::new);
         let metrics = Arc::new(Metrics::default());
 
         // Seed policy warm RTT from host history if available.
@@ -374,7 +373,7 @@ impl Run<'_> {
                     let params = params.clone();
                     let req_headers = request_headers.clone();
                     let sink = sink.clone();
-                    let validator = validator.clone();
+                    let version = version.clone();
                     let metrics = metrics.clone();
                     let prefetched = if first == 0 { initial.take() } else { None };
                     let range_scheduler = scheduler.clone();
@@ -388,7 +387,7 @@ impl Run<'_> {
                             sink,
                             trackers,
                             range_scheduler,
-                            validator,
+                            version,
                             metrics,
                             retire,
                             prefetched,
@@ -518,7 +517,7 @@ impl Run<'_> {
                                     let params = params.clone();
                                     let req_headers = request_headers.clone();
                                     let sink = sink.clone();
-                                    let validator = validator.clone();
+                                    let version = version.clone();
                                     let metrics = metrics.clone();
                                     let range_scheduler = scheduler.clone();
                                     let worker_link = link.clone();
@@ -531,7 +530,7 @@ impl Run<'_> {
                                             sink,
                                             trackers,
                                             range_scheduler,
-                                            validator,
+                                            version,
                                             metrics,
                                             retire,
                                             None,

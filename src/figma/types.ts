@@ -143,6 +143,8 @@ export interface ArchiveDownloadOptions {
   referrer?: string;
   pageUrl?: string;
   passwordHints?: string[];
+  /** Same file elsewhere, tried in order if the first link is dead. */
+  alternateUrls?: string[];
 }
 
 export interface AppSettings {
@@ -177,6 +179,7 @@ export interface AppSettings {
   mediaSubtitles?: "off" | "embed" | "sidecar";
   mediaSubtitleLang?: string;
   mediaEmbedMetadata?: boolean;
+  mediaSkipSponsors?: boolean;
   mediaPlaylist?: "single" | "all";
   mediaFfmpegPath?: string;
   mediaCookiesBrowser?: string;
@@ -667,6 +670,15 @@ export function quotaSignal(d: Download): string | null {
   return null;
 }
 
+export function downloadDuplicateKey(d: Download): string {
+  const fp = (d as { source_fingerprint?: string }).source_fingerprint;
+  const base = fp || `${d.url}|${d.size}`;
+  const part = d.packagePartNumber != null ? `p:${d.packagePartNumber}` : "";
+  const sel = d.selectedItemIds?.length ? `s:${[...d.selectedItemIds].sort().join(",")}` : "";
+  const name = d.name ? `n:${d.name.trim().toLowerCase()}` : "";
+  return [base, part, sel, name].filter(Boolean).join("|");
+}
+
 /**
  * Real CAPTCHA challenges only: the engine pending list, plus needs_user tasks
  * whose engine-recorded challenge carries a real id. Never synthesizes an id
@@ -686,6 +698,7 @@ export function collectPendingChallenges(
   }
   for (const task of tasks) {
     if (!(task.status === "needs_user" || task.rawState === "needs_user")) continue;
+    if (task.user_action === "disk_space" || task.user_action === "destination_conflict") continue;
     const challenge = (task.user_challenge || {}) as Record<string, unknown>;
     // A challenge the engine is already solving needs nothing from the user.
     // Once one click arms a package, every sibling raises its own challenge and

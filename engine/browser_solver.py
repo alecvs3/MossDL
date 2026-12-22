@@ -174,6 +174,24 @@ async def hide_ads(page: Any, blocker: Any) -> int:
         return 0
 
 
+_TURNSTILE_HOST = "challenges.cloudflare.com"
+
+
+async def try_turnstile_checkbox(page) -> bool:
+    """Try the existing browser interaction without moving the session."""
+    for frame in page.frames:
+        if frame != page.main_frame and urllib.parse.urlsplit(frame.url).hostname == _TURNSTILE_HOST:
+            try:
+                box = await frame.query_selector("input[type=checkbox], #challenge-stage, .ctp-checkbox-label")
+                if box:
+                    await box.click()
+                    return True
+            except Exception as exc:
+                telemetry_bus.record(level="INFO", subsystem="engine:browser_solver", tier="engine",
+                                     message="[TURNSTILE_INTERACTION_FAILED]", context={"error": type(exc).__name__})
+    return False
+
+
 class BrowserSolverDaemon:
     """Daemon managing on-demand warm browser sessions with multi-tab concurrency on an actor thread."""
 
@@ -325,7 +343,7 @@ class BrowserSolverDaemon:
             return
         from .node_driver_manager import ensure_env_node_path
         if not ensure_env_node_path():
-            raise RuntimeError("Install the browser Node driver in Setup or Captchas → Solvers")
+            raise RuntimeError("Install the browser Node driver in Setup or Captchas â†’ Solvers")
         from patchright.async_api import async_playwright
         self._pw = await async_playwright().start()
 
@@ -726,7 +744,7 @@ class BrowserSolverDaemon:
                         telemetry_bus.record(
                             level="INFO",
                             subsystem="engine:captcha",
-                            message=f"{pfx}[TIMER_REBASELINE] Page changed ({current_url!r}, title={title!r}) — resetting countdown tracking",
+                            message=f"{pfx}[TIMER_REBASELINE] Page changed ({current_url!r}, title={title!r}) â€” resetting countdown tracking",
                             context={
                                 **t_ctx,
                                 "url": current_url,
@@ -867,13 +885,7 @@ class BrowserSolverDaemon:
 
                 # If Turnstile token not yet acquired, attempt to click challenge checkbox in iframe
                 if not turnstile_token:
-                    for cf in [f for f in page.frames if "challenges.cloudflare.com" in f.url]:
-                        try:
-                            box = await cf.query_selector("input[type=checkbox], #challenge-stage, .ctp-checkbox-label")
-                            if box:
-                                await box.click()
-                        except Exception:
-                            pass
+                    await try_turnstile_checkbox(page)
 
                 has_turnstile_widget = False
                 try:
@@ -1092,7 +1104,7 @@ class BrowserSolverDaemon:
                     level="INFO",
                     subsystem="engine:captcha",
                     message=f"{pfx}[CHALLENGE_SOLVED] Passed challenge on {url} in {dur:.1f}ms ({engine_name})"
-                           + (f" — direct URL captured" if captured_direct_url else ""),
+                           + (f" â€” direct URL captured" if captured_direct_url else ""),
                     context={
                         **t_ctx,
                         "url": url,
@@ -1621,6 +1633,8 @@ class BrowserSolverDaemon:
                 pass
             if wait_seconds > 0:
                 await asyncio.sleep(min(wait_seconds, 45.0))
+            from .late_content import wait_for_late_content
+            await wait_for_late_content(page)
 
             # Gentle scroll pass triggers IntersectionObserver lazy-loaded galleries/media.
             live_elements: list[dict[str, Any]] = []

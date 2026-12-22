@@ -10,6 +10,7 @@ import type {
   ShortlinkResolutionResult,
 } from "../../../api";
 import { displayKind, extensionOf } from "../../../lib/fileKinds.ts";
+import { isRated, ratedGroups, ratedTag } from "./exploreRated.ts";
 
 export type NodeType = "site" | "source" | "group" | "button" | "step" | "folder" | "link" | "file";
 export type Tone = "ok" | "warn" | "info" | "danger" | "muted";
@@ -34,6 +35,10 @@ export interface ExploreNode {
   size?: number | null;
   sizeText?: string;
   match?: number;
+  /** Chance (0-1) that this is the requested file; `match` then shows it as a percentage. */
+  chance?: number;
+  /** Codes for why, translated by the row. */
+  reasons?: string[];
   best?: boolean;
   via?: "Explored" | "Captured" | "Pasted";
   meta?: string;
@@ -69,6 +74,8 @@ export interface CrawlRecord {
   loading: boolean;
   headless: boolean;
   startedAt: number;
+  /** What the person said they were looking for, if anything. */
+  request?: string;
 }
 
 export interface ExploreData {
@@ -136,7 +143,11 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
   const kind = displayKind(el.file_kind);
   const fileName = el.filename_hint || leafName(url);
   const host = hostOf(url) || el.host;
-  const common = { url, host, match: Math.round(el.score), sizeText: el.size_hint || undefined };
+  const rated = isRated(el);
+  const common = {
+    url, host, match: Math.round(rated ? el.chance! * 100 : el.score), sizeText: el.size_hint || undefined,
+    ...(rated ? { chance: el.chance, reasons: el.chance_reasons } : {}),
+  };
   const busy = data.resolving.has(id) ? data.progress?.[id] ?? "Following…" : undefined;
   const error = data.resolveErrors[id];
 
@@ -177,7 +188,7 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
   }
   if (el.method !== "POST" && kind !== "other" && isHttpUrl(url)) {
     const label = fileName || el.text || shortUrl(url);
-    return node(id, "file", label, origin, { ...common, kind, ext: extensionOf(fileName || label), busy });
+    return node(id, "file", label, origin, { ...common, kind, ext: extensionOf(fileName || label), busy, tag: rated ? ratedTag(el, crawl.response?.pick) : undefined });
   }
   const isButton = el.tag !== "a" || !isHttpUrl(el.target_url);
   const checkedTerminal = data.terminalNodes?.[id];
@@ -186,7 +197,8 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
   const terminalReason = checkedTerminal ?? (!followable ? (el.unfollowable_reason ?? "No further links to follow") : undefined);
   return node(id, isButton ? "button" : "link", isButton ? `“${el.text || "Download"}”` : el.text || shortUrl(url), origin, {
     ...common,
-    sub: isButton ? `${el.tag}${el.method === "POST" ? " · form post" : ""}` : shortUrl(url),
+    sub: isButton ? `${el.tag}${el.method === "POST" ? " · form post" : ""}`
+      : el.mirrors?.length && !el.is_multipart ? `${shortUrl(url)} · ${plural(el.mirrors.length, "mirror")}` : shortUrl(url),
     followable,
     terminalReason,
     busy,
@@ -237,6 +249,27 @@ function byMirrorHost(crawlId: string, items: ExploreNode[]): ExploreNode[] {
     }));
 }
 
+/** Parts of one archive are one choice, so they sit in one folder with one chance. */
+function ratedPackages(crawlId: string, files: ExploreNode[]): ExploreNode[] {
+  const packages = new Map<string, ExploreNode>();
+  const out: ExploreNode[] = [];
+  for (const n of files) {
+    const el = n.origin.kind === "matrix" ? n.origin.element : undefined;
+    if (!el?.is_multipart || !el.multipart_base) { out.push(n); continue; }
+    let folder = packages.get(el.multipart_base);
+    if (!folder) {
+      folder = node(`${crawlId}/rated:${el.multipart_base}`, "folder", el.package_name || el.multipart_base, { kind: "none" }, {
+        kind: n.kind, host: n.host, match: n.match, chance: n.chance, reasons: n.reasons, tag: n.tag, openByDefault: false,
+      });
+      packages.set(el.multipart_base, folder);
+      out.push(folder);
+    }
+    folder.children.push(n);
+    folder.sub = plural(folder.children.length, "part");
+  }
+  return out;
+}
+
 function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   const res = crawl.response;
   if (!res) return [];
@@ -245,6 +278,7 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   const buttons: ExploreNode[] = [];
   const posts: ExploreNode[] = [];
   const other: ExploreNode[] = [];
+  const rated: ExploreNode[] = [];
 
   // Option A nested grouping: payloadKey -> hostKey -> { files, optional, hasBest }
   type MirrorBucket = { host: string; children: ExploreNode[]; hasBest: boolean; maxMatch: number; expected: number; indices: Set<number> };
@@ -285,8 +319,17 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
     return parent!;
   };
 
+  const offered: ExploreNode[] = []; // download buttons the search found and left for the person to press
   for (const el of res.elements) {
     const n = elementNode(el, crawl, data);
+    if (res.pick?.buttons?.includes(el.id)) {
+      offered.push(n);
+      continue;
+    }
+    if (isRated(el)) {
+      rated.push(n); // already in order: the engine put the likeliest file first
+      continue;
+    }
     if (el.is_best) n.best = true;
     const opt = isOptionalRole(el);
     if (el.group_path && el.group_path.length > 0) {
@@ -436,7 +479,9 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   // High-confidence matches (>= PROMISING_MATCH) stay expanded and starred;
   // only star a fallback item when Rust ranker did not already mark a winner.
   const PROMISING_MATCH = 65;
-  const alreadyStarred = detectedOrdered.some((n) => n.best || n.children.some((c) => c.best));
+  // Once files were rated against a request, a star means "the one you asked for".
+  if (rated.length) for (const n of [...detectedOrdered, ...detectedOrdered.flatMap((d) => d.children)]) n.best = false;
+  const alreadyStarred = rated.length > 0 || detectedOrdered.some((n) => n.best || n.children.some((c) => c.best));
   if (!alreadyStarred) {
     const ranked = [...detectedOrdered, ...buttons].sort((a, b) => (b.match ?? 0) - (a.match ?? 0));
     if (ranked[0] && (ranked[0].match ?? 0) >= PROMISING_MATCH) ranked[0].best = true;
@@ -449,7 +494,18 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
 
   const group = (key: string, label: string, items: ExploreNode[], extra: Partial<ExploreNode> = {}) =>
     items.length ? [node(`${crawl.id}/g:${key}`, "group", label, { kind: "none" }, { children: items, ...extra })] : [];
+  const tryThese = group("offered", "Download buttons you can try", offered, { openByDefault: true, hot: true });
+  if (rated.length) {
+    const { label, shown, rest } = ratedGroups(ratedPackages(crawl.id, rated));
+    return [
+      ...group("rated", label, shown, { openByDefault: true, hot: true }),
+      ...tryThese,
+      ...group("rated-rest", "Other files found", rest, { low: true, openByDefault: false }),
+      ...group("detected", "Everything else on this page", [...detectedOrdered, ...optionalOrdered, ...buttons, ...posts, ...other], { low: true, openByDefault: false }),
+    ];
+  }
   return [
+    ...tryThese,
     ...group("detected", detectedOrdered.length ? "Detected downloads" : "Most promising", primaryItems, {
       openByDefault: primaryPromising,
       hot: primaryPromising,

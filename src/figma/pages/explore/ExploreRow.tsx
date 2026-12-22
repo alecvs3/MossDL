@@ -10,6 +10,7 @@ import { SiteIcon } from "../../ui/SiteIcon";
 import { KindTile, SiteTile } from "../../ui/KindTile";
 import { ColumnCells, type ColumnLayout } from "../../ui/ColumnHeader";
 import type { ExploreNode } from "./exploreModel";
+import { knownReasons, REASON_KEY } from "./exploreRated";
 import type { CheckState, Row, summarize } from "./exploreView";
 
 const TYPE_ICON: Partial<Record<ExploreNode["type"], string>> = {
@@ -166,7 +167,8 @@ export const ExploreRow = React.memo(function ExploreRow({
             <span className="xp-host"><HostIcon host={n.host} /><span className="truncate">{n.host}</span></span>
           ) : null,
           match: match ? (
-            <span className={`xp-match${match >= 85 ? " hi" : ""}`} title={t("exploreExt.rowMatchPercent", { match })}>
+            <span className={`xp-match${match >= 85 ? " hi" : ""}`} title={n.chance == null ? t("exploreExt.rowMatchPercent", { match })
+              : [t("exploreExt.requestChance", { match }), ...knownReasons(n.reasons).map((r) => t(REASON_KEY[r]))].join("\n")}>
               <span className="xp-bar" aria-hidden="true"><span style={{ width: `${match}%` }} /></span>
               <b>{match}%</b>
             </span>

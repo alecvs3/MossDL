@@ -22,6 +22,7 @@
       "packageSubfolder": { "type": "boolean", "default": true },
       "deleteArchivesAfterExtract": { "type": "boolean", "default": true },
       "autoTrySitePasswords": { "type": "boolean", "default": false },
+      "exploreRequest": { "type": "boolean", "default": false },
       "hostControl": { "type": "string", "default": "rust", "enum": ["python", "shadow", "rust"] }
     },
     "media": {
@@ -33,6 +34,7 @@
       "mediaSubtitles": { "type": "string", "default": "off" },
       "mediaSubtitleLang": { "type": "string", "default": "en" },
       "mediaEmbedMetadata": { "type": "boolean", "default": true },
+      "mediaSkipSponsors": { "type": "boolean", "default": false },
       "mediaPlaylist": { "type": "string", "default": "single" },
       "mediaFfmpegPath": { "type": "string", "default": "" },
       "mediaCookiesBrowser": { "type": "string", "default": "" }

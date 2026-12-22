@@ -38,6 +38,7 @@ export const DEFAULT_MEDIA_OPTIONS: Required<
     | "mediaAudioBitrate"
     | "mediaSubtitles"
     | "mediaEmbedMetadata"
+    | "mediaSkipSponsors"
     | "mediaPlaylist"
   >
 > = {
@@ -48,6 +49,7 @@ export const DEFAULT_MEDIA_OPTIONS: Required<
   mediaAudioBitrate: "192",
   mediaSubtitles: "off",
   mediaEmbedMetadata: true,
+  mediaSkipSponsors: false,
   mediaPlaylist: "single",
 };
 
@@ -724,6 +726,22 @@ export function MediaOptionsPanel({
               />
               <span>{t("shellExt.mediaEmbedMetadata")}</span>
             </label>
+
+            {/^(?:https?:\/\/)?(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)\//i.test(url.trim()) && (
+              <label
+                className="flex items-center gap-1.5 cursor-pointer"
+                style={{ fontSize: "11px", color: ffOk ? "var(--ink-70)" : "var(--ink-35)" }}
+                title={ffOk ? t("settingsExt.mediaSkipSponsorsSub") : t("shellExt.mediaRequiresFfmpeg")}
+              >
+                <input
+                  type="checkbox"
+                  checked={(options.mediaSkipSponsors ?? false) && ffOk}
+                  disabled={!ffOk}
+                  onChange={(e) => patch({ mediaSkipSponsors: e.target.checked })}
+                />
+                <span>{t("settingsExt.mediaSkipSponsors")}</span>
+              </label>
+            )}
 
             <label
               className="flex items-center gap-1.5 cursor-pointer"

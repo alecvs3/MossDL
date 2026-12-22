@@ -215,7 +215,8 @@
       "waitingPart1": "等待第 1 部分",
       "gettingMetadata": "正在取得中繼資料",
       "pausedOnClose": "關閉 MossDL 時已暫停；按一下「繼續」即可恢復下載",
-      "partialMissing": "磁碟上缺少暫存分片檔案；按一下「繼續」以重新開始"
+      "partialMissing": "磁碟上缺少暫存分片檔案；按一下「繼續」以重新開始",
+      "repairing": "正在修復"
     },
     "actions": {
       "pause": "暫停",
@@ -422,6 +423,56 @@
       "queue_window": "超出排程時段",
       "scheduled": "已排程稍後開始",
       "host_cooldown": "主機冷卻中"
+    },
+    "failure": {
+      "removed": {
+        "title": "檔案已不存在",
+        "help": "網站已刪除或移動此檔案。請尋找其他連結。"
+      },
+      "login": {
+        "title": "需要登入",
+        "help": "此網站需要帳號。請在設定中新增帳號，然後重試。"
+      },
+      "denied": {
+        "title": "網站拒絕存取",
+        "help": "檔案可能為私人檔案，或在你所在的地區遭到封鎖。請在瀏覽器中開啟頁面查看。"
+      },
+      "busy": {
+        "title": "已達下載上限",
+        "help": "網站正在限制下載。請稍候再重試。"
+      },
+      "expired": {
+        "title": "連結已過期",
+        "help": "請從網站複製新連結並重新加入。"
+      },
+      "network": {
+        "title": "無法連線至網站",
+        "help": "請檢查網路連線後重試。也可能是網站發生故障。"
+      },
+      "disk": {
+        "title": "磁碟已滿",
+        "help": "請釋放一些空間，然後重試。"
+      },
+      "folder": {
+        "title": "無法儲存至資料夾",
+        "help": "請關閉正在使用該檔案的程式，或下載至其他資料夾。"
+      },
+      "content": {
+        "title": "檔案損毀或不正確",
+        "help": "收到的不是預期的檔案。請重試或尋找其他連結。"
+      },
+      "unsupported": {
+        "title": "不支援",
+        "help": "該檔案受版權保護，或格式無法下載。"
+      },
+      "route": {
+        "title": "VPN 或代理伺服器無法使用",
+        "help": "所選連線無法使用，下載已停止。請檢查連線後重試。"
+      },
+      "ffmpeg": {
+        "title": "需要 FFmpeg",
+        "help": "請在媒體設定中安裝 FFmpeg，然後重試。"
+      }
     }
   },
   "settingsExt": {
@@ -737,7 +788,9 @@
     "accountStateHealthy": "正常",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "略過贊助片段",
+    "mediaSkipSponsorsSub": "使用 SponsorBlock 社群資料剪掉 YouTube 影片中的贊助內容"
   },
   "shellExt": {
     "aboutAccelerationLabel": "加速引擎：",
@@ -1415,7 +1468,29 @@
     "devLogContextJsonLabel": "內容 JSON",
     "devLogCopyJson": "複製 JSON",
     "devLogRawEventLabel": "原始事件",
-    "devLogCopyRawEventJson": "複製原始事件 JSON"
+    "devLogCopyRawEventJson": "複製原始事件 JSON",
+    "requestChance": "有 {{match}}% 的可能是您要找的檔案",
+    "requestClear": "清除搜尋內容",
+    "requestLabel": "您在找什麼？",
+    "requestPlaceholder": "您在找什麼？（選填）",
+    "requestStop": "停止",
+    "requestSwitch": "描述您想要的檔案（試用）",
+    "requestSwitchFailed": "無法儲存此設定：{{error}}",
+    "requestTitle": "範例：適用於 Windows 的可攜版。接著「探索」會檢查幾個頁面，並為每個檔案評分。",
+    "why_chip_match": "處理器類型相符",
+    "why_chip_other": "處理器類型不同",
+    "why_excluded_word": "包含您已排除的內容",
+    "why_form_match": "套件類型相符",
+    "why_form_other": "套件類型不同",
+    "why_name_match": "名稱相符",
+    "why_newest_version": "此處的最新版本",
+    "why_older_version": "較舊版本",
+    "why_same_site": "位於同一網站",
+    "why_system_match": "作業系統相符",
+    "why_system_other": "作業系統不同",
+    "why_test_version": "測試版",
+    "why_version_match": "您要求的版本",
+    "why_version_other": "版本不同"
   },
   "routesExt": {
     "otherWireGuard": "其他 WireGuard",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "你的下載清單已損毀。MossDL 已還原所有仍可讀取的內容，並保留損毀的檔案。"
   }
 }

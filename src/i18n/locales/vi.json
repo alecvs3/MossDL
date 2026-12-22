@@ -215,7 +215,8 @@
       "waitingPart1": "Đang chờ Phần 1",
       "gettingMetadata": "Đang lấy siêu dữ liệu",
       "pausedOnClose": "Đã tạm dừng khi đóng MossDL; nhấn Tiếp tục để tải tiếp",
-      "partialMissing": "Tệp đang tải dở không còn trên đĩa; nhấn Tiếp tục để tải lại từ đầu"
+      "partialMissing": "Tệp đang tải dở không còn trên đĩa; nhấn Tiếp tục để tải lại từ đầu",
+      "repairing": "Đang sửa chữa"
     },
     "actions": {
       "pause": "Tạm dừng",
@@ -422,6 +423,56 @@
       "queue_window": "Ngoài khung giờ đã lên lịch",
       "scheduled": "Đã lên lịch sau",
       "host_cooldown": "Máy chủ đang chờ hồi"
+    },
+    "failure": {
+      "removed": {
+        "title": "Tệp không còn nữa",
+        "help": "Trang web đã xóa hoặc di chuyển tệp này. Hãy tìm liên kết khác."
+      },
+      "login": {
+        "title": "Cần đăng nhập",
+        "help": "Trang web này yêu cầu tài khoản. Hãy thêm tài khoản trong Cài đặt rồi thử lại."
+      },
+      "denied": {
+        "title": "Trang web từ chối truy cập",
+        "help": "Tệp có thể ở chế độ riêng tư hoặc bị chặn ở khu vực của bạn. Mở trang trong trình duyệt để kiểm tra."
+      },
+      "busy": {
+        "title": "Đã đạt giới hạn tải xuống",
+        "help": "Trang web đang giới hạn lượt tải. Hãy đợi một lúc rồi thử lại."
+      },
+      "expired": {
+        "title": "Liên kết đã hết hạn",
+        "help": "Sao chép liên kết mới từ trang web rồi thêm lại."
+      },
+      "network": {
+        "title": "Không thể kết nối tới trang web",
+        "help": "Kiểm tra kết nối rồi thử lại. Cũng có thể trang web đang ngừng hoạt động."
+      },
+      "disk": {
+        "title": "Ổ đĩa đầy",
+        "help": "Giải phóng dung lượng rồi thử lại."
+      },
+      "folder": {
+        "title": "Không thể lưu vào thư mục",
+        "help": "Đóng chương trình đang dùng tệp hoặc tải xuống thư mục khác."
+      },
+      "content": {
+        "title": "Tệp hỏng hoặc sai",
+        "help": "Tệp nhận được không phải tệp mong đợi. Hãy thử lại hoặc tìm liên kết khác."
+      },
+      "unsupported": {
+        "title": "Không được hỗ trợ",
+        "help": "Tệp được bảo vệ chống sao chép hoặc có định dạng không thể tải xuống."
+      },
+      "route": {
+        "title": "VPN hoặc proxy không hoạt động",
+        "help": "Quá trình tải đã dừng vì kết nối đã chọn không hoạt động. Kiểm tra kết nối rồi thử lại."
+      },
+      "ffmpeg": {
+        "title": "Cần có FFmpeg",
+        "help": "Cài đặt FFmpeg trong phần cài đặt Phương tiện rồi thử lại."
+      }
     }
   },
   "settingsExt": {
@@ -737,7 +788,9 @@
     "accountStateHealthy": "ổn định",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Bỏ qua đoạn tài trợ",
+    "mediaSkipSponsorsSub": "Cắt các đoạn được tài trợ khỏi video YouTube bằng dữ liệu cộng đồng của SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Tăng tốc:",
@@ -1415,7 +1468,29 @@
     "devLogContextJsonLabel": "JSON ngữ cảnh",
     "devLogCopyJson": "Sao chép JSON",
     "devLogRawEventLabel": "Sự kiện thô",
-    "devLogCopyRawEventJson": "Sao chép JSON sự kiện thô"
+    "devLogCopyRawEventJson": "Sao chép JSON sự kiện thô",
+    "requestChance": "{{match}}% khả năng là tệp bạn yêu cầu",
+    "requestClear": "Xóa nội dung bạn đang tìm",
+    "requestLabel": "Bạn đang tìm gì?",
+    "requestPlaceholder": "Bạn đang tìm gì? (không bắt buộc)",
+    "requestStop": "Dừng",
+    "requestSwitch": "Mô tả tệp bạn muốn (dùng thử)",
+    "requestSwitchFailed": "Không thể lưu cài đặt này: {{error}}",
+    "requestTitle": "Ví dụ: bản portable cho Windows. Sau đó Khám phá sẽ kiểm tra vài trang và đánh giá từng tệp.",
+    "why_chip_match": "Đúng loại bộ xử lý",
+    "why_chip_other": "Khác loại bộ xử lý",
+    "why_excluded_word": "Có chứa nội dung bạn đã loại trừ",
+    "why_form_match": "Đúng kiểu gói",
+    "why_form_other": "Khác kiểu gói",
+    "why_name_match": "Tên khớp",
+    "why_newest_version": "Phiên bản mới nhất ở đây",
+    "why_older_version": "Phiên bản cũ hơn",
+    "why_same_site": "Trên cùng trang web",
+    "why_system_match": "Đúng hệ điều hành",
+    "why_system_other": "Khác hệ điều hành",
+    "why_test_version": "Phiên bản thử nghiệm",
+    "why_version_match": "Đúng phiên bản bạn yêu cầu",
+    "why_version_other": "Khác phiên bản"
   },
   "routesExt": {
     "otherWireGuard": "WireGuard khác",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Danh sách tải xuống của bạn đã bị hỏng. MossDL đã khôi phục mọi dữ liệu còn đọc được và giữ lại tệp bị hỏng."
   }
 }

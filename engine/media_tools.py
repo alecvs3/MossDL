@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .platform import run_subprocess
+from .route_http import RouteUnavailable
 
 DEFAULT_MEDIA_SETTINGS: dict[str, Any] = {
     "mediaMode": "video_audio",
@@ -24,6 +25,7 @@ DEFAULT_MEDIA_SETTINGS: dict[str, Any] = {
     "mediaSubtitles": "off",
     "mediaSubtitleLang": "en",
     "mediaEmbedMetadata": True,
+    "mediaSkipSponsors": False,
     "mediaPlaylist": "single",
     "mediaFfmpegPath": "",
     "mediaCookiesBrowser": "",
@@ -81,6 +83,7 @@ def normalize_media_options(raw: dict[str, Any] | None, defaults: dict[str, Any]
         "mediaSubtitles": subs,
         "mediaSubtitleLang": str(base.get("mediaSubtitleLang") or "en").strip() or "en",
         "mediaEmbedMetadata": bool(base.get("mediaEmbedMetadata", True)),
+        "mediaSkipSponsors": bool(base.get("mediaSkipSponsors", False)),
         "mediaPlaylist": playlist,
         "mediaFfmpegPath": str(base.get("mediaFfmpegPath") or "").strip(),
         "mediaCookiesBrowser": browser,
@@ -320,8 +323,11 @@ def run_hls_download(
     spec: dict[str, Any],
     output_path: Path,
     ffmpeg_path: str,
+    proxy: str | None = None,
 ) -> Path:
     """Download and remux/convert an HLS (m3u8) stream via FFmpeg atomically."""
+    if proxy and not proxy.startswith(("http://", "https://")):
+        raise RouteUnavailable("FFmpeg cannot use a SOCKS or tunnel route, so this stream was not downloaded directly")
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = output_path.with_name(f".{output_path.stem}.hls{output_path.suffix}")
@@ -341,6 +347,8 @@ def run_hls_download(
         hdr_blob = "".join(f"{k}: {v}\r\n" for k, v in headers.items() if k and v)
         if hdr_blob:
             cmd.extend(["-headers", hdr_blob])
+    if proxy:
+        cmd.extend(["-http_proxy", proxy])
     cmd.extend(["-i", m3u8_url])
 
     if action == "audio_convert":

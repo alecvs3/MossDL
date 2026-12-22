@@ -224,7 +224,8 @@
       "waitingPart1": "Väntar på del 1",
       "gettingMetadata": "Hämtar metadata",
       "pausedOnClose": "Pausad när MossDL stängdes; tryck på Återuppta för att fortsätta",
-      "partialMissing": "Ofullständig fil saknas på disken; tryck på Återuppta för att börja om"
+      "partialMissing": "Ofullständig fil saknas på disken; tryck på Återuppta för att börja om",
+      "repairing": "Reparerar"
     },
     "actions": {
       "pause": "Pausa",
@@ -431,6 +432,56 @@
       "queue_window": "Utanför schemalagt fönster",
       "scheduled": "Schemalagd till senare",
       "host_cooldown": "Värdvila"
+    },
+    "failure": {
+      "removed": {
+        "title": "Filen finns inte längre",
+        "help": "Webbplatsen har tagit bort eller flyttat filen. Leta efter en annan länk."
+      },
+      "login": {
+        "title": "Inloggning krävs",
+        "help": "Webbplatsen kräver ett konto. Lägg till det i Inställningar och försök igen."
+      },
+      "denied": {
+        "title": "Webbplatsen nekade åtkomst",
+        "help": "Filen kan vara privat eller blockerad i din region. Öppna sidan i webbläsaren för att kontrollera."
+      },
+      "busy": {
+        "title": "Nedladdningsgränsen är nådd",
+        "help": "Webbplatsen begränsar nedladdningar. Vänta en stund och försök igen."
+      },
+      "expired": {
+        "title": "Länken har gått ut",
+        "help": "Kopiera en ny länk från webbplatsen och lägg till den igen."
+      },
+      "network": {
+        "title": "Webbplatsen kan inte nås",
+        "help": "Kontrollera anslutningen och försök igen. Webbplatsen kan också ligga nere."
+      },
+      "disk": {
+        "title": "Disken är full",
+        "help": "Frigör utrymme och försök igen."
+      },
+      "folder": {
+        "title": "Kan inte spara i mappen",
+        "help": "Stäng program som använder filen eller ladda ner till en annan mapp."
+      },
+      "content": {
+        "title": "Skadad eller fel fil",
+        "help": "Det som kom är inte den väntade filen. Försök igen eller leta efter en annan länk."
+      },
+      "unsupported": {
+        "title": "Stöds inte",
+        "help": "Filen är kopieringsskyddad eller i ett format som inte kan laddas ner."
+      },
+      "route": {
+        "title": "VPN eller proxy fungerar inte",
+        "help": "Nedladdningen stoppades eftersom den valda anslutningen inte fungerar. Kontrollera den och försök igen."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg krävs",
+        "help": "Installera FFmpeg i medieinställningarna och försök igen."
+      }
     }
   },
   "tours": {
@@ -840,7 +891,9 @@
     "useProxyServerSub": "Dirigera nedladdningar via en proxy",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Hoppa över sponsrade avsnitt",
+    "mediaSkipSponsorsSub": "Klipper bort sponsrade delar ur YouTube-videor med SponsorBlocks communitydata"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Acceleration:",
@@ -1466,6 +1519,14 @@
     "mediaRecommended": "Rekommenderad",
     "mediaRecommendedLower": "rekommenderad",
     "mediaSourceFallback": "Källmedia",
+    "requestChance": "{{match}}% sannolikhet att det är filen du bad om",
+    "requestClear": "Rensa det du letar efter",
+    "requestLabel": "Vad letar du efter?",
+    "requestPlaceholder": "Vad letar du efter? (valfritt)",
+    "requestStop": "Stoppa",
+    "requestSwitch": "Beskriv filen du vill ha (på prov)",
+    "requestSwitchFailed": "Kunde inte spara den här inställningen: {{error}}",
+    "requestTitle": "Exempel: portabel version för Windows. Utforska kontrollerar sedan några sidor och bedömer varje fil.",
     "rowAddToDownloads": "Lägg till i Nedladdningar",
     "rowBestMatch": "Bästa träff",
     "rowCollapse": "Fäll ihop",
@@ -1518,7 +1579,21 @@
     "verifySiteStepCapture": "När målsidan öppnas, skicka den till MossDL med Capture eller klistra in länken i Utforska.",
     "verifySiteStepHelp": "Försök med den ursprungliga sidan igen om webbplatsen kommer ihåg dina framsteg.",
     "verifySiteStepInstruction": "Slutför webbplatsens obligatoriska steg i din webbläsare.",
-    "verifyTrustCapture": "Om du litar på den här webbplatsen, använd MossDL Capture och välj “Dela den här webbplatsens inloggning” på nedladdningssidan. Detta ger MossDL åtkomst till sessionen. Försök sedan med den här sidan igen."
+    "verifyTrustCapture": "Om du litar på den här webbplatsen, använd MossDL Capture och välj “Dela den här webbplatsens inloggning” på nedladdningssidan. Detta ger MossDL åtkomst till sessionen. Försök sedan med den här sidan igen.",
+    "why_chip_match": "Rätt processortyp",
+    "why_chip_other": "Annan processortyp",
+    "why_excluded_word": "Innehåller något du har uteslutit",
+    "why_form_match": "Rätt sorts paket",
+    "why_form_other": "Annan sorts paket",
+    "why_name_match": "Namnet matchar",
+    "why_newest_version": "Senaste versionen här",
+    "why_older_version": "Äldre version",
+    "why_same_site": "På samma webbplats",
+    "why_system_match": "Rätt operativsystem",
+    "why_system_other": "Annat operativsystem",
+    "why_test_version": "Testversion",
+    "why_version_match": "Versionen du bad om",
+    "why_version_other": "Annan version"
   },
   "routesExt": {
     "aSiteFallback": "En webbplats",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Din nedladdningslista var skadad. MossDL återställde allt som gick att läsa och behöll den skadade filen."
   }
 }

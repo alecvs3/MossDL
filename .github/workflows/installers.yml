@@ -1,0 +1,154 @@
+# Builds the installers of a candidate and upgrades the published version with them.
+# It has no secrets, signs nothing and publishes nothing.
+name: Installers
+
+on:
+  push:
+    branches: ["candidate/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Any version above the published one, so installers treat this as an upgrade.
+  CANDIDATE_VERSION: 0.5.0
+  PUBLISHED_TAG: v0.4.2
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  installers:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest, key: release, old: "*x64*.exe *x64*.msi" }
+          - { name: linux, os: ubuntu-22.04, key: release-linux, old: "*.deb" }
+          - { name: macos-arm64, os: macos-latest, key: release-macos-arm64, old: "*aarch64.dmg" }
+          - { name: macos-x64, os: macos-15-intel, key: release-macos-x64, old: "*x64.dmg" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libgtk-3-dev libssl-dev build-essential rpm libfuse2 \
+            squashfs-tools xvfb xdotool dbus-x11 iproute2 libarchive-tools webkit2gtk-driver
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: ${{ matrix.key }}
+          save-if: false
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller yt-dlp patchright playwright curl_cffi==0.16.2
+          npm ci
+          npm ci --prefix browser_extension
+          npm run build --prefix browser_extension
+
+      - name: Set the candidate version
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+          path = pathlib.Path("src-tauri/tauri.conf.json")
+          config = json.loads(path.read_text(encoding="utf-8"))
+          config["version"] = os.environ["CANDIDATE_VERSION"]
+          path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+          PY
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/release.ps1 -SkipGate
+
+      - name: Build (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: |
+          python scripts/build_engine.py
+          python scripts/verify_packaged_engine.py src-tauri/resources
+          npm run build
+          cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+          cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
+          find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+          npx tauri bundle
+
+      - name: Collect the installers
+        run: |
+          mkdir -p new old
+          find src-tauri/target/release/bundle -type f \( -name "MossDL*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.dmg" \) -exec cp {} new/ \;
+          ls -la new
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.name }}
+          path: new/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Get the published version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -f
+          for pattern in ${{ matrix.old }}; do
+            gh release download "$PUBLISHED_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --dir old
+          done
+          ls -la old
+
+      - name: Upgrade the published version (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: python scripts/verify_upgrade.py old new
+
+      - name: Upgrade the published version (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo install tauri-driver --locked
+          xvfb-run -a -s "-screen 0 1400x1000x24" dbus-run-session -- python scripts/verify_upgrade.py old new
+
+      - name: Check the packages themselves (Linux)
+        if: always() && runner.os == 'Linux'
+        run: |
+          chmod a+x new/*.AppImage
+          sudo bash scripts/verify_linux_appimage.sh "$(ls new/*.AppImage)" "$USER" "$(command -v python)"
+
+      - name: Check the packages themselves (macOS)
+        if: always() && runner.os == 'macOS'
+        run: bash scripts/verify_macos_dmg.sh "$(ls new/*.dmg)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.name }}
+          path: .test-artifacts/upgrade
+          if-no-files-found: ignore
+          retention-days: 7

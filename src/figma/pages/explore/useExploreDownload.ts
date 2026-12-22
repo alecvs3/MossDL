@@ -66,6 +66,8 @@ export function useExploreDownload(deps: DownloadDeps, followControl: (node: Exp
             archiveOptions.passwordHints = crawl.response.password_hints;
           }
         }
+        const mirrors = (matrixEl?.mirrors ?? []).flatMap((m) => (m.url ? [m.url] : []));
+        if (mirrors.length && targetUrl === matrixEl?.target_url) archiveOptions.alternateUrls = mirrors;
         if (matrixEl?.media_options) {
           archiveOptions.mediaOptions = matrixEl.media_options;
         }

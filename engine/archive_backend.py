@@ -439,6 +439,12 @@ class ArchiveBackend:
             control,
         )
 
+    def repair(self, path: str | Path, control=None, *, job_id: str,
+               progress_detail: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        """Repair the volumes of the archive at ``path`` from PAR2 files in its folder, if there are any."""
+        return self.call("repair", self._params(path, job_id=job_id), control,
+                         watch=Path(path).parent, progress_detail=progress_detail)
+
     def extract(
         self,
         path: str | Path,

@@ -215,7 +215,8 @@
       "waitingPart1": "等待第 1 部分",
       "gettingMetadata": "正在获取元数据",
       "pausedOnClose": "关闭 MossDL 时已暂停；点击“继续”以恢复下载",
-      "partialMissing": "磁盘上缺少临时分片文件；点击“继续”以重新开始"
+      "partialMissing": "磁盘上缺少临时分片文件；点击“继续”以重新开始",
+      "repairing": "正在修复"
     },
     "actions": {
       "pause": "暂停",
@@ -422,6 +423,56 @@
       "queue_window": "不在计划时间段内",
       "scheduled": "已计划稍后开始",
       "host_cooldown": "主机冷却中"
+    },
+    "failure": {
+      "removed": {
+        "title": "文件已不存在",
+        "help": "网站已删除或移动此文件。请寻找其他链接。"
+      },
+      "login": {
+        "title": "需要登录",
+        "help": "此网站需要账号。请在设置中添加账号，然后重试。"
+      },
+      "denied": {
+        "title": "网站拒绝访问",
+        "help": "文件可能是私有的，或在你所在的地区被屏蔽。请在浏览器中打开页面查看。"
+      },
+      "busy": {
+        "title": "已达下载上限",
+        "help": "网站正在限制下载。请稍等片刻再重试。"
+      },
+      "expired": {
+        "title": "链接已过期",
+        "help": "请从网站复制新链接并重新添加。"
+      },
+      "network": {
+        "title": "无法连接网站",
+        "help": "请检查网络连接后重试。也可能是网站出现故障。"
+      },
+      "disk": {
+        "title": "磁盘已满",
+        "help": "请释放一些空间，然后重试。"
+      },
+      "folder": {
+        "title": "无法保存到文件夹",
+        "help": "请关闭正在使用该文件的程序，或下载到其他文件夹。"
+      },
+      "content": {
+        "title": "文件损坏或不正确",
+        "help": "收到的不是预期的文件。请重试或寻找其他链接。"
+      },
+      "unsupported": {
+        "title": "不支持",
+        "help": "该文件受版权保护，或格式无法下载。"
+      },
+      "route": {
+        "title": "VPN 或代理无法使用",
+        "help": "所选连接无法使用，下载已停止。请检查连接后重试。"
+      },
+      "ffmpeg": {
+        "title": "需要 FFmpeg",
+        "help": "请在媒体设置中安装 FFmpeg，然后重试。"
+      }
     }
   },
   "settingsExt": {
@@ -737,7 +788,9 @@
     "accountStateHealthy": "正常",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "跳过赞助片段",
+    "mediaSkipSponsorsSub": "使用 SponsorBlock 社区数据剪掉 YouTube 视频中的赞助内容"
   },
   "shellExt": {
     "aboutAccelerationLabel": "加速引擎：",
@@ -1415,7 +1468,29 @@
     "devLogContextJsonLabel": "上下文 JSON",
     "devLogCopyJson": "复制 JSON",
     "devLogRawEventLabel": "原始事件",
-    "devLogCopyRawEventJson": "复制原始事件 JSON"
+    "devLogCopyRawEventJson": "复制原始事件 JSON",
+    "requestChance": "有 {{match}}% 的可能是您要找的文件",
+    "requestClear": "清除查找内容",
+    "requestLabel": "您在找什么？",
+    "requestPlaceholder": "您在找什么？（可选）",
+    "requestStop": "停止",
+    "requestSwitch": "描述您想要的文件（试用）",
+    "requestSwitchFailed": "无法保存此设置：{{error}}",
+    "requestTitle": "示例：适用于 Windows 的便携版。随后“探索”会检查几个页面，并为每个文件评分。",
+    "why_chip_match": "处理器类型相符",
+    "why_chip_other": "处理器类型不同",
+    "why_excluded_word": "包含您已排除的内容",
+    "why_form_match": "安装包类型相符",
+    "why_form_other": "安装包类型不同",
+    "why_name_match": "名称匹配",
+    "why_newest_version": "此处的最新版本",
+    "why_older_version": "较旧版本",
+    "why_same_site": "位于同一网站",
+    "why_system_match": "操作系统相符",
+    "why_system_other": "操作系统不同",
+    "why_test_version": "测试版",
+    "why_version_match": "您要求的版本",
+    "why_version_other": "版本不同"
   },
   "routesExt": {
     "otherWireGuard": "其他 WireGuard",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "你的下载列表已损坏。MossDL 恢复了所有仍可读取的内容，并保留了损坏的文件。"
   }
 }

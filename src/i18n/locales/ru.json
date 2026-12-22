@@ -219,7 +219,8 @@
       "waitingPart1": "Ожидание части 1",
       "gettingMetadata": "Получение метаданных",
       "pausedOnClose": "Приостановлено при закрытии MossDL; нажмите «Возобновить» для продолжения",
-      "partialMissing": "Незавершённый файл отсутствует на диске; нажмите «Возобновить», чтобы начать заново"
+      "partialMissing": "Незавершённый файл отсутствует на диске; нажмите «Возобновить», чтобы начать заново",
+      "repairing": "Восстановление"
     },
     "actions": {
       "pause": "Пауза",
@@ -426,6 +427,56 @@
       "queue_window": "Вне расписания",
       "scheduled": "Запланировано на позже",
       "host_cooldown": "Пауза хоста"
+    },
+    "failure": {
+      "removed": {
+        "title": "Файла больше нет",
+        "help": "Сайт удалил или переместил этот файл. Поищите другую ссылку."
+      },
+      "login": {
+        "title": "Требуется вход",
+        "help": "Этому сайту нужна учётная запись. Добавьте её в настройках и повторите попытку."
+      },
+      "denied": {
+        "title": "Сайт отказал в доступе",
+        "help": "Файл может быть закрытым или заблокированным в вашем регионе. Откройте страницу в браузере, чтобы проверить."
+      },
+      "busy": {
+        "title": "Достигнут лимит загрузок",
+        "help": "Сайт ограничивает загрузки. Подождите немного и повторите попытку."
+      },
+      "expired": {
+        "title": "Срок действия ссылки истёк",
+        "help": "Скопируйте новую ссылку с сайта и добавьте её снова."
+      },
+      "network": {
+        "title": "Сайт недоступен",
+        "help": "Проверьте подключение и повторите попытку. Возможно, сайт тоже не работает."
+      },
+      "disk": {
+        "title": "Диск заполнен",
+        "help": "Освободите место и повторите попытку."
+      },
+      "folder": {
+        "title": "Не удаётся сохранить в папку",
+        "help": "Закройте программы, использующие файл, или загрузите в другую папку."
+      },
+      "content": {
+        "title": "Повреждённый или неверный файл",
+        "help": "Получен не тот файл, который ожидался. Повторите попытку или поищите другую ссылку."
+      },
+      "unsupported": {
+        "title": "Не поддерживается",
+        "help": "Файл защищён от копирования или имеет формат, который нельзя загрузить."
+      },
+      "route": {
+        "title": "VPN или прокси не работает",
+        "help": "Загрузка остановлена, потому что выбранное подключение не работает. Проверьте его и повторите попытку."
+      },
+      "ffmpeg": {
+        "title": "Нужен FFmpeg",
+        "help": "Установите FFmpeg в настройках медиа и повторите попытку."
+      }
     }
   },
   "settingsExt": {
@@ -741,7 +792,9 @@
     "accountStateHealthy": "исправен",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Пропускать спонсорские вставки",
+    "mediaSkipSponsorsSub": "Вырезает спонсорские части из видео YouTube по данным сообщества SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Ускорение:",
@@ -1419,7 +1472,29 @@
     "devLogContextJsonLabel": "Контекст JSON",
     "devLogCopyJson": "Копировать JSON",
     "devLogRawEventLabel": "Исходное событие",
-    "devLogCopyRawEventJson": "Копировать JSON события"
+    "devLogCopyRawEventJson": "Копировать JSON события",
+    "requestChance": "Вероятность, что это нужный вам файл: {{match}}%",
+    "requestClear": "Очистить описание того, что вы ищете",
+    "requestLabel": "Что вы ищете?",
+    "requestPlaceholder": "Что вы ищете? (необязательно)",
+    "requestStop": "Стоп",
+    "requestSwitch": "Описать нужный файл (пробная функция)",
+    "requestSwitchFailed": "Не удалось сохранить этот параметр: {{error}}",
+    "requestTitle": "Пример: портативная версия для Windows. Затем программа проверит несколько страниц и оценит каждый файл.",
+    "why_chip_match": "Подходящий тип процессора",
+    "why_chip_other": "Другой тип процессора",
+    "why_excluded_word": "Содержит то, что вы исключили",
+    "why_form_match": "Подходящий вид пакета",
+    "why_form_other": "Другой вид пакета",
+    "why_name_match": "Название совпадает",
+    "why_newest_version": "Самая новая версия здесь",
+    "why_older_version": "Более старая версия",
+    "why_same_site": "На том же сайте",
+    "why_system_match": "Подходящая система",
+    "why_system_other": "Другая система",
+    "why_test_version": "Тестовая версия",
+    "why_version_match": "Запрошенная версия",
+    "why_version_other": "Другая версия"
   },
   "routesExt": {
     "otherWireGuard": "Другой WireGuard",
@@ -1918,5 +1993,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Список загрузок был повреждён. MossDL восстановил всё, что удалось прочитать, и сохранил повреждённый файл."
   }
 }

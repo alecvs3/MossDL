@@ -145,7 +145,9 @@ export function installMediaOverlay():void {
     button.textContent='Send media to MossDL';
     button.setAttribute(ATTRIBUTE,'pill');
     button.addEventListener('click',async(event)=> {
-      event.preventDefault();event.stopPropagation();button.disabled=true;
+      event.preventDefault();event.stopPropagation();
+      if(!event.isTrusted) return; // A page script must not start downloads.
+      button.disabled=true;
       try {await captureMediaElement(element);button.textContent='Accepted by MossDL';}
       catch(error) {button.textContent=error instanceof Error?error.message:'Capture failed. Try again.';}
       finally {button.disabled=false;}

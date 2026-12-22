@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from .admission_queue import AdmissionQueue
 from .errors import DownloadCanceled, DownloadPaused, NeedsUser
-from .reliability import FailureClass, classify_failure
+from .reliability import FailureClass, classify_failure, is_disk_space_error
 from .storage_concurrency import ResizableSemaphore
 
 logger = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ def is_local_outcome(error: BaseException) -> bool:
     if isinstance(error, (asyncio.CancelledError, GeneratorExit, DownloadPaused,
                           DownloadCanceled, NeedsUser, CoreUnavailable)):
         return True
-    return isinstance(error, OSError) and error.errno == errno.ENOSPC
+    return is_disk_space_error(error)
 
 
 class AdmissionAborted(RuntimeError):
@@ -804,11 +804,40 @@ def _volume_root_key(path: object) -> str:
 
 
 class DiskReservationLedger:
-    """Tracks promised remaining bytes per destination volume across active tasks."""
+    """Tracks promised remaining bytes and active destination files across tasks."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._entries: dict[str, tuple[str, int]] = {}
+        self._destinations: dict[str, str] = {}
+        self._task_destinations: dict[str, set[str]] = {}
+
+    @staticmethod
+    def _destination_key(dest_path: object) -> str:
+        import os
+        return os.path.normcase(os.path.realpath(str(dest_path)))
+
+    def claim_destination(self, task_id: str, dest_path: object) -> str | None:
+        """Claim an active destination path for ``task_id``.
+
+        Returns ``None`` on success, or the owning ``task_id`` when a different
+        active task is already writing to that exact path (prevents two mirrors
+        from clobbering the same ``.part`` file and raising ``os error 2``).
+        """
+        key = self._destination_key(dest_path)
+        with self._lock:
+            owner = self._destinations.get(key)
+            if owner is not None and owner != task_id:
+                return owner
+            self._destinations[key] = task_id
+            self._task_destinations.setdefault(task_id, set()).add(key)
+            return None
+
+    def release_destination(self, task_id: str) -> None:
+        with self._lock:
+            for key in self._task_destinations.pop(task_id, ()):
+                if self._destinations.get(key) == task_id:
+                    self._destinations.pop(key, None)
 
     def reserve(
         self,
@@ -853,6 +882,9 @@ class DiskReservationLedger:
     def release(self, task_id: str) -> None:
         with self._lock:
             self._entries.pop(task_id, None)
+            for key in self._task_destinations.pop(task_id, ()):
+                if self._destinations.get(key) == task_id:
+                    self._destinations.pop(key, None)
 
     def reserved_for(self, dest_path: object, exclude_task_id: str | None = None) -> int:
         key = _volume_root_key(dest_path)

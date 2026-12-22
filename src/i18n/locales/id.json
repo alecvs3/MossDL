@@ -224,7 +224,8 @@
       "waitingPart1": "Menunggu Bagian 1",
       "gettingMetadata": "Mengambil metadata",
       "pausedOnClose": "Dijeda saat MossDL ditutup; tekan Lanjutkan untuk meneruskan",
-      "partialMissing": "File parsial tidak ditemukan di disk; tekan Lanjutkan untuk mengulang"
+      "partialMissing": "File parsial tidak ditemukan di disk; tekan Lanjutkan untuk mengulang",
+      "repairing": "Memperbaiki"
     },
     "actions": {
       "pause": "Jeda",
@@ -431,6 +432,56 @@
       "queue_window": "Di luar jadwal",
       "scheduled": "Dijadwalkan nanti",
       "host_cooldown": "Jeda tunggu host"
+    },
+    "failure": {
+      "removed": {
+        "title": "File sudah tidak ada",
+        "help": "Situs telah menghapus atau memindahkan file ini. Cari tautan lain."
+      },
+      "login": {
+        "title": "Perlu masuk",
+        "help": "Situs ini memerlukan akun. Tambahkan di Pengaturan, lalu coba lagi."
+      },
+      "denied": {
+        "title": "Situs menolak akses",
+        "help": "File mungkin bersifat pribadi atau diblokir di wilayah Anda. Buka halamannya di browser untuk memeriksa."
+      },
+      "busy": {
+        "title": "Batas unduhan tercapai",
+        "help": "Situs membatasi unduhan. Tunggu sebentar, lalu coba lagi."
+      },
+      "expired": {
+        "title": "Tautan kedaluwarsa",
+        "help": "Salin tautan baru dari situs dan tambahkan lagi."
+      },
+      "network": {
+        "title": "Situs tidak dapat dijangkau",
+        "help": "Periksa koneksi Anda, lalu coba lagi. Situs mungkin juga sedang mati."
+      },
+      "disk": {
+        "title": "Disk penuh",
+        "help": "Kosongkan ruang, lalu coba lagi."
+      },
+      "folder": {
+        "title": "Tidak dapat menyimpan ke folder",
+        "help": "Tutup program yang memakai file ini atau unduh ke folder lain."
+      },
+      "content": {
+        "title": "File rusak atau salah",
+        "help": "File yang diterima bukan yang diharapkan. Coba lagi atau cari tautan lain."
+      },
+      "unsupported": {
+        "title": "Tidak didukung",
+        "help": "File dilindungi dari penyalinan atau formatnya tidak dapat diunduh."
+      },
+      "route": {
+        "title": "VPN atau proksi tidak berfungsi",
+        "help": "Unduhan berhenti karena koneksi yang dipilih tidak berfungsi. Periksa, lalu coba lagi."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg diperlukan",
+        "help": "Pasang FFmpeg di pengaturan Media, lalu coba lagi."
+      }
     }
   },
   "tours": {
@@ -840,7 +891,9 @@
     "useProxyServerSub": "Arahkan unduhan melalui proksi",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Lewati segmen sponsor",
+    "mediaSkipSponsorsSub": "Memotong bagian bersponsor dari video YouTube dengan data komunitas SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Akselerasi:",
@@ -1466,6 +1519,14 @@
     "mediaRecommended": "Disarankan",
     "mediaRecommendedLower": "disarankan",
     "mediaSourceFallback": "Media sumber",
+    "requestChance": "{{match}}% kemungkinan ini file yang Anda minta",
+    "requestClear": "Bersihkan yang Anda cari",
+    "requestLabel": "Apa yang Anda cari?",
+    "requestPlaceholder": "Apa yang Anda cari? (opsional)",
+    "requestStop": "Hentikan",
+    "requestSwitch": "Jelaskan file yang Anda inginkan (uji coba)",
+    "requestSwitchFailed": "Tidak dapat menyimpan pengaturan ini: {{error}}",
+    "requestTitle": "Contoh: versi portabel untuk Windows. Jelajahi lalu memeriksa beberapa halaman dan menilai setiap file.",
     "rowAddToDownloads": "Tambahkan ke Unduhan",
     "rowBestMatch": "Kecocokan terbaik",
     "rowCollapse": "Ciutkan",
@@ -1518,7 +1579,21 @@
     "verifySiteStepCapture": "Saat halaman tujuan terbuka, kirim ke MossDL dengan Capture atau tempel tautannya ke Jelajahi.",
     "verifySiteStepHelp": "Coba lagi halaman awal jika situs mengingat progres Anda.",
     "verifySiteStepInstruction": "Selesaikan langkah yang diminta situs di browser Anda.",
-    "verifyTrustCapture": "Jika Anda memercayai situs ini, gunakan “Bagikan login situs ini” milik MossDL Capture di situs unduhan. Ini memberi MossDL akses ke sesi situs tersebut. Lalu coba lagi halaman ini."
+    "verifyTrustCapture": "Jika Anda memercayai situs ini, gunakan “Bagikan login situs ini” milik MossDL Capture di situs unduhan. Ini memberi MossDL akses ke sesi situs tersebut. Lalu coba lagi halaman ini.",
+    "why_chip_match": "Jenis prosesor sesuai",
+    "why_chip_other": "Jenis prosesor berbeda",
+    "why_excluded_word": "Berisi sesuatu yang Anda kecualikan",
+    "why_form_match": "Jenis paket sesuai",
+    "why_form_other": "Jenis paket berbeda",
+    "why_name_match": "Nama cocok",
+    "why_newest_version": "Versi terbaru di sini",
+    "why_older_version": "Versi lebih lama",
+    "why_same_site": "Di situs yang sama",
+    "why_system_match": "Sistem sesuai",
+    "why_system_other": "Sistem berbeda",
+    "why_test_version": "Versi uji",
+    "why_version_match": "Versi yang Anda minta",
+    "why_version_other": "Versi berbeda"
   },
   "routesExt": {
     "aSiteFallback": "Sebuah situs",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Daftar unduhan Anda rusak. MossDL memulihkan semua yang masih bisa dibaca dan menyimpan file yang rusak."
   }
 }

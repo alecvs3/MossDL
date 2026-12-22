@@ -251,6 +251,22 @@ def _extract_embedded_http_status(text: str) -> int | None:
     return None
 
 
+_DISK_SPACE_MARKERS = (
+    "no space", "not enough free space", "not enough space",
+    "disk full", "insufficient storage", "os error 112",
+    "os error 28", "enospc",
+)
+
+
+def is_disk_space_error(error: BaseException | str) -> bool:
+    """Return True when an error represents exhausted storage on the target drive."""
+    if isinstance(error, OSError):
+        if getattr(error, "errno", None) == 28 or getattr(error, "winerror", None) == 112:
+            return True
+    text = str(error).lower()
+    return any(marker in text for marker in _DISK_SPACE_MARKERS)
+
+
 def _classify_failure_text(error: BaseException | str, status_code: int | None = None) -> FailureClass:
     text = str(error).lower()
     status = status_code
@@ -279,7 +295,7 @@ def _classify_failure_text(error: BaseException | str, status_code: int | None =
         "size mismatch", "response length mismatch",
     )):
         return FailureClass.INVALID_CONTENT
-    if any(x in text for x in ("no space", "destination", "permission denied", "filename")):
+    if is_disk_space_error(error) or any(x in text for x in ("destination", "permission denied", "filename")):
         return FailureClass.DESTINATION
     if status is not None and int(status) >= 500:
         return FailureClass.TRANSIENT_NETWORK

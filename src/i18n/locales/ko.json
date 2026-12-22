@@ -215,7 +215,8 @@
       "waitingPart1": "파트 1 대기 중",
       "gettingMetadata": "메타데이터 가져오는 중",
       "pausedOnClose": "MossDL 종료 시 일시 정지됨. 계속하려면 재개를 누르세요",
-      "partialMissing": "디스크에 임시 파일이 없습니다. 다시 시작하려면 재개를 누르세요"
+      "partialMissing": "디스크에 임시 파일이 없습니다. 다시 시작하려면 재개를 누르세요",
+      "repairing": "복구 중"
     },
     "actions": {
       "pause": "일시 정지",
@@ -422,6 +423,56 @@
       "queue_window": "예약 시간 외",
       "scheduled": "나중에 시작 예정",
       "host_cooldown": "호스트 대기 시간 중"
+    },
+    "failure": {
+      "removed": {
+        "title": "파일이 더 이상 없음",
+        "help": "사이트에서 이 파일을 삭제했거나 옮겼습니다. 다른 링크를 찾아보세요."
+      },
+      "login": {
+        "title": "로그인 필요",
+        "help": "이 사이트는 계정이 필요합니다. 설정에서 추가한 후 다시 시도하세요."
+      },
+      "denied": {
+        "title": "사이트에서 접근 거부",
+        "help": "비공개 파일이거나 사용 중인 지역에서 차단되었을 수 있습니다. 브라우저에서 페이지를 열어 확인하세요."
+      },
+      "busy": {
+        "title": "다운로드 한도 도달",
+        "help": "사이트에서 다운로드를 제한하고 있습니다. 잠시 기다린 후 다시 시도하세요."
+      },
+      "expired": {
+        "title": "링크 만료됨",
+        "help": "사이트에서 새 링크를 복사해 다시 추가하세요."
+      },
+      "network": {
+        "title": "사이트에 연결할 수 없음",
+        "help": "연결을 확인한 후 다시 시도하세요. 사이트가 중단되었을 수도 있습니다."
+      },
+      "disk": {
+        "title": "디스크 가득 참",
+        "help": "공간을 확보한 후 다시 시도하세요."
+      },
+      "folder": {
+        "title": "폴더에 저장할 수 없음",
+        "help": "파일을 사용 중인 프로그램을 닫거나 다른 폴더에 다운로드하세요."
+      },
+      "content": {
+        "title": "손상되었거나 잘못된 파일",
+        "help": "예상한 파일이 아닙니다. 다시 시도하거나 다른 링크를 찾아보세요."
+      },
+      "unsupported": {
+        "title": "지원되지 않음",
+        "help": "복사 방지된 파일이거나 다운로드할 수 없는 형식입니다."
+      },
+      "route": {
+        "title": "VPN 또는 프록시가 작동하지 않음",
+        "help": "선택한 연결이 작동하지 않아 다운로드가 중지되었습니다. 연결을 확인한 후 다시 시도하세요."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg 필요",
+        "help": "미디어 설정에서 FFmpeg를 설치한 후 다시 시도하세요."
+      }
     }
   },
   "settingsExt": {
@@ -737,7 +788,9 @@
     "accountStateHealthy": "정상",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "스폰서 구간 건너뛰기",
+    "mediaSkipSponsorsSub": "SponsorBlock 커뮤니티 데이터를 사용해 YouTube 동영상의 스폰서 부분을 잘라냅니다"
   },
   "shellExt": {
     "aboutAccelerationLabel": "가속:",
@@ -1415,7 +1468,29 @@
     "devLogContextJsonLabel": "컨텍스트 JSON",
     "devLogCopyJson": "JSON 복사",
     "devLogRawEventLabel": "원시 이벤트",
-    "devLogCopyRawEventJson": "원시 이벤트 JSON 복사"
+    "devLogCopyRawEventJson": "원시 이벤트 JSON 복사",
+    "requestChance": "{{match}}% 확률로 요청한 파일",
+    "requestClear": "찾는 내용 지우기",
+    "requestLabel": "무엇을 찾고 있나요?",
+    "requestPlaceholder": "무엇을 찾고 있나요? (선택 사항)",
+    "requestStop": "중지",
+    "requestSwitch": "원하는 파일 설명하기 (시험 기능)",
+    "requestSwitchFailed": "이 설정을 저장할 수 없습니다: {{error}}",
+    "requestTitle": "예: Windows용 포터블 버전. 그러면 탐색이 몇몇 페이지를 확인하고 각 파일을 평가합니다.",
+    "why_chip_match": "맞는 프로세서 유형",
+    "why_chip_other": "다른 프로세서 유형",
+    "why_excluded_word": "제외한 내용이 포함됨",
+    "why_form_match": "맞는 패키지 형식",
+    "why_form_other": "다른 패키지 형식",
+    "why_name_match": "이름 일치",
+    "why_newest_version": "여기서 가장 최신 버전",
+    "why_older_version": "이전 버전",
+    "why_same_site": "같은 사이트",
+    "why_system_match": "맞는 운영체제",
+    "why_system_other": "다른 운영체제",
+    "why_test_version": "테스트 버전",
+    "why_version_match": "요청한 버전",
+    "why_version_other": "다른 버전"
   },
   "routesExt": {
     "otherWireGuard": "기타 WireGuard",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "다운로드 목록이 손상되었습니다. MossDL이 읽을 수 있는 데이터를 모두 복원하고 손상된 파일은 보관했습니다."
   }
 }

@@ -1,3 +1,4 @@
+import { failureCode } from "../../lib/failureReason";
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { stageCountdownRemaining, type DownloadStatus, type HistoryStatus } from "../types";
@@ -238,7 +239,8 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
     dot = config.dot;
   }
 
-  const tooltip = error || pausedReason || label;
+  const failure = failureCode(rawState, stageDetail);
+  const tooltip = failure ? [t(`errors.failure.${failure}.help`), error].filter(Boolean).join("\n") : error || pausedReason || label;
 
   return (
     <span

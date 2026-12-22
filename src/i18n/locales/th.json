@@ -224,7 +224,8 @@
       "waitingPart1": "กำลังรอส่วนที่ 1",
       "gettingMetadata": "กำลังดึงเมทาดาทา",
       "pausedOnClose": "หยุดชั่วคราวเมื่อปิด MossDL กด ทำต่อ เพื่อดาวน์โหลดต่อ",
-      "partialMissing": "ไม่พบไฟล์บางส่วนบนดิสก์ กด ทำต่อ เพื่อเริ่มดาวน์โหลดใหม่"
+      "partialMissing": "ไม่พบไฟล์บางส่วนบนดิสก์ กด ทำต่อ เพื่อเริ่มดาวน์โหลดใหม่",
+      "repairing": "กำลังซ่อมแซม"
     },
     "actions": {
       "pause": "หยุดชั่วคราว",
@@ -431,6 +432,56 @@
       "queue_window": "อยู่นอกช่วงเวลาที่กำหนด",
       "scheduled": "กำหนดเวลาไว้ภายหลัง",
       "host_cooldown": "ช่วงพักของโฮสต์"
+    },
+    "failure": {
+      "removed": {
+        "title": "ไม่มีไฟล์นี้แล้ว",
+        "help": "เว็บไซต์ลบหรือย้ายไฟล์นี้แล้ว โปรดหาลิงก์อื่น"
+      },
+      "login": {
+        "title": "ต้องเข้าสู่ระบบ",
+        "help": "เว็บไซต์นี้ต้องใช้บัญชี เพิ่มบัญชีในการตั้งค่าแล้วลองใหม่"
+      },
+      "denied": {
+        "title": "เว็บไซต์ปฏิเสธการเข้าถึง",
+        "help": "ไฟล์อาจเป็นส่วนตัวหรือถูกบล็อกในภูมิภาคของคุณ เปิดหน้านี้ในเบราว์เซอร์เพื่อตรวจสอบ"
+      },
+      "busy": {
+        "title": "ถึงขีดจำกัดการดาวน์โหลด",
+        "help": "เว็บไซต์กำลังจำกัดการดาวน์โหลด รอสักครู่แล้วลองใหม่"
+      },
+      "expired": {
+        "title": "ลิงก์หมดอายุ",
+        "help": "คัดลอกลิงก์ใหม่จากเว็บไซต์แล้วเพิ่มอีกครั้ง"
+      },
+      "network": {
+        "title": "เข้าถึงเว็บไซต์ไม่ได้",
+        "help": "ตรวจสอบการเชื่อมต่อแล้วลองใหม่ เว็บไซต์อาจล่มอยู่ก็ได้"
+      },
+      "disk": {
+        "title": "ดิสก์เต็ม",
+        "help": "เพิ่มพื้นที่ว่างแล้วลองใหม่"
+      },
+      "folder": {
+        "title": "บันทึกลงโฟลเดอร์ไม่ได้",
+        "help": "ปิดโปรแกรมที่ใช้ไฟล์นี้อยู่ หรือดาวน์โหลดไปยังโฟลเดอร์อื่น"
+      },
+      "content": {
+        "title": "ไฟล์เสียหายหรือไม่ถูกต้อง",
+        "help": "ไฟล์ที่ได้รับไม่ใช่ไฟล์ที่คาดไว้ ลองใหม่หรือหาลิงก์อื่น"
+      },
+      "unsupported": {
+        "title": "ไม่รองรับ",
+        "help": "ไฟล์มีการป้องกันการคัดลอกหรืออยู่ในรูปแบบที่ดาวน์โหลดไม่ได้"
+      },
+      "route": {
+        "title": "VPN หรือพร็อกซีไม่ทำงาน",
+        "help": "การดาวน์โหลดหยุดเพราะการเชื่อมต่อที่เลือกไม่ทำงาน ตรวจสอบแล้วลองใหม่"
+      },
+      "ffmpeg": {
+        "title": "ต้องใช้ FFmpeg",
+        "help": "ติดตั้ง FFmpeg ในการตั้งค่าสื่อแล้วลองใหม่"
+      }
     }
   },
   "tours": {
@@ -840,7 +891,9 @@
     "accountStateHealthy": "ปกติ",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "ข้ามช่วงสปอนเซอร์",
+    "mediaSkipSponsorsSub": "ตัดช่วงที่มีสปอนเซอร์ออกจากวิดีโอ YouTube โดยใช้ข้อมูลชุมชนของ SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "การเร่งความเร็ว:",
@@ -1518,7 +1571,29 @@
     "devLogContextJsonLabel": "บริบท JSON",
     "devLogCopyJson": "คัดลอก JSON",
     "devLogRawEventLabel": "เหตุการณ์ดิบ",
-    "devLogCopyRawEventJson": "คัดลอก JSON เหตุการณ์ดิบ"
+    "devLogCopyRawEventJson": "คัดลอก JSON เหตุการณ์ดิบ",
+    "requestChance": "มีโอกาส {{match}}% ที่จะเป็นไฟล์ที่คุณต้องการ",
+    "requestClear": "ล้างสิ่งที่คุณกำลังค้นหา",
+    "requestLabel": "คุณกำลังมองหาอะไร",
+    "requestPlaceholder": "คุณกำลังมองหาอะไร (ไม่บังคับ)",
+    "requestStop": "หยุด",
+    "requestSwitch": "อธิบายไฟล์ที่คุณต้องการ (ทดลองใช้)",
+    "requestSwitchFailed": "ไม่สามารถบันทึกการตั้งค่านี้ได้: {{error}}",
+    "requestTitle": "ตัวอย่าง: เวอร์ชันพกพาสำหรับ Windows จากนั้นการสำรวจจะตรวจสอบหน้าเว็บสองสามหน้าและให้คะแนนแต่ละไฟล์",
+    "why_chip_match": "ประเภทโปรเซสเซอร์ตรงกัน",
+    "why_chip_other": "ประเภทโปรเซสเซอร์ต่างกัน",
+    "why_excluded_word": "มีสิ่งที่คุณตัดออก",
+    "why_form_match": "ชนิดแพ็กเกจตรงกัน",
+    "why_form_other": "ชนิดแพ็กเกจต่างกัน",
+    "why_name_match": "ชื่อตรงกัน",
+    "why_newest_version": "เวอร์ชันล่าสุดในที่นี้",
+    "why_older_version": "เวอร์ชันเก่ากว่า",
+    "why_same_site": "อยู่ในเว็บไซต์เดียวกัน",
+    "why_system_match": "ระบบปฏิบัติการตรงกัน",
+    "why_system_other": "ระบบปฏิบัติการต่างกัน",
+    "why_test_version": "เวอร์ชันทดสอบ",
+    "why_version_match": "เวอร์ชันที่คุณต้องการ",
+    "why_version_other": "เวอร์ชันอื่น"
   },
   "routesExt": {
     "otherWireGuard": "WireGuard อื่นๆ",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "รายการดาวน์โหลดของคุณเสียหาย MossDL กู้คืนทุกอย่างที่ยังอ่านได้และเก็บไฟล์ที่เสียหายไว้"
   }
 }

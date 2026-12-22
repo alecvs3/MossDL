@@ -215,7 +215,8 @@
       "waitingPart1": "1. parça bekleniyor",
       "gettingMetadata": "Üst veriler alınıyor",
       "pausedOnClose": "MossDL kapatılırken duraklatıldı; devam etmek için Devam ettir'e basın",
-      "partialMissing": "Kısmi dosya diskte eksik; baştan başlatmak için Devam ettir'e basın"
+      "partialMissing": "Kısmi dosya diskte eksik; baştan başlatmak için Devam ettir'e basın",
+      "repairing": "Onarılıyor"
     },
     "actions": {
       "pause": "Duraklat",
@@ -422,6 +423,56 @@
       "queue_window": "Zamanlanmış aralık dışında",
       "scheduled": "Daha sonrası için zamanlandı",
       "host_cooldown": "Sunucu bekleme süresi"
+    },
+    "failure": {
+      "removed": {
+        "title": "Dosya artık yok",
+        "help": "Site bu dosyayı silmiş veya taşımış. Başka bir bağlantı arayın."
+      },
+      "login": {
+        "title": "Oturum açmak gerekiyor",
+        "help": "Bu site hesap istiyor. Hesabı Ayarlar'dan ekleyip yeniden deneyin."
+      },
+      "denied": {
+        "title": "Site erişimi reddetti",
+        "help": "Dosya özel olabilir veya bölgenizde engellenmiş olabilir. Kontrol etmek için sayfayı tarayıcıda açın."
+      },
+      "busy": {
+        "title": "İndirme sınırına ulaşıldı",
+        "help": "Site indirmeleri sınırlıyor. Biraz bekleyip yeniden deneyin."
+      },
+      "expired": {
+        "title": "Bağlantının süresi doldu",
+        "help": "Siteden yeni bir bağlantı kopyalayıp yeniden ekleyin."
+      },
+      "network": {
+        "title": "Siteye ulaşılamıyor",
+        "help": "Bağlantınızı kontrol edip yeniden deneyin. Site de çalışmıyor olabilir."
+      },
+      "disk": {
+        "title": "Disk dolu",
+        "help": "Yer açıp yeniden deneyin."
+      },
+      "folder": {
+        "title": "Klasöre kaydedilemiyor",
+        "help": "Dosyayı kullanan programları kapatın veya başka bir klasöre indirin."
+      },
+      "content": {
+        "title": "Hasarlı veya yanlış dosya",
+        "help": "Gelen dosya beklenen dosya değil. Yeniden deneyin veya başka bir bağlantı arayın."
+      },
+      "unsupported": {
+        "title": "Desteklenmiyor",
+        "help": "Dosya kopya korumalı veya indirilemeyen bir biçimde."
+      },
+      "route": {
+        "title": "VPN veya proxy çalışmıyor",
+        "help": "Seçilen bağlantı çalışmadığı için indirme durdu. Bağlantıyı kontrol edip yeniden deneyin."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg gerekli",
+        "help": "Medya ayarlarından FFmpeg'i yükleyip yeniden deneyin."
+      }
     }
   },
   "settingsExt": {
@@ -737,7 +788,9 @@
     "accountStateHealthy": "sağlıklı",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Sponsorlu bölümleri atla",
+    "mediaSkipSponsorsSub": "SponsorBlock topluluk verileriyle YouTube videolarındaki sponsorlu bölümleri keser"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Hızlandırma:",
@@ -1415,7 +1468,29 @@
     "devLogContextJsonLabel": "Bağlam JSON",
     "devLogCopyJson": "JSON Kopyala",
     "devLogRawEventLabel": "Ham Olay",
-    "devLogCopyRawEventJson": "Ham Olay JSON'unu Kopyala"
+    "devLogCopyRawEventJson": "Ham Olay JSON'unu Kopyala",
+    "requestChance": "İstediğiniz dosya olma olasılığı %{{match}}",
+    "requestClear": "Aradığınız şeyi temizle",
+    "requestLabel": "Ne arıyorsunuz?",
+    "requestPlaceholder": "Ne arıyorsunuz? (isteğe bağlı)",
+    "requestStop": "Durdur",
+    "requestSwitch": "İstediğiniz dosyayı tarif edin (deneme)",
+    "requestSwitchFailed": "Bu ayar kaydedilemedi: {{error}}",
+    "requestTitle": "Örnek: Windows için taşınabilir sürüm. Keşfet ardından birkaç sayfayı kontrol eder ve her dosyayı puanlar.",
+    "why_chip_match": "Doğru işlemci türü",
+    "why_chip_other": "Farklı işlemci türü",
+    "why_excluded_word": "Hariç tuttuğunuz bir şey içeriyor",
+    "why_form_match": "Doğru paket türü",
+    "why_form_other": "Farklı paket türü",
+    "why_name_match": "Ad eşleşiyor",
+    "why_newest_version": "Buradaki en yeni sürüm",
+    "why_older_version": "Daha eski sürüm",
+    "why_same_site": "Aynı sitede",
+    "why_system_match": "Doğru işletim sistemi",
+    "why_system_other": "Farklı işletim sistemi",
+    "why_test_version": "Test sürümü",
+    "why_version_match": "İstediğiniz sürüm",
+    "why_version_other": "Farklı sürüm"
   },
   "routesExt": {
     "otherWireGuard": "Diğer WireGuard",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "İndirme listeniz bozulmuştu. MossDL hâlâ okunabilen her şeyi geri yükledi ve bozuk dosyayı sakladı."
   }
 }

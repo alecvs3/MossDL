@@ -30,6 +30,7 @@ import { ExploreRow } from "./ExploreRow";
 import { ExploreFilters } from "./ExploreFilters";
 import { ExploreSearchBar } from "./ExploreSearchBar";
 import { useExploreKeys } from "./useExploreKeys";
+import { MAX_REQUEST, useExploreRequest } from "./useExploreRequest";
 import { useFreshRows } from "./useFreshRows";
 import { useExploreDownload, type DownloadDeps } from "./useExploreDownload";
 import "./explore.css";
@@ -71,6 +72,7 @@ export function ExplorePage(props: ExplorePageProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const [url, setUrl] = useState(props.initialUrl ?? "");
+  const wanted = useExploreRequest(props.isActive ?? true);
   const [useBrowser, setUseBrowser] = useState(false);
   const [auth, setAuth] = useState<ExploreAuthPayload>({ username: "", password: "", cookies: "", save_for_domain: false, use_saved: true });
   const [camoufoxInstalled, setCamoufoxInstalled] = useState<boolean>(() => Boolean(getCachedCamoufoxStatus()?.installed));
@@ -383,8 +385,9 @@ export function ExplorePage(props: ExplorePageProps) {
         () => setView((v) => ({ ...v, removed: new Set([...v.removed].filter((id) => !hidden.has(id))) })),
       );
     }
-    void data.explore(target, { headless: useBrowser, auth: activeAuth });
+    void data.explore(target, { headless: useBrowser, auth: activeAuth, request: (wanted.enabled && wanted.request.trim()) || undefined });
   };
+  const searching = data.crawls.filter((c) => c.loading && c.request);
   // The engine finds the links (scheme-less ones included); one looks like a
   // page to explore, several or a direct file go in as links.
   const submit = async () => {
@@ -577,10 +580,25 @@ export function ExplorePage(props: ExplorePageProps) {
               <Icon d={ic.chevronDown} size={12} />
             </button>
           </label>
+          {wanted.enabled && (
+            <label className="xp-url xp-wanted" title={t("exploreExt.requestTitle")}>
+              <input value={wanted.request} onChange={(e) => wanted.setRequest(e.target.value)} maxLength={MAX_REQUEST}
+                placeholder={t("exploreExt.requestPlaceholder")} aria-label={t("exploreExt.requestLabel")} />
+              {wanted.request && (
+                <button type="button" className="xp-recent-btn" title={t("exploreExt.searchBarClearTitle")} aria-label={t("exploreExt.requestClear")}
+                  onClick={() => wanted.setRequest("")}>
+                  <Icon d={ic.close} size={11} />
+                </button>
+              )}
+            </label>
+          )}
           <label className="xp-browser" title={t("exploreExt.exploreUseBrowserTitle")}>
             <input type="checkbox" checked={useBrowser} onChange={(e) => setUseBrowser(e.target.checked)} /> {t("exploreExt.exploreUseBrowser")}
           </label>
           <ExploreAuthPopover value={auth} onChange={setAuth} />
+          {searching.length > 0 && (
+            <button type="button" className="ui-btn xp-stop" onClick={() => searching.forEach((c) => void data.stopSearch(c.id))}>{t("exploreExt.requestStop")}</button>
+          )}
           <button type="submit" className="btn-accent xp-go" disabled={!url.trim()}>{t("exploreExt.exploreButton")}</button>
         </form>
         <div className="xp-search">
@@ -708,7 +726,9 @@ export function ExplorePage(props: ExplorePageProps) {
           })}
           {rowWindow && rowWindow.bottomPad > 0 && <div aria-hidden="true" style={{ height: rowWindow.bottomPad }} />}
         </TableScroll>
-        {showFilters && <ExploreFilters view={view} counts={counts} onChange={(patch) => setView((v) => ({ ...v, ...patch }))} />}
+        {showFilters && <ExploreFilters view={view} counts={counts} onChange={(patch) => setView((v) => ({ ...v, ...patch }))}
+          describe={wanted.enabled}
+          onDescribe={(on) => void wanted.toggle(on).catch((error: unknown) => toast(t("exploreExt.requestSwitchFailed", { error: String(error) }), { tone: "danger" }))} />}
       </div>
 
       <div className="xp-status" role="toolbar" aria-label={t("exploreExt.exploreSelectionToolbarAria")}>

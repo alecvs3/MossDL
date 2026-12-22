@@ -61,6 +61,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { tab: M, section: "Packaging & Playlists", label: "Subtitles", sub: "Download captions when available on the video", words: "youtube ytdlp captions srt vtt cc" },
   { tab: M, section: "Packaging & Playlists", label: "Subtitle languages", sub: "Comma-separated language codes (for example: en, es, ja)", words: "youtube ytdlp captions language", under: "Subtitles" },
   { tab: M, section: "Packaging & Playlists", label: "Embed metadata & title", sub: "Write video title and creator tags into the muxed file", words: "youtube ytdlp tags artist thumbnail chapters", toggle: "mediaEmbedMetadata" },
+  { tab: M, section: "Packaging & Playlists", label: "Skip sponsor segments", sub: "Cuts sponsored parts out of YouTube videos, using SponsorBlock's community data", words: "youtube sponsorblock ads adverts promo cut", toggle: "mediaSkipSponsors" },
   { tab: M, section: "Packaging & Playlists", label: "Playlist links", sub: "Whether a video URL with a playlist parameter downloads only that video or the whole list", words: "youtube ytdlp playlist list batch" },
   { tab: M, section: "Tools & Authentication", label: "FFmpeg", sub: "HD/4K DASH muxing and audio conversion", words: "ffmpeg mux merge dash 1080p 4k convert mp3" },
   { tab: M, section: "Tools & Authentication", label: "yt-dlp extractor engine", sub: "1,800+ streaming sites supported", words: "ytdlp yt-dlp version extractor gallery-dl gallery automatic updates install ffmpeg" },

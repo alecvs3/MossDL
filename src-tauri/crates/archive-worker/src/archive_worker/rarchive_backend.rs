@@ -59,6 +59,14 @@ fn is_rejected_link(e: &rarchive::Entry, format: ArchiveFormat) -> bool {
         || (format == ArchiveFormat::SevenZ && (e.attributes & u64::from(REPARSE_POINT)) != 0)
 }
 
+fn is_rar(path: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    file.read_exact(&mut magic).map_err(|e| e.to_string())?;
+    Ok(&magic == b"Rar!")
+}
+
 /// Attempts to open `path` with `rarchive`.
 /// Returns:
 /// - `Ok(Some(archive))` when `rarchive` fully supports every member.
@@ -70,7 +78,21 @@ pub fn open_rarchive(
 ) -> Result<Option<rarchive::Archive>, String> {
     match rarchive::Archive::open_with_password(path, password) {
         Ok(archive) => {
-            if archive.unsupported().is_some() {
+            match archive.unsupported() {
+                // No other tool can help with this one.
+                Some((entry, rarchive::Error::Unsupported("missing volume"))) => {
+                    return Err(format!("a part of this archive is missing; {} is incomplete", entry_display_name(entry)));
+                }
+                Some(_) => return Ok(None),
+                None => {}
+            }
+            // WinRAR can store equal files once and link the rest. rarchive reports
+            // those like symbolic links and has no data for them; 7-Zip restores
+            // them, and its listing still tells the real symbolic links apart.
+                        if archive.entries().iter().any(|entry| entry.is_link) && is_rar(path)? {
+                if super::rar_external::seven_zip().is_none() {
+                    return Err(format!("this archive stores some files as links to others. {}", super::rar_external::MISSING));
+                }
                 return Ok(None);
             }
             Ok(Some(archive))
@@ -443,7 +465,7 @@ pub fn extract(
             max_files: params.policy.max_file_count,
             cancel,
         };
-        let outcome = promote(&staging, output)?;
+        let outcome = promote(Path::new(&params.path), &staging, output)?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
 

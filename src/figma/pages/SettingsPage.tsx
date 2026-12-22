@@ -21,6 +21,7 @@ import {
 import { Icon, ic, ProviderPresentationContext } from "../icons";
 import { EXTENSION_STORES } from "../extensionLinks";
 import { Toggle, SettingRow, SectionLabel } from "../ui/SettingsControls";
+import { ProxySettings } from "./settings/ProxySettings";
 import { toast } from "../ui/Toasts";
 import { AdblockSettings } from "./AdblockSettings";
 import { UpdateSettings } from "./UpdateSettings";
@@ -761,21 +762,7 @@ export function SettingsPage({
               </SettingRow>
             )}
             <SectionLabel title={t("settingsExt.sectionProxy")} />
-            <SettingRow settingId="Use proxy server" label={t("settingsExt.useProxyServer")} sub={t("settingsExt.useProxyServerSub")}>
-              <Toggle on={settings.proxy} onToggle={() => tog("proxy")} />
-            </SettingRow>
-            {settings.proxy && (
-              <SettingRow settingId="Proxy address" label={t("settingsExt.proxyAddress")} sub={t("settingsExt.proxyAddressSub")} indent>
-                <input
-                  type="text"
-                  className="win-input"
-                  value={settings.proxyAddr}
-                  onChange={(e) => set("proxyAddr", e.target.value)}
-                  placeholder="127.0.0.1:8080"
-                  style={{ width: "175px" }}
-                />
-              </SettingRow>
-            )}
+            <ProxySettings on={settings.proxy} address={settings.proxyAddr} onChange={set} />
             <SectionLabel title={t("routes.title")} />
             <SettingRow settingId="Connections per file" label={t("settingsExt.connectionsPerFile")} sub={t("settingsExt.connectionsPerFileSub")}>
               <select

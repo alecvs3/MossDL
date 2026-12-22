@@ -240,7 +240,8 @@
       "waitingPart1": "Waiting for Part 1",
       "gettingMetadata": "Getting metadata",
       "pausedOnClose": "Paused when MossDL closed; press Resume to continue",
-      "partialMissing": "Partial file missing on disk; press Resume to restart"
+      "partialMissing": "Partial file missing on disk; press Resume to restart",
+      "repairing": "Repairing"
     },
     "actions": {
       "pause": "Pause",
@@ -447,6 +448,56 @@
       "queue_window": "Outside scheduled window",
       "scheduled": "Scheduled for later",
       "host_cooldown": "Host cooldown"
+    },
+    "failure": {
+      "removed": {
+        "title": "File no longer there",
+        "help": "The site deleted or moved this file. Look for another link."
+      },
+      "login": {
+        "title": "Sign-in needed",
+        "help": "This site needs an account. Add it in Settings, then retry."
+      },
+      "denied": {
+        "title": "Site refused access",
+        "help": "The file may be private or blocked in your region. Open the page in your browser to check."
+      },
+      "busy": {
+        "title": "Download limit reached",
+        "help": "The site is limiting downloads. Wait a while, then retry."
+      },
+      "expired": {
+        "title": "Link expired",
+        "help": "Copy a fresh link from the site and add it again."
+      },
+      "network": {
+        "title": "Can't reach the site",
+        "help": "Check your connection, then retry. The site may also be down."
+      },
+      "disk": {
+        "title": "Disk full",
+        "help": "Free up some space, then retry."
+      },
+      "folder": {
+        "title": "Can't save to the folder",
+        "help": "Close any program using the file, or download to another folder."
+      },
+      "content": {
+        "title": "Damaged or wrong file",
+        "help": "What arrived isn't the expected file. Retry, or look for another link."
+      },
+      "unsupported": {
+        "title": "Not supported",
+        "help": "The file is copy-protected or in a format that can't be downloaded."
+      },
+      "route": {
+        "title": "VPN or proxy not working",
+        "help": "The download stopped because the selected connection isn't working. Check it, then retry."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg needed",
+        "help": "Install FFmpeg in the Media settings, then retry."
+      }
     }
   },
   "tours": {
@@ -856,7 +907,9 @@
     "useProxyServer": "Use proxy server",
     "useProxyServerSub": "Route downloads through a proxy",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Skip sponsor segments",
+    "mediaSkipSponsorsSub": "Cuts sponsored parts out of YouTube videos, using SponsorBlock's community data"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Acceleration:",
@@ -1482,6 +1535,14 @@
     "mediaRecommended": "Recommended",
     "mediaRecommendedLower": "recommended",
     "mediaSourceFallback": "Source media",
+    "requestChance": "{{match}}% likely to be the file you asked for",
+    "requestClear": "Clear what you are looking for",
+    "requestLabel": "What are you looking for?",
+    "requestPlaceholder": "What are you looking for? (optional)",
+    "requestStop": "Stop",
+    "requestSwitch": "Describe the file you want (trial)",
+    "requestSwitchFailed": "Could not save this setting: {{error}}",
+    "requestTitle": "Example: portable version for Windows. Explore then checks a few pages and rates each file.",
     "rowAddToDownloads": "Add to Downloads",
     "rowBestMatch": "Best match",
     "rowCollapse": "Collapse",
@@ -1534,7 +1595,21 @@
     "verifySiteStepCapture": "When the destination opens, send it to MossDL with Capture or paste its link into Explore.",
     "verifySiteStepHelp": "Retry the original page if the site remembers your progress.",
     "verifySiteStepInstruction": "Complete the site's required step in your browser.",
-    "verifyTrustCapture": "If you trust this site, use MossDL Capture’s “Share this site's login” on the download site. This gives MossDL access to that site’s session. Then retry this page."
+    "verifyTrustCapture": "If you trust this site, use MossDL Capture’s “Share this site's login” on the download site. This gives MossDL access to that site’s session. Then retry this page.",
+    "why_chip_match": "Right processor type",
+    "why_chip_other": "Different processor type",
+    "why_excluded_word": "Contains something you ruled out",
+    "why_form_match": "Right kind of package",
+    "why_form_other": "Different kind of package",
+    "why_name_match": "Name matches",
+    "why_newest_version": "Newest version here",
+    "why_older_version": "Older version",
+    "why_same_site": "On the same site",
+    "why_system_match": "Right system",
+    "why_system_other": "Different system",
+    "why_test_version": "Test version",
+    "why_version_match": "Version you asked for",
+    "why_version_other": "Different version"
   },
   "routesExt": {
     "aSiteFallback": "A site",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Your download list was damaged. MossDL restored everything it could still read and kept the damaged file."
   }
 }

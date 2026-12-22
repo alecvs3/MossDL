@@ -154,7 +154,7 @@ impl EngineProcess {
                             let response: Value = match serde_json::from_str(trimmed) {
                                 Ok(v) => v,
                                 Err(err) => {
-                                    let preview = &trimmed[..trimmed.len().min(300)];
+                                    let preview: String = trimmed.chars().take(300).collect();
                                     eprintln!("[Engine] Skipping stray non-JSON stdout line ({err}): {preview:?}");
                                     if let Some(ref sink) = dev_log {
                                         sink.record(
@@ -369,6 +369,10 @@ impl EngineState {
     }
 
     /// Lock-free check for native Rust Control Plane routing.
+    pub(crate) fn current(&self) -> Option<Arc<EngineProcess>> {
+        self.inner.lock().ok()?.clone()
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.running.load(Ordering::Acquire)
     }
@@ -392,9 +396,11 @@ impl EngineState {
         };
         if needs_spawn {
             // Drop old process BEFORE spawning replacement so two Python processes never overlap.
-            let old = guard.take();
+            // Explicitly, because a request in flight keeps another reference to it.
             self.running.store(false, Ordering::Release);
-            drop(old);
+            if let Some(old) = guard.take() {
+                old.shutdown_gracefully();
+            }
             let proc = spawn_fn()?;
             let in_flight_guard = proc.enter_in_flight();
             *guard = Some(Arc::clone(&proc));
@@ -414,29 +420,35 @@ impl EngineState {
             .inner
             .lock()
             .map_err(|e| format!("engine lock poisoned: {e}"))?;
-        let old = guard.take();
         self.running.store(false, Ordering::Release);
-        drop(old);
+        if let Some(old) = guard.take() {
+            old.shutdown_gracefully();
+        }
         let proc = spawn_fn()?;
         *guard = Some(Arc::clone(&proc));
         self.running.store(true, Ordering::Release);
         Ok(proc)
     }
 
-    pub(crate) fn clear_if_dead(&self, pid: u32) {
+    /// Forget a dead engine. `on_dead` runs before any replacement can start.
+    pub(crate) fn clear_if_dead(&self, pid: u32, on_dead: impl FnOnce()) {
         if let Ok(mut guard) = self.inner.lock() {
             if guard.as_ref().is_some_and(|p| p.pid() == pid && !p.is_alive()) {
-                *guard = None;
                 self.running.store(false, Ordering::Release);
+                if let Some(old) = guard.take() {
+                    old.shutdown_gracefully();
+                }
+                on_dead();
             }
         }
     }
 
     pub(crate) fn shutdown(&self) {
         if let Ok(mut guard) = self.inner.lock() {
-            let old = guard.take();
             self.running.store(false, Ordering::Release);
-            drop(old);
+            if let Some(old) = guard.take() {
+                old.shutdown_gracefully();
+            }
         }
     }
 }

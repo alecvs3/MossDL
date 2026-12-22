@@ -81,7 +81,7 @@ def _get_soundcloud_client_id() -> str | None:
         return _SC_CLIENT_ID_CACHE
     try:
         import yt_dlp
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "proxy": route_http.active_proxy() or ""}) as ydl:
             ie = ydl.get_info_extractor("Soundcloud")
             if ie is not None:
                 ie.initialize()

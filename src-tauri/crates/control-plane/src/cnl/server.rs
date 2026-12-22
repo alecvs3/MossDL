@@ -343,6 +343,11 @@ async fn write_response(stream: &mut TcpStream, status: u16, origin: &str, ctype
 }
 
 async fn handle_connection(mut stream: TcpStream, ctx: Arc<ConnCtx>) {
+    // Before reading anything, so connections that never finish a request are limited too.
+    let Ok(_permit) = Arc::clone(&ctx.semaphore).try_acquire_owned() else {
+        write_response(&mut stream, 503, "", "text/plain; charset=utf-8", b"busy\r\n").await;
+        return;
+    };
     let deadline = Instant::now() + Duration::from_secs(SOCKET_TIMEOUT_SECS);
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
@@ -375,10 +380,6 @@ async fn handle_connection(mut stream: TcpStream, ctx: Arc<ConnCtx>) {
     let origin = get_hdr("origin").to_string();
     let txt = "text/plain; charset=utf-8";
 
-    let Ok(_permit) = Arc::clone(&ctx.semaphore).try_acquire_owned() else {
-        write_response(&mut stream, 503, &origin, txt, b"busy\r\n").await;
-        return;
-    };
     let hosts: Vec<&str> = headers.iter().filter(|(k, _)| k == "host").map(|(_, v)| v.as_str()).collect();
     let p = ctx.bound_port;
     let host_ok = hosts.len() == 1 && matches!(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import importlib
@@ -96,16 +97,17 @@ class DdddOcrSolver(CaptchaSolver):
     def _load_charset(self) -> None:
         if self.charset_path and self.charset_path.is_file():
             try:
-                namespace: dict[str, Any] = {}
-                with open(self.charset_path, "r", encoding="utf-8") as f:
-                    code = f.read()
-                exec(code, namespace)
-                if "CHARSET_OLD" in namespace:
-                    self._charset = namespace["CHARSET_OLD"]
+                # The file is Python source, but only its literal lists are read.
+                lists: dict[str, Any] = {}
+                for node in ast.parse(self.charset_path.read_text(encoding="utf-8")).body:
+                    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) \
+                            and node.targets[0].id in ("CHARSET_OLD", "CHARSET_BETA"):
+                        lists[node.targets[0].id] = ast.literal_eval(node.value)
+                charset = lists.get("CHARSET_OLD") or lists.get("CHARSET_BETA")
+                if charset:
+                    self._charset = charset
                     return
-                if "CHARSET_BETA" in namespace:
-                    self._charset = namespace["CHARSET_BETA"]
-                    return
+                logger.warning("No character list in %s; using letters and digits", self.charset_path)
             except Exception as exc:
                 logger.warning("Could not parse charset from %s: %s", self.charset_path, exc)
 

@@ -238,7 +238,11 @@ def _host_arch_recency_key(item: MatrixElement) -> tuple[int, int]:
 def rank_page_links(cleaner: DomCleaner, html: str, url: str, *, contextual: bool, original_url: str = ""):
     title = cleaner.page_title or ""
     items = ElementScorer.score_all(cleaner.elements, source_url=url, page_title=title)
+    position: dict[str, int] = {}
+    for index, element in enumerate(cleaner.elements):
+        position.setdefault(element.target_url.strip(), index)
     for item in items:
+        item.dom_order = position.get(item.target_url.strip(), -1)
         if is_cloudflare_utility_url(item.target_url):
             item.score = 0
             item.category = "secondary"
@@ -468,6 +472,30 @@ def _evaluate_page_gate(
     if gate_type and gate_reason and tried_engines and len(tried_engines) >= 2:
         gate_reason = f"{gate_reason} (Tried {' -> '.join(tried_engines)} before falling back to manual.)"
     return gate_type, gate_reason
+
+
+# Plain links start at 40; recognised mirror and download controls reach 50.
+_KEEP_BEHIND_GATE_SCORE = 50
+
+
+def links_kept_behind_gate(cleaner: DomCleaner, html: str, final_url: str, original_url: str = "") -> list[MatrixElement]:
+    """Real candidates already visible on a gated page. The gate is reported beside them, never instead of them."""
+    ranked, _ = rank_page_links(
+        cleaner, html, final_url, original_url=original_url,
+        contextual=os.getenv("MOSSDL_EXPLORE_CONTEXTUAL_LINKS", "1") != "0",
+    )
+    page = urllib.parse.urldefrag(final_url).url
+    return [
+        item for item in ranked
+        if item.score >= _KEEP_BEHIND_GATE_SCORE
+        and not item.is_chrome
+        and item.payload_role != "page_media"
+        and item.file_kind not in {"pictures", "checksums"}
+        and not _is_captcha_form_item(item)
+        and bool(item.target_url)
+        and urllib.parse.urldefrag(item.target_url).url != page
+        and (item.followable or item.file_kind != "other")
+    ]
 
 
 def _format_size(size: int | float | None) -> str:
@@ -1686,7 +1714,8 @@ def orchestrate_explore(
             outcome = "gated_login"
         else:
             outcome = "gated_waf"
-        _log("post_render_gate_detected", {"gate_type": gate_type, "outcome": outcome, "title": cleaner.page_title or "", "tried": tried_engines})
+        kept = links_kept_behind_gate(cleaner, final_html, final_url, url)
+        _log("post_render_gate_detected", {"gate_type": gate_type, "outcome": outcome, "title": cleaner.page_title or "", "tried": tried_engines, "links_kept": len(kept)})
         trace.finish(
             outcome=outcome,
             final_url=final_url,
@@ -1696,7 +1725,7 @@ def orchestrate_explore(
             "url": url,
             "title": cleaner.page_title or parsed.netloc,
             "favicon": cleaner.favicon_url,
-            "total_elements": 0,
+            "total_elements": len(kept),
             "ads_stripped": len(cleaner.stripped_ads),
             "used_headless": used_headless,
             "has_countdown_timer": cleaner.has_countdown_timer,
@@ -1708,9 +1737,9 @@ def orchestrate_explore(
             "gate_type": gate_type,
             "gate_host": ElementScorer.extract_host(final_url),
             "verification_url": final_url,
-            "terminal": True,
+            "terminal": not kept,
             "terminal_reason": gate_reason,
-            "elements": [],
+            "elements": [item.to_dict() for item in kept],
         }
 
     if not used_headless and html_content and not bot_signals:

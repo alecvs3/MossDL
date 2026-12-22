@@ -263,6 +263,8 @@ class MatrixElement:
     quality_badge: str | None = None
     media_options: dict[str, Any] | None = None
     item_id: str | None = None
+    # Appended: position on the page before ranking (-1 when unknown); the request search reads links in this order.
+    dom_order: int = -1
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -224,7 +224,8 @@
       "waitingPart1": "در انتظار بخش 1",
       "gettingMetadata": "در حال دریافت فراداده",
       "pausedOnClose": "هنگام بسته شدن MossDL متوقف شد؛ برای ادامه، روی ادامه کلیک کنید",
-      "partialMissing": "فایل ناقص در دیسک یافت نشد؛ برای شروع مجدد روی ادامه کلیک کنید"
+      "partialMissing": "فایل ناقص در دیسک یافت نشد؛ برای شروع مجدد روی ادامه کلیک کنید",
+      "repairing": "در حال تعمیر"
     },
     "actions": {
       "pause": "توقف",
@@ -431,6 +432,56 @@
       "queue_window": "خارج از بازه زمان‌بندی‌شده",
       "scheduled": "زمان‌بندی‌شده برای بعد",
       "host_cooldown": "وقفه انتظار میزبان"
+    },
+    "failure": {
+      "removed": {
+        "title": "فایل دیگر وجود ندارد",
+        "help": "سایت این فایل را حذف یا جابه‌جا کرده است. پیوند دیگری پیدا کنید."
+      },
+      "login": {
+        "title": "ورود به حساب لازم است",
+        "help": "این سایت به حساب کاربری نیاز دارد. آن را در تنظیمات اضافه کنید و دوباره تلاش کنید."
+      },
+      "denied": {
+        "title": "سایت اجازهٔ دسترسی نداد",
+        "help": "شاید فایل خصوصی یا در منطقهٔ شما مسدود باشد. برای بررسی، صفحه را در مرورگر باز کنید."
+      },
+      "busy": {
+        "title": "به سقف دانلود رسیدید",
+        "help": "سایت دانلودها را محدود کرده است. کمی صبر کنید و دوباره تلاش کنید."
+      },
+      "expired": {
+        "title": "پیوند منقضی شده است",
+        "help": "پیوند تازه‌ای از سایت کپی و دوباره اضافه کنید."
+      },
+      "network": {
+        "title": "دسترسی به سایت ممکن نیست",
+        "help": "اتصال خود را بررسی و دوباره تلاش کنید. شاید سایت هم از کار افتاده باشد."
+      },
+      "disk": {
+        "title": "دیسک پر است",
+        "help": "کمی فضا آزاد کنید و دوباره تلاش کنید."
+      },
+      "folder": {
+        "title": "ذخیره در پوشه ممکن نیست",
+        "help": "برنامه‌هایی را که از فایل استفاده می‌کنند ببندید یا در پوشهٔ دیگری دانلود کنید."
+      },
+      "content": {
+        "title": "فایل خراب یا نادرست",
+        "help": "فایل دریافتی همان فایل مورد انتظار نیست. دوباره تلاش کنید یا پیوند دیگری پیدا کنید."
+      },
+      "unsupported": {
+        "title": "پشتیبانی نمی‌شود",
+        "help": "فایل در برابر کپی محافظت شده یا قالب آن قابل دانلود نیست."
+      },
+      "route": {
+        "title": "VPN یا پروکسی کار نمی‌کند",
+        "help": "دانلود متوقف شد چون اتصال انتخاب‌شده کار نمی‌کند. آن را بررسی و دوباره تلاش کنید."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg لازم است",
+        "help": "FFmpeg را در تنظیمات رسانه نصب کنید و دوباره تلاش کنید."
+      }
     }
   },
   "tours": {
@@ -840,7 +891,9 @@
     "accountStateHealthy": "سالم",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "رد شدن از بخش‌های تبلیغاتی",
+    "mediaSkipSponsorsSub": "بخش‌های حمایت‌شده را با داده‌های جامعهٔ SponsorBlock از ویدیوهای YouTube حذف می‌کند"
   },
   "shellExt": {
     "aboutAccelerationLabel": "شتاب‌دهی:",
@@ -1518,7 +1571,29 @@
     "devLogContextJsonLabel": "زمینه JSON",
     "devLogCopyJson": "کپی JSON",
     "devLogRawEventLabel": "رویداد خام",
-    "devLogCopyRawEventJson": "کپی JSON رویداد خام"
+    "devLogCopyRawEventJson": "کپی JSON رویداد خام",
+    "requestChance": "{{match}}٪ احتمال اینکه همان فایلی باشد که خواسته‌اید",
+    "requestClear": "پاک کردن آنچه دنبالش هستید",
+    "requestLabel": "دنبال چه چیزی هستید؟",
+    "requestPlaceholder": "دنبال چه چیزی هستید؟ (اختیاری)",
+    "requestStop": "توقف",
+    "requestSwitch": "فایل موردنظرتان را توصیف کنید (آزمایشی)",
+    "requestSwitchFailed": "ذخیره این تنظیم ممکن نشد: {{error}}",
+    "requestTitle": "نمونه: نسخه پرتابل برای Windows. سپس «کاوش» چند صفحه را بررسی می‌کند و به هر فایل امتیاز می‌دهد.",
+    "why_chip_match": "نوع پردازنده مناسب است",
+    "why_chip_other": "نوع پردازنده متفاوت است",
+    "why_excluded_word": "شامل چیزی است که کنار گذاشته‌اید",
+    "why_form_match": "نوع بسته مناسب است",
+    "why_form_other": "نوع بسته متفاوت است",
+    "why_name_match": "نام مطابقت دارد",
+    "why_newest_version": "جدیدترین نسخه در اینجا",
+    "why_older_version": "نسخه قدیمی‌تر",
+    "why_same_site": "در همان سایت",
+    "why_system_match": "سیستم‌عامل مناسب است",
+    "why_system_other": "سیستم‌عامل متفاوت است",
+    "why_test_version": "نسخه آزمایشی",
+    "why_version_match": "نسخه‌ای که خواسته‌اید",
+    "why_version_other": "نسخه متفاوت"
   },
   "routesExt": {
     "otherWireGuard": "WireGuard دیگر",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "فهرست دانلودهای شما آسیب دیده بود. MossDL هر چه را که هنوز خواندنی بود بازیابی کرد و فایل آسیب‌دیده را نگه داشت."
   }
 }

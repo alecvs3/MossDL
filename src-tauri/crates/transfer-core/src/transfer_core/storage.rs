@@ -146,7 +146,32 @@ pub fn write_zone_identifier(
     }
 }
 
-#[cfg(not(windows))]
+/// Gatekeeper checks an app only when the file it came in carries this attribute.
+#[cfg(target_os = "macos")]
+pub fn write_zone_identifier(
+    path: &Path,
+    _host_url: Option<&str>,
+    _referrer_url: Option<&str>,
+) -> std::io::Result<()> {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let value = format!("0081;{now:08x};MossDL;");
+    let result = unsafe {
+        setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, 0)
+    };
+    let error = std::io::Error::last_os_error();
+    // 45 = ENOTSUP: the drive has no extended attributes.
+    if result == 0 || error.raw_os_error() == Some(45) { Ok(()) } else { Err(error) }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn write_zone_identifier(
     _path: &Path,
     _host_url: Option<&str>,

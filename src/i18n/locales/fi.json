@@ -224,7 +224,8 @@
       "waitingPart1": "Odotetaan osaa 1",
       "gettingMetadata": "Haetaan metatietoja",
       "pausedOnClose": "Keskeytetty MossDL:n sulkeutuessa; jatka painamalla Jatka",
-      "partialMissing": "Osittainen tiedosto puuttuu levyltä; käynnistä uudelleen painamalla Jatka"
+      "partialMissing": "Osittainen tiedosto puuttuu levyltä; käynnistä uudelleen painamalla Jatka",
+      "repairing": "Korjataan"
     },
     "actions": {
       "pause": "Keskeytä",
@@ -431,6 +432,56 @@
       "queue_window": "Ajastetun ikkunan ulkopuolella",
       "scheduled": "Ajastettu myöhemmäksi",
       "host_cooldown": "Palvelimen jäähyaika"
+    },
+    "failure": {
+      "removed": {
+        "title": "Tiedostoa ei enää ole",
+        "help": "Sivusto on poistanut tai siirtänyt tiedoston. Etsi toinen linkki."
+      },
+      "login": {
+        "title": "Kirjautuminen vaaditaan",
+        "help": "Sivusto vaatii tilin. Lisää se asetuksissa ja yritä uudelleen."
+      },
+      "denied": {
+        "title": "Sivusto esti pääsyn",
+        "help": "Tiedosto voi olla yksityinen tai estetty alueellasi. Tarkista avaamalla sivu selaimessa."
+      },
+      "busy": {
+        "title": "Latausraja täynnä",
+        "help": "Sivusto rajoittaa latauksia. Odota hetki ja yritä uudelleen."
+      },
+      "expired": {
+        "title": "Linkki on vanhentunut",
+        "help": "Kopioi sivustolta uusi linkki ja lisää se uudelleen."
+      },
+      "network": {
+        "title": "Sivustoon ei saada yhteyttä",
+        "help": "Tarkista yhteys ja yritä uudelleen. Sivusto voi myös olla poissa käytöstä."
+      },
+      "disk": {
+        "title": "Levy on täynnä",
+        "help": "Vapauta tilaa ja yritä uudelleen."
+      },
+      "folder": {
+        "title": "Kansioon ei voi tallentaa",
+        "help": "Sulje tiedostoa käyttävät ohjelmat tai lataa toiseen kansioon."
+      },
+      "content": {
+        "title": "Vioittunut tai väärä tiedosto",
+        "help": "Saapunut tiedosto ei ole odotettu. Yritä uudelleen tai etsi toinen linkki."
+      },
+      "unsupported": {
+        "title": "Ei tuettu",
+        "help": "Tiedosto on kopiosuojattu tai muodossa, jota ei voi ladata."
+      },
+      "route": {
+        "title": "VPN tai välityspalvelin ei toimi",
+        "help": "Lataus pysähtyi, koska valittu yhteys ei toimi. Tarkista se ja yritä uudelleen."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg tarvitaan",
+        "help": "Asenna FFmpeg media-asetuksissa ja yritä uudelleen."
+      }
     }
   },
   "tours": {
@@ -840,7 +891,9 @@
     "useProxyServerSub": "Reititä lataukset välityspalvelimen kautta",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Ohita sponsoroidut osuudet",
+    "mediaSkipSponsorsSub": "Leikkaa sponsoroidut osat pois YouTube-videoista SponsorBlock-yhteisön tietojen avulla"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Kiihdytys:",
@@ -1466,6 +1519,14 @@
     "mediaRecommended": "Suositeltu",
     "mediaRecommendedLower": "suositeltu",
     "mediaSourceFallback": "Lähdemedia",
+    "requestChance": "{{match}} % todennäköisyys, että tämä on pyytämäsi tiedosto",
+    "requestClear": "Tyhjennä, mitä etsit",
+    "requestLabel": "Mitä etsit?",
+    "requestPlaceholder": "Mitä etsit? (valinnainen)",
+    "requestStop": "Pysäytä",
+    "requestSwitch": "Kuvaile haluamasi tiedosto (kokeilu)",
+    "requestSwitchFailed": "Asetusta ei voitu tallentaa: {{error}}",
+    "requestTitle": "Esimerkki: siirrettävä versio Windowsille. Tutki tarkistaa sitten muutaman sivun ja arvioi jokaisen tiedoston.",
     "rowAddToDownloads": "Lisää Latauksiin",
     "rowBestMatch": "Paras osuma",
     "rowCollapse": "Kutista",
@@ -1518,7 +1579,21 @@
     "verifySiteStepCapture": "Kun kohdesivu avautuu, lähetä se MossDL:ään Capturella tai liitä sen linkki Tutki-näkymään.",
     "verifySiteStepHelp": "Yritä alkuperäistä sivua uudelleen, jos sivusto muistaa edistymisesi.",
     "verifySiteStepInstruction": "Suorita sivuston vaatima vaihe selaimessasi.",
-    "verifyTrustCapture": "Jos luotat tähän sivustoon, käytä MossDL Capture -toimintoa “Jaa tämän sivuston kirjautuminen” lataussivustolla. Tämä antaa MossDL:lle pääsyn istuntoon. Yritä sitten tätä sivua uudelleen."
+    "verifyTrustCapture": "Jos luotat tähän sivustoon, käytä MossDL Capture -toimintoa “Jaa tämän sivuston kirjautuminen” lataussivustolla. Tämä antaa MossDL:lle pääsyn istuntoon. Yritä sitten tätä sivua uudelleen.",
+    "why_chip_match": "Oikea suoritintyyppi",
+    "why_chip_other": "Eri suoritintyyppi",
+    "why_excluded_word": "Sisältää jotain, minkä rajasit pois",
+    "why_form_match": "Oikeanlainen paketti",
+    "why_form_other": "Erilainen paketti",
+    "why_name_match": "Nimi vastaa",
+    "why_newest_version": "Uusin versio täällä",
+    "why_older_version": "Vanhempi versio",
+    "why_same_site": "Samalla sivustolla",
+    "why_system_match": "Oikea käyttöjärjestelmä",
+    "why_system_other": "Eri käyttöjärjestelmä",
+    "why_test_version": "Testiversio",
+    "why_version_match": "Pyytämäsi versio",
+    "why_version_other": "Eri versio"
   },
   "routesExt": {
     "aSiteFallback": "Sivusto",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Latausluettelosi oli vioittunut. MossDL palautti kaiken, mikä oli vielä luettavissa, ja säilytti vioittuneen tiedoston."
   }
 }

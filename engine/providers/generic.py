@@ -173,6 +173,8 @@ class GenericProvider:
                 name = _filename(final_url, response.headers)
             if content_type.startswith("text/html") and name == "download":
                 name = "download.html"
+            if not route_http.same_site(url, final_url):
+                cookies = {}  # they belong to the site that redirected, not to this one
             return [ResolvedItem(cls.id, url, name, size=size, direct_url=final_url, headers=headers, cookies=cookies,
                                  metadata={"content_type": content_type,
                                            "final_url": final_url,

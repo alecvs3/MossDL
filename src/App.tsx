@@ -74,6 +74,7 @@ import { tasksToFigmaDownloads, tasksToFigmaHistory, resolveDestinationWithPacka
 import { useSpeedHistory } from "./hooks/useSpeedHistory";
 import { settingDefinition, validateSetting } from "./figma/settingsSchema";
 import { useTranslation } from "react-i18next";
+import i18next from "./i18n";
 import { preloadCamoufoxStatus, preloadClearcoteStatus } from "./figma/ui/useClearcoteInstall";
 import { checkPythonEnvironment } from "./api";
 import { cacheAppearance, cachedAppearance } from "./figma/themes";
@@ -228,6 +229,7 @@ export default function App() {
   const speedHistory = useSpeedHistory(tasks);
 
   const lastEventIdRef = useRef<number>(0);
+  const lastCnlFocusRef = useRef(0);
   const destinationLoadedRef = useRef(false);
   const lastRefreshRef = useRef(0);
   const autoOpenedCaptchaIdsRef = useRef<Set<string>>(new Set());
@@ -361,7 +363,12 @@ export default function App() {
               window.dispatchEvent(new CustomEvent("mossdl:explore-solver", { detail: event.payload }));
             }
           }
-          const cnlEvents = events.filter((e) => e.event_type === "CnlBatchReceived");
+          // Events seen in an earlier run come back after a restart; say each thing once.
+          const unseen = events.filter((e) => e.published_at == null);
+          if (unseen.some((e) => e.event_type === "DatabaseRescued")) {
+            toast(i18next.t("notices.databaseRescued"), { tone: "danger", duration: 20000 });
+          }
+          const cnlEvents = unseen.filter((e) => e.event_type === "CnlBatchReceived");
           if (cnlEvents.length > 0) {
             const totalCount = cnlEvents.reduce((sum, e) => sum + Number((e.payload as Record<string, unknown> | undefined)?.count || 0), 0);
             const lastPayload = (cnlEvents[cnlEvents.length - 1].payload || {}) as Record<string, unknown>;
@@ -372,12 +379,16 @@ export default function App() {
               duration: 6000,
               action: { label: "View", run: () => setPage("explore") },
             });
-            setPage("explore");
-            void windowAction("show").catch((err) => {
-              console.warn("[App] Failed to surface window on Click'N'Load batch:", err);
-            });
+            // A page can send links again and again; come to the front for the first of them only.
+            if (Date.now() - lastCnlFocusRef.current > 60_000) {
+              setPage("explore");
+              void windowAction("show").catch((err) => {
+                console.warn("[App] Failed to surface window on Click'N'Load batch:", err);
+              });
+            }
+            lastCnlFocusRef.current = Date.now();
           }
-          const captureEvents = events.filter((e) => e.event_type === "CaptureBatchReceived");
+          const captureEvents = unseen.filter((e) => e.event_type === "CaptureBatchReceived");
           if (captureEvents.length > 0) {
             const totalCaptured = captureEvents.reduce(
               (sum, e) => sum + Number((e.payload as Record<string, unknown> | undefined)?.candidate_count || 0),
@@ -396,7 +407,7 @@ export default function App() {
               console.warn("[App] Failed to surface window on browser capture:", err);
             });
           }
-          const sessionEvents = events.filter((e) => e.event_type === "BrowserSessionSynced");
+          const sessionEvents = unseen.filter((e) => e.event_type === "BrowserSessionSynced");
           for (const ev of sessionEvents) {
             const payload = (ev.payload || {}) as Record<string, unknown>;
             const domain = String(payload.domain || "").trim();
@@ -651,6 +662,7 @@ export default function App() {
     mediaSubtitles: String(readSetting(uiSettings, "media", "mediaSubtitles", "off")) as "off" | "embed" | "sidecar",
     mediaSubtitleLang: String(readSetting(uiSettings, "media", "mediaSubtitleLang", "en")),
     mediaEmbedMetadata: Boolean(readSetting(uiSettings, "media", "mediaEmbedMetadata", true)),
+    mediaSkipSponsors: Boolean(readSetting(uiSettings, "media", "mediaSkipSponsors", false)),
     mediaPlaylist: String(readSetting(uiSettings, "media", "mediaPlaylist", "single")) as "single" | "all",
     mediaFfmpegPath: String(readSetting(uiSettings, "media", "mediaFfmpegPath", "")),
     mediaCookiesBrowser: String(readSetting(uiSettings, "media", "mediaCookiesBrowser", "")),
@@ -686,6 +698,7 @@ export default function App() {
       referrer?: string;
       pageUrl?: string;
       passwordHints?: string[];
+      alternateUrls?: string[];
     }
   ) {
     setBusy(true);
@@ -719,6 +732,7 @@ export default function App() {
           referrer: archiveOptions?.referrer,
           pageUrl: archiveOptions?.pageUrl,
           passwordHints: archiveOptions?.passwordHints,
+          alternateUrls: archiveOptions?.alternateUrls,
         }
       );
       await startTask(task);
@@ -825,6 +839,9 @@ export default function App() {
         const mode = normalized.toLowerCase();
         patch.themeName = mode === "light" ? "daylight" : mode === "system" ? "system" : "midnight";
       }
+      // An address is only entered while the proxy is switched on; saving both together
+      // means the switch can never look on without the proxy being applied.
+      if (tab === "network" && key === "proxyAddr") patch.proxy = true;
       const saved = await updateUiSettings({ [tab]: patch });
       setUiSettings(saved.settings);
       cacheAppearance(saved.settings.appearance);

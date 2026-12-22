@@ -105,6 +105,8 @@ def main() -> None:
         "--add-data", f"{challenge_rules}{sep}engine",
         "--add-data", f"{tlds}{sep}engine",
         "--add-data", f"{settings_schema}{sep}engine",
+        "--add-data", f"{ROOT / 'engine' / 'schema.sql'}{sep}engine",
+        "--add-data", f"{ROOT / 'engine' / 'failure_reasons.json'}{sep}engine",
         "--collect-all", "gallery_dl",
         "--collect-all", "yt_dlp",
         "--collect-all", "yt_dlp_ejs",

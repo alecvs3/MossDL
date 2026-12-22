@@ -119,6 +119,28 @@ class ProviderFallback:
             })
         return result
 
+    def after_dead_link(self, task_id: str, url: str, provider_id: str, alternatives: list[dict[str, Any]], *,
+                        saved_bytes: int, status_code: int | None, switchable: bool,
+                        route_profile_id: str = "direct") -> tuple[dict[str, Any] | None, str]:
+        """The next mirror once an address has failed for good, or None, and why.
+
+        Never switches after data was saved (two sites' files must not be mixed) or when a site
+        asked for a sign-in, a check or a pause.
+        """
+        if not alternatives:
+            return None, "no_mirrors"
+        if saved_bytes > 0:
+            return None, "data_already_saved"
+        if status_code in {401, 403, 429, 451}:
+            return None, "site_refused"
+        if not switchable and status_code not in {404, 410}:
+            return None, "not_a_link_problem"
+        self.record(task_id, url, provider_id, route_profile_id, "unavailable", status_code)
+        dead = {row["source_fingerprint"] for row in self.store.list_provider_attempts(task_id)
+                if row.get("outcome") == "unavailable"}
+        left = [c for c in self.candidates(task_id, alternatives, route_profile_id) if c["source_fingerprint"] not in dead]
+        return (left[0], "switched") if left else (None, "all_mirrors_tried")
+
     def record(self, task_id: str, url: str, provider_id: str, route_profile_id: str,
                outcome: str, status_code: int | None = None, retry_after: float | None = None,
                error: str | None = None) -> None:

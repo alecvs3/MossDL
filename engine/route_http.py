@@ -114,6 +114,23 @@ def _socks_handler(proxy: str) -> urllib.request.BaseHandler:
                            password=urllib.parse.unquote(parts.password) if parts.password else None)
 
 
+def same_site(first: str, second: str) -> bool:
+    """Whether one URL's host is the other's, or a subdomain of it (ignoring www)."""
+    a, b = ((urllib.parse.urlsplit(url).hostname or "").lower().removeprefix("www.") for url in (first, second))
+    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+
+
+class _CredentialSafeRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib copies every header to the next host; sign-in headers must stay on their own site."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and not same_site(req.full_url, newurl):
+            for name in ("Authorization", "Cookie"):
+                redirected.remove_header(name)
+        return redirected
+
+
 _opener_cache: dict[str | None, urllib.request.OpenerDirector] = {}
 _opener_lock = threading.Lock()
 
@@ -126,14 +143,19 @@ def opener(*handlers: urllib.request.BaseHandler, proxy: Any = ACTIVE) -> urllib
             cached = _opener_cache.get(url)
             if cached is not None:
                 return cached
+    if not any(isinstance(h, urllib.request.HTTPRedirectHandler) or
+               (isinstance(h, type) and issubclass(h, urllib.request.HTTPRedirectHandler)) for h in handlers):
+        route_handlers: tuple[Any, ...] = (*handlers, _CredentialSafeRedirects())
+    else:
+        route_handlers = handlers
     if not url:
         # An empty ProxyHandler also ignores HTTP(S)_PROXY from the environment:
         # the route the user picked is the only route.
-        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), *route_handlers)
     elif url.startswith("socks"):
-        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), _socks_handler(url), *handlers)
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), _socks_handler(url), *route_handlers)
     else:
-        built = urllib.request.build_opener(urllib.request.ProxyHandler({"http": url, "https": url}), *handlers)
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({"http": url, "https": url}), *route_handlers)
     if not handlers:
         with _opener_lock:
             _opener_cache[url] = built

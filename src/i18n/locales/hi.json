@@ -224,7 +224,8 @@
       "waitingPart1": "भाग 1 की प्रतीक्षा",
       "gettingMetadata": "मेटाडेटा प्राप्त हो रहा है",
       "pausedOnClose": "MossDL बंद होने पर रुका; आगे बढ़ाने के लिए जारी रखें दबाएं",
-      "partialMissing": "डिस्क पर अधूरी फ़ाइल नहीं मिली; पुनः शुरू करने के लिए जारी रखें दबाएं"
+      "partialMissing": "डिस्क पर अधूरी फ़ाइल नहीं मिली; पुनः शुरू करने के लिए जारी रखें दबाएं",
+      "repairing": "मरम्मत हो रही है"
     },
     "actions": {
       "pause": "रोकें",
@@ -431,6 +432,56 @@
       "queue_window": "निर्धारित समय-सीमा से बाहर",
       "scheduled": "बाद के लिए निर्धारित",
       "host_cooldown": "होस्ट प्रतीक्षा अवधि"
+    },
+    "failure": {
+      "removed": {
+        "title": "फ़ाइल अब मौजूद नहीं है",
+        "help": "साइट ने यह फ़ाइल हटा दी है या कहीं और रख दी है। कोई दूसरा लिंक खोजें।"
+      },
+      "login": {
+        "title": "साइन इन ज़रूरी है",
+        "help": "इस साइट के लिए खाता चाहिए। उसे सेटिंग्स में जोड़ें, फिर दोबारा कोशिश करें।"
+      },
+      "denied": {
+        "title": "साइट ने पहुँच से मना किया",
+        "help": "फ़ाइल निजी हो सकती है या आपके क्षेत्र में ब्लॉक हो सकती है। जाँचने के लिए पेज को ब्राउज़र में खोलें।"
+      },
+      "busy": {
+        "title": "डाउनलोड सीमा पूरी हुई",
+        "help": "साइट डाउनलोड सीमित कर रही है। थोड़ी देर रुकें, फिर दोबारा कोशिश करें।"
+      },
+      "expired": {
+        "title": "लिंक की अवधि समाप्त",
+        "help": "साइट से नया लिंक कॉपी करें और उसे फिर से जोड़ें।"
+      },
+      "network": {
+        "title": "साइट से संपर्क नहीं हो सका",
+        "help": "अपना कनेक्शन जाँचें, फिर दोबारा कोशिश करें। साइट भी बंद हो सकती है।"
+      },
+      "disk": {
+        "title": "डिस्क भर गई है",
+        "help": "कुछ जगह खाली करें, फिर दोबारा कोशिश करें।"
+      },
+      "folder": {
+        "title": "फ़ोल्डर में सहेजा नहीं जा सका",
+        "help": "फ़ाइल का उपयोग कर रहे प्रोग्राम बंद करें या किसी दूसरे फ़ोल्डर में डाउनलोड करें।"
+      },
+      "content": {
+        "title": "ख़राब या ग़लत फ़ाइल",
+        "help": "मिली हुई फ़ाइल अपेक्षित फ़ाइल नहीं है। दोबारा कोशिश करें या कोई दूसरा लिंक खोजें।"
+      },
+      "unsupported": {
+        "title": "समर्थित नहीं",
+        "help": "फ़ाइल कॉपी-सुरक्षित है या ऐसे फ़ॉर्मैट में है जिसे डाउनलोड नहीं किया जा सकता।"
+      },
+      "route": {
+        "title": "VPN या प्रॉक्सी काम नहीं कर रहा",
+        "help": "चुना गया कनेक्शन काम नहीं कर रहा, इसलिए डाउनलोड रुक गया। उसे जाँचें, फिर दोबारा कोशिश करें।"
+      },
+      "ffmpeg": {
+        "title": "FFmpeg ज़रूरी है",
+        "help": "मीडिया सेटिंग्स में FFmpeg इंस्टॉल करें, फिर दोबारा कोशिश करें।"
+      }
     }
   },
   "tours": {
@@ -840,7 +891,9 @@
     "accountStateHealthy": "स्वस्थ",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "प्रायोजित हिस्से छोड़ें",
+    "mediaSkipSponsorsSub": "SponsorBlock के सामुदायिक डेटा से YouTube वीडियो के प्रायोजित हिस्से हटाता है"
   },
   "shellExt": {
     "aboutAccelerationLabel": "त्वरण:",
@@ -1518,7 +1571,29 @@
     "devLogContextJsonLabel": "संदर्भ JSON",
     "devLogCopyJson": "JSON कॉपी करें",
     "devLogRawEventLabel": "कच्चा ईवेंट",
-    "devLogCopyRawEventJson": "कच्चा ईवेंट JSON कॉपी करें"
+    "devLogCopyRawEventJson": "कच्चा ईवेंट JSON कॉपी करें",
+    "requestChance": "{{match}}% संभावना कि यह आपकी माँगी हुई फ़ाइल है",
+    "requestClear": "आप जो खोज रहे हैं उसे साफ़ करें",
+    "requestLabel": "आप क्या खोज रहे हैं?",
+    "requestPlaceholder": "आप क्या खोज रहे हैं? (वैकल्पिक)",
+    "requestStop": "बंद करें",
+    "requestSwitch": "अपनी मनचाही फ़ाइल का वर्णन करें (परीक्षण)",
+    "requestSwitchFailed": "यह सेटिंग सहेजी नहीं जा सकी: {{error}}",
+    "requestTitle": "उदाहरण: Windows के लिए पोर्टेबल संस्करण। इसके बाद एक्सप्लोर कुछ पेज जाँचता है और हर फ़ाइल को रेटिंग देता है।",
+    "why_chip_match": "सही प्रोसेसर प्रकार",
+    "why_chip_other": "अलग प्रोसेसर प्रकार",
+    "why_excluded_word": "इसमें कुछ ऐसा है जिसे आपने बाहर रखा था",
+    "why_form_match": "सही तरह का पैकेज",
+    "why_form_other": "अलग तरह का पैकेज",
+    "why_name_match": "नाम मेल खाता है",
+    "why_newest_version": "यहाँ का सबसे नया संस्करण",
+    "why_older_version": "पुराना संस्करण",
+    "why_same_site": "उसी साइट पर",
+    "why_system_match": "सही ऑपरेटिंग सिस्टम",
+    "why_system_other": "अलग ऑपरेटिंग सिस्टम",
+    "why_test_version": "परीक्षण संस्करण",
+    "why_version_match": "आपका माँगा हुआ संस्करण",
+    "why_version_other": "अलग संस्करण"
   },
   "routesExt": {
     "otherWireGuard": "अन्य WireGuard",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "आपकी डाउनलोड सूची क्षतिग्रस्त थी। MossDL ने जो कुछ पढ़ा जा सका उसे बहाल किया और क्षतिग्रस्त फ़ाइल को संभालकर रखा।"
   }
 }

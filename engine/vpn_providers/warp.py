@@ -41,7 +41,8 @@ def _request_json(method: str, path: str, body: dict[str, Any], token: str | Non
     # Prefer curl_cffi for JA3/TLS compatibility with Cloudflare's edge when available.
     try:
         from curl_cffi import requests as cf_requests  # type: ignore
-        resp = cf_requests.request(method, url, headers=hdrs, json=body, timeout=20, impersonate="chrome")
+        resp = cf_requests.request(method, url, headers=hdrs, json=body, timeout=20, impersonate="chrome",
+                                   proxies=route_http.curl_proxies())
         if resp.status_code >= 400:
             raise RuntimeError(f"Cloudflare WARP API error (HTTP {resp.status_code}): {resp.text[:240]}")
         return resp.json() if resp.text else {}

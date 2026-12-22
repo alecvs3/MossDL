@@ -215,7 +215,8 @@
       "waitingPart1": "Esperando parte 1",
       "gettingMetadata": "Obteniendo metadatos",
       "pausedOnClose": "Pausada al cerrar MossDL; pulsa Reanudar para continuar",
-      "partialMissing": "Falta el archivo parcial en el disco; pulsa Reanudar para reiniciar"
+      "partialMissing": "Falta el archivo parcial en el disco; pulsa Reanudar para reiniciar",
+      "repairing": "Reparando"
     },
     "actions": {
       "pause": "Pausar",
@@ -422,6 +423,56 @@
       "queue_window": "Fuera de la franja programada",
       "scheduled": "Programada para más tarde",
       "host_cooldown": "Espera del servidor"
+    },
+    "failure": {
+      "removed": {
+        "title": "El archivo ya no está",
+        "help": "El sitio eliminó o movió este archivo. Busca otro enlace."
+      },
+      "login": {
+        "title": "Hay que iniciar sesión",
+        "help": "Este sitio requiere una cuenta. Añádela en Ajustes y vuelve a intentarlo."
+      },
+      "denied": {
+        "title": "El sitio denegó el acceso",
+        "help": "El archivo puede ser privado o estar bloqueado en tu región. Abre la página en el navegador para comprobarlo."
+      },
+      "busy": {
+        "title": "Límite de descargas alcanzado",
+        "help": "El sitio está limitando las descargas. Espera un poco y vuelve a intentarlo."
+      },
+      "expired": {
+        "title": "Enlace caducado",
+        "help": "Copia un enlace nuevo del sitio y vuelve a añadirlo."
+      },
+      "network": {
+        "title": "No se puede acceder al sitio",
+        "help": "Comprueba tu conexión y vuelve a intentarlo. También puede que el sitio esté caído."
+      },
+      "disk": {
+        "title": "Disco lleno",
+        "help": "Libera espacio y vuelve a intentarlo."
+      },
+      "folder": {
+        "title": "No se puede guardar en la carpeta",
+        "help": "Cierra los programas que usen el archivo o descarga en otra carpeta."
+      },
+      "content": {
+        "title": "Archivo dañado o incorrecto",
+        "help": "Lo que llegó no es el archivo esperado. Vuelve a intentarlo o busca otro enlace."
+      },
+      "unsupported": {
+        "title": "No compatible",
+        "help": "El archivo está protegido contra copia o tiene un formato que no se puede descargar."
+      },
+      "route": {
+        "title": "La VPN o el proxy no funciona",
+        "help": "La descarga se detuvo porque la conexión elegida no funciona. Compruébala y vuelve a intentarlo."
+      },
+      "ffmpeg": {
+        "title": "Se necesita FFmpeg",
+        "help": "Instala FFmpeg en los ajustes de Multimedia y vuelve a intentarlo."
+      }
     }
   },
   "settingsExt": {
@@ -737,7 +788,9 @@
     "accountStateHealthy": "correcto",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Omitir segmentos patrocinados",
+    "mediaSkipSponsorsSub": "Elimina las partes patrocinadas de los vídeos de YouTube con los datos comunitarios de SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "Aceleración:",
@@ -1415,7 +1468,29 @@
     "devLogContextJsonLabel": "JSON de contexto",
     "devLogCopyJson": "Copiar JSON",
     "devLogRawEventLabel": "Evento sin procesar",
-    "devLogCopyRawEventJson": "Copiar JSON del evento"
+    "devLogCopyRawEventJson": "Copiar JSON del evento",
+    "requestChance": "{{match}}% de probabilidad de que sea el archivo que pediste",
+    "requestClear": "Borrar lo que buscas",
+    "requestLabel": "¿Qué estás buscando?",
+    "requestPlaceholder": "¿Qué estás buscando? (opcional)",
+    "requestStop": "Detener",
+    "requestSwitch": "Describe el archivo que quieres (en pruebas)",
+    "requestSwitchFailed": "No se pudo guardar este ajuste: {{error}}",
+    "requestTitle": "Ejemplo: versión portátil para Windows. Explorar revisa entonces algunas páginas y puntúa cada archivo.",
+    "why_chip_match": "Tipo de procesador correcto",
+    "why_chip_other": "Tipo de procesador distinto",
+    "why_excluded_word": "Contiene algo que descartaste",
+    "why_form_match": "Tipo de paquete correcto",
+    "why_form_other": "Tipo de paquete distinto",
+    "why_name_match": "El nombre coincide",
+    "why_newest_version": "La versión más reciente aquí",
+    "why_older_version": "Versión anterior",
+    "why_same_site": "En el mismo sitio",
+    "why_system_match": "Sistema correcto",
+    "why_system_other": "Sistema distinto",
+    "why_test_version": "Versión de prueba",
+    "why_version_match": "La versión que pediste",
+    "why_version_other": "Versión distinta"
   },
   "routesExt": {
     "otherWireGuard": "Otro WireGuard",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Tu lista de descargas estaba dañada. MossDL restauró todo lo que aún se podía leer y conservó el archivo dañado."
   }
 }

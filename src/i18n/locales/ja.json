@@ -215,7 +215,8 @@
       "waitingPart1": "パート1を待機中",
       "gettingMetadata": "メタデータを取得中",
       "pausedOnClose": "MossDL終了時に一時停止されました。続行するには「再開」を押してください",
-      "partialMissing": "未完了ファイルがディスクに見つかりません。やり直すには「再開」を押してください"
+      "partialMissing": "未完了ファイルがディスクに見つかりません。やり直すには「再開」を押してください",
+      "repairing": "修復中"
     },
     "actions": {
       "pause": "一時停止",
@@ -422,6 +423,56 @@
       "queue_window": "スケジュール時間外",
       "scheduled": "後で開始予定",
       "host_cooldown": "ホストのクールダウン中"
+    },
+    "failure": {
+      "removed": {
+        "title": "ファイルが見つかりません",
+        "help": "サイト側でファイルが削除または移動されました。別のリンクを探してください。"
+      },
+      "login": {
+        "title": "サインインが必要です",
+        "help": "このサイトにはアカウントが必要です。設定で追加してから再試行してください。"
+      },
+      "denied": {
+        "title": "アクセスを拒否されました",
+        "help": "非公開か、お住まいの地域で制限されている可能性があります。ブラウザーでページを開いて確認してください。"
+      },
+      "busy": {
+        "title": "ダウンロード制限に達しました",
+        "help": "サイトがダウンロードを制限しています。しばらく待ってから再試行してください。"
+      },
+      "expired": {
+        "title": "リンクの有効期限切れ",
+        "help": "サイトで新しいリンクをコピーして、もう一度追加してください。"
+      },
+      "network": {
+        "title": "サイトに接続できません",
+        "help": "接続を確認して再試行してください。サイトが停止している可能性もあります。"
+      },
+      "disk": {
+        "title": "ディスクの空きがありません",
+        "help": "空き容量を増やしてから再試行してください。"
+      },
+      "folder": {
+        "title": "フォルダーに保存できません",
+        "help": "ファイルを使用中のプログラムを閉じるか、別のフォルダーにダウンロードしてください。"
+      },
+      "content": {
+        "title": "破損または別のファイル",
+        "help": "想定したファイルではありませんでした。再試行するか、別のリンクを探してください。"
+      },
+      "unsupported": {
+        "title": "非対応",
+        "help": "コピー防止されているか、ダウンロードできない形式のファイルです。"
+      },
+      "route": {
+        "title": "VPN またはプロキシが動作していません",
+        "help": "選択した接続が動作していないため停止しました。接続を確認してから再試行してください。"
+      },
+      "ffmpeg": {
+        "title": "FFmpeg が必要です",
+        "help": "メディア設定で FFmpeg をインストールしてから再試行してください。"
+      }
     }
   },
   "settingsExt": {
@@ -737,7 +788,9 @@
     "accountStateHealthy": "正常",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "スポンサー区間をスキップ",
+    "mediaSkipSponsorsSub": "SponsorBlock のコミュニティデータを使って YouTube 動画のスポンサー部分を切り取ります"
   },
   "shellExt": {
     "aboutAccelerationLabel": "高速化:",
@@ -1415,7 +1468,29 @@
     "devLogContextJsonLabel": "コンテキスト JSON",
     "devLogCopyJson": "JSON をコピー",
     "devLogRawEventLabel": "生イベント",
-    "devLogCopyRawEventJson": "生イベント JSON をコピー"
+    "devLogCopyRawEventJson": "生イベント JSON をコピー",
+    "requestChance": "お探しのファイルである可能性 {{match}}%",
+    "requestClear": "探している内容を消去",
+    "requestLabel": "何をお探しですか？",
+    "requestPlaceholder": "何をお探しですか？（任意）",
+    "requestStop": "停止",
+    "requestSwitch": "欲しいファイルを説明する（試験機能）",
+    "requestSwitchFailed": "この設定を保存できませんでした: {{error}}",
+    "requestTitle": "例: Windows 向けのポータブル版。「探索」がいくつかのページを確認し、各ファイルを評価します。",
+    "why_chip_match": "プロセッサの種類が一致",
+    "why_chip_other": "プロセッサの種類が異なる",
+    "why_excluded_word": "除外した内容が含まれている",
+    "why_form_match": "パッケージ形式が一致",
+    "why_form_other": "パッケージ形式が異なる",
+    "why_name_match": "名前が一致",
+    "why_newest_version": "ここで最新のバージョン",
+    "why_older_version": "古いバージョン",
+    "why_same_site": "同じサイト内",
+    "why_system_match": "OS が一致",
+    "why_system_other": "OS が異なる",
+    "why_test_version": "テスト版",
+    "why_version_match": "指定のバージョン",
+    "why_version_other": "異なるバージョン"
   },
   "routesExt": {
     "otherWireGuard": "その他の WireGuard",
@@ -1914,5 +1989,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "ダウンロードリストが破損していました。MossDL は読み取れるデータをすべて復元し、破損したファイルも保管しました。"
   }
 }

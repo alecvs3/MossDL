@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from engine import http_client
+from engine import http_client, route_http
 from engine.critical_trace import mark, span
 from engine.errors import NeedsUser, ProviderMappedError, ProviderUnavailable
 from engine.models import ResolvedItem
@@ -139,7 +139,7 @@ def _api_result(url: str, code: str, name: str, secrets: dict[str, Any]) -> Reso
         return None
     endpoint = f"https://datanodes.to/api/file/direct_link?file_code={code}&key={key}"
     try:
-        with urllib.request.urlopen(urllib.request.Request(endpoint, headers=_headers(secrets)), timeout=12) as response:
+        with route_http.urlopen(urllib.request.Request(endpoint, headers=_headers(secrets)), timeout=12) as response:
             payload = json.loads(response.read().decode("utf-8", "replace"))
         result = payload.get("result") if isinstance(payload, dict) else None
         if payload.get("status") == 200 and isinstance(result, dict) and result.get("url"):
@@ -237,6 +237,10 @@ def resolve(url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedIte
         raise PrimaryFlowUnsupported("DataNodes plugin could not identify the step-two form")
     timer = TimerDetector.best_candidate(TimerDetector.detect_candidates(body))
     countdown = float(timer.seconds if timer is not None else 10)
+    if timer is None:
+        cd_prop = re.search(r':?countdown=["\'](\d+)["\']', body, re.I)
+        if cd_prop:
+            countdown = float(int(cd_prop.group(1)))
     site_key = key_match.group(1) if key_match else "0x4AAAAAAD8U9nktqncPIkBM"
     state = build_continuation(
         url=url, file_code=code, file_name=name, rand=rand_match.group(1),

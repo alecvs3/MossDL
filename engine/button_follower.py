@@ -10,6 +10,7 @@ explained rather than guessed at.
 """
 from __future__ import annotations
 
+import logging
 import asyncio
 import contextvars
 import hashlib
@@ -18,7 +19,7 @@ import re
 import time
 import urllib.parse
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from .dom_cleaner import CleanedElement, is_ad_domain
 from .element_scorer import ElementScorer, _SOCIAL_FOLLOW_RE, is_mirror_cta_label
@@ -107,7 +108,7 @@ _JSON_URL_KEYS = frozenset({
 })
 _JSON_FILENAME_KEYS = ("filename", "file_name", "name")
 _FILE_EXT_RE = re.compile(
-    r"\.(?:zip|rar|7z|tar|gz|tgz|bz2|xz|iso|img|bin|exe|msi|dmg|pkg|apk|ipa|deb|rpm|"
+    r"\.(?:zip|rar|7z|tar|gz|tgz|bz2|xz|iso|img|bin|exe|msi|dmg|pkg|appimage|jar|apk|ipa|deb|rpm|"
     r"pdf|epub|mp4|mkv|webm|avi|mov|mp3|flac|wav|ogg|m4a|torrent)(?:$|[?#])",
     re.I,
 )
@@ -125,10 +126,11 @@ _STORAGE_HOSTS = (
     "release-assets.githubusercontent.com",
 )
 _SIGNED_QUERY_KEYS = frozenset({"x-amz-signature", "signature", "sig", "token", "expires", "x-goog-signature"})
+logger = logging.getLogger(__name__)
 _MAX_JSON_INSPECT_BYTES = 65_536
 
-_CANDIDATES = """() => {
-  const SEL = 'a[href], a[target], a[id], button, input[type=submit], input[type=button], [role=button], [role=menuitem], [role=tab], [onclick], [data-host], [data-sealed-link], [aria-controls]';
+_CANDIDATES = """(contextFor, extraSelector, onCandidate) => {
+  const SEL = 'a[href], a[target], a[id], button, input[type=submit], input[type=button], [role=button], [role=menuitem], [role=tab], [onclick], [data-host], [data-sealed-link], [aria-controls], summary, [data-toggle], [data-bs-toggle]' + (extraSelector ? ', ' + extraSelector : '');
   const NATIVE_SEL = 'a[href], a[target], button, [role=button], [role=menuitem], [role=tab]';
   const out = [];
   let index = 0;
@@ -136,11 +138,18 @@ _CANDIDATES = """() => {
   const seen = new Set();
   const isBoxVisible = (el, win) => {
     if (!el || !el.getBoundingClientRect) return false;
+    if (el.checkVisibility && !el.checkVisibility({opacityProperty: true, visibilityProperty: true})
+        && win.getComputedStyle(el).display !== 'contents') return false;
     const st = win.getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity || '1') <= 0.1) return false;
     let r = el.getBoundingClientRect();
     if (st.display === 'contents' && el.firstElementChild) r = el.firstElementChild.getBoundingClientRect();
     return r.width > 2 && r.height > 2;
+  };
+  // A link inside a drawing (SVG) has an object here, not text.
+  const hrefOf = (el) => {
+    if (typeof el.href === 'string') return el.href;
+    try { return el.href && el.href.baseVal ? new URL(el.href.baseVal, el.baseURI).href : ''; } catch (_) { return ''; }
   };
   const visit = (root, frameIndex, inShadow) => {
     if (!root) return;
@@ -157,7 +166,7 @@ _CANDIDATES = """() => {
       const st = win.getComputedStyle(el);
       let r = el.getBoundingClientRect();
       if (st.display === 'contents' && el.firstElementChild) r = el.firstElementChild.getBoundingClientRect();
-      const rawText = (el.innerText || '').trim() || (el.textContent || '').trim() || el.value || el.getAttribute('aria-label') || el.title || '';
+      const rawText = (el.innerText || '').trim() || (el.textContent || '').trim() || (typeof el.value === 'string' && el.value) || el.getAttribute('aria-label') || (typeof el.title === 'string' && el.title) || '';
       const text = rawText.replace(/[\\u200b-\\u200d\\ufeff\\xad]/g, '').replace(/\\s+/g, ' ').trim().slice(0, 200);
       const ariaControls = el.getAttribute('aria-controls') || '';
       let controlsOpen = false;
@@ -166,10 +175,12 @@ _CANDIDATES = """() => {
         controlsOpen = !!panel && !panel.hidden && isBoxVisible(panel, win);
       }
       el.setAttribute('data-tm-candidate', String(index));
+      if (onCandidate) onCandidate(index, el);
       out.push({
         index: index++, tag,
+        ...(contextFor ? {context_v1: contextFor(el, SEL)} : {}),
         text,
-        href: el.href || '', id: el.id || '', classes: [...el.classList],
+        href: hrefOf(el), id: el.id || '', classes: [...el.classList],
         dom_region: el.closest('footer,nav,aside,header')?.tagName.toLowerCase() || '',
         link_key: el.getAttribute('data-link-key') || '',
         role: el.getAttribute('role') || '',
@@ -208,7 +219,7 @@ _CANDIDATES = """() => {
   return out;
 }"""
 
-_CLICK_CANDIDATE_JS = """(idx) => {
+_CLICK_CANDIDATE_JS = """(idx, liveElement) => {
   const target = String(idx);
   const findEl = (root) => {
     if (!root) return null;
@@ -231,12 +242,14 @@ _CLICK_CANDIDATE_JS = """(idx) => {
     }
     return null;
   };
-  const el = findEl(document);
+  const el = liveElement || findEl(document);
   if (!el) return false;
   if (el.tagName && el.tagName.toLowerCase() === 'a' && el.href && el.target === '_blank') {
     el.target = '_self';
   }
-  el.click();
+  // Drawings (SVG) have no click method.
+  if (typeof el.click === 'function') el.click();
+  else el.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, composed: true, view: window}));
   return true;
 }"""
 
@@ -252,20 +265,39 @@ _SHADOW_CAPTCHA_JS = """() => {
     const st = win.getComputedStyle(el);
     return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0.05;
   };
+  const hasVisibleWidget = (root, win, inShadow) => {
+    for (const el of root.querySelectorAll('.cf-turnstile, .h-captcha, .g-recaptcha, [data-sitekey]')) {
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'script' || tag === 'meta' || tag === 'link' || tag === 'style') continue;
+      if (tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'hidden') continue;
+      if ((el.getAttribute('data-size') || '').toLowerCase() === 'invisible') continue;
+      const sitekey = (el.getAttribute('data-sitekey') || '').trim();
+      const isKnownClass = !!(el.classList && (
+        el.classList.contains('cf-turnstile') ||
+        el.classList.contains('h-captcha') ||
+        el.classList.contains('g-recaptcha')
+      ));
+      if (!isKnownClass && !sitekey) continue;
+      if (isVisible(el, win) || (inShadow && root.host && isVisible(root.host, win))) {
+        return true;
+      }
+    }
+    if (inShadow) {
+      const resp = root.querySelector('input[name="cf-turnstile-response"]');
+      if (resp && ((root.host && isVisible(root.host, win)) || isVisible(resp, win))) {
+        return true;
+      }
+    }
+    for (const frame of root.querySelectorAll('iframe')) {
+      const src = frame.getAttribute('src') || '';
+      if (CAPTCHA_HOSTS.some(h => src.includes(h)) && isVisible(frame, win)) return true;
+    }
+    return false;
+  };
   const scan = (root, inShadow) => {
     if (!root) return false;
     const win = (root.ownerDocument || root).defaultView || window;
-    if (inShadow) {
-      const turnstile = root.querySelector('.cf-turnstile, [data-sitekey], input[name="cf-turnstile-response"]');
-      if (turnstile) {
-        const hostEl = root.host || turnstile;
-        if (isVisible(hostEl, win) || isVisible(turnstile, win)) return true;
-      }
-      for (const frame of root.querySelectorAll('iframe')) {
-        const src = frame.getAttribute('src') || '';
-        if (CAPTCHA_HOSTS.some(h => src.includes(h)) && isVisible(frame, win)) return true;
-      }
-    }
+    if (hasVisibleWidget(root, win, inShadow)) return true;
     for (const node of root.querySelectorAll('*')) {
       if (node.shadowRoot && scan(node.shadowRoot, true)) return true;
     }
@@ -373,6 +405,17 @@ class FollowResult:
             hop["hop_number"] = number
             hop["status"] = "captcha" if hop["captcha_encountered"] else "error" if hop["error"] else "ok"
         return out
+
+
+def is_verification_resource(url: str) -> bool:
+    """Challenge APIs can return binary messages with a generic download MIME."""
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".")
+    for marker in _CAPTCHA_FRAMES:
+        domain, _, path = marker.partition("/")
+        if (host == domain or host.endswith("." + domain)) and parsed.path.startswith("/" + path if path else ""):
+            return True
+    return parsed.path.startswith("/cdn-cgi/challenge-platform/")
 
 
 def is_file_response(headers: dict[str, str]) -> str | None:
@@ -883,11 +926,13 @@ async def _wait_post_click_mutation(
     return None, prev_dom_fp, ""
 
 
-async def _safe_candidates(page: Any) -> list[dict[str, Any]]:
+async def _safe_candidates(page: Any, candidate_script: str = _CANDIDATES) -> list[dict[str, Any]]:
     try:
-        res = await page.evaluate(_CANDIDATES)
+        res = await page.evaluate(candidate_script)
         return res if isinstance(res, list) else []
-    except Exception:
+    except Exception as exc:
+        # Usually the page navigating away; anything else would hide every button.
+        logger.warning("[CANDIDATES_UNREADABLE] %s: %s", type(exc).__name__, str(exc)[:300])
         return []
 
 
@@ -951,7 +996,7 @@ async def _wait_dom_settle(
 
 
 async def _has_captcha(page: Any, *, result: FollowResult | None = None) -> bool:
-    """Return True when a visible CAPTCHA iframe or shadow-DOM Turnstile widget is present."""
+    """Return True when a visible CAPTCHA iframe or light/shadow-DOM CAPTCHA widget is present."""
     for frame in getattr(page, "frames", []):
         if not any(host in (frame.url or "") for host in _CAPTCHA_FRAMES):
             continue
@@ -968,10 +1013,10 @@ async def _has_captcha(page: Any, *, result: FollowResult | None = None) -> bool
                 result.captcha_evidence = "frame_with_area"
         return True
     try:
-        shadow_hit = await page.evaluate(_SHADOW_CAPTCHA_JS)
-        if shadow_hit is True:
+        dom_hit = await page.evaluate(_SHADOW_CAPTCHA_JS)
+        if dom_hit is True:
             if result is not None:
-                result.captcha_evidence = "shadow_widget"
+                result.captcha_evidence = "dom_widget"
             return True
     except Exception:
         pass
@@ -996,6 +1041,10 @@ async def _wait_countdown(
     max_wait: float = COUNTDOWN_WAIT,
     found_event: asyncio.Event | None = None,
     button_hint: dict[str, Any] | None = None,
+    on_wait_start: Callable[[list[dict[str, Any]], str], None] | None = None,
+    candidate_script: str = _CANDIDATES,
+    allow_fast_forward: bool = False,
+    skipper: Any | None = None,
 ) -> None:
     """Wait out countdowns, auto-downloads, or brief browser checks, exiting early on unlock or file capture."""
     if found_event is not None and found_event.is_set():
@@ -1010,7 +1059,7 @@ async def _wait_countdown(
     if wait_kind is None:
         return
 
-    initial_cands = await _safe_candidates(page)
+    initial_cands = await _safe_candidates(page, candidate_script)
     locked_ids: set[tuple[str, str, str]] = set()
     initial_ready: set[tuple[str, str]] = set()
     for c in initial_cands:
@@ -1036,6 +1085,14 @@ async def _wait_countdown(
         )
         return
 
+    if on_wait_start is not None:
+        try:
+            on_wait_start(initial_cands, wait_kind)
+        except Exception as exc:
+            telemetry_bus.record(level="WARN", subsystem="engine:button_follower",
+                                 message="[FOLLOW_WAIT_OBSERVER_ERROR]",
+                                 context={"error": type(exc).__name__}, tier="engine")
+
     effective_wait = max_wait if wait_kind == "countdown" else min(max_wait, _AUTOSTART_MAX_WAIT)
     telemetry_bus.record(
         level="INFO",
@@ -1044,6 +1101,39 @@ async def _wait_countdown(
         context={"page": getattr(page, "url", ""), "wait_kind": wait_kind, "locked_count": len(locked_ids), "effective_wait": effective_wait},
         tier="engine",
     )
+    if (allow_fast_forward or skipper is not None) and wait_kind == "countdown":
+        from .timer_skipper import TimerSkipper
+
+        active_skipper = skipper if skipper is not None else TimerSkipper()
+        try:
+            html = await page.content()
+        except Exception:
+            html = None
+        decision = active_skipper.decide(
+            url=str(getattr(page, "url", "") or ""),
+            html=html if isinstance(html, str) else None,
+            allow_fast_forward=allow_fast_forward,
+        )
+        outcome = await active_skipper.attempt_browser_skip(
+            page,
+            decision,
+            url=str(getattr(page, "url", "") or ""),
+        )
+        if outcome.unlocked and not outcome.fallback_required:
+            if outcome.strategy == "fast_forward":
+                return
+            if outcome.strategy == "static_redirect" and outcome.static_url:
+                try:
+                    await page.goto(outcome.static_url)
+                    return
+                except Exception as exc:
+                    telemetry_bus.record(
+                        level="WARN",
+                        subsystem="engine:button_follower",
+                        message="[FOLLOW_STATIC_REDIRECT_FAILED]",
+                        context={"page": getattr(page, "url", ""), "error": type(exc).__name__},
+                        tier="engine",
+                    )
     deadline = time.monotonic() + effective_wait
     while time.monotonic() < deadline:
         if found_event is not None and found_event.is_set():
@@ -1122,7 +1212,7 @@ async def _click_candidate(page: Any, cand: dict[str, Any]) -> None:
     await control.click(timeout=5000, no_wait_after=True)
 
 
-async def _probe(page: Any, request: Any) -> str | None:
+async def _probe(page: Any, request: Any, *, on_probe: Callable | None = None) -> str | None:
     """Ask for one byte of a GET navigation, with the browser's cookies: a file
     answers with file headers. The browser is never handed the file itself."""
     from . import http_client
@@ -1132,18 +1222,29 @@ async def _probe(page: Any, request: Any) -> str | None:
         headers["Cookie"] = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
     headers["Range"] = "bytes=0-511"
 
+    probe_summary = {}
+
     def inspect_response() -> str | None:
         response = http_client.request("GET", request.url, headers=headers, timeout=20, stream=True)
         try:
             if 200 <= response.status < 300:
                 name = is_file_response({k.lower(): v for k, v in response.headers.items()})
                 if name is not None and not has_html_prefix(response.read(512)):
+                    if on_probe is not None:
+                        probe_summary.update(
+                            status=response.status,
+                            attachment=any(k.lower() == "content-disposition" and "attachment" in v.lower()
+                                           for k, v in response.headers.items()),
+                        )
                     return name
             return None
         finally:
             response.close()
 
-    return await asyncio.to_thread(inspect_response)
+    result = await asyncio.to_thread(inspect_response)
+    if probe_summary:
+        on_probe(request, **probe_summary)
+    return result
 
 
 async def _capture_trace_html(page: Any) -> str:
@@ -1167,6 +1268,11 @@ async def follow(
     max_steps: int = MAX_STEPS,
     button_hint: dict[str, Any] | None = None,
     plugins: Any = None,
+    on_hop: Callable[[dict[str, Any]], None] | None = None,
+    candidate_script: str = _CANDIDATES,
+    on_before_click: Callable[[], None] | None = None,
+    on_probe: Callable | None = None,
+    check_gate: Callable[[Any], Awaitable[str | None]] | None = None,
 ) -> FollowResult:
     """Click through from `start_url` until a navigation, download event, popup, or XHR leads to a file."""
     from .browser_solver import hide_ads, list_verdicts
@@ -1184,6 +1290,7 @@ async def follow(
     cleanups: list[tuple[Any, str, Any]] = []
     bg_tasks: set[asyncio.Task[Any]] = set()
     active_page = page
+    start_provider: str | None = None
     started = False
     follow_ctx = contextvars.copy_context()
 
@@ -1196,10 +1303,49 @@ async def follow(
         bg_tasks.add(task)
         task.add_done_callback(bg_tasks.discard)
 
+    emitted_hops = 0
+
+    def _emit_hop(
+        *,
+        hop_index: int | None = None,
+        page_url: str,
+        candidates_list: list[dict[str, Any]],
+        chosen_index: int | None,
+        action: str,
+        outcome: str,
+        next_url: str = "",
+        error_msg: str | None = None,
+        hint_used_flag: bool = False,
+    ) -> None:
+        nonlocal emitted_hops
+        if on_hop is None:
+            return
+        seq = emitted_hops
+        emitted_hops += 1
+        try:
+            vp = getattr(active_page, "viewport_size", None)
+            vp_h = int(vp["height"]) if isinstance(vp, dict) and isinstance(vp.get("height"), (int, float)) and vp["height"] > 0 else 800
+            on_hop({
+                "hop_index": seq,
+                "page_url": page_url,
+                "next_url": next_url or page_url,
+                "viewport_height": vp_h,
+                "candidates": candidates_list,
+                "chosen_index": chosen_index,
+                "action": action,
+                "outcome": outcome,
+                "error": error_msg,
+                "hint_used": hint_used_flag,
+            })
+        except Exception as exc:
+            telemetry_bus.record(level="WARN", subsystem="engine:button_follower",
+                                 message="[FOLLOW_HOP_OBSERVER_ERROR]",
+                                 context={"error": type(exc).__name__, "hop": seq}, tier="engine")
+
     def _record_found(url: str, filename: str | None = None, *, channel: str, method: str = "GET") -> None:
         if found_event.is_set() or not url:
             return
-        if _is_resource_candidate(url, start_url):
+        if is_verification_resource(url) or _is_resource_candidate(url, start_url):
             telemetry_bus.record(level="DEBUG", subsystem="engine:button_follower",
                                  message="[FOLLOW_REJECT_RESOURCE]",
                                  context={"host": ElementScorer.extract_host(url), "channel": channel}, tier="engine")
@@ -1228,9 +1374,13 @@ async def follow(
                 ads_blocked_count += 1
                 await route.abort("blockedbyclient")
                 return
-            if started and request.is_navigation_request() and request.frame == target_page.main_frame:
+            if (started and request.is_navigation_request() and request.frame == target_page.main_frame
+                    and not is_verification_resource(request.url)):
                 if request.method == "GET":
-                    name = await _probe(target_page, request)
+                    if on_probe is None:
+                        name = await _probe(target_page, request)
+                    else:
+                        name = await _probe(target_page, request, on_probe=on_probe)
                     if name is not None:
                         _record_found(request.url, name or _leaf(request.url), channel="route_probe")
                         await route.abort("aborted")
@@ -1241,6 +1391,9 @@ async def follow(
                     response = await route.fetch(max_redirects=0)
                     name = is_file_response({k.lower(): v for k, v in response.headers.items()}) if 200 <= response.status < 300 else None
                     if name is not None:
+                        if on_probe is not None:
+                            on_probe(request, response.status,
+                                     "attachment" in response.headers.get("content-disposition", "").lower())
                         _record_found(request.url, name or _leaf(request.url), channel="route_post", method="POST")
                         await route.abort("aborted")
                         return
@@ -1418,10 +1571,30 @@ async def follow(
         backtrack_stack: list[str] = []
         just_backtracked = False
 
+        # Explore already asked the start page's plugin. Someone who then picks a button wants that button pressed,
+        # so the plugin only gets the page back if the button leads nowhere.
+        start_provider = match_dedicated_plugin(plugins, start_url) if button_hint else None
+
+        def _provider_for(url: str) -> str | None:
+            on_start = urllib.parse.urldefrag(url).url == urllib.parse.urldefrag(start_url).url
+            return None if start_provider and on_start else match_dedicated_plugin(plugins, url)
+
         for step_idx in range(max_steps):
             if found:
                 break
-            matched_provider = match_dedicated_plugin(plugins, active_page.url)
+            if check_gate is not None:
+                gate = await check_gate(active_page)
+                if found:
+                    break
+                if gate:
+                    result.gated = True
+                    result.captcha = gate in {"captcha_gate", "verification_gate"}
+                    result.outcome = gate
+                    result.hops.append(Step(active_page.url, active_page.url, gate, captcha_encountered=result.captcha))
+                    telemetry_bus.record(level="INFO", subsystem="engine:button_follower",
+                                         message="[FOLLOW_GATE_STOP]", context={"step": step_idx, "gate": gate}, tier="engine")
+                    break
+            matched_provider = _provider_for(active_page.url)
             if matched_provider:
                 result.plugin_provider = matched_provider
                 result.hops.append(Step(active_page.url, active_page.url, f"plugin_handoff:{matched_provider}"))
@@ -1441,7 +1614,7 @@ async def follow(
                 telemetry_bus.record(level="INFO", subsystem="engine:button_follower",
                                      message="[FOLLOW_MANUAL_GATE]", context={"step": step_idx}, tier="engine")
                 break
-            if await _has_captcha(active_page, result=result):
+            if check_gate is None and await _has_captcha(active_page, result=result):
                 result.captcha = True
                 cookies: list[dict[str, Any]] = []
                 page_ctx = getattr(active_page, "context", None)
@@ -1466,10 +1639,28 @@ async def follow(
                 break
             if blocker is not None:
                 await hide_ads(active_page, blocker)
-            await _wait_countdown(active_page, found_event=found_event, button_hint=button_hint if step_idx == 0 else None)
+            on_wait_start = None
+            if on_hop is not None:
+                def _on_countdown_wait(pre_wait_cands: list[dict[str, Any]], _wait_kind: str) -> None:
+                    _emit_hop(
+                        hop_index=step_idx,
+                        page_url=active_page.url,
+                        candidates_list=pre_wait_cands,
+                        chosen_index=None,
+                        action="wait_countdown",
+                        outcome="countdown_wait",
+                    )
+                on_wait_start = _on_countdown_wait
+            await _wait_countdown(
+                active_page,
+                found_event=found_event,
+                button_hint=button_hint if step_idx == 0 else None,
+                on_wait_start=on_wait_start,
+                candidate_script=candidate_script,
+            )
             if found:
                 break
-            candidates = await active_page.evaluate(_CANDIDATES)
+            candidates = await active_page.evaluate(candidate_script)
             if switched_from_popup and not candidates and not _is_challenge_interstitial_url(active_page.url):
                 pop_deadline = time.monotonic() + POST_CLICK_SETTLE_WAIT
                 while time.monotonic() < pop_deadline and not candidates and not found_event.is_set():
@@ -1486,7 +1677,7 @@ async def follow(
                 try:
                     locator = active_page.get_by_role("button", name=button_hint["text"], exact=True)
                     await locator.first.wait_for(state="visible", timeout=5000)
-                    candidates = await active_page.evaluate(_CANDIDATES)
+                    candidates = await active_page.evaluate(candidate_script)
                 except Exception as exc:
                     telemetry_bus.record(level="DEBUG", subsystem="engine:button_follower",
                                          message="[FOLLOW_HINT_WAIT_FAILED]",
@@ -1578,11 +1769,28 @@ async def follow(
                     if backtrack_stack:
                         previous = backtrack_stack.pop()
                         if urllib.parse.urldefrag(previous).url != page_key:
+                            _emit_hop(
+                                hop_index=step_idx,
+                                page_url=active_page.url,
+                                candidates_list=candidates,
+                                chosen_index=None,
+                                action="backtrack",
+                                outcome="loop_backtrack",
+                                next_url=previous,
+                            )
                             result.hops.append(Step(active_page.url, previous, "backtrack (loop detected)"))
                             await active_page.goto(previous, wait_until="domcontentloaded")
                             just_backtracked = True
                             continue
                     else:
+                        _emit_hop(
+                            hop_index=step_idx,
+                            page_url=active_page.url,
+                            candidates_list=candidates,
+                            chosen_index=None,
+                            action="stop",
+                            outcome="loop_detected",
+                        )
                         result.error = "loop detected with no remaining alternatives"
                         break
             just_backtracked = False
@@ -1636,6 +1844,14 @@ async def follow(
                         },
                         tier="engine",
                     )
+                    _emit_hop(
+                        hop_index=step_idx,
+                        page_url=active_page.url,
+                        candidates_list=candidates,
+                        chosen_index=None,
+                        action="stop",
+                        outcome="hint_missed",
+                    )
                     result.error = "The selected control changed. Refresh Explore and select it again."
                     break
             if best is None:
@@ -1686,6 +1902,15 @@ async def follow(
                         clean_url = _strip_cf_challenge_params(active_page.url)
                         gate_provider = match_dedicated_plugin(plugins, clean_url)
                         if gate_provider:
+                            _emit_hop(
+                                hop_index=step_idx,
+                                page_url=active_page.url,
+                                candidates_list=candidates,
+                                chosen_index=None,
+                                action="handoff",
+                                outcome=f"plugin_handoff:{gate_provider}",
+                                next_url=clean_url,
+                            )
                             result.plugin_provider = gate_provider
                             result.final_url = clean_url
                             result.hops.append(Step(active_page.url, clean_url, f"plugin_handoff:{gate_provider}"))
@@ -1697,6 +1922,15 @@ async def follow(
                                 tier="engine",
                             )
                             break
+                        _emit_hop(
+                            hop_index=step_idx,
+                            page_url=active_page.url,
+                            candidates_list=candidates,
+                            chosen_index=None,
+                            action="stop",
+                            outcome="redirect_to_gate",
+                            next_url=clean_url,
+                        )
                         result.final_url = clean_url
                         result.gated = True
                         result.outcome = "redirect_to_gate"
@@ -1723,9 +1957,27 @@ async def follow(
                     except asyncio.TimeoutError:
                         pass
                     if found:
+                        _emit_hop(
+                            hop_index=step_idx,
+                            page_url=active_page.url,
+                            candidates_list=candidates,
+                            chosen_index=None,
+                            action="wait",
+                            outcome=f"captured:{found.get('channel', 'file')}",
+                            next_url=found.get("url") or active_page.url,
+                        )
                         break
                 if backtrack_stack:
                     previous = backtrack_stack.pop()
+                    _emit_hop(
+                        hop_index=step_idx,
+                        page_url=active_page.url,
+                        candidates_list=candidates,
+                        chosen_index=None,
+                        action="backtrack",
+                        outcome="backtrack",
+                        next_url=previous,
+                    )
                     result.hops.append(Step(active_page.url, previous, "return to remaining candidates"))
                     await active_page.goto(previous, wait_until="domcontentloaded")
                     just_backtracked = True
@@ -1739,6 +1991,14 @@ async def follow(
                     popups_blocked=popups_blocked_count,
                 )
                 if mg["is_monetized_gate"]:
+                    _emit_hop(
+                        hop_index=step_idx,
+                        page_url=active_page.url,
+                        candidates_list=candidates,
+                        chosen_index=None,
+                        action="stop",
+                        outcome="monetized_ad_gate",
+                    )
                     result.gated = True
                     result.outcome = "monetized_ad_gate"
                     result.error = "Open this link in your browser to complete the ad step."
@@ -1756,6 +2016,14 @@ async def follow(
                         tier="engine",
                     )
                     break
+                _emit_hop(
+                    hop_index=step_idx,
+                    page_url=active_page.url,
+                    candidates_list=candidates,
+                    chosen_index=None,
+                    action="stop",
+                    outcome="no_candidates",
+                )
                 result.error = "no download button left on the page"
                 break
             # After the selected control opens a mirror chooser, a dedicated
@@ -1764,6 +2032,16 @@ async def follow(
             if step_idx and best["tag"] == "a" and href.startswith(("https://", "http://")):
                 provider = match_dedicated_plugin(plugins, href)
                 if provider:
+                    _emit_hop(
+                        hop_index=step_idx,
+                        page_url=active_page.url,
+                        candidates_list=candidates,
+                        chosen_index=best.get("index"),
+                        action="handoff",
+                        outcome=f"plugin_handoff:{provider}",
+                        next_url=href,
+                        hint_used_flag=hint_used,
+                    )
                     result.plugin_provider = provider
                     result.final_url = href
                     result.hops.append(Step(active_page.url, href, f"plugin_handoff:{provider}"))
@@ -1795,6 +2073,8 @@ async def follow(
             dom_settled = asyncio.ensure_future(_wait_dom_settle(active_page, before, initial_sig, timeout=10.0))
             got_popup_blocked = asyncio.ensure_future(popup_blocked_event.wait())
             try:
+                if on_before_click is not None:
+                    on_before_click()
                 await _click_candidate(active_page, best)
                 done, pending = await asyncio.wait(
                     {loaded, got_file, got_popup, dom_settled, got_popup_blocked},
@@ -1842,6 +2122,31 @@ async def follow(
             if is_popunder_retry:
                 hop_label += " (popunder retry)"
             result.hops.append(Step(before, found.get("url") or active_page.url, hop_label, error=error))
+            post_provider = None if found else _provider_for(active_page.url)
+            if on_hop is not None:
+                if found:
+                    hop_outcome = f"captured:{found.get('channel', 'file')}"
+                elif post_provider:
+                    hop_outcome = f"plugin_handoff:{post_provider}"
+                elif error:
+                    hop_outcome = "click_error"
+                elif switched_from_popup:
+                    hop_outcome = "popup_followed"
+                elif urllib.parse.urldefrag(active_page.url).url != page_key:
+                    hop_outcome = "navigated"
+                else:
+                    hop_outcome = "dom_mutated"
+                _emit_hop(
+                    hop_index=step_idx,
+                    page_url=before,
+                    candidates_list=candidates,
+                    chosen_index=best.get("index"),
+                    action="click_popunder_retry" if is_popunder_retry else "click",
+                    outcome=hop_outcome,
+                    next_url=found.get("url") or active_page.url,
+                    error_msg=error,
+                    hint_used_flag=hint_used,
+                )
             retry_key = (page_key, trigger_sig)
             if (
                 not found
@@ -1868,7 +2173,6 @@ async def follow(
                     tier="engine",
                 )
             if not found:
-                post_provider = match_dedicated_plugin(plugins, active_page.url)
                 if post_provider:
                     result.plugin_provider = post_provider
                     result.hops.append(Step(active_page.url, active_page.url, f"plugin_handoff:{post_provider}"))
@@ -1897,6 +2201,10 @@ async def follow(
     result.final_url = found.get("url") or result.final_url or active_page.url
     result.direct_url = found.get("url")
     result.filename = found.get("filename")
+    if start_provider and not (result.direct_url or result.plugin_provider or result.captcha or result.gated):
+        telemetry_bus.record(level="INFO", subsystem="engine:button_follower", message="[FOLLOW_BUTTON_LED_NOWHERE]",
+                             context={"page": start_url, "plugin_provider": start_provider, "error": result.error}, tier="engine")
+        result.plugin_provider, result.error, result.final_url = start_provider, None, start_url
     if not result.direct_url and not result.plugin_provider and not result.error and not result.captcha and not result.gated:
         result.error = f"no file after {max_steps} steps"
     if trace.enabled:

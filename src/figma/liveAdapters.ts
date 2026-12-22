@@ -1,3 +1,4 @@
+import { failureCode } from "../lib/failureReason.ts";
 import { extractionFolders } from "../lib/extractionFolders.ts";
 import type { LinkGrabberEntry, Task, TaskState, UiSettings } from "../api";
 import type { DownloadStatus, DownloadWithHistory } from "./FigmaApp";
@@ -101,6 +102,7 @@ function stageDetailLabel(stage: string, detail: Record<string, unknown> | undef
     return detail?.parts === 1 ? tr("downloads.status.queued", "Queued for extraction") : tr("downloads.status.waiting", "Waiting for archive parts");
   }
   if (stage === "unraring_extracting") {
+    if (detail?.repairing) return `${tr("downloads.status.repairing", "Repairing")}${progressSuffix(stage, detail)}`;
     // An extraction reports bytes written so far, not a ratio (see stageProgressBytes).
     const written = detail?.operation === "extract" && typeof detail.progress_bytes === "number" ? detail.progress_bytes : 0;
     const extracting = tr("downloads.status.extracting", "Extracting");
@@ -202,15 +204,22 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], ext
   else if (state === "verifying") detailedStatus = tr("downloads.status.verifying", "Verifying");
   else if (state === "postprocessing") detailedStatus = tr("downloads.status.extracting", "Extracting");
   else if (state === "needs_user") {
-    detailedStatus = task.user_action === "quota"
-      ? tr("downloads.status.quotaReached", "Quota Reached")
-      : task.user_challenge?.solver_error
-        ? tr("downloads.status.failed", "CAPTCHA Solver Failed")
-        : (task.user_action === "captcha" || task.user_action === "turnstile" || task.user_challenge) ? tr("downloads.status.captcha", "CAPTCHA") : tr("downloads.status.waiting", "Needs User");
+    detailedStatus = task.user_action === "disk_space"
+      ? tr("downloads.status.lowStorage", "Low Storage")
+      : task.user_action === "destination_conflict"
+        ? tr("downloads.status.fileConflict", "File In Use")
+        : task.user_action === "quota"
+        ? tr("downloads.status.quotaReached", "Quota Reached")
+        : task.user_challenge?.solver_error
+          ? tr("downloads.status.failed", "CAPTCHA Solver Failed")
+          : (task.user_action === "captcha" || task.user_action === "turnstile" || task.user_challenge) ? tr("downloads.status.captcha", "CAPTCHA") : tr("downloads.status.waiting", "Needs User");
   } else if (state === "retrying") detailedStatus = tr("common.retry", "Retrying");
   else if (state === "paused") detailedStatus = tr("downloads.status.paused", "Paused");
   else if (state === "completed") detailedStatus = tr("downloads.status.completed", "Completed");
-  else if (state === "failed") detailedStatus = tr("downloads.status.failed", "Failed");
+  else if (state === "failed") {
+    const code = failureCode(state, task.stage_detail);
+    detailedStatus = code ? tr(`errors.failure.${code}.title`, "Failed") : tr("downloads.status.failed", "Failed");
+  }
   else if (state === "canceled") detailedStatus = tr("downloads.status.cancelled", "Cancelled");
 
   return {

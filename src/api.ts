@@ -26,6 +26,7 @@ export type MediaOptions = {
   mediaSubtitles?: MediaSubtitlesMode;
   mediaSubtitleLang?: string;
   mediaEmbedMetadata?: boolean;
+  mediaSkipSponsors?: boolean;
   mediaPlaylist?: MediaPlaylistMode;
   mediaFfmpegPath?: string;
   mediaCookiesBrowser?: string;
@@ -881,6 +882,7 @@ export async function addTask(
     referrer?: string;
     pageUrl?: string;
     passwordHints?: string[];
+    alternateUrls?: string[];
   }
 ): Promise<Task> {
   return engine<Task>("add_task", {
@@ -906,6 +908,7 @@ export async function addTask(
     ...(archiveOptions?.referrer ? { referrer: archiveOptions.referrer } : {}),
     ...(archiveOptions?.pageUrl ? { browser_context: { page_url: archiveOptions.pageUrl } } : {}),
     ...(archiveOptions?.passwordHints?.length ? { password_hints: archiveOptions.passwordHints } : {}),
+    ...(archiveOptions?.alternateUrls?.length ? { alternate_urls: archiveOptions.alternateUrls.map((alt) => ({ url: alt })) } : {}),
   });
 }
 
@@ -969,7 +972,7 @@ export async function stopTask(task: Pick<Task, "id" | "revision">): Promise<Tas
   return engine<Task>("cancel_task", { id: task.id, expected_revision: task.revision });
 }
 
-export async function restartTask(task: Pick<Task, "id" | "revision">): Promise<Task> {
+export async function restartTask(task: Pick<Task, "id"> & Partial<Pick<Task, "revision">>): Promise<Task> {
   return engine<Task>("retry_task", { id: task.id, expected_revision: task.revision });
 }
 
@@ -1947,6 +1950,7 @@ export type EventEnvelope = {
   id: number;
   event_id: string;
   event_type: string;
+  published_at?: number | null;
   task_id?: string | null;
   resource_id?: string | null;
   created_at?: number;
@@ -2097,6 +2101,29 @@ export type MatrixElement = {
   quality_badge?: string | null;
   /** Optional media options / track metadata forwarded to add_task. */
   media_options?: MediaOptions | null;
+  /** Chance (0-1) that this is the file the request asked for. Separate from `score`. */
+  chance?: number;
+  /** Codes for why, most useful first (`exploreExt.why.*`). */
+  chance_reasons?: string[];
+  /** Page the file was found on, when a search opened more than one. */
+  found_on?: string;
+  /** A site plugin listed this file. */
+  supported_site?: boolean;
+  /** Other places offering the same file, in the order to try them. Archive sets list a host and its part count instead of an address. */
+  mirrors?: { host: string; url?: string; found_on?: string; parts?: number }[];
+};
+
+/** What a search for a described file did. */
+export type ExplorePick = {
+  request: string;
+  pages: string[];
+  stopped: "sure" | "no_more_pages" | "page_limit" | "time_limit" | "cancelled";
+  files: number;
+  /** Chance that none of the files is the one asked for. */
+  none: number;
+  /** Ids of download buttons worth trying. The search never presses one. */
+  buttons?: string[];
+  gates: { url: string; page_url: string; chance: number; gate_type?: string | null; reason?: string | null }[];
 };
 
 export type ExploreAuthPayload = {
@@ -2128,6 +2155,10 @@ export type CrawlPageMatrixResponse = {
   terminal?: boolean;
   terminal_reason?: string | null;
   password_hints?: string[];
+  /** Present only when a request was given and rated. */
+  pick?: ExplorePick;
+  /** Why a request was given but ordinary results are shown. */
+  pick_unavailable?: string;
 };
 
 export async function crawlPageMatrix(
@@ -2136,6 +2167,7 @@ export async function crawlPageMatrix(
   auth?: ExploreAuthPayload,
   sourceUrl?: string,
   exploreProgressId?: string,
+  request?: string,
 ): Promise<CrawlPageMatrixResponse> {
   return engine<CrawlPageMatrixResponse>("crawl_page_matrix", {
     url,
@@ -2143,7 +2175,13 @@ export async function crawlPageMatrix(
     force_headless: forceHeadless,
     ...(sourceUrl ? { source_url: sourceUrl } : {}),
     ...(auth ? { auth } : {}),
+    ...(request ? { request } : {}),
   });
+}
+
+/** Stops a running search; what it found so far is still returned by the original call. */
+export async function cancelExploreSearch(exploreProgressId: string): Promise<{ cancelled: boolean }> {
+  return engine("explore_search_cancel", { explore_progress_id: exploreProgressId });
 }
 
 export type ShortlinkResolutionResult = {

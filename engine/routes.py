@@ -30,6 +30,25 @@ VPN_INTERFACE_PATTERN = re.compile(
 )
 
 
+_GENERIC_TOKENS = {
+    "vpn", "tunnel", "tap", "tun", "wireguard", "wintun", "wg", "adapter",
+    "network", "connection", "client", "profile", "route", "sec", "safe",
+    "fast", "default", "custom", "sys", "system"
+}
+
+
+def matching_adapters(profile: RouteProfile, adapters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The connected VPN adapters that belong to this route."""
+    connected = [a for a in adapters if a.get("status") == "Up"]
+    specific = [t for t in re.split(r"[-_ ]+", profile.id.lower()) if len(t) >= 3 and t not in _GENERIC_TOKENS]
+    if not specific:
+        if profile.kind != "wireguard":
+            return connected if profile.id in {"system_vpn", "vpn"} else []
+        specific = ["wireguard", "wintun"]
+    return [a for a in connected
+            if any(t in f"{a.get('name', '')} {a.get('description', '')}".lower() for t in specific)]
+
+
 class RouteManager:
     """Provider-neutral route profiles; Docker lifecycle stays user-owned."""
 
@@ -96,6 +115,14 @@ class RouteManager:
         self._health_cache.pop(profile_id, None)
         return {"deleted": profile_id}
 
+    def lost_system_vpns(self, profile_ids: set[str]) -> set[str]:
+        """Which of these routes rely on a VPN app that is not connected now."""
+        watched = [self.validate(row) for row in self.profiles() if row["id"] in profile_ids and row.get("kind") == "system_vpn"]
+        if not watched:
+            return set()
+        adapters = detect_system_vpn_adapters(force_refresh=True)
+        return {profile.id for profile in watched if not matching_adapters(profile, adapters)}
+
     def health(self, profile_id: str, force: bool = False, *, evpn_status: dict[str, Any] | None = None) -> dict[str, Any]:
         value = next((item for item in self.profiles() if item["id"] == profile_id), None)
         if value is None:
@@ -139,33 +166,7 @@ class RouteManager:
 
         if profile.kind in {"system_vpn", "wireguard"}:
             adapters = detect_system_vpn_adapters(force_refresh=force)
-            up_adapters = [a for a in adapters if a.get("status") == "Up"]
-
-            GENERIC_TOKENS = {
-                "vpn", "tunnel", "tap", "tun", "wireguard", "wintun", "wg", "adapter",
-                "network", "connection", "client", "profile", "route", "sec", "safe",
-                "fast", "default", "custom", "sys", "system"
-            }
-            raw_tokens = [k for k in re.split(r"[-_ ]+", profile.id.lower()) if len(k) >= 3]
-            specific_tokens = [k for k in raw_tokens if k not in GENERIC_TOKENS]
-
-            if specific_tokens:
-                # Must match at least one provider/profile-specific token
-                matching = [
-                    a for a in up_adapters
-                    if any(t in a.get("name", "").lower() or t in a.get("description", "").lower() for t in specific_tokens)
-                ]
-            elif profile.kind == "wireguard":
-                # Pure WireGuard profile without provider token (e.g. id "wireguard")
-                matching = [
-                    a for a in up_adapters
-                    if any(t in a.get("name", "").lower() or t in a.get("description", "").lower() for t in ("wireguard", "wintun"))
-                ]
-            elif profile.id in {"system_vpn", "vpn"}:
-                # Pure generic VPN profile
-                matching = up_adapters
-            else:
-                matching = []
+            matching = matching_adapters(profile, adapters)
 
             if not matching:
                 err_msg = (
@@ -494,8 +495,14 @@ def detect_system_vpn_adapters(force_refresh: bool = False) -> list[dict[str, An
                     status = "unknown"
                     if os.path.exists(oper_file):
                         with open(oper_file, "r") as f:
-                            status = "Up" if f.read().strip().lower() == "up" else "Down"
-                    if status == "Up" and VPN_INTERFACE_PATTERN.search(iface):
+                            # Tunnels report "unknown" while they are up.
+                            status = "Up" if f.read().strip().lower() in {"up", "unknown"} else "Down"
+                    type_file = os.path.join(sys_class_net, iface, "type")
+                    tunnel = False
+                    if os.path.exists(type_file):
+                        with open(type_file, "r") as f:
+                            tunnel = f.read().strip() == "65534"  # tun0, wg0, whatever the name
+                    if status == "Up" and (tunnel or VPN_INTERFACE_PATTERN.search(iface)):
                         adapters.append({
                             "name": iface,
                             "description": f"Linux Virtual Interface ({iface})",

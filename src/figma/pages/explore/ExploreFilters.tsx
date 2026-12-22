@@ -37,10 +37,13 @@ function Section({ id, title, children, action }: { id: string; title: string; c
   );
 }
 
-export function ExploreFilters({ view, counts, onChange }: {
+export function ExploreFilters({ view, counts, onChange, describe, onDescribe }: {
   view: ViewState;
   counts: { kinds: Record<string, number>; hosts: Record<string, number> };
   onChange: (patch: Partial<ViewState>) => void;
+  /** Whether the "What are you looking for?" box is shown. */
+  describe: boolean;
+  onDescribe: (on: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [hostQuery, setHostQuery] = useState("");
@@ -114,6 +117,10 @@ export function ExploreFilters({ view, counts, onChange }: {
         <button type="button" className="xp-fi" role="switch" aria-checked={view.showLow} onClick={() => onChange({ showLow: !view.showLow })}>
           <span className="truncate">{t("exploreExt.filtersShowLowConfidence")}</span>
           <span className={`xp-switch${view.showLow ? " on" : ""}`} aria-hidden="true" />
+        </button>
+        <button type="button" className="xp-fi" role="switch" aria-checked={describe} title={t("exploreExt.requestTitle")} onClick={() => onDescribe(!describe)}>
+          <span className="truncate">{t("exploreExt.requestSwitch")}</span>
+          <span className={`xp-switch${describe ? " on" : ""}`} aria-hidden="true" />
         </button>
       </Section>
     </aside>

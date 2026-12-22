@@ -27,7 +27,8 @@ def _get_json(url: str) -> Any:
     headers = {"Accept": "application/json", "User-Agent": "MossDL/0.3"}
     try:
         from curl_cffi import requests as cf_requests  # type: ignore
-        resp = cf_requests.get(url, headers=headers, timeout=20, impersonate="chrome")
+        resp = cf_requests.get(url, headers=headers, timeout=20, impersonate="chrome",
+                               proxies=route_http.curl_proxies())
         if resp.status_code >= 400:
             raise RuntimeError(f"HTTP {resp.status_code} from {url}")
         return resp.json()

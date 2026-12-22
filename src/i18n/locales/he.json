@@ -226,7 +226,8 @@
       "waitingPart1": "ממתין לחלק 1",
       "gettingMetadata": "מקבל מטא-נתונים",
       "pausedOnClose": "הושהה בעת סגירת MossDL; לחץ על המשך כדי להמשיך",
-      "partialMissing": "הקובץ החלקי חסר בדיסק; לחץ על המשך כדי להתחיל מחדש"
+      "partialMissing": "הקובץ החלקי חסר בדיסק; לחץ על המשך כדי להתחיל מחדש",
+      "repairing": "בתיקון"
     },
     "actions": {
       "pause": "השהה",
@@ -433,6 +434,56 @@
       "queue_window": "מחוץ לחלון המתוזמן",
       "scheduled": "מתוזמן להמשך",
       "host_cooldown": "המתנת שרת"
+    },
+    "failure": {
+      "removed": {
+        "title": "הקובץ כבר לא קיים",
+        "help": "האתר מחק או העביר את הקובץ. חפשו קישור אחר."
+      },
+      "login": {
+        "title": "נדרשת כניסה לחשבון",
+        "help": "האתר דורש חשבון. הוסיפו אותו בהגדרות ונסו שוב."
+      },
+      "denied": {
+        "title": "האתר סירב לגישה",
+        "help": "ייתכן שהקובץ פרטי או חסום באזור שלכם. פתחו את הדף בדפדפן כדי לבדוק."
+      },
+      "busy": {
+        "title": "הגעתם למגבלת ההורדות",
+        "help": "האתר מגביל הורדות. המתינו מעט ונסו שוב."
+      },
+      "expired": {
+        "title": "תוקף הקישור פג",
+        "help": "העתיקו קישור חדש מהאתר והוסיפו אותו שוב."
+      },
+      "network": {
+        "title": "לא ניתן להגיע לאתר",
+        "help": "בדקו את החיבור ונסו שוב. ייתכן גם שהאתר מושבת."
+      },
+      "disk": {
+        "title": "הדיסק מלא",
+        "help": "פנו מקום ונסו שוב."
+      },
+      "folder": {
+        "title": "לא ניתן לשמור בתיקייה",
+        "help": "סגרו תוכניות שמשתמשות בקובץ או הורידו לתיקייה אחרת."
+      },
+      "content": {
+        "title": "קובץ פגום או שגוי",
+        "help": "התקבל קובץ שונה מהצפוי. נסו שוב או חפשו קישור אחר."
+      },
+      "unsupported": {
+        "title": "לא נתמך",
+        "help": "הקובץ מוגן מפני העתקה או בפורמט שלא ניתן להוריד."
+      },
+      "route": {
+        "title": "ה-VPN או הפרוקסי לא פועל",
+        "help": "ההורדה נעצרה כי החיבור שנבחר לא פועל. בדקו אותו ונסו שוב."
+      },
+      "ffmpeg": {
+        "title": "נדרש FFmpeg",
+        "help": "התקינו את FFmpeg בהגדרות המדיה ונסו שוב."
+      }
     }
   },
   "tours": {
@@ -842,7 +893,9 @@
     "accountStateHealthy": "תקין",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "דילוג על קטעי חסות",
+    "mediaSkipSponsorsSub": "חותך קטעי חסות מסרטוני YouTube בעזרת נתוני הקהילה של SponsorBlock"
   },
   "shellExt": {
     "aboutAccelerationLabel": "האצה:",
@@ -1520,7 +1573,29 @@
     "devLogContextJsonLabel": "הקשר JSON",
     "devLogCopyJson": "העתק JSON",
     "devLogRawEventLabel": "אירוע גולמי",
-    "devLogCopyRawEventJson": "העתק JSON של אירוע גולמי"
+    "devLogCopyRawEventJson": "העתק JSON של אירוע גולמי",
+    "requestChance": "סיכוי של {{match}}% שזה הקובץ שביקשת",
+    "requestClear": "נקה את מה שאתה מחפש",
+    "requestLabel": "מה אתה מחפש?",
+    "requestPlaceholder": "מה אתה מחפש? (אופציונלי)",
+    "requestStop": "עצור",
+    "requestSwitch": "תאר את הקובץ הרצוי (ניסיוני)",
+    "requestSwitchFailed": "לא ניתן לשמור את ההגדרה: {{error}}",
+    "requestTitle": "לדוגמה: גרסה ניידת ל-Windows. לאחר מכן ״חקור״ בודק כמה דפים ומדרג כל קובץ.",
+    "why_chip_match": "סוג מעבד מתאים",
+    "why_chip_other": "סוג מעבד שונה",
+    "why_excluded_word": "מכיל משהו ששללת",
+    "why_form_match": "סוג חבילה מתאים",
+    "why_form_other": "סוג חבילה שונה",
+    "why_name_match": "השם תואם",
+    "why_newest_version": "הגרסה החדשה ביותר כאן",
+    "why_older_version": "גרסה ישנה יותר",
+    "why_same_site": "באותו אתר",
+    "why_system_match": "מערכת הפעלה מתאימה",
+    "why_system_other": "מערכת הפעלה שונה",
+    "why_test_version": "גרסת ניסיון",
+    "why_version_match": "הגרסה שביקשת",
+    "why_version_other": "גרסה שונה"
   },
   "routesExt": {
     "otherWireGuard": "WireGuard אחר",
@@ -1916,5 +1991,8 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "רשימת ההורדות שלך נפגמה. MossDL שחזר את כל מה שעדיין היה ניתן לקריאה ושמר את הקובץ הפגום."
   }
 }

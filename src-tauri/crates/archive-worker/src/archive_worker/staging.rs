@@ -477,7 +477,9 @@ fn files_equal(first: &Path, second: &Path) -> Result<bool, String> {
     }
 }
 
-pub fn promote(staging: &Path, output: &Path) -> Result<PromoteOutcome, String> {
+/// Move the staged files to `output`, still marked as downloaded when `archive` is.
+pub fn promote(archive: &Path, staging: &Path, output: &Path) -> Result<PromoteOutcome, String> {
+    super::origin_mark::carry_over(archive, staging)?;
     let mut staged_files = Vec::new();
     let mut directories = Vec::new();
     let mut pending = vec![staging.to_path_buf()];

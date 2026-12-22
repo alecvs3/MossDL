@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import type { DownloadWithHistory } from "../types";
+import { downloadDuplicateKey, type DownloadWithHistory } from "../types";
 import { Icon, ic } from "../icons";
 import { copyText } from "../ui/copyText";
 import { isPausablePart } from "../packageActions";
@@ -49,7 +49,7 @@ export const GlobalToolbar = React.memo(function GlobalToolbar({
 
     const seen = new Map<string, number>();
     for (const d of downloads) {
-      const key = (d as { source_fingerprint?: string }).source_fingerprint || `${d.url}|${d.size}`;
+      const key = downloadDuplicateKey(d);
       seen.set(key, (seen.get(key) ?? 0) + 1);
     }
     const dupCount = [...seen.values()].filter((c) => c > 1).reduce((a, c) => a + c - 1, 0);

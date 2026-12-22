@@ -26,15 +26,16 @@ from urllib.parse import urlsplit
 
 from .db import EngineInstanceLock, EngineInstanceLockedError, RevisionConflict, TaskStore
 from .transfer_phase import ItemProgress, TransferPhases
-from .archive_backend import ArchiveBackend, completion_sentinel_path
+from .archive_backend import ArchiveBackend, ArchiveNoSpace, ArchiveStalled, completion_sentinel_path
 from .errors import (DownloadCanceled, DownloadPaused, NeedsCaptcha, NeedsUser,
                      ProviderMappedError, ProviderUnavailable, classify_provider_failure, is_account_quota)
 from .captcha import CaptchaChallenge, CaptchaManager, CaptchaStatus, CaptchaType, solution_token
+from .failure_reasons import failure_reason
+from .file_ownership import STAGING_DIR, claim_targets, file_digest, files_to_delete, free_path, path_key
 from .archive_joiner import ArchiveOrchestrator, BinaryPartJoiner, MultiPartDetector, produced_file_manifest
 from .shortlink_resolver import RecursiveShortlinkResolver
 from .flaresolverr_client import FlareSolverrClient
 from .limits import ResourceManager, SchedulerPolicy, is_local_outcome, normalize_bandwidth_rate
-from .concurrency_auditor import concurrency_auditor
 from .host_control import DEFAULT_MODE as _HOST_CONTROL_DEFAULT, MODES as _HOST_CONTROL_MODES, host_control
 from .settings_schema import ui_setting_defaults as _schema_ui_setting_defaults, validate_ui_setting as _validate_ui_setting
 from .storage_concurrency import StorageHostConcurrencyManager
@@ -69,7 +70,7 @@ from .notifications import deliver
 from .url_cleanup import strip_tracking_params
 from .linkgrabber import ClipboardWatcher, extract_urls, new_link
 from .autostart import get_user_autostart, set_user_autostart
-from .reliability import FailureClass, RetryPolicy, classify_failure, decide_retry, failure_http_status, verify_file
+from .reliability import FailureClass, RetryPolicy, classify_failure, decide_retry, failure_http_status, is_disk_space_error, verify_file
 from .download_logger import download_loggers
 from .backend_selection import BackendSelector, capability_snapshot
 from . import transport_fallback
@@ -86,7 +87,7 @@ from .telemetry import (
     telemetry_bus,
 )
 from . import critical_trace
-from . import lifecycle
+from . import lifecycle, missing_volumes
 from .lifecycle import TaskStage
 from . import title_scorer as _title_scorer
 
@@ -168,7 +169,7 @@ _HEADLESS_OPERATION_SCOPES = {
     "add_task": "enqueue", "download_task": "enqueue", "retry_task": "enqueue",
     "client_register": "account_admin", "client_list": "account_admin", "client_revoke": "account_admin",
     "provider_health_snapshot": "read", "provider_admission": "read", "migration_status": "diagnostics",
-    "operational_report": "diagnostics", "crawl_page_matrix": "read",
+    "operational_report": "diagnostics", "crawl_page_matrix": "read", "explore_search_cancel": "read",
     "shortlink_resolve": "read", "shortlink_resolve_recursive": "read",
     "logs_query": "read", "logs_clear": "account_admin", "logs_export": "diagnostics",
     "log_event": "read",
@@ -394,6 +395,7 @@ class EngineService:
         from .media_components import MediaComponents
         self.media_components = MediaComponents(self.data_dir / "media-tools")
         self._managed_by_rust = os.environ.get("TRANSFER_MANAGED_BY_RUST_CONTROL_PLANE") == "1"
+        self._browser_bridge_sessions: dict[str, Any] = {}
         self._instance_lock = EngineInstanceLock(self.data_dir / "engine.lock")
         try:
             self._is_primary_instance = self._instance_lock.acquire()
@@ -430,7 +432,7 @@ class EngineService:
                     self._invalidate_ui_settings_cache()
 
             self.store.set_setting = _tracked_set_setting  # type: ignore[method-assign]
-        concurrency_auditor.attach_store(self.store, self.data_dir / "logs")
+        host_control.attach_store(self.store, self.data_dir / "logs")
         host_control.configure(lambda: self._ui_settings()["general"].get("hostControl", _HOST_CONTROL_DEFAULT))
         host_control.hydrate_item_ceilings()
 
@@ -453,7 +455,7 @@ class EngineService:
         # The browser asks per solve, so turning blocking off applies at once.
         from .browser_solver import set_ad_blocker
         set_ad_blocker(lambda: self._adblock() if self._ui_settings()["network"].get("adblock", True) else None)
-        self._sync_active_route()
+        self._restore_proxy_route()
         self.fallback = ProviderFallback(self.store)
         self.archive_backend = ArchiveBackend(
             password_resolver=lambda ref: self.secrets.resolve_operation(ref),
@@ -594,6 +596,7 @@ class EngineService:
             self.data_dir, default_limit=self.resources.policy.max_active_tasks,
         )
         self._deleted_task_ids: set[str] = set()
+        self._volume_rebuilds: set[frozenset[str]] = set()
         try:
             from .browser_solver import solver_daemon
             solver_daemon.set_stage_callback(self._on_solver_stage_threadsafe)
@@ -611,7 +614,6 @@ class EngineService:
         self._clipboard_watcher = ClipboardWatcher(self._ingest_clipboard)
         if bool(self.store.get_setting("clipboard_watcher_enabled", False)):
             self._clipboard_watcher.start()
-        self._cnl_staged_meta: dict[str, dict[str, Any]] = {}
         self._cnl_server_instance: Any = None
         if not self._managed_by_rust and bool(initial_ui_settings["general"].get("clickNLoad", False)):
             self._ensure_cnl_server().start()
@@ -632,7 +634,7 @@ class EngineService:
                 cleared_count = 0
                 for task in self.store.list():
                     if task.state != "completed":
-                        self._remove_task_files(task, include_final=False)
+                        self._delete_task_files(task, include_final=False)
                     self.store.delete(task.id)
                     cleared_count += 1
                 if cleared_count:
@@ -739,6 +741,7 @@ class EngineService:
         if self._scheduler and self._loop.is_running():
             if self._pump_task:
                 self._loop.call_soon_threadsafe(self._pump_task.cancel)
+                self._loop.call_soon_threadsafe(self._vpn_watch_task.cancel)
             shutdown = asyncio.run_coroutine_threadsafe(self._scheduler.close(), self._loop)
             try:
                 shutdown.result(timeout=2)
@@ -772,7 +775,7 @@ class EngineService:
                 message="[SOLVER_DAEMON_CLOSE_FAILED] BrowserSolverDaemon did not shut down cleanly",
                 context={"error": str(err)[:300]},
             )
-        concurrency_auditor.close()
+        host_control.close()
         try:
             from . import rust_session
             rust_session.session().close()
@@ -792,8 +795,7 @@ class EngineService:
         self._loop_thread.join(timeout=2)
         if not self._loop.is_running() and not self._loop.is_closed():
             self._loop.close()
-        for prof in concurrency_auditor.list_profiles():
-            concurrency_auditor.save_profile(prof.host)
+        host_control.save_all_profiles()
         self.store.close()
         lock = getattr(self, "_instance_lock", None)
         if lock is not None:
@@ -850,6 +852,7 @@ class EngineService:
         self._loop.run_until_complete(self._scheduler.start())
         self._pump_event = asyncio.Event()
         self._pump_task = self._loop.create_task(self._pump(), name="transfer-dispatcher")
+        self._vpn_watch_task = self._loop.create_task(self._watch_system_vpn(), name="vpn-watch")
         self._loop_ready.set()
         self._loop.run_forever()
 
@@ -863,24 +866,14 @@ class EngineService:
 
     def _ingest_cnl_batch(self, batch: CnlBatch) -> list[dict[str, Any]]:
         """Stage Click'N'Load links into LinkGrabber (never auto-downloading)."""
-        context_label = batch.origin or batch.source_url or "Click'N'Load"
-        if batch.package:
-            context_label = f"{batch.package} ({context_label})"
+        details = json.dumps({
+            "package": batch.package, "origin": batch.origin, "source_url": batch.source_url,
+            "referrer": batch.referrer, "passwords": list(batch.passwords or ()),
+        })
         added: list[dict[str, Any]] = []
         for url in batch.urls:
             try:
-                entry = self.store.save_link(new_link(url, "cnl", context_label))
-                if len(self._cnl_staged_meta) >= 2000:
-                    oldest = next(iter(self._cnl_staged_meta))
-                    self._cnl_staged_meta.pop(oldest, None)
-                self._cnl_staged_meta[entry["id"]] = {
-                    "package": batch.package,
-                    "origin": batch.origin,
-                    "source_url": batch.source_url,
-                    "referrer": batch.referrer,
-                    "passwords": batch.passwords,
-                    "protocol": batch.protocol,
-                }
+                entry = self.store.save_link(new_link(url, "cnl", details))
                 self.events.emit(
                     "LinkGrabberAdded",
                     None,
@@ -1412,6 +1405,28 @@ class EngineService:
             elif self._cnl_server_instance is not None:
                 self._cnl_server_instance.stop()
 
+    def _restore_proxy_route(self) -> None:
+        """Apply a proxy that was switched on but never activated, or block; never go direct.
+
+        Versions up to 0.4.2 could store the setting while the engine was asleep.
+        """
+        settings = self._ui_settings()
+        active = str(self.store.get_setting("active_route_profile", "direct") or "direct")
+        if settings["network"].get("proxy") and active in {"direct", "settings-proxy"}:
+            try:
+                self._validate_proxy_settings(settings)
+                self._sync_proxy_route(settings["network"])
+                return
+            except ValueError as exc:
+                self.store.delete_route_profile("settings-proxy")
+                self.store.set_setting("active_route_profile", "settings-proxy")
+                telemetry_bus.record(
+                    level="WARN", subsystem="engine:route_http",
+                    message=f"[PROXY_SETTING_INVALID] The proxy is on but unusable, so requests are blocked: {exc}",
+                    context={}, tier="engine",
+                )
+        self._sync_active_route()
+
     def _sync_proxy_route(self, network: dict[str, Any]) -> None:
         enabled = bool(network.get("proxy", False))
         if enabled:
@@ -1655,7 +1670,11 @@ class EngineService:
         requested = [s for s in sections if s in all_sections] if sections else list(all_sections)
         known = known_revisions if isinstance(known_revisions, dict) else {}
         settings_rev = int(self.store.get_setting("ui_settings_revision", 0) or 0)
-        db_ver = self.store.db_data_version() if hasattr(self.store, "db_data_version") else 0
+        db_ver = (
+            self.store.sync_external_revisions()
+            if hasattr(self.store, "sync_external_revisions")
+            else (self.store.db_data_version() if hasattr(self.store, "db_data_version") else 0)
+        )
 
         result: dict[str, Any] = {"revision": settings_rev}
         section_revisions: dict[str, str | int] = {}
@@ -1682,10 +1701,10 @@ class EngineService:
 
         for sec in requested:
             if sec == "tasks":
-                tasks_rev = f"{getattr(self.store, 'tasks_revision', 0)}:{self._live_progress_rev}:{db_ver}"
+                tasks_rev = f"{getattr(self.store, 'tasks_revision', 0)}:{self._live_progress_rev}"
                 _check_static_section("tasks", tasks_rev, lambda: [self._task_public(task) for task in self.store.list()])
             elif sec == "linkgrabber":
-                links_rev = f"{getattr(self.store, 'links_revision', 0)}:{db_ver}"
+                links_rev = f"{getattr(self.store, 'links_revision', 0)}"
                 _check_static_section("linkgrabber", links_rev, self.store.list_links)
             elif sec == "settings":
                 _check_static_section("settings", f"{settings_rev}:{db_ver}", self._ui_settings)
@@ -1957,6 +1976,43 @@ class EngineService:
             if sum(len(str(key).encode("utf-8")) + len(str(value).encode("utf-8")) for key, value in headers.items()) > _CAPTURE_MAX_HEADER_BYTES:
                 raise ValueError("capture headers exceed the size limit")
         return extension_origin, page_origin, session_ref
+
+    def _handle_browser_bridge_frame(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Handle a browser-capture/1 frame forwarded by the Rust shell bridge."""
+        from .browser_bridge import NativeProtocolSession
+
+        conn_id = str(params.get("connection_id") or "").strip()
+        if not conn_id:
+            raise ValueError("connection_id is required")
+        if params.get("close"):
+            session = self._browser_bridge_sessions.pop(conn_id, None)
+            if session is not None:
+                session.close()
+            return {"closed": True}
+
+        session = self._browser_bridge_sessions.get(conn_id)
+        if session is None:
+            hello = params.get("hello")
+            if not isinstance(hello, dict):
+                raise ValueError("hello envelope is required to initialize browser bridge session")
+            if len(self._browser_bridge_sessions) >= 128:
+                oldest = next(iter(self._browser_bridge_sessions))
+                self._browser_bridge_sessions.pop(oldest).close()
+            session = NativeProtocolSession(self.dispatch, connection_id=conn_id)
+            try:
+                session.handle(hello)
+            except Exception as exc:
+                session.close()
+                return session.error(exc, hello)
+            self._browser_bridge_sessions[conn_id] = session
+
+        message = params.get("message")
+        if not isinstance(message, dict):
+            raise ValueError("message object is required")
+        try:
+            return session.handle(message)
+        except Exception as exc:
+            return session.error(exc, message)
 
     def _capture_batch(self, params: dict[str, Any]) -> dict[str, Any]:
         from .browser_bridge import PROTOCOL_VERSION
@@ -2825,7 +2881,6 @@ class EngineService:
             ids = [str(item) for item in params.get("ids", [])]
             for link_id in ids:
                 self.store.delete_link(link_id)
-                self._cnl_staged_meta.pop(link_id, None)
             return {"deleted": len(ids)}
         if method == "linkgrabber_retry":
             ids = set(str(item) for item in params.get("ids", []))
@@ -2854,12 +2909,10 @@ class EngineService:
             return {"link": next(item for item in self.store.list_links() if item["id"] == entry["id"]), **result}
         if method == "linkgrabber_delete":
             self.store.delete_link(params["id"])
-            self._cnl_staged_meta.pop(str(params["id"]), None)
             return {"deleted": params["id"]}
         if method == "linkgrabber_clear":
             for entry in self.store.list_links(params.get("state")):
                 self.store.delete_link(entry["id"])
-                self._cnl_staged_meta.pop(entry["id"], None)
             return {"cleared": True}
         if method == "cnl_get_status":
             return self._cnl_status()
@@ -2916,7 +2969,7 @@ class EngineService:
             for entry in entries:
                 if entry["state"] not in {"pending", "resolved", "failed"}:
                     continue
-                meta = self._cnl_staged_meta.pop(entry["id"], None)
+                meta = self.store.link_batch(entry["id"])
                 task_params: dict[str, Any] = {
                     "url": entry["normalized_url"],
                     "destination": params.get("destination"),
@@ -2959,6 +3012,7 @@ class EngineService:
                             task_params["password_hint_refs"] = hint_refs
                 task = self.dispatch("add_task", task_params)
                 self.store.update_link(entry["id"], state="queued", selected=False, title=task.get("display_name"))
+                self.store.forget_link_passwords(entry["id"])  # The secret store has them now.
                 created.append(task)
             return created
         if method == "list_bandwidth_profiles":
@@ -3107,6 +3161,8 @@ class EngineService:
             return {"deleted": len(completed), "affected_ids": completed}
         if method in {"browser_capture_batch", "capture_batch"}:
             return self._capture_batch(params)
+        if method == "browser_bridge_handle":
+            return self._handle_browser_bridge_frame(params)
         if method in {"capture_review_list", "capture_inbox_list"}:
             from .capture import with_file_kinds
             batches = self.store.list_capture_batches(int(params.get("limit", 100)))
@@ -4211,6 +4267,17 @@ class EngineService:
         if method == "captcha_loopback_url":
             challenge_id = params["challenge_id"]
             return {"url": self.captcha.loopback_solver.get_url(challenge_id)}
+        if method == "engine_background_work":
+            # Asked by the desktop shell before it puts this engine to sleep.
+            from . import camoufox_manager, clearcote_manager
+            running = {
+                "clipboard": self._clipboard_watcher.enabled,
+                "clearcote": clearcote_manager.install_job.snapshot()["running"],
+                "camoufox": camoufox_manager.install_job.snapshot()["running"],
+                "media": self.media_components.state["running"],
+                "helpers": bool(self._helper_controls),
+            }
+            return {"work": [name for name, active in running.items() if active]}
         if method == "clearcote_status":
             from . import clearcote_manager, node_driver_manager
             if params.get("sandbox_dir"):
@@ -4393,8 +4460,14 @@ class EngineService:
             if not url:
                 raise ValueError("Missing 'url' parameter")
             force_headless = bool(params.get("force_headless", False))
+            from .explore_request import request_text
             return self.crawl_page_matrix(url, force_headless=force_headless, auth=params.get("auth"),
-                                          source_url=str(params.get("source_url") or ""))
+                                          source_url=str(params.get("source_url") or ""),
+                                          request=request_text(self, params),
+                                          search_id=str(params.get("explore_progress_id") or ""))
+        if method == "explore_search_cancel":
+            from .explore_request import cancel_search
+            return cancel_search(str(params.get("explore_progress_id") or ""))
         if method == "audio_solver_configure":
             solver = getattr(self.captcha, "audio_solver", None)
             if solver:
@@ -4647,6 +4720,8 @@ class EngineService:
                         if base_name and not self._already_in_package_folder(dest_path, base_name):
                             folder_name = self._package_folder_name(base_name)
                             nested = (dest_path / folder_name).resolve()
+                            if nested.exists() and not nested.is_dir():
+                                nested = free_path(nested)
                             nested.mkdir(parents=True, exist_ok=True)
                             task.destination = str(nested)
                             task.folder_path = str(nested)
@@ -4717,7 +4792,18 @@ class EngineService:
                     return task.to_dict()
                 if part1 is not None and part1_pnum < pnum:
                     task.package_leader_id = part1.id
-                    if not self._part1_proven(part1) and not has_provider_continuation:
+                    # Match multipart_gate.sibling_decision: once any sibling in the
+                    # package is already streaming/completed, the package stays unlocked
+                    # even if part 1 later failed or retried. Without this check,
+                    # _schedule_multipart_probes releases the sibling to queued and
+                    # start_task immediately parks it back into pending_probe every 0.5s.
+                    package_streaming = any(
+                        member.state in multipart_gate.STREAMING_STATES
+                        for member in self._package_members(
+                            pkey, (urlsplit(task.source_url).hostname or "").lower()
+                        )
+                    )
+                    if not self._part1_proven(part1) and not package_streaming and not has_provider_continuation:
                         self._transition(task, "pending_probe", "TaskStateChanged",
                                          f"Waiting for Part {part1_pnum} to resolve")
                         self.store.save(task)
@@ -4736,6 +4822,8 @@ class EngineService:
                         task.error = None
                     self.store.save(task)
             self._assert_task_can_activate(task)
+            if task.backend == "rust-direct":
+                task.backend = "rust"  # From here on this engine runs it, not the desktop shell.
             queue = self.store.get_queue(task.queue_id or "default")
             if queue and (queue.get("paused") or not queue.get("enabled")):
                 task.state, task.paused_reason = "queued", "Queue is paused or disabled"
@@ -4832,14 +4920,20 @@ class EngineService:
                 new_name = str(params["display_name"]).strip()
                 if not new_name:
                     raise ValueError("display_name cannot be empty")
+                self._check_task_revision(task.id, params.get("expected_revision", params.get("revision")))
                 old_dest = getattr(task, "destination", None) or getattr(task, "folder_path", None)
                 if old_dest and task.state == "completed":
                     old_path = Path(old_dest)
                     if old_path.exists() and old_path.is_file():
                         new_path = old_path.with_name(new_name)
+                        if new_path.name != new_name or new_name in {".", ".."}:
+                            raise ValueError("a file name cannot contain a folder")
+                        if os.path.lexists(new_path) and path_key(new_path) != path_key(old_path):
+                            raise ValueError(f"a file named {new_name} already exists in this folder")
                         try:
                             old_path.rename(new_path)
                             task.destination = str(new_path)
+                            self._record_task_file(task, new_path, created=True)
                         except OSError as exc:
                             raise ValueError(f"could not rename file on disk: {exc}") from exc
                 task.display_name = new_name
@@ -4960,6 +5054,7 @@ class EngineService:
                     except Exception:
                         pass
                 is_mp, deleted_pkey, _ = self._task_multipart_info(task)
+                file_records = self.store.task_files(tid)
                 self.store.delete(tid)
                 if is_mp and deleted_pkey:
                     self._prune_multipart_probe_state(deleted_pkey)
@@ -4969,13 +5064,13 @@ class EngineService:
                         self._multipart_transfer_events.pop(deleted_pkey, None)
                 should_clean_files = bool(delete_files) or task.state != "completed"
                 if should_clean_files:
-                    self._delete_task_files(task, include_final=bool(delete_files))
+                    self._delete_task_files(task, include_final=bool(delete_files), records=file_records)
                     if fut is not None and not fut.done():
                         pending = getattr(self, "_pending_file_cleanup", None)
                         if pending is None:
                             pending = {}
                             self._pending_file_cleanup = pending
-                        pending[tid] = (task, bool(delete_files))
+                        pending[tid] = (task, bool(delete_files), file_records)
                 self.events.emit("TaskDeleted", tid, {"id": tid})
                 deleted_ids.append(tid)
                 affected_all.append(tid)
@@ -5034,56 +5129,27 @@ class EngineService:
                         pass
         return False
 
-    def _delete_task_files(self, task: DownloadTask, *, include_final: bool = True) -> None:
-        """Thoroughly remove partial/checkpoint caches and (when include_final) downloaded files from disk."""
+    def _record_task_file(self, task: DownloadTask, path: str | Path, *, created: bool) -> None:
+        self.store.record_task_file(task.id, os.path.abspath(str(path)), created=created)
+        pending = (getattr(self, "_pending_file_cleanup", None) or {}).get(task.id)
+        if pending is not None and created:
+            # Deleted while the last bytes were being published: let the cleanup pass find it.
+            pending[2][os.path.abspath(str(path))] = True
+
+    def _delete_task_files(self, task: DownloadTask, *, include_final: bool = True,
+                           records: dict[str, bool] | None = None) -> None:
+        """Remove a task's partial files and, when include_final, the finished files it created."""
         if not task.destination:
             return
+        if records is None:
+            records = self.store.task_files(task.id)
         dest = Path(task.destination).expanduser().resolve()
-        candidate_files: list[Path] = []
-        candidate_dirs: list[Path] = []
-
-        if dest.is_file():
-            candidate_files.append(dest)
-        elif dest.is_dir():
-            candidate_dirs.append(dest)
-
-        for item in (task.resolved or []):
-            if item.relative_path:
-                candidate_files.append((dest / item.relative_path).resolve())
-                if item.display_name:
-                    candidate_files.append((dest / item.relative_path / item.display_name).resolve())
-            if item.display_name:
-                candidate_files.append((dest / item.display_name).resolve())
-
-        if task.display_name:
-            candidate_files.append((dest / task.display_name).resolve())
-
+        candidate_dirs: list[Path] = [dest] if dest.is_dir() else []
         if task.folder_path:
             fp = Path(task.folder_path).expanduser().resolve()
             if fp.is_dir():
                 candidate_dirs.append(fp)
-
-        all_targets: set[Path] = set()
-        cache_suffixes = (
-            ".part", ".part.ranges.json", ".part.ranges.json.tmp",
-            ".ranges.json", ".ranges.json.tmp",
-            ".crdownload", ".tmp", ".partial", ".meta", ".aria2",
-        )
-        for f in candidate_files:
-            if include_final:
-                all_targets.add(f)
-            parent = f.parent
-            name = f.name
-            for ext in cache_suffixes:
-                all_targets.add(parent / f"{name}{ext}")
-            if f.suffix:
-                all_targets.add(f.with_suffix(f.suffix + ".part"))
-                all_targets.add(f.with_suffix(f.suffix + ".part.ranges.json"))
-                all_targets.add(f.with_suffix(f.suffix + ".part.ranges.json.tmp"))
-                all_targets.add(f.with_suffix(f.suffix + ".crdownload"))
-                all_targets.add(f.with_suffix(f.suffix + ".tmp"))
-
-        for target in all_targets:
+        for target in files_to_delete(task, records, include_final=include_final):
             self._safe_unlink(target)
 
         # Clean per-task DASH staging directory (<dest>/.mossdl-staging/<id[:12]>)
@@ -5219,12 +5285,13 @@ class EngineService:
     def _bulk_transfer_action(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Apply a global action without deleting task history or partial files."""
         action = {"tasks_pause_all": "pause", "tasks_resume_all": "resume", "tasks_stop_all": "stop"}[method]
+        # Downloads the desktop shell runs itself and has already dealt with; it reports those.
+        handled = set(params.get("handled_ids") or ())
         affected: list[str] = []
         skipped: list[dict[str, str]] = []
         active_states = {"resolving", "preflight", "downloading", "verifying", "retrying"}
         for task in self.store.list():
-            if getattr(self, "_managed_by_rust", False) and task.backend == "rust-direct" and task.state in (active_states | {"paused"}):
-                skipped.append({"id": task.id, "reason": "owned by rust-direct control plane"})
+            if task.id in handled:
                 continue
             if action == "pause":
                 if task.state in active_states:
@@ -5300,7 +5367,8 @@ class EngineService:
         """Register a callback invoked as ``listener(task_id, state, error)`` on terminal transitions."""
         self._terminal_listeners.append(listener)
 
-    def _transition(self, task: DownloadTask, state: str, event_type: str, error: str | None = None) -> None:
+    def _transition(self, task: DownloadTask, state: str, event_type: str, error: str | None = None,
+                    *, failure_code: str | None = None) -> None:
         if task.id in self._deleted_task_ids:
             return
         control = self._controls.get(task.id)
@@ -5355,6 +5423,8 @@ class EngineService:
             if state != "downloading" and "transfer_phase" in (task.stage_detail or {}):
                 task.stage_detail = {k: v for k, v in task.stage_detail.items()
                                      if k not in {"transfer_phase", "wait_reason"}}
+        if state == "failed":
+            task.stage_detail = {**(task.stage_detail or {}), "failure_code": failure_code or failure_reason(error or "")}
         task_dict = task.to_dict()
         self.store.save_with_event(task, event_type, {**task_dict, "reason": error}, from_state=previous)
         if state in {"completed", "failed", "canceled", "paused", "queued", "needs_user"}:
@@ -5370,6 +5440,8 @@ class EngineService:
                 except Exception:
                     pass
         self._signal_multipart_transfer_events()
+        if state == "failed" and missing_volumes.belongs_to_set(task) and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._rebuild_after_failure(task), self._loop)
         if state == "completed" and (task.package_key or self._task_multipart_info(task)[0]):
             self._archive_reconcile_needed = True
         self._wake_pump()
@@ -6589,6 +6661,33 @@ class EngineService:
                     if next_pending.size:
                         self.events.emit("TaskUpdated", next_pending.id, {"size": next_pending.size})
 
+    async def _watch_system_vpn(self) -> None:
+        """Pause downloads whose VPN app disconnects; they would go on over the normal connection.
+
+        The desktop shell does the same for its own downloads (`vpn_watch.rs`).
+        """
+        while True:
+            await asyncio.sleep(1.0)
+            try:
+                running = [t for t in self.store.list_non_terminal()
+                           if t.backend != "rust-direct" and t.route_profile_id not in {None, "", "direct"}
+                           and t.state in {"resolving", "preflight", "downloading", "retrying"}]
+                if not running:
+                    continue
+                lost = await asyncio.to_thread(self.routes.lost_system_vpns, {t.route_profile_id for t in running})
+                for task in running:
+                    if task.route_profile_id in lost:
+                        await asyncio.to_thread(self.dispatch, "pause_task", {"id": task.id})
+                        paused = self.store.get(task.id)
+                        if paused and paused.state == "paused":
+                            paused.paused_reason = "The VPN disconnected. Reconnect it, then press Resume"
+                            self.store.save(paused)
+                        self._log_task(task, "warning", "route", "[VPN_LOST] Paused the download: the VPN disconnected",
+                                       {"route": task.route_profile_id})
+            except Exception as exc:
+                telemetry_bus.record(level="ERROR", subsystem="engine:routes",
+                                     message=f"[VPN_WATCH_FAILED] {type(exc).__name__}: {str(exc)[:300]}")
+
     async def _pump(self) -> None:
         last_watchdog_check = time.time()
         last_outbox_prune = time.time()
@@ -7401,9 +7500,21 @@ class EngineService:
             )
             if not allowed:
                 need_total = remaining_space + other_reserved + margin_space
-                raise OSError(
+                challenge = {
+                    "kind": "disk_space",
+                    "destination": str(destination_root),
+                    "free_bytes": int(free_space),
+                    "required_bytes": int(remaining_space),
+                    "reserved_bytes": int(other_reserved),
+                    "margin_bytes": int(margin_space),
+                    "needed_bytes": int(need_total),
+                    "shortfall_bytes": max(0, int(need_total) - int(free_space)),
+                }
+                raise NeedsUser(
                     f"not enough free space for task: need {need_total} bytes "
-                    f"({free_space} free, {other_reserved} reserved by active downloads)"
+                    f"({free_space} free, {other_reserved} reserved by active downloads)",
+                    action="disk_space",
+                    challenge=challenge,
                 )
             if not task.resolved:
                 raise ValueError("provider returned no downloadable items")
@@ -7411,6 +7522,13 @@ class EngineService:
                 html_rejection = _direct_html_rejection(resolved_item)
                 if html_rejection:
                     raise ValueError(html_rejection)
+            adopted_files = claim_targets(
+                task, destination_root,
+                {path_key(path) for path, created in self.store.task_files(task.id).items() if created},
+                lambda path: self.resources.disk_ledger.claim_destination(task.id, path),
+            )
+            for adopted_path in adopted_files:
+                self._record_task_file(task, adopted_path, created=False)
             if (
                 critical_trace.active()
                 and bool((task.browser_context or {}).get("diagnostic_resolution_only"))
@@ -7537,7 +7655,7 @@ class EngineService:
                                 if dip_start == 0.0:
                                     dip_start = now_mono
                                 elif now_mono - dip_start >= 2.0:
-                                    concurrency_auditor.record_speed_dip(
+                                    host_control.record_speed_dip(
                                         h, f"{task.id}:{item_index}", smoothed_speed, prev_speed,
                                         f"Sustained throughput drop (>50% for {now_mono - dip_start:.1f}s) during concurrent transfer on {h}"
                                     )
@@ -7546,7 +7664,7 @@ class EngineService:
                                 dip_start = 0.0
 
                             last_item_speed_sample[item_index] = (smoothed_speed, now_mono, dip_start)
-                            concurrency_auditor.update_stream_progress(h, f"{task.id}:{item_index}", count, smoothed_speed)
+                            host_control.record_stream_progress(h, f"{task.id}:{item_index}", count, smoothed_speed)
                             self.storage_concurrency.update_stream(h, f"{task.id}:{item_index}", count, smoothed_speed)
 
             items_downloaded_count = 0
@@ -7570,8 +7688,7 @@ class EngineService:
                 leases.append(lease_id)
                 stream_id = f"{task.id}:{item_index}"
                 def on_start() -> None:
-                    concurrency_auditor.record_stream_started(host_name, stream_id)
-                    concurrency_auditor.detect_preemption(host_name, stream_id)
+                    host_control.record_stream_started(host_name, stream_id)
                     if sess_log:
                         sess_log.log_event("ITEM_START", f"Starting item {item_index + 1}: {item.display_name}", {"bytes": item.size})
 
@@ -7665,7 +7782,8 @@ class EngineService:
                         if not _ff_exe:
                             raise RuntimeError("FFmpeg is required to download HLS (m3u8) media streams")
                         item_progress.admit()
-                        downloaded_path = await asyncio.to_thread(run_hls_download, hls_spec, output_path, _ff_exe)
+                        downloaded_path = await asyncio.to_thread(run_hls_download, hls_spec, output_path, _ff_exe,
+                                                                  route_http.proxy_url_for(route_profile))
                     try:
                         _hls_sz = downloaded_path.stat().st_size
                         if _hls_sz > 0:
@@ -7725,6 +7843,8 @@ class EngineService:
                                     raise
                         finally:
                             self.storage_concurrency.unregister_stream(storage_host, stream_id)
+                if downloaded_path is not None and STAGING_DIR not in Path(downloaded_path).parts:
+                    self._record_task_file(task, downloaded_path, created=Path(downloaded_path) not in adopted_files)
                 total_items = len(task.resolved) if task.resolved else 1
                 with progress_lock:
                     items_downloaded_count += 1
@@ -7853,19 +7973,19 @@ class EngineService:
                                 host_nm, task_id=stream_key, active=active_on_host, max_global=provider_limit)
                             if allowed:
                                 break
-                            snap = host_control.breaker_snapshot(host_nm)
-                            wait_s = min(max(float(snap.get("cooldown_remaining") or 1.0), 0.5), 30.0)
+                            remaining_s, breaker_state = host_control.cooldown_remaining(host_nm)
+                            wait_s = min(max(remaining_s or 1.0, 0.5), 30.0)
                             self._log_task(task, "info", "backpressure",
                                            f"Host {host_nm} pressure gate: {reason}",
                                            {"host": host_nm, "reason": reason, "wait_seconds": wait_s,
-                                            "state": snap.get("state")})
+                                            "state": breaker_state})
                             if control.cancel.is_set() or control.pause.is_set():
                                 return
                             if time.monotonic() + wait_s > gate_deadline:
                                 self._log_task(task, "warn", "backpressure",
                                                f"Host {host_nm} still gated after bounded wait; proceeding",
                                                {"host": host_nm, "reason": reason,
-                                                "state": snap.get("state")})
+                                                "state": breaker_state})
                                 break
                             phases.set(idx, "waiting_slot", "host")
                             await asyncio.sleep(wait_s)
@@ -7929,12 +8049,16 @@ class EngineService:
                 )
                 if _dest_root != _final_out and _dest_root not in _final_out.parents:
                     raise ValueError("media output path escapes task destination")
+                _owned = {path_key(path) for path, created in self.store.task_files(task.id).items() if created}
+                if task.duplicate_strategy != "overwrite" and path_key(_final_out) not in _owned:
+                    _final_out = free_path(_final_out)
                 _muxed = await asyncio.to_thread(
                     run_media_postprocess, _track_files, _final_out, _mux_pp, _ff_exe
                 )
                 if control.cancel.is_set() or task.id in self._deleted_task_ids:
                     self._safe_unlink(_muxed)
                     raise DownloadCanceled("transfer canceled")
+                self._record_task_file(task, _muxed, created=True)
                 # Clean up the per-task staging folder (and parent if empty).
                 _staging_dir = (_dest_root / ".mossdl-staging" / task.id[:12]).resolve()
                 try:
@@ -7967,6 +8091,16 @@ class EngineService:
             # Apply Spotify/Apple Music-ready mutagen metadata + cover art tags on media outputs.
             _first_meta = (task.resolved[0].metadata or {}) if task.resolved else {}
             _raw_media_tags = _first_meta.get("media_tags")
+            if _tag_target_path is not None and _tag_target_path.is_file() and _first_meta.get("cut_ranges"):
+                from .media_tools import find_ffmpeg
+                from .sponsor_segments import cut_ranges
+                _cut_ffmpeg = find_ffmpeg(str(((task.browser_context or {}).get("media_options") or {}).get("mediaFfmpegPath")
+                                              or self._ui_settings().get("media", {}).get("mediaFfmpegPath") or ""))
+                if _cut_ffmpeg and await asyncio.to_thread(
+                        cut_ranges, _tag_target_path, _first_meta["cut_ranges"], float(_first_meta["duration"]), _cut_ffmpeg):
+                    task.size = task.completed_bytes = _tag_target_path.stat().st_size
+                    self._log_task(task, "info", "postprocess", "Sponsor segments removed",
+                                   {"ranges": _first_meta["cut_ranges"]})
             if (
                 _tag_target_path is not None
                 and _tag_target_path.is_file()
@@ -8283,10 +8417,22 @@ class EngineService:
                 return
             else:
                 task.user_action, task.user_challenge = exc.action, exc.challenge
-                self.store.record_provider_attempt(task.id, attempt_fingerprint, attempt_provider,
-                                                   task.route_profile_id or "direct", "needs_user", error=str(exc)[:500])
-                self._log_task(task, "warn", "user_action", str(exc), {"action": exc.action, "challenge": exc.challenge})
-                self._transition(task, "needs_user", "TaskNeedsUser", str(exc))
+                if exc.action in {"disk_space", "destination_conflict"}:
+                    task.paused_reason = (
+                        "Not enough disk space"
+                        if exc.action == "disk_space"
+                        else "Another active download is writing to the same file"
+                    )
+                    self._log_task(task, "warn", exc.action, str(exc), exc.challenge)
+                    self._transition(task, "needs_user", "TaskNeedsUser", str(exc))
+                    metrics.set_integrity("paused")
+                    download_loggers.finalize(task.id, status="paused", integrity_state="paused")
+                    self.events.emit("TaskTransportMetrics", task.id, metrics.finish(task.id, "paused") or {})
+                else:
+                    self.store.record_provider_attempt(task.id, attempt_fingerprint, attempt_provider,
+                                                       task.route_profile_id or "direct", "needs_user", error=str(exc)[:500])
+                    self._log_task(task, "warn", "user_action", str(exc), {"action": exc.action, "challenge": exc.challenge})
+                    self._transition(task, "needs_user", "TaskNeedsUser", str(exc))
         except DownloadPaused:
             metrics.set_integrity("paused")
             download_loggers.finalize(task.id, status="paused", integrity_state="paused")
@@ -8349,6 +8495,37 @@ class EngineService:
             text = str(exc).lower()
             status = failure_http_status(exc)
             failure_class = classify_failure(exc, status)
+            if is_disk_space_error(exc):
+                try:
+                    destination_root = Path(task.destination).resolve()
+                    usage_root = destination_root if destination_root.exists() else destination_root.parent
+                    free_space = int(shutil.disk_usage(usage_root).free) if usage_root.exists() else 0
+                except OSError:
+                    destination_root = Path(task.destination)
+                    free_space = 0
+                required_space = sum(int(item.size or 0) for item in (task.resolved or [])) or int(task.size or 0)
+                remaining_space = max(0, required_space - int(task.completed_bytes or 0))
+                margin_space = int(self.resources.policy.min_free_space)
+                need_total = remaining_space + margin_space
+                challenge = {
+                    "kind": "disk_space",
+                    "destination": str(destination_root),
+                    "free_bytes": free_space,
+                    "required_bytes": remaining_space,
+                    "reserved_bytes": 0,
+                    "margin_bytes": margin_space,
+                    "needed_bytes": need_total,
+                    "shortfall_bytes": max(0, need_total - free_space),
+                }
+                task.user_action = "disk_space"
+                task.user_challenge = challenge
+                task.paused_reason = "Not enough disk space"
+                self._log_task(task, "warn", "disk_space", str(exc), challenge)
+                self._transition(task, "needs_user", "TaskNeedsUser", str(exc))
+                metrics.set_integrity("paused")
+                download_loggers.finalize(task.id, status="paused", integrity_state="paused")
+                self.events.emit("TaskTransportMetrics", task.id, metrics.finish(task.id, "paused") or {})
+                return
 
             is_mp, pkey, pnum = self._task_multipart_info(task)
 
@@ -8626,6 +8803,33 @@ class EngineService:
                 )
                 return
 
+            mirror, why = self.fallback.after_dead_link(
+                task.id, task.source_url, attempt_provider, task.alternate_urls or [],
+                saved_bytes=int(task.completed_bytes or 0), status_code=int(status) if status is not None else None,
+                switchable=decision.failure in {FailureClass.TRANSIENT_NETWORK, FailureClass.EXPIRED_URL,
+                                                FailureClass.PROVIDER_REJECTED, FailureClass.INVALID_CONTENT},
+                route_profile_id=task.route_profile_id or "direct")
+            if mirror is None and task.alternate_urls:
+                self._log_task(task, "info", "mirror_not_used", f"Did not switch to a mirror: {why}", {"reason": why})
+            if mirror is not None:
+                next_url = mirror["url"]
+                self._log_task(task, "info", "provider_failover", "Link failed; trying the next mirror",
+                               {"from_provider": attempt_provider, "next_url": next_url, "failure_class": decision.failure.value})
+                self.events.emit("TaskProviderFailover", task.id, {
+                    "failed_provider": attempt_provider, "next_provider": mirror["provider_id"],
+                    "next_url": next_url, "reason": "link_failed"})
+                task.source_url = next_url
+                task.source_fingerprint = hashlib.sha256(next_url.encode("utf-8")).hexdigest()
+                task.provider = mirror["provider_id"]
+                task.resolved = []
+                task.retry_count = 0
+                task.error = None
+                self.store.save(task)
+                self._transition(task, "queued", "TaskQueued", "Trying the next mirror")
+                self._requeue_task_later(task.id, secrets, control, backend_name,
+                                         (urlsplit(next_url).hostname or "unknown").lower(), delay=0.0)
+                return
+
             # Standard terminal failure handling
             task.retry_count += 1
             metrics.set_integrity("failed")
@@ -8652,7 +8856,8 @@ class EngineService:
             except Exception:
                 pass
             download_loggers.finalize(task.id, status="failed", error=str(safe_error), integrity_state="failed")
-            self._transition(task, "failed", "TaskFailed", str(safe_error))
+            self._transition(task, "failed", "TaskFailed", str(safe_error),
+                             failure_code=failure_reason(exc, int(status) if status is not None else None))
             self.events.emit("TaskTransportMetrics", task.id, metrics.finish(task.id, "failed") or {})
         finally:
             self._clear_canary_operation(task.id)
@@ -8662,9 +8867,9 @@ class EngineService:
             if pending_cleanup:
                 entry = pending_cleanup.pop(task.id, None)
                 if entry is not None:
-                    snap_task, inc_final = entry
+                    snap_task, inc_final, file_records = entry
                     try:
-                        self._delete_task_files(snap_task, include_final=inc_final)
+                        self._delete_task_files(snap_task, include_final=inc_final, records=file_records)
                     except Exception:
                         pass
             latest = self.store.get(task.id)
@@ -8771,6 +8976,8 @@ class EngineService:
             for k in ("extracted_bytes", "total_bytes", "extracted_files", "total_files", "speed_bps"):
                 if k in extra and extra[k] is not None:
                     detail[k] = extra[k]
+        if event_type == "ArchiveProgress":
+            detail["repairing"] = bool(extra and extra.get("repairing"))
         if event_type == "ArchiveQueued":
             detail["parts"] = len(job.part_manifest or [])
         if stage is None:
@@ -9125,6 +9332,12 @@ class EngineService:
 
     async def _on_download_completed(self, task: DownloadTask) -> None:
         """Create at most one archive job for every completed multipart package."""
+        rebuilt = await missing_volumes.rebuild(self, task)
+        if str(task.display_name or "").lower().endswith(".par2"):
+            self._retry_archives_after_par2(task)
+            if rebuilt is None:
+                return
+            task = rebuilt  # The set is complete now: unpack it like any other.
         if task.package_key:
             if self._is_tutorial_demo_task(task):
                 return
@@ -9314,6 +9527,57 @@ class EngineService:
                                {"job_id": persisted.id, "package_key": single_key, "state": persisted.state,
                                 "error": persisted.error})
 
+    async def _repair_archive_parts(self, job: ArchiveJob, source: Path, control: _TaskControl,
+                                    damage: Exception | None = None) -> bool:
+        """Repair an archive's volumes from PAR2 files beside it. True when something was repaired."""
+        if not isinstance(self.archive_backend, ArchiveBackend):
+            return False
+
+        def progress(detail: dict[str, Any]) -> None:
+            current = self.store.get_archive_job(job.id)
+            if current:
+                self._archive_event("ArchiveProgress", current, reason="repairing", extra={**detail, "repairing": True})
+
+        try:
+            report = await asyncio.to_thread(
+                self.archive_backend.repair, source, control, job_id=job.id, progress_detail=progress)
+        except DownloadCanceled:
+            raise
+        except Exception as exc:
+            # Checking is a bonus: without it the job goes on, or fails for its own reason.
+            report = {"status": "unusable", "reason": str(exc)[:300]}
+        status = report.get("status")
+        telemetry_bus.record(
+            level="WARN" if status in {"unrepairable", "unusable"} else "INFO", subsystem="engine:archive",
+            message=f"[ARCHIVE_PAR2_{str(status).upper()}] {report.get('reason') or source.name}",
+            context={"job_id": job.id, "error": str(damage or "")[:300], **report}, tier="engine")
+        if status == "unrepairable":
+            raise ValueError(f"{damage or 'the parts are damaged'} (PAR2 repair: {report.get('reason')})") from damage
+        if owner := self._archive_stage_target(job):
+            for name in report.get("created_files") or []:
+                self._record_task_file(owner, source.parent / name, created=True)
+        return status == "repaired"
+
+    async def _rebuild_after_failure(self, task: DownloadTask) -> None:
+        """The last volume of a set failed; PAR2 files that are already here may replace it."""
+        rebuilt = await missing_volumes.rebuild(self, task)
+        if rebuilt is not None:
+            await self._on_download_completed(rebuilt)
+
+    def _retry_archives_after_par2(self, task: DownloadTask) -> None:
+        """A PAR2 file that lands after an extraction failed gives that extraction another chance."""
+        folder, name = Path(task.destination), str(task.display_name or "")
+        siblings = [t for t in self.store.list() if str(t.display_name or "").lower().endswith(".par2")
+                    and t.id != task.id and path_key(t.destination) == path_key(folder)]
+        if any(t.state not in {"completed", "failed", "canceled"} for t in siblings):
+            self._log_task(task, "debug", "archive", "[ARCHIVE_PAR2_WAITING] More PAR2 files are still downloading", {})
+            return
+        base = missing_volumes.par2_base(name)
+        for job in self.store.list_archive_jobs():
+            source = Path(str(job.get("input_path") or ""))
+            if job.get("state") == "failed" and path_key(source.parent) == path_key(folder) and source.name.casefold().startswith(base):
+                self._retry_stranded_archive_job(job, len(json.loads(job.get("part_manifest_json") or "[]")))
+
     async def _run_archive_job(self, job_id: str) -> None:
         job = self.store.get_archive_job(job_id)
         if not job or job.state in {"completed", "failed", "canceled"}:
@@ -9337,6 +9601,8 @@ class EngineService:
                 if not info:
                     raise ValueError("multipart manifest no longer matches its source")
                 output = parts[0].parent / info.base_name
+                # Joined parts carry no checksum of their own, so PAR2 files are the only damage check.
+                await self._repair_archive_parts(job, parts[0], control)
                 last_progress = [0]
 
                 def progress(done: int, _total: int) -> None:
@@ -9365,7 +9631,14 @@ class EngineService:
                     if joined.exists():
                         joined.unlink()
                     raise ValueError("joined package digest does not match its manifest")
+                if os.path.lexists(output) and not (
+                    output.is_file() and output.stat().st_size == observed_size
+                    and await asyncio.to_thread(file_digest, output) == digest
+                ):
+                    output = free_path(output)
                 os.replace(joined, output)
+                if job.task_id and (join_task := self.store.get(job.task_id)):
+                    self._record_task_file(join_task, output, created=True)
                 job = self.store.update_archive_job(job)
             elif job.operation == "extract":
                 source = Path(job.input_path).expanduser().resolve(strict=True)
@@ -9439,9 +9712,21 @@ class EngineService:
                     }
                     if isinstance(self.archive_backend, ArchiveBackend):
                         extract_kwargs["progress_detail"] = extraction_progress_detail
-                    result = await asyncio.to_thread(
-                        self.archive_backend.extract, source, output, job.password_ref, job.policy, control,
-                        **extract_kwargs)
+                    async def extract() -> Any:
+                        return await asyncio.to_thread(
+                            self.archive_backend.extract, source, output, job.password_ref, job.policy, control,
+                            **extract_kwargs)
+
+                    try:
+                        result = await extract()
+                    except (NeedsUser, DownloadCanceled, ArchiveNoSpace, ArchiveStalled):
+                        raise
+                    except Exception as damage:
+                        if not await self._repair_archive_parts(job, source, control, damage):
+                            raise
+                        job = self.store.get_archive_job(job.id) or job
+                        job = self._refresh_archive_manifest(job) or job
+                        result = await extract()
                 if not isinstance(result, dict):
                     raise ValueError("archive worker returned an invalid result")
                 reported_output = result.get("output_directory")
@@ -9759,15 +10044,14 @@ class EngineService:
             task = self.store.get(task_id)
             host = (urlsplit(task.source_url).hostname or "").lower() if task else ""
             if host:
-                snap = host_control.breaker_snapshot(host)
-                remaining = float(snap.get("cooldown_remaining") or 0.0)
+                remaining, breaker_state = host_control.cooldown_remaining(host)
                 if remaining > effective_delay:
                     telemetry_bus.record(
                         level="INFO",
                         subsystem="engine:transfer",
                         message="[RETRY_BACKOFF_EXTENDED] Retry delayed to cover host pressure cooldown",
                         context={"task_id": task_id, "host": host, "planned": effective_delay,
-                                 "cooldown_remaining": remaining, "state": snap.get("state")},
+                                 "cooldown_remaining": remaining, "state": breaker_state},
                     )
                     effective_delay = min(remaining, 90.0)
             try:
@@ -10077,6 +10361,8 @@ class EngineService:
         force_headless: bool = False,
         auth: dict[str, Any] | None = None,
         source_url: str = "",
+        request: str = "",
+        search_id: str = "",
     ) -> dict[str, Any]:
         from .browser_solver import solver_daemon
         from .explore_auth import resolve_effective_auth
@@ -10090,13 +10376,14 @@ class EngineService:
         adblock = self._adblock() if self._ui_settings()["network"].get("adblock", True) else None
         from .explore_captcha import run_with_verification
 
-        def crawl(verified_url: str) -> dict[str, Any]:
+        def crawl(verified_url: str, page: str = "") -> dict[str, Any]:
+            side_page = bool(page)
             return orchestrate_explore(
-                url,
-                source_url=source_url,
+                page or url,
+                source_url=url if side_page else source_url,
                 verified_url=verified_url,
-                force_headless=force_headless,
-                auth=eff_auth,
+                force_headless=force_headless and not side_page,
+                auth=page_auth(url, page, auth, eff_auth, self.secrets) if side_page else eff_auth,
                 plugins=self.plugins,
                 media_extractor=media_extractor,
                 solver_daemon=solver_daemon,
@@ -10106,6 +10393,10 @@ class EngineService:
                 favicons=self._favicons(),
             )
 
+        if request:
+            from .explore_request import page_auth, search_page
+            return search_page(self, request, url, lambda: run_with_verification(self, url, eff_auth, crawl),
+                               lambda page: crawl("", page), search_id)
         return run_with_verification(self, url, eff_auth, crawl)
 
     def _logs_query(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -10224,26 +10515,28 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
             )
         else:
             service._wipe_explore_on_launch()
-        try:
-            from .browser_bridge import BrowserBridgeServer
-            bridge_server = BrowserBridgeServer(data_dir, service.dispatch)
-            bridge_port = bridge_server.start()
-            telemetry_bus.record(
-                level="INFO",
-                subsystem="engine:browser_bridge",
-                message=f"Browser bridge IPC listening on 127.0.0.1:{bridge_port}",
-                context={"port": bridge_port, "info_path": str(bridge_server.info_path)},
-                tier="engine",
-            )
-        except Exception as exc:
-            telemetry_bus.record(
-                level="WARN",
-                subsystem="engine:browser_bridge",
-                message=f"Could not start browser bridge IPC server: {exc}",
-                context={"error": str(exc)},
-                tier="engine",
-            )
-            bridge_server = None
+        bridge_server = None
+        if not service._managed_by_rust:
+            try:
+                from .browser_bridge import BrowserBridgeServer
+                bridge_server = BrowserBridgeServer(data_dir, service.dispatch)
+                bridge_port = bridge_server.start()
+                telemetry_bus.record(
+                    level="INFO",
+                    subsystem="engine:browser_bridge",
+                    message=f"Browser bridge IPC listening on 127.0.0.1:{bridge_port}",
+                    context={"port": bridge_port, "info_path": str(bridge_server.info_path)},
+                    tier="engine",
+                )
+            except Exception as exc:
+                telemetry_bus.record(
+                    level="WARN",
+                    subsystem="engine:browser_bridge",
+                    message=f"Could not start browser bridge IPC server: {exc}",
+                    context={"error": str(exc)},
+                    tier="engine",
+                )
+                bridge_server = None
     if input_stream is None and hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if output_stream is None and hasattr(sys.stdout, "reconfigure"):
@@ -10262,7 +10555,14 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
     emit_lock = threading.Lock()
 
     def emit(response: dict[str, Any]) -> None:
-        line_out = json.dumps(response, separators=(",", ":")) + "\n"
+        try:
+            line_out = json.dumps(response, separators=(",", ":"), allow_nan=False) + "\n"
+        except (TypeError, ValueError) as exc:
+            # Without an answer the window would wait for this request until it times out.
+            telemetry_bus.record(level="ERROR", subsystem="engine:rpc", message=f"[RPC_REPLY_NOT_JSON] {exc}",
+                                 context={"id": response.get("id")})
+            line_out = json.dumps({"jsonrpc": "2.0", "id": response.get("id"), "error": {
+                "type": type(exc).__name__, "message": f"The engine's answer could not be sent: {exc}"}}) + "\n"
         with emit_lock:
             output_stream.write(line_out)
             output_stream.flush()
