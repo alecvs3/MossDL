@@ -10,10 +10,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: installers-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   # Any version above the published one, so installers treat this as an upgrade.
   CANDIDATE_VERSION: 0.5.0
@@ -105,7 +101,7 @@ jobs:
       - name: Collect the installers
         run: |
           mkdir -p new old
-          find src-tauri/target/release/bundle -type f \( -name "MossDL*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.dmg" \) -exec cp {} new/ \;
+          find src-tauri/target/release/bundle -type f \( -name "MossDL*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "MossDL*.AppImage" -o -name "*.dmg" \) -exec cp {} new/ \;
           ls -la new
 
       - uses: actions/upload-artifact@v4

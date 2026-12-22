@@ -104,7 +104,7 @@ def use_old_version(app, origin: Origin, folder: Path, report: Report) -> tuple[
     app.call("download_task", id=half)
     started = origin.sent
     wait_for(lambda: origin.sent - started > SIZE // 3)
-    app.call("tasks_pause_all")
+    app.call("pause_task", id=half)  # "Pause all" skips some downloads in 0.4.2
     report.check("old version pauses", wait_for(lambda: state(app, half) == "paused"), state(app, half))
     return done, half
 

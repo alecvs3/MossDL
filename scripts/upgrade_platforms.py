@@ -51,22 +51,51 @@ def poll(action, seconds: float, what: str):
 
 # --- Windows: WebView2 speaks the Chrome DevTools protocol -------------------
 
+DEBUG_PORT = 9222
+
+
+def allow_debugging(exe_name: str) -> None:
+    """Through the policy: the environment variables had no effect on GitHub's machines,
+    where everything runs as administrator."""
+    import winreg
+    path = r"SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+        winreg.SetValueEx(key, exe_name, 0, winreg.REG_SZ, f"--remote-debugging-port={DEBUG_PORT}")
+
+
+def describe_windows_desktop() -> None:
+    script = """
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'MossDL|transfer-engine|msedgewebview2' } |
+      ForEach-Object { "$($_.ProcessId) $($_.Name) $($_.CommandLine)" }
+    Get-Process MossDL -ErrorAction Ignore | ForEach-Object { "window '$($_.MainWindowTitle)' responding=$($_.Responding)" }
+    Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction Ignore |
+      Select-Object -First 3 | ForEach-Object { $_.Message }
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+    $image.Save((Join-Path (Get-Location) '.test-artifacts/upgrade/desktop.png'))
+    """
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, errors="replace")
+    print((done.stdout + done.stderr)[-6000:], flush=True)
+    logs = Path(os.environ["APPDATA"]) / "ai.transfer.manager" / "logs"
+    for log in logs.glob("*.jsonl"):
+        print(f"-- {log.name}\n{log.read_text(encoding='utf-8', errors='replace')[-2500:]}", flush=True)
+
+
 class WindowsApp:
     def __init__(self, exe: Path) -> None:
         from playwright.sync_api import sync_playwright
+        allow_debugging(exe.name)
         started = time.monotonic()
-        self.profile = Path(tempfile.mkdtemp(prefix="webview-"))
-        env = {**os.environ, "WEBVIEW2_USER_DATA_FOLDER": str(self.profile),
-               "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=0"}
-        self.process = subprocess.Popen([str(exe)], env=env)
+        self.process = subprocess.Popen([str(exe)])
         self.driver = sync_playwright().start()
-        port = self.profile / "EBWebView" / "DevToolsActivePort"
         try:
-            browser = poll(lambda: self.driver.chromium.connect_over_cdp(
-                f"http://127.0.0.1:{port.read_text().split()[0]}"), 60, "no window")
+            browser = poll(lambda: self.driver.chromium.connect_over_cdp(f"http://127.0.0.1:{DEBUG_PORT}"), 60, "no window")
             self.page = poll(lambda: browser.contexts[0].pages[0], 20, "no page")
             self.page.wait_for_function(f"(() => {{ {READY} }})()", timeout=60_000)
         except BaseException:
+            describe_windows_desktop()
             self.quit()
             raise
         self.ready_seconds = time.monotonic() - started
@@ -152,6 +181,9 @@ class Windows:
 
     def reset(self) -> None:
         subprocess.run(["taskkill", "/IM", "MossDL.exe", "/T", "/F"], capture_output=True)
+        if windows_entries():  # leave a clean machine for the next installer
+            self.new = self.new if self.installed_version() == self.versions[1] else self.old
+            self.uninstall()
 
 
 # --- Linux: WebKitGTK is driven through tauri-driver --------------------------
@@ -207,7 +239,8 @@ class LinuxApp:
         self.driver.kill()
         self.driver.wait(10)
         self.driver = None
-        subprocess.run(["pkill", "-x", "MossDL"], capture_output=True)
+        for name in ("WebKitWebDriver", "MossDL"):
+            subprocess.run(["pkill", "-x", name], capture_output=True)
         time.sleep(2)
 
 

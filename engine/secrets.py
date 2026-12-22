@@ -72,17 +72,34 @@ class SecretStore:
         self._keyring = keyring
         self.service = service
 
+        # Windows has room for one secret per service name. keyring makes room by first
+        # moving the previous one, so two saves at once could lose a secret. There,
+        # every secret gets a service name of its own.
+        self._own_service = "windows" in backend_name
+
+    def _service(self, name: str) -> str:
+        return f"{self.service}/{name}" if self._own_service else self.service
+
     def set(self, name: str, value: str) -> None:
-        self._keyring.set_password(self.service, name, value)
+        self._keyring.set_password(self._service(name), name, value)
+        if self._own_service:
+            self._delete(self.service, name)  # a copy from 0.4.2 or older would be out of date
 
     def get(self, name: str) -> str | None:
-        return self._keyring.get_password(self.service, name)
+        value = self._keyring.get_password(self._service(name), name)
+        if value is None and self._own_service:
+            return self._keyring.get_password(self.service, name)
+        return value
 
     def delete(self, name: str) -> None:
+        for service in {self._service(name), self.service}:
+            self._delete(service, name)
+
+    def _delete(self, service: str, name: str) -> None:
         try:
-            self._keyring.delete_password(self.service, name)
+            self._keyring.delete_password(service, name)
         except self._keyring.errors.PasswordDeleteError:
-            pass
+            pass  # there was none
 
 
 class SecretManager:
