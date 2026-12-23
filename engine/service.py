@@ -585,6 +585,9 @@ class EngineService:
         self._origin_queue_counts: dict[str, tuple[int, int]] = {}
         self._live_progress: dict[str, dict[str, Any]] = {}
         self._live_progress_rev = 0
+        # In the snapshot's change numbers, which start at 1 in every run and in the Rust
+        # control plane too. Without it the window can take a new state for the old one.
+        self._run_id = f"py{std_secrets.token_hex(4)}"
         # Why each queued task is being held back this pump tick (shown instead of
         # a bare "Starting"). Rebuilt every tick; a change bumps the tasks revision.
         self._queue_waits: dict[str, dict[str, Any]] = {}
@@ -1701,10 +1704,10 @@ class EngineService:
 
         for sec in requested:
             if sec == "tasks":
-                tasks_rev = f"{getattr(self.store, 'tasks_revision', 0)}:{self._live_progress_rev}"
+                tasks_rev = f"{self._run_id}:{getattr(self.store, 'tasks_revision', 0)}:{self._live_progress_rev}"
                 _check_static_section("tasks", tasks_rev, lambda: [self._task_public(task) for task in self.store.list()])
             elif sec == "linkgrabber":
-                links_rev = f"{getattr(self.store, 'links_revision', 0)}"
+                links_rev = f"{self._run_id}:{getattr(self.store, 'links_revision', 0)}"
                 _check_static_section("linkgrabber", links_rev, self.store.list_links)
             elif sec == "settings":
                 _check_static_section("settings", f"{settings_rev}:{db_ver}", self._ui_settings)

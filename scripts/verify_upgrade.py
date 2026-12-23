@@ -119,6 +119,9 @@ def check_new_version(app, origin: Origin, folder: Path, ids: tuple[str, str], r
     app.call("resume_task", id=half)
     report.check("paused download finishes", wait_for(lambda: state(app, half) == "completed"), state(app, half))
     print(f"     fetched {origin.sent / SIZE:.0%} of the file after resuming")
+    started = time.monotonic()
+    shown = wait_for(lambda: "2 completed" in app.text().lower(), 15)
+    report.check("window shows it finished", shown, f"after {time.monotonic() - started:.1f} s")
     for name in ("done.bin", "half.bin"):
         path = folder / name
         report.check(f"{name} has the right bytes", path.is_file() and path.read_bytes() == BODY)
@@ -133,6 +136,8 @@ def run(platform, origin: Origin, report: Report) -> None:
     try:
         ids = use_old_version(app, origin, folder, report)
         app.screenshot(SHOTS / f"{platform.name}-old.png")
+        drawing = app.drawing()
+        report.check("old window draws", isinstance(drawing, int), f"{drawing} ms")
         # The app is left open on purpose: that is how people upgrade.
         platform.upgrade(app)
         report.check("new version installed", platform.installed_version() == after, platform.installed_version())
@@ -141,6 +146,8 @@ def run(platform, origin: Origin, report: Report) -> None:
         print(f"     window ready in {app.ready_seconds:.1f} s")
         check_new_version(app, origin, folder, ids, report)
         app.screenshot(SHOTS / f"{platform.name}-new.png")
+        drawing = app.drawing()
+        report.check("new window draws", isinstance(drawing, int), f"{drawing} ms")
     finally:
         app.quit()
     platform.uninstall()

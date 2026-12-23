@@ -64,7 +64,8 @@ pub fn build_ui_snapshot(
     for sec in requested {
         match sec {
             "tasks" => {
-                let rev = format!("{}:{}", store.tasks_revision(), store.live_progress_revision());
+                // "rs" because the Python engine counts from 1 as well, and the window compares the two.
+                let rev = format!("rs:{}:{}", store.tasks_revision(), store.live_progress_revision());
                 check_static_section(
                     "tasks",
                     Value::String(rev),
@@ -76,7 +77,7 @@ pub fn build_ui_snapshot(
                 )?;
             }
             "linkgrabber" => {
-                let rev = format!("{}", store.links_revision());
+                let rev = format!("rs:{}", store.links_revision());
                 check_static_section(
                     "linkgrabber",
                     Value::String(rev),

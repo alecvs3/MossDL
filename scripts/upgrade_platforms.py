@@ -64,6 +64,8 @@ def allow_debugging(exe_name: str) -> None:
 
 
 def describe_windows_desktop() -> None:
+    if os.environ.get("CI") != "true":
+        return  # it prints the logs of the installed MossDL
     script = """
     Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'MossDL|transfer-engine|msedgewebview2' } |
       ForEach-Object { "$($_.ProcessId) $($_.Name) $($_.CommandLine)" }
@@ -91,8 +93,9 @@ class WindowsApp:
         self.process = subprocess.Popen([str(exe)])
         self.driver = sync_playwright().start()
         try:
-            browser = poll(lambda: self.driver.chromium.connect_over_cdp(f"http://127.0.0.1:{DEBUG_PORT}"), 60, "no window")
-            self.page = poll(lambda: browser.contexts[0].pages[0], 20, "no page")
+            # Connects again each time: a connection made before the page exists never learns of it.
+            self.page = poll(lambda: self.driver.chromium.connect_over_cdp(
+                f"http://127.0.0.1:{DEBUG_PORT}").contexts[0].pages[0], 60, "no window")
             self.page.wait_for_function(f"(() => {{ {READY} }})()", timeout=60_000)
         except BaseException:
             describe_windows_desktop()
@@ -102,6 +105,12 @@ class WindowsApp:
 
     def call(self, method: str, **params):
         return self.page.evaluate(f"([method, params]) => {INVOKE}", [method, params])
+
+    def drawing(self) -> int | str:
+        return self.page.evaluate(DRAWS)
+
+    def text(self) -> str:
+        return self.page.evaluate("document.body.innerText")
 
     def screenshot(self, path: Path) -> None:
         self.page.screenshot(path=str(path))
@@ -188,6 +197,14 @@ class Windows:
 
 # --- Linux: WebKitGTK is driven through tauri-driver --------------------------
 
+# Resolves once the window has drawn twice, or says that it stopped drawing.
+DRAWS = """new Promise(done => {
+  setTimeout(() => done(`nothing drawn in 10 s, visibility ${document.visibilityState}`), 10000);
+  const started = performance.now();
+  requestAnimationFrame(() => requestAnimationFrame(() => done(Math.round(performance.now() - started))));
+})"""
+
+
 class LinuxApp:
     def __init__(self, exe: Path) -> None:
         started = time.monotonic()
@@ -224,9 +241,15 @@ class LinuxApp:
             raise RuntimeError(f"{method}: {reply['e']}")
         return reply["v"]
 
+    def drawing(self) -> int | str:
+        return self._run("POST", "/execute/async", {"script": f"{DRAWS}.then(arguments[0])", "args": []})
+
+    def text(self) -> str:
+        return self._run("POST", "/execute/sync", {"script": "return document.body.innerText", "args": []})
+
     def screenshot(self, path: Path) -> None:
-        import base64
-        path.write_bytes(base64.b64decode(self._run("GET", "/screenshot")))
+        # Of the whole screen, so that it also works when the window has stopped responding.
+        subprocess.run(["import", "-window", "root", str(path)], check=True, timeout=30)
 
     def quit(self) -> None:
         if self.driver is None:

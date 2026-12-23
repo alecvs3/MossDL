@@ -196,6 +196,9 @@ fn ui_snapshot_revision_delta_contract() {
     assert!(snap1.get("unchanged_sections").is_none());
 
     let revs1 = snap1["section_revisions"].clone();
+    for section in ["tasks", "linkgrabber", "settings"] {
+        assert!(revs1[section].as_str().unwrap().starts_with("rs:"), "{section} could match a number from Python");
+    }
 
     // Second snapshot with known_revisions -> tracked sections omitted as unchanged.
     let snap2 = build_ui_snapshot(
