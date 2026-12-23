@@ -303,13 +303,15 @@ class Debian:
 # --- macOS: no tool can drive WKWebView, so its database is checked instead -----
 
 class MacApp:
-    def __init__(self, exe: Path) -> None:
+    def __init__(self, bundle: Path) -> None:
         started = time.monotonic()
         self.data = Path.home() / "Library/Application Support/ai.transfer.manager/downloads.sqlite3"
-        self.process = subprocess.Popen([str(exe)])
+        # Through Finder's way: macOS puts the name of whoever starts a program on its permission questions.
+        run("open", bundle)
+        self.pid = int(poll(lambda: run("pgrep", "-nx", "MossDL"), 20, "MossDL did not start"))
         try:
             script = Path(__file__).with_name("mac_window.swift")
-            run("swift", script, self.process.pid, timeout=90)
+            run("swift", script, self.pid, timeout=90)
             poll(self.data.is_file, 20, "no database")
         except BaseException:
             self.quit()
@@ -341,12 +343,11 @@ class MacApp:
         return settings["network"]["connectionsPerFile"], states, health
 
     def quit(self) -> None:
-        self.process.terminate()
-        try:
-            self.process.wait(20)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(10)
+        def gone() -> bool:
+            return subprocess.run(["kill", "-0", str(self.pid)], capture_output=True).returncode != 0
+        if not gone():
+            subprocess.run(["kill", str(self.pid)], capture_output=True)
+            poll(gone, 20, "MossDL did not quit")
 
 
 class Mac:
@@ -379,7 +380,7 @@ class Mac:
         return plistlib.loads((self.app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
 
     def launch(self) -> MacApp:
-        return MacApp(self.app / "Contents/MacOS/MossDL")
+        return MacApp(self.app)
 
     def uninstall(self) -> None:
         shutil.rmtree(self.app)

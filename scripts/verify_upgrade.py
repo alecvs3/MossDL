@@ -120,7 +120,8 @@ def check_new_version(app, origin: Origin, folder: Path, ids: tuple[str, str], r
     report.check("paused download finishes", wait_for(lambda: state(app, half) == "completed"), state(app, half))
     print(f"     fetched {origin.sent / SIZE:.0%} of the file after resuming")
     started = time.monotonic()
-    shown = wait_for(lambda: "2 completed" in app.text().lower(), 15)
+    count = len(app.call("list_tasks"))  # the installer tested before this one leaves its downloads in the list
+    shown = wait_for(lambda: f"{count} completed" in app.text().lower(), 15)
     report.check("window shows it finished", shown, f"after {time.monotonic() - started:.1f} s")
     for name in ("done.bin", "half.bin"):
         path = folder / name
@@ -160,6 +161,7 @@ def run_without_driver(platform, origin: Origin, report: Report) -> None:
     before, after = platform.versions
     platform.install_old()
     report.check("old version installed", platform.installed_version() == before, platform.installed_version())
+    subprocess.run(["screencapture", "-x", str(SHOTS / "before.png")], check=True)
     app = platform.launch()
     app.screenshot(SHOTS / f"{platform.name}-old.png")
     app.quit()
