@@ -749,6 +749,12 @@ jobs:
           ref: ${{ github.event.release.tag_name }}
           fetch-depth: 0
 
+      - uses: actions/checkout@v4
+        if: steps.cf.outputs.enabled == 'true'
+        with:
+          repository: alecvs3/mossdl-website
+          path: website
+
       - uses: actions/setup-node@v4
         if: steps.cf.outputs.enabled == 'true'
         with:

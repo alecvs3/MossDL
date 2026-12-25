@@ -47,35 +47,36 @@ class VpnAndQuotaFailoverTests(unittest.TestCase):
             {"url": mirror_c, "provider": "gofile"},
         ]
 
-        # Initial candidate selection: all 3 mirrors are available
+        # Initial candidate selection: quota-free hosts rank ahead of limited-quota rapidgator
         cands = self.fallback.candidates(task_id, alternatives)
         self.assertEqual(len(cands), 3)
-        self.assertEqual(cands[0]["url"], mirror_a)
+        self.assertEqual(cands[0]["url"], mirror_b)
+        self.assertEqual(cands[-1]["url"], mirror_a)
 
-        # 1. Simulate Mirror A hitting quota
-        self.fallback.lock_quota(task_id, "rapidgator", mirror_a, error="Daily 5GB limit reached")
-        self.assertTrue(self.fallback.is_quota_locked(task_id, mirror_a, "rapidgator"))
-
-        # Next candidate query must exclude Mirror A and select Mirror B
-        cands_after_a = self.fallback.candidates(task_id, alternatives)
-        self.assertEqual(len(cands_after_a), 2)
-        self.assertEqual(cands_after_a[0]["url"], mirror_b)
-        self.assertEqual(cands_after_a[1]["url"], mirror_c)
-
-        # 2. Simulate Mirror B hitting quota
+        # 1. Simulate Mirror B hitting quota
         self.fallback.lock_quota(task_id, "mediafire", mirror_b, error="Bandwidth limit exceeded")
-        cands_after_b = self.fallback.candidates(task_id, alternatives)
-        self.assertEqual(len(cands_after_b), 1)
-        self.assertEqual(cands_after_b[0]["url"], mirror_c)
+        self.assertTrue(self.fallback.is_quota_locked(task_id, mirror_b, "mediafire"))
 
-        # 3. Simulate multiple retries: ensure neither A nor B is EVER selected again
+        # Next candidate query must exclude Mirror B and select Mirror C before Mirror A
+        cands_after_b = self.fallback.candidates(task_id, alternatives)
+        self.assertEqual(len(cands_after_b), 2)
+        self.assertEqual(cands_after_b[0]["url"], mirror_c)
+        self.assertEqual(cands_after_b[1]["url"], mirror_a)
+
+        # 2. Simulate Mirror C hitting quota
+        self.fallback.lock_quota(task_id, "gofile", mirror_c, error="Server busy")
+        cands_after_c = self.fallback.candidates(task_id, alternatives)
+        self.assertEqual(len(cands_after_c), 1)
+        self.assertEqual(cands_after_c[0]["url"], mirror_a)
+
+        # 3. Simulate multiple retries: ensure neither B nor C is EVER selected again
         for _ in range(5):
             cands_retry = self.fallback.candidates(task_id, alternatives)
             self.assertEqual(len(cands_retry), 1)
-            self.assertEqual(cands_retry[0]["url"], mirror_c)
+            self.assertEqual(cands_retry[0]["url"], mirror_a)
             urls = [c["url"] for c in cands_retry]
-            self.assertNotIn(mirror_a, urls)
             self.assertNotIn(mirror_b, urls)
+            self.assertNotIn(mirror_c, urls)
 
     def test_route_manager_next_healthy_route_pool(self) -> None:
         # Configure multiple routes in RouteManager

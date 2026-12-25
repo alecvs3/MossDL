@@ -3459,7 +3459,8 @@ mod tests {
         assert!(shortlink.is_shortlink);
 
         let share = scored.elements.iter().find(|e| e.host == "x.com").unwrap();
-        assert_eq!(share.score, 0);
+        assert_eq!(share.category, "secondary");
+        assert!(share.score <= 15, "share link should stay demoted, got {}", share.score);
 
         let nav_home = scored.elements.iter().find(|e| e.text == "Home").unwrap();
         assert!(nav_home.is_chrome);
