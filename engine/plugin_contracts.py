@@ -20,6 +20,15 @@ def _has_operation(plugin_dir: Path, manifest: dict[str, Any], operation: str) -
     return False
 
 
+def example_path(path_regex: str, path: str) -> str:
+    """`path` when the provider's rule accepts it, else one spelled out from the rule: "^/[0-9a-z]{12}(?:/|$)" gives "/000000000000"."""
+    if not path_regex or re.search(path_regex, path):
+        return path
+    spelled = re.sub(r"\(\?:/\|\$\)|[\^$]", "", path_regex)
+    spelled = re.sub(r"\[(\w)[^\]]*\](?:\{(\d+)[^}]*\}|[+*])?", lambda m: m[1] * int(m[2] or 1), spelled)
+    return spelled if re.search(path_regex, spelled) else path
+
+
 def _test_urls(manifest: dict[str, Any]) -> tuple[str, str]:
     host = manifest["hosts"][0] if manifest["hosts"] else "example.invalid"
     if host == "*":
@@ -44,7 +53,7 @@ def _test_urls(manifest: dict[str, Any]) -> tuple[str, str]:
         path = "/mod/fixture"
     elif "projects/" in path_regex and "/download" in path_regex:
         path = "/projects/fixture/files/fixture.zip/download"
-    positive = f"{scheme}://{host}{path}"
+    positive = f"{scheme}://{host}{example_path(path_regex, path)}"
     # A syntactically invalid URL is guaranteed to be outside every manifest
     # matcher, including the intentionally catch-all generic provider.
     negative = "not-a-valid-url"

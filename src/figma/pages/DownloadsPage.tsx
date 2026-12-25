@@ -1,6 +1,10 @@
 import React, { useCallback, useRef, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { archiveTargets } from "../archiveTargets";
+import { InnerArchivesDialog, InnerArchivesPrompt } from "../components/InnerArchivesDialog";
+import { innerArchiveEntry } from "../innerArchives";
+import { previewTasks } from "../archivePreview";
+import { ArchivePreviewDialog, type PreviewRequest } from "../components/ArchivePreviewDialog";
 import { ArchivePrompt, ArchivePasswordDialog, type PasswordRequest } from "../components/ArchivePasswordDialog";
 import { type DownloadWithHistory, type Page, type SettingsTarget } from "../types";
 import {
@@ -23,9 +27,8 @@ import {
   openDownloadFolder,
   openDownloadedFile,
   openDownloadedFileWith,
-  revealDownloadedFile,
-} from "../fileActions";
-import { renameTask, retryArchiveJob, type CaptchaChallenge } from "../../api";
+  revealDownloadedFile, openDownloadPage } from "../fileActions";
+import { extractRemoteZipSelected, previewArchiveTasks, renameTask, retryArchiveJob, type CaptchaChallenge } from "../../api";
 import { Icon, ic } from "../icons";
 import { GroupHeader } from "../ui/GroupHeader";
 import { ActionMenu } from "../ui/ActionMenu";
@@ -65,7 +68,6 @@ export function DownloadsPage({
   captchaPending = [],
   autoExtractMultipartDefault = true,
   packageSubfolder = true,
-  captchaShowAutoBanner = true,
   captchaAutoSolve = false,
   onCaptchaAutoSolveChange,
   onCaptchaSolve,
@@ -100,7 +102,6 @@ export function DownloadsPage({
   captchaPending?: CaptchaChallenge[];
   autoExtractMultipartDefault?: boolean;
   packageSubfolder?: boolean;
-  captchaShowAutoBanner?: boolean;
   captchaAutoSolve?: boolean;
   onCaptchaAutoSolveChange?: (enabled: boolean) => void;
   onCaptchaSolve?: (id: string, solution: Record<string, unknown>, generation?: number) => Promise<void>;
@@ -118,6 +119,8 @@ export function DownloadsPage({
     setPkgCollapsed((prev) => ({ ...prev, [key]: !(prev[key] ?? true) }));
   const [passwordRequest, setPasswordRequest] = useState<PasswordRequest | null>(null);
   const [archiveError, setArchiveError] = useState(false);
+  const [previewing, setPreviewing] = useState<PreviewRequest | null>(null);
+  const [packedTask, setPackedTask] = useState<DownloadWithHistory | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; d: DownloadWithHistory; packageTaskIds?: string[] } | null>(null);
   const [renameState, setRenameState] = useState<{ id: string; value: string } | null>(null);
   const sheet = sheetId ? downloads.find((x) => x.id === sheetId) ?? null : null;
@@ -202,7 +205,8 @@ export function DownloadsPage({
   // Engine truth only: real pending challenges, deduped so shared package
   // challenges are not counted once per sibling part.
   const pendingChallenges = useMemo(
-    () => collectPendingChallenges(captchaPending, viewDownloads),
+    // A picture to click has its own dialog (ClickPictureDialog); a solver cannot answer it.
+    () => collectPendingChallenges(captchaPending, viewDownloads).filter((c) => c.captcha_type !== "positional_click"),
     [captchaPending, viewDownloads]
   );
   const bannerChallenge = pendingChallenges[0] ?? null;
@@ -258,6 +262,9 @@ export function DownloadsPage({
 
   const handleCtxAction = (action: DownloadMenuAction, id: string, targetIds: string[]) => {
     switch (action) {
+      case "browser":
+        if (ctxTargets[0]) void openDownloadPage(ctxTargets[0]);
+        break;
       case "open-file": {
         const d = downloads.find((item) => item.id === id);
         if (d) handleOpenFile(d);
@@ -300,7 +307,10 @@ export function DownloadsPage({
           if (targets.some(isRunningPart)) onBulkAction?.("pause", targets.filter(isPausablePart).map((t) => t.id));
           else onBulkAction?.("resume", targetIds);
         } else {
-          toggleDl(id);
+          // Same rule as the menu's label, so "Pause" never resumes.
+          const task = taskById(id);
+          if (task && isRunningPart(task)) onTaskAction?.(task, "pause");
+          else toggleDl(id);
         }
         break;
       case "retry": {
@@ -318,6 +328,30 @@ export function DownloadsPage({
       }
       case "remove":
         promptDelete(targetIds);
+        break;
+      case "preview": {
+        const parts = previewTasks(ctxTargets, downloads);
+        if (parts) {
+          const single = parts.length === 1 ? parts[0] : undefined;
+          const isRemoteZip = Boolean(single && /\.zip$/i.test(single.name) && /^https?:\/\//i.test(single.url ?? "") && onPickDirectory);
+          setPreviewing({
+            name: parts[0].name,
+            load: () => previewArchiveTasks(parts.map((d) => d.id)),
+            ...(isRemoteZip && single
+              ? {
+                  extractSelected: async (paths: string[]) => {
+                    const targetDir = await onPickDirectory?.();
+                    if (!targetDir) return null;
+                    return extractRemoteZipSelected(single.url!, targetDir, paths);
+                  },
+                }
+              : {}),
+          });
+        }
+        break;
+      }
+      case "inner-archives":
+        setPackedTask(innerArchiveEntry(ctxTargets)?.task ?? null);
         break;
       case "archive-password":
       case "retry-extract":
@@ -405,6 +439,8 @@ export function DownloadsPage({
       const pkgs = (multiPackagesMap[def.key] || []).map((pkg) => ({
         key: pkg.key,
         name: pkg.name,
+        kind: pkg.kind,
+        subtype: pkg.subtype,
         tasks: pkg.items,
       }));
       const standalone = sortItems(standaloneMap[def.key] || []);
@@ -513,6 +549,9 @@ export function DownloadsPage({
 
   return (
     <ArchivePrompt.Provider value={setPasswordRequest}>
+    <InnerArchivesPrompt.Provider value={setPackedTask}>
+      {previewing && <ArchivePreviewDialog request={previewing} close={() => setPreviewing(null)} />}
+      {packedTask && <InnerArchivesDialog task={packedTask} close={() => setPackedTask(null)} />}
       {passwordRequest && <ArchivePasswordDialog request={passwordRequest} close={() => setPasswordRequest(null)} />}
       {archiveError && <button role="alert" className="dlg-button" onClick={() => setArchiveError(false)}>
         Could not restart extraction. Check the job status. Dismiss
@@ -528,13 +567,14 @@ export function DownloadsPage({
             Boolean(ctxMenu.packageTaskIds && ctxMenu.packageTaskIds.length > 1),
             (action) => handleCtxAction(action, ctxMenu.d.id, ctxTargets.map((d) => d.id)),
             defaultSavePath,
-            ctxJobs
+            ctxJobs,
+            downloads
           )}
         />
       )}
       <div className="flex flex-col h-full min-h-0">
         {/* ── Captcha / Turnstile Action Required Banner ───────── */}
-        {bannerChallenge && (!solvingEngine || captchaShowAutoBanner) && (
+        {bannerChallenge && (
           <div
             className="mx-3 mt-2 mb-1 p-3 rounded-lg flex items-center justify-between gap-3 shrink-0"
             style={{
@@ -806,6 +846,8 @@ export function DownloadsPage({
                       <DownloadPackageRow
                         key={pkg.key}
                         packageName={pkg.name}
+                        packageKind={pkg.kind}
+                        collectionSubtype={pkg.subtype}
                         tasks={pkg.tasks}
                         collapsed={pkgCollapsed[pkg.key] ?? true}
                         onToggleCollapsed={() => togglePkgCollapsed(pkg.key)}
@@ -962,6 +1004,7 @@ export function DownloadsPage({
           onNavigate={onNavigate}
         />
       </div>
+    </InnerArchivesPrompt.Provider>
     </ArchivePrompt.Provider>
   );
 }

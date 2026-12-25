@@ -18,6 +18,9 @@ def _items(operation, params):
     result = method(url, params.get('secrets'))
     return [item.to_dict() for item in result]
 
+def enumerate(params):
+    return _items('enumerate', params)
+
 def resolve(params):
     return _items('resolve', params)
 

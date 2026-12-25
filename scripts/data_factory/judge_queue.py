@@ -10,7 +10,9 @@ import argparse
 import datetime
 import json
 import re
+import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +63,29 @@ def _render_set_of_mark(src_path: Path, dst_path: Path, candidates: list[dict[st
     return drawn > 0
 
 
+def _restrict_review(conn: sqlite3.Connection) -> None:
+    """Exclude complete connected components touching a protected assignment."""
+    from benchmark.explore_corpus.split_audit import audit_snapshots
+
+    blocked = audit_snapshots().blocked_roots
+    conn.execute("CREATE TEMP TABLE protected_roots(root TEXT PRIMARY KEY)")
+    conn.executemany("INSERT INTO protected_roots VALUES (?)", ((root,) for root in blocked))
+    # Include v2's old raw snapshot copies in quarantine. Their assigned split
+    # was derived from a hash rather than inherited from the source catalog.
+    conn.execute("""
+        CREATE TEMP TABLE excluded AS
+        WITH RECURSIVE protected(bundle_id, root_domain, template_cluster) AS (
+            SELECT bundle_id, root_domain, template_cluster FROM bundles
+            WHERE split != 'train' OR root_domain = '' OR source_engine = 'corpus_snapshot_import'
+               OR root_domain IN (SELECT root FROM protected_roots)
+            UNION
+            SELECT b.bundle_id, b.root_domain, b.template_cluster
+            FROM bundles b JOIN protected p ON b.root_domain = p.root_domain
+               OR (b.template_cluster != '' AND b.template_cluster = p.template_cluster)
+        ) SELECT bundle_id FROM protected
+    """)
+
+
 def export_judge_batch(
     store: DataFactoryStore,
     *,
@@ -69,6 +94,7 @@ def export_judge_batch(
 ) -> dict[str, Any]:
     """Select highest-value unjudged bundles and write an Agent-ready batch folder."""
     with store._connect() as conn:
+        _restrict_review(conn)
         order = (
             "COALESCE(l.confidence, 0.0) ASC, b.has_screenshot DESC, b.has_trajectory DESC, b.created_at DESC"
             if strategy == "uncertainty"
@@ -76,10 +102,10 @@ def export_judge_batch(
         )
         rows = conn.execute(
             f"""
-            SELECT b.bundle_id, l.page_state AS weak_state, l.confidence AS weak_conf, l.reasoning AS weak_reason
+            SELECT b.bundle_id
             FROM bundles b
             LEFT JOIN labels l ON l.bundle_id = b.bundle_id AND l.label_source IN ('weak_oracle', 'corpus_manifest_prior')
-            WHERE NOT EXISTS (
+            WHERE b.bundle_id NOT IN (SELECT bundle_id FROM excluded) AND NOT EXISTS (
                 SELECT 1 FROM labels aj WHERE aj.bundle_id = b.bundle_id AND aj.label_source = 'agent_judge'
             )
             GROUP BY b.bundle_id
@@ -90,7 +116,7 @@ def export_judge_batch(
         ).fetchall()
 
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
-    batch_id = f"batch_{ts}_{len(rows)}"
+    batch_id = f"batch_{ts}_{uuid.uuid4().hex}"
     bdir = store.batches_dir / batch_id
     bdir.mkdir(parents=True, exist_ok=True)
 
@@ -101,16 +127,14 @@ def export_judge_batch(
         bundle_ids.append(bid)
         art = store.load_bundle_artifacts(bid)
         cands_compact: list[dict[str, Any]] = []
-        for idx, c in enumerate(art["candidates"][:35], 1):
+        for idx, c in enumerate(art["candidates"], 1):
             cands_compact.append({
                 "som_id": idx,
                 "id": c.get("id") or f"c{idx}",
                 "tag": c.get("tag"),
                 "text": str(c.get("text") or "")[:90],
-                "href": str(c.get("target_url") or c.get("href") or "")[:140],
                 "region": c.get("dom_region"),
                 "disabled": bool(c.get("disabled", False)),
-                "score": c.get("score"),
             })
         som_image: str | None = None
         if art["screenshot_path"]:
@@ -120,7 +144,6 @@ def export_judge_batch(
                 som_image = str(dst_ss)
         items.append({
             "bundle_id": bid,
-            "url": art["row"]["final_url"],
             "domain": art["row"]["domain"],
             "split": art["row"]["split"],
             "network": {
@@ -128,11 +151,6 @@ def export_judge_batch(
                 "ads_blocked": art["row"]["ads_blocked"],
                 "popups_blocked": art["row"]["popups_blocked"],
                 "title": art["network"].get("title"),
-            },
-            "weak_oracle": {
-                "page_state": r["weak_state"],
-                "confidence": r["weak_conf"],
-                "reasoning": r["weak_reason"],
             },
             "text_excerpt": _visible_text_excerpt(art["html"]),
             "candidates": cands_compact,
@@ -178,8 +196,27 @@ def export_judge_batch(
 def ingest_verdicts(store: DataFactoryStore, verdicts_path: Path) -> dict[str, Any]:
     """Validate and ingest Agent-Judge verdicts into `.data_factory/index.sqlite`."""
     payload = json.loads(verdicts_path.read_text(encoding="utf-8"))
-    verdicts = list(payload.get("verdicts") if isinstance(payload, dict) else payload)
-    batch_id = payload.get("batch_id") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict) or not isinstance(payload.get("verdicts"), list):
+        raise ValueError("Expected an exported batch with verdicts")
+    verdicts = payload["verdicts"]
+    batch_id = payload.get("batch_id")
+
+    if not isinstance(batch_id, str) or not batch_id:
+        raise ValueError("An exported batch_id is required")
+    with store._connect() as conn:
+        _restrict_review(conn)
+        batch = conn.execute(
+            "SELECT bundle_ids_json FROM judge_batches WHERE batch_id=? AND status='exported'",
+            (batch_id,),
+        ).fetchone()
+        if batch is None:
+            raise ValueError("Unknown or closed batch")
+        eligible = set(json.loads(batch[0])) - {r[0] for r in conn.execute("SELECT bundle_id FROM excluded")}
+        if any(not isinstance(v, dict) or not isinstance(v.get("bundle_id"), str) for v in verdicts):
+            raise ValueError("Invalid batch member")
+        ids = [v["bundle_id"] for v in verdicts]
+        if not ids or len(set(ids)) != len(ids) or not set(ids) <= eligible:
+            raise ValueError("Ineligible, missing or duplicate batch member")
 
     ingested = 0
     disagreements: list[dict[str, Any]] = []
@@ -242,9 +279,14 @@ def ingest_verdicts(store: DataFactoryStore, verdicts_path: Path) -> dict[str, A
 def status_report(store: DataFactoryStore) -> dict[str, Any]:
     st = store.stats()
     with store._connect() as conn:
-        judged = conn.execute("SELECT COUNT(DISTINCT bundle_id) FROM labels WHERE label_source = 'agent_judge'").fetchone()[0]
+        _restrict_review(conn)
+        st["excluded_from_review"] = conn.execute("SELECT COUNT(*) FROM excluded").fetchone()[0]
+        judged = conn.execute(
+            "SELECT COUNT(DISTINCT bundle_id) FROM labels WHERE label_source='agent_judge' "
+            "AND bundle_id NOT IN (SELECT bundle_id FROM excluded)"
+        ).fetchone()[0]
         judged_by_state = dict(
-            conn.execute("SELECT page_state, COUNT(*) FROM labels WHERE label_source = 'agent_judge' GROUP BY page_state").fetchall()
+            conn.execute("SELECT page_state, COUNT(*) FROM labels WHERE label_source = 'agent_judge' AND bundle_id NOT IN (SELECT bundle_id FROM excluded) GROUP BY page_state").fetchall()
         )
     quota_progress = {
         k: {"judged": judged_by_state.get(k, 0), "weak_or_total": st["labels_by_state"].get(k, 0), "v1_target": tgt}

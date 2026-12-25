@@ -96,6 +96,7 @@
     "titleSandbox": "Einrichtungsassistent (Frische Sandbox)",
     "closeAria": "Einrichtungsassistent schließen",
     "stepsAria": "Einrichtungsschritte",
+    "folderError": "Dieser Ordner kann nicht verwendet werden. Prüfe, ob er existiert und ob du darin Dateien speichern kannst. Dein bisheriger Ordner bleibt unverändert.",
     "steps": {
       "solver": {
         "label": "Stealth-Browser",
@@ -110,8 +111,8 @@
         "description": "Verbinde deinen Browser mit MossDL."
       },
       "protection": {
-        "label": "Schutz",
-        "description": "Lege fest, wie MossDL mit CAPTCHAs und irreführender Werbung umgeht."
+        "label": "Allgemein",
+        "description": "Lege fest, wo Downloads gespeichert werden und wie MossDL mit CAPTCHAs und irreführender Werbung umgeht."
       },
       "media": {
         "label": "Optional tools",
@@ -199,6 +200,7 @@
       "failed": "Fehlgeschlagen"
     },
     "status": {
+      "needsYou": "Benötigt dich",
       "downloading": "Lädt herunter",
       "queued": "In Warteschlange",
       "paused": "Pausiert",
@@ -215,7 +217,9 @@
       "waitingPart1": "Wartet auf Teil 1",
       "gettingMetadata": "Ruft Metadaten ab",
       "pausedOnClose": "Beim Schließen von MossDL pausiert; zum Weiterladen auf Fortsetzen klicken",
-      "partialMissing": "Teildatei fehlt auf dem Datenträger; zum Neustarten auf Fortsetzen klicken"
+      "vpnOff": "{{vpn}} ist aus. Verbinde es wieder und klicke dann auf Fortsetzen",
+      "partialMissing": "Teildatei fehlt auf dem Datenträger; zum Neustarten auf Fortsetzen klicken",
+      "repairing": "Wird repariert"
     },
     "actions": {
       "pause": "Pausieren",
@@ -421,7 +425,58 @@
       "queue_paused": "Warteschlange pausiert",
       "queue_window": "Außerhalb des Zeitfensters",
       "scheduled": "Für später geplant",
+      "free_limit": "Wartet auf das Ende des Gratislimits",
       "host_cooldown": "Host-Wartezeit"
+    },
+    "failure": {
+      "removed": {
+        "title": "Datei nicht mehr vorhanden",
+        "help": "Die Website hat diese Datei gelöscht oder verschoben. Suche einen anderen Link."
+      },
+      "login": {
+        "title": "Anmeldung erforderlich",
+        "help": "Diese Website verlangt ein Konto. Füge es in den Einstellungen hinzu und versuche es erneut."
+      },
+      "denied": {
+        "title": "Zugriff verweigert",
+        "help": "Die Datei ist möglicherweise privat oder in deiner Region gesperrt. Öffne die Seite zur Prüfung im Browser."
+      },
+      "busy": {
+        "title": "Download-Limit erreicht",
+        "help": "Die Website begrenzt Downloads. Warte eine Weile und versuche es erneut."
+      },
+      "expired": {
+        "title": "Link abgelaufen",
+        "help": "Kopiere einen neuen Link von der Website und füge ihn erneut hinzu."
+      },
+      "network": {
+        "title": "Website nicht erreichbar",
+        "help": "Prüfe deine Verbindung und versuche es erneut. Vielleicht ist auch die Website offline."
+      },
+      "disk": {
+        "title": "Datenträger voll",
+        "help": "Gib Speicherplatz frei und versuche es erneut."
+      },
+      "folder": {
+        "title": "Speichern im Ordner nicht möglich",
+        "help": "Schließe Programme, die die Datei verwenden, oder lade in einen anderen Ordner herunter."
+      },
+      "content": {
+        "title": "Datei beschädigt oder falsch",
+        "help": "Es kam nicht die erwartete Datei an. Versuche es erneut oder suche einen anderen Link."
+      },
+      "unsupported": {
+        "title": "Nicht unterstützt",
+        "help": "Die Datei ist kopiergeschützt oder hat ein Format, das nicht heruntergeladen werden kann."
+      },
+      "route": {
+        "title": "VPN oder Proxy funktioniert nicht",
+        "help": "Der Download wurde angehalten, weil die gewählte Verbindung nicht funktioniert. Prüfe sie und versuche es erneut."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg erforderlich",
+        "help": "Installiere FFmpeg in den Medieneinstellungen und versuche es erneut."
+      }
     }
   },
   "settingsExt": {
@@ -697,8 +752,6 @@
     "captchaAutoSolveSub": "Neue Prüfungen direkt an den Löser senden, statt auf einen Klick im Banner zu warten",
     "captchaAutoOpenTurnstile": "Cloudflare Turnstile automatisch im Browser öffnen",
     "captchaAutoOpenTurnstileSub": "Hilfsseite automatisch im Standardbrowser öffnen, wenn eine Cloudflare-Prüfung erscheint",
-    "captchaShowAutoBanner": "Automatisches CAPTCHA-Banner anzeigen",
-    "captchaShowAutoBannerSub": "Banner sichtbar halten, während Clearcote automatisch löst",
     "sectionPendingChallenges": "Ausstehende Prüfungen",
     "noPendingChallenges": "Keine ausstehenden CAPTCHA-Prüfungen.",
     "captchaTransferFallback": "Übertragung",
@@ -737,9 +790,14 @@
     "accountStateHealthy": "fehlerfrei",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Gesponserte Abschnitte überspringen",
+    "mediaSkipSponsorsSub": "Schneidet gesponserte Teile aus YouTube-Videos heraus, anhand der Community-Daten von SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "Stattdessen {{host}} verwenden",
+    "moreHosts": "Andere Hoster mit dieser Datei",
+    "useHostFailed": "Wechsel zu {{host}} nicht möglich.",
     "aboutAccelerationLabel": "Beschleunigung:",
     "aboutAccelerationValue": "Segmentierter 32-Stream-Range-Fetcher",
     "aboutArchitectureDesc": "Basierend auf einer zweistufigen Architektur: Native Desktop-Shell (Tauri v2 + React 19) gekoppelt an eine beschleunigte Direct-to-Disk-Multi-Stream-Engine (Rust + Python-Backend).",
@@ -1056,7 +1114,15 @@
     "toolbarCopyUrl": "URL kopieren",
     "toolbarDedupe": "Duplikate entfernen",
     "toolbarDedupeTitle": "Doppelte Downloads entfernen",
-    "toolbarDedupeTitleCount": "Doppelte Downloads entfernen ({{count}} gefunden)",
+    "dupAlready": "Bereits in den Downloads: {{name}}",
+    "dupFinished": "Bereits heruntergeladen: {{name}}",
+    "dupRetrying": "Neuer Versuch: {{name}}",
+    "dupDownloadAgain": "Erneut herunterladen",
+    "dupSameFile": "Gleicher Name und gleiche Größe wie ein Download von {{host}}: {{name}}",
+    "dupUseAsBackup": "Als Ersatz-Hoster verwenden",
+    "dupUseAsBackupFor": "Als Ersatz-Hoster für den Download von {{host}} verwenden",
+    "dedupeBody": "Gefundene Duplikate: {{number}}. Die am weitesten fortgeschrittene Kopie bleibt. Fertige Dateien bleiben auf der Festplatte.",
+    "dedupeNone": "Keine doppelten Downloads gefunden",
     "toolbarDelete": "Löschen",
     "toolbarDeleteSelected": "Auswahl löschen",
     "toolbarFolder": "Ordner",
@@ -1113,6 +1179,15 @@
     "chartWaiting": "Warte auf Übertragungsdaten…"
   },
   "exploreExt": {
+    "pageShow": "Seite anzeigen",
+    "pageHint": "Klicken Sie auf die Download-Schaltfläche der Website. Werbung bleibt blockiert, und hier kann nichts eingegeben werden.",
+    "pageOpening": "Seite wird geöffnet…",
+    "pageChanged": "Die Seite hat sich geändert, bevor Ihr Klick ankam, daher wurde er nicht verwendet. Klicken Sie erneut.",
+    "pageAdvertClosed": "Ein Werbe-Tab wurde geschlossen. Falls nichts passiert ist, klicken Sie erneut.",
+    "pageOwnBrowser": "Diese Datei kann nur Ihr eigener Browser speichern.",
+    "pageNotLoaded": "Die Seite konnte nicht geladen werden.",
+    "pageClosed": "Die Seite wurde geschlossen.",
+    "pageAdded": "Zu Downloads hinzugefügt",
     "errorBoundaryTitle": "Anwendungsfehler aufgetreten",
     "errorBoundaryMessage": "Ein unerwarteter Fehler hat die Benutzeroberfläche unterbrochen. Der Fehler und die Diagnosedaten wurden automatisch im Diagnoseprotokoll gespeichert.",
     "errorBoundaryReload": "Anwendung neu laden",
@@ -1317,6 +1392,8 @@
     "exploreRemovedRows_other": "{{count}} Zeilen entfernt",
     "exploreCouldNotOpen": "Konnte nicht geöffnet werden: {{error}}",
     "exploreTerminalNotice": "„{{label}}“ ist der letzte Eintrag — {{reason}}",
+    "asksForDrive": "Die Website verlangt Zugriff auf dein Google Drive, bevor sie diese Datei sendet. MossDL macht das nicht für dich.",
+    "asksForField": "Die Website verlangt „{{field}}“, bevor sie diese Datei sendet. Öffne die Seite im Browser.",
     "exploreNoFurtherLinks": "es gibt keine weiteren Links zum Folgen.",
     "exploreActionsFor": "Aktionen für {{label}}",
     "exploreClearedSites_one": "{{count}} frühere Website geleert",
@@ -1366,6 +1443,7 @@
     "exploreAddFilesToDownloads_other": "{{count}} Dateien zu Downloads hinzufügen",
     "exploreAddPartsToDownloads_one": "{{count}} Teil zu Downloads hinzufügen",
     "exploreAddPartsToDownloads_other": "{{count}} Teile zu Downloads hinzufügen",
+    "exploreBestHidden": "Bester Treffer ausgeblendet: {{name}}",
     "exploreMatchCount": "{{found}} von {{total}} Treffern",
     "exploreSiteCount_one": "{{count}} Website",
     "exploreSiteCount_other": "{{count}} Websites",
@@ -1415,9 +1493,34 @@
     "devLogContextJsonLabel": "Kontext-JSON",
     "devLogCopyJson": "JSON kopieren",
     "devLogRawEventLabel": "Rohereignis",
-    "devLogCopyRawEventJson": "Rohereignis-JSON kopieren"
+    "devLogCopyRawEventJson": "Rohereignis-JSON kopieren",
+    "requestChance": "{{match}} % Wahrscheinlichkeit, dass dies die gesuchte Datei ist",
+    "requestClear": "Suchbeschreibung leeren",
+    "requestLabel": "Wonach suchst du?",
+    "requestPlaceholder": "Wonach suchst du? (optional)",
+    "requestStop": "Stoppen",
+    "requestSwitch": "Gewünschte Datei beschreiben (Testfunktion)",
+    "requestSwitchFailed": "Diese Einstellung konnte nicht gespeichert werden: {{error}}",
+    "requestTitle": "Beispiel: portable Version für Windows. Entdecken prüft dann einige Seiten und bewertet jede Datei.",
+    "why_chip_match": "Passender Prozessortyp",
+    "why_chip_other": "Anderer Prozessortyp",
+    "why_excluded_word": "Enthält etwas, das du ausgeschlossen hast",
+    "why_form_match": "Passende Paketart",
+    "why_form_other": "Andere Paketart",
+    "why_name_match": "Name passt",
+    "why_newest_version": "Neueste Version hier",
+    "why_older_version": "Ältere Version",
+    "why_same_site": "Auf derselben Website",
+    "why_system_match": "Passendes Betriebssystem",
+    "why_system_other": "Anderes Betriebssystem",
+    "why_test_version": "Testversion",
+    "why_version_match": "Gewünschte Version",
+    "why_version_other": "Andere Version"
   },
   "routesExt": {
+    "clickPicture": "Klicken Sie im Bild auf die Stelle, nach der die Website fragt.",
+    "clickPictureAgain": "Die Website hat diesen Klick nicht akzeptiert und fragt erneut.",
+    "clickPictureChanged": "Das Bild hat sich geändert, bevor Ihr Klick ankam, daher wurde er nicht verwendet. Dies ist das neue Bild.",
     "otherWireGuard": "Anderes WireGuard",
     "confLooksGood": "Sieht gut aus · {{endpoint}}",
     "providerSetupPage": "{{name}}-Einrichtungsseite",
@@ -1514,6 +1617,7 @@
     "inUseLower": "in Verwendung",
     "connectTo": "Mit {{name}} verbinden",
     "disconnectTitle": "Zur eigenen Verbindung zurückkehren",
+    "useDirect": "Direkt verwenden",
     "disconnect": "Trennen",
     "nextBestTitle": "Die Engine wählt die nächste funktionierende Verbindung",
     "nextBest": "Nächstbeste",
@@ -1537,8 +1641,8 @@
     "autoSwitchOnQuotaHint": "Download auf eine andere Verbindung verschieben, wenn das Limit eines Hosts erreicht ist",
     "autoSwitchOnQuotaHeaderTitle": "Wenn das Download-Limit eines Hosts erreicht ist, wird der Download auf eine andere Verbindung verschoben",
     "includeProxies": "Proxys einbeziehen",
-    "allowDirectFallback": "Fallback auf Direkt erlauben",
-    "allowDirectFallbackHint": "Aus hält deine echte IP verborgen",
+    "allowDirectFallback": "Weiterladen, wenn das VPN aus ist",
+    "allowDirectFallbackHint": "Aus: Downloads warten auf das VPN",
     "proxyCountOne": "{{count}} Proxy",
     "proxyCountOther": "{{count}} Proxys",
     "checkManyNow": "{{count}} jetzt prüfen",
@@ -1714,8 +1818,8 @@
     "autoSwitchQuotaLabel": "VPN / Proxy automatisch wechseln, wenn ein Host-Kontingent erreicht ist",
     "autoSwitchQuotaDesc": "„Tageslimit erreicht“, „2 Stunden warten“ und Ähnliches. Der Download wechselt zur nächsten funktionierenden Verbindung und wird fortgesetzt.",
     "includeProxiesWhenSwitching": "Proxys beim Wechsel einbeziehen",
-    "allowDirectFallbackLabel": "Fallback auf Direkt erlauben",
-    "allowDirectFallbackDesc": "Deaktivieren, um deine echte IP verborgen zu halten: Downloads warten auf ein VPN oder einen Proxy statt deine eigene Verbindung zu nutzen.",
+    "allowDirectFallbackLabel": "Über die normale Verbindung weiterladen, wenn das VPN aus ist",
+    "allowDirectFallbackDesc": "Ausschalten, um deine echte IP verborgen zu halten: Downloads pausieren, bis das VPN wieder da ist, und der automatische Wechsel wählt nie Direkt.",
     "newDownloads": "Neue Downloads",
     "connectionForNewDownloads": "Verbindung für neue Downloads",
     "connectionForNewDownloadsDesc": "Auch über jeden Standort oder Proxy mit „Für Downloads verwenden“ festlegbar.",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Deine Downloadliste war beschädigt. MossDL hat alles Lesbare wiederhergestellt und die beschädigte Datei aufbewahrt.",
+    "vpnOffUsingDirect": "{{vpn}} ist aus, Downloads nutzen daher deine normale Verbindung"
   }
 }

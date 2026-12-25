@@ -1,10 +1,11 @@
 //! Fail-closed route resolution for pure-Rust direct probes and transfers.
 //!
-//! Never silently falls back to a direct socket when a VPN or proxy is selected.
+//! A proxy is never replaced by a direct socket. A VPN app that is off is, when `routes.allowDirectFallback` is on.
+use super::vpn_watch::{may_go_direct, off_reason};
 use crate::control_plane::store::RustTaskStore;
 use serde_json::Value;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use url::Url;
 
 static EXPRESSVPN_CLI_LOCK: Mutex<()> = Mutex::new(());
@@ -16,6 +17,10 @@ pub(super) struct ResolvedRoute {
     pub proxy_url: Option<String>,
     pub verify_not_ip: Option<String>,
     pub healthcheck_url: Option<String>,
+    /// How the VPN is called in messages.
+    pub vpn_name: String,
+    /// Why this download uses the normal connection although a VPN is chosen.
+    pub vpn_off: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +28,22 @@ pub(super) enum RouteCheck {
     Ready(ResolvedRoute),
     Fallback(&'static str),
     Blocked(String),
+    /// The VPN is off and may not be replaced by the normal connection.
+    Held { reason: String, detail: String },
+}
+
+/// How this computer's VPN is asked. Tests put their own in place.
+pub(in crate::control_plane) struct VpnProbe {
+    /// Whether an adapter of the route's VPN app is connected.
+    pub up: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// The address to avoid seeing in a leak check, or why the VPN is off.
+    pub ready: Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>,
+}
+
+impl Default for VpnProbe {
+    fn default() -> Self {
+        Self { up: Arc::new(system_vpn_up), ready: Arc::new(system_vpn_ready) }
+    }
 }
 
 const GENERIC_TOKENS: &[&str] = &[
@@ -41,6 +62,7 @@ pub(super) fn resolve_route(
     store: &RustTaskStore,
     settings: &Value,
     requested_profile_id: Option<&str>,
+    vpn: &VpnProbe,
 ) -> Result<RouteCheck, String> {
     if settings["network"]["speedLimit"] == true {
         return Ok(RouteCheck::Fallback("route_or_bandwidth_policy"));
@@ -81,6 +103,8 @@ pub(super) fn resolve_route(
             proxy_url: None,
             verify_not_ip: None,
             healthcheck_url,
+            vpn_name: String::new(),
+            vpn_off: None,
         }));
     }
     if !enabled {
@@ -100,6 +124,8 @@ pub(super) fn resolve_route(
             proxy_url: Some(endpoint.to_owned()),
             verify_not_ip: None,
             healthcheck_url,
+            vpn_name: String::new(),
+            vpn_off: None,
         }));
     }
     if kind == "system_vpn" {
@@ -107,27 +133,24 @@ pub(super) fn resolve_route(
         if lower_id.contains("tailscale") {
             return Ok(RouteCheck::Fallback("tailscale_check_requires_python"));
         }
-        let adapters = detect_up_vpn_adapters();
-        let matched = adapter_matches_profile(profile_id, &adapters);
-        if !matched {
-            return Ok(RouteCheck::Blocked(format!(
-                "System VPN '{profile_id}' adapter is disconnected or not active."
-            )));
+        if cfg!(target_os = "macos") {
+            // Only the engine can list macOS tunnel interfaces.
+            return Ok(RouteCheck::Fallback("macos_vpn_check_requires_python"));
         }
-        let mut verify_not_ip = None;
-        if lower_id.contains("expressvpn") {
-            let region_label = profile["region"].as_str().unwrap_or(profile_id);
-            match check_expressvpn_ready(profile_id, region_label) {
-                Ok(home_ip) => verify_not_ip = home_ip,
-                Err(err) => return Ok(RouteCheck::Blocked(err)),
-            }
-        }
+        let vpn_name = vpn_name(profile_id, profile["region"].as_str());
+        let (verify_not_ip, vpn_off) = match (vpn.ready)(profile_id) {
+            Ok(home_ip) => (home_ip, None),
+            Err(detail) if may_go_direct(settings) => (None, Some(detail)),
+            Err(detail) => return Ok(RouteCheck::Held { reason: off_reason(&vpn_name), detail }),
+        };
         return Ok(RouteCheck::Ready(ResolvedRoute {
             profile_id: profile_id.to_owned(),
             kind,
             proxy_url: None,
             verify_not_ip,
             healthcheck_url,
+            vpn_name,
+            vpn_off,
         }));
     }
     if kind == "wireguard" {
@@ -151,50 +174,21 @@ pub(super) fn validate_proxy_endpoint(kind: &str, endpoint: &str) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn normalize_slug(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = true;
-    for c in raw.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-            prev_dash = false;
-        } else if !prev_dash {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_matches('-').to_string()
+/// "ExpressVPN" for the region "ExpressVPN · USA - Seattle", else the route's id.
+fn vpn_name(profile_id: &str, region: Option<&str>) -> String {
+    region
+        .and_then(|region| region.split('·').next())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(profile_id)
+        .to_owned()
 }
 
-pub(super) fn expressvpn_region_matches(profile_id: &str, actual_region: &str) -> bool {
-    let slug = profile_id
-        .strip_prefix("sys-expressvpn-")
-        .unwrap_or(profile_id);
-    let slug = slug.strip_prefix("expressvpn-").unwrap_or(slug);
-    if slug == "smart" || slug.starts_with("smart-") {
-        return true;
-    }
-    let actual_slug = normalize_slug(actual_region);
-    !actual_slug.is_empty() && actual_slug == slug
-}
-
-pub(super) fn parse_expressvpn_status(output: &str) -> (bool, bool, String) {
+pub(super) fn parse_expressvpn_status(output: &str) -> (bool, bool) {
     let lower = output.to_ascii_lowercase();
     let logged_in = !lower.contains("not logged in") && !lower.contains("please log in") && !lower.contains("signed out");
-    let mut connected = false;
-    let mut region = String::new();
-    for line in output.lines() {
-        let trimmed = line.trim();
-        let low = trimmed.to_ascii_lowercase();
-        if let Some(rest) = low.strip_prefix("connected to ") {
-            if !rest.is_empty() {
-                connected = true;
-                region = trimmed["connected to ".len()..].trim().to_string();
-                break;
-            }
-        }
-    }
-    (logged_in, connected, region)
+    let connected = lower.lines().any(|line| line.trim().strip_prefix("connected to ").is_some_and(|region| !region.is_empty()));
+    (logged_in, connected)
 }
 
 fn run_evpn(exe: &str, args: &[&str]) -> Result<String, String> {
@@ -235,27 +229,35 @@ fn find_expressvpn_cli() -> Option<String> {
     None
 }
 
-fn check_expressvpn_ready(profile_id: &str, expected_label: &str) -> Result<Option<String>, String> {
+/// Any location counts: the traffic is inside the VPN either way.
+fn system_vpn_ready(profile_id: &str) -> Result<Option<String>, String> {
+    if !system_vpn_up(profile_id) {
+        return Err("no connected VPN adapter belongs to this route".into());
+    }
+    if !profile_id.to_ascii_lowercase().contains("expressvpn") {
+        return Ok(None);
+    }
     let _guard = EXPRESSVPN_CLI_LOCK.lock().map_err(|_| "ExpressVPN CLI lock poisoned")?;
-    let exe = find_expressvpn_cli().ok_or_else(|| "ExpressVPN CLI not found; refusing direct fallback.".to_string())?;
-    let status_out = run_evpn(&exe, &["status"])?;
-    let (logged_in, connected, region) = parse_expressvpn_status(&status_out);
-    if !logged_in {
-        return Err("ExpressVPN is signed out; refusing direct fallback.".into());
-    }
-    if !connected {
-        return Err("ExpressVPN is disconnected; refusing direct fallback.".into());
-    }
-    if !expressvpn_region_matches(profile_id, &region) {
-        return Err(format!(
-            "ExpressVPN is connected to '{region}', not '{expected_label}'; refusing direct fallback."
-        ));
-    }
+    let exe = find_expressvpn_cli().ok_or("ExpressVPN CLI not found")?;
+    expressvpn_on(&run_evpn(&exe, &["status"])?)?;
     let pub_ip = run_evpn(&exe, &["get", "pubip"]).ok().and_then(|s| {
         let t = s.trim();
         (!t.is_empty() && !t.eq_ignore_ascii_case("unknown") && t.len() <= 64).then(|| t.to_owned())
     });
     Ok(pub_ip)
+}
+
+fn expressvpn_on(status: &str) -> Result<(), String> {
+    match parse_expressvpn_status(status) {
+        (false, _) => Err("ExpressVPN is signed out".into()),
+        (true, false) => Err("ExpressVPN is disconnected".into()),
+        (true, true) => Ok(()),
+    }
+}
+
+/// Whether the VPN app's network adapter for this route is connected right now.
+pub(super) fn system_vpn_up(profile_id: &str) -> bool {
+    adapter_matches_profile(profile_id, &detect_up_vpn_adapters())
 }
 
 pub(super) fn adapter_matches_profile(profile_id: &str, up_adapters: &[String]) -> bool {
@@ -335,7 +337,9 @@ fn detect_up_vpn_adapters() -> Vec<String> {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let state = std::fs::read_to_string(entry.path().join("operstate")).unwrap_or_default();
-            if matches!(state.trim(), "up" | "unknown") && VPN_ADAPTER_TOKENS.iter().any(|t| name.contains(t)) {
+            // 65534: a tunnel such as tun0 or wg0, whatever its name. Tunnels report "unknown" when up.
+            let tunnel = std::fs::read_to_string(entry.path().join("type")).is_ok_and(|t| t.trim() == "65534");
+            if matches!(state.trim(), "up" | "unknown") && (tunnel || VPN_ADAPTER_TOKENS.iter().any(|t| name.contains(t))) {
                 out.push(name);
             }
         }
@@ -348,14 +352,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expressvpn_parsing_and_region_matching() {
-        let (li, conn, reg) = parse_expressvpn_status("Connected to USA - Anchorage\n");
-        assert!(li && conn && reg == "USA - Anchorage");
-        assert!(expressvpn_region_matches("sys-expressvpn-usa-anchorage", "USA - Anchorage"));
-        assert!(!expressvpn_region_matches("sys-expressvpn-usa-seattle", "USA - Anchorage"));
-        assert!(expressvpn_region_matches("sys-expressvpn-expressvpn-smart-canada-vancouver", "Smart (canada-vancouver)"));
-        let (li2, conn2, _) = parse_expressvpn_status("Not logged in");
-        assert!(!li2 && !conn2);
+    fn expressvpn_counts_at_any_location_but_not_signed_out() {
+        assert_eq!(expressvpn_on("Connected to USA - Anchorage\n"), Ok(()));
+        assert!(expressvpn_on("Not logged in").unwrap_err().contains("signed out"));
+        assert!(expressvpn_on("Disconnected").unwrap_err().contains("disconnected"));
+    }
+
+    #[test]
+    fn vpn_names_match_the_python_engine() {
+        assert_eq!(vpn_name("sys-expressvpn-usa-seattle", Some("ExpressVPN · USA - Seattle")), "ExpressVPN");
+        assert_eq!(vpn_name("sys-mullvad", Some("Mullvad")), "Mullvad");
+        assert_eq!(vpn_name("sys-mullvad", Some(" · x")), "sys-mullvad");
+        assert_eq!(vpn_name("sys-mullvad", None), "sys-mullvad");
     }
 
     #[test]

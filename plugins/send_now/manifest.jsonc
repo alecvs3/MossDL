@@ -8,14 +8,21 @@
   },
   "display_name": "Send.now",
   "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
   },
   "hosts": [
-    "send.now"
+    "send.now", "send.cm"
   ],
   "id": "send_now",
   "implementation": "python",
+  "free_download": {
+    "quota": "limited",
+    "note": "10 GB a day; a Turnstile form after several quick requests",
+    "source": "the host's own message, noted in progress.md on 2026-12-22"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3
@@ -29,7 +36,7 @@
   },
   "permissions": {
     "hosts": [
-      "send.now"
+      "send.now", "send.cm"
     ],
     "secrets": []
   },

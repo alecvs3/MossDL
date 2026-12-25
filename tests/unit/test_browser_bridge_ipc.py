@@ -162,6 +162,39 @@ class TestBrowserBridgeIpc(unittest.TestCase):
                 bridge.close()
                 svc.close()
 
+    def test_browser_bridge_handle_rpc_session_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = EngineService(tmp)
+            try:
+                resp = svc.dispatch("browser_bridge_handle", {
+                    "connection_id": "rs-bridge-test-1",
+                    "hello": {
+                        "version": PROTOCOL_VERSION,
+                        "type": "hello",
+                        "request_id": "req-hello",
+                        "origin": {"extension_origin": "moz-extension://abc", "page_origin": ""},
+                        "capabilities": ["candidate-batches"],
+                    },
+                    "message": {
+                        "version": PROTOCOL_VERSION,
+                        "type": "status",
+                        "request_id": "req-status",
+                        "params": {},
+                    },
+                })
+                self.assertEqual(resp["type"], "status_ack")
+                self.assertEqual(resp["request_id"], "req-status")
+                self.assertIn("rs-bridge-test-1", svc._browser_bridge_sessions)
+
+                closed = svc.dispatch("browser_bridge_handle", {
+                    "connection_id": "rs-bridge-test-1",
+                    "close": True,
+                })
+                self.assertTrue(closed["closed"])
+                self.assertNotIn("rs-bridge-test-1", svc._browser_bridge_sessions)
+            finally:
+                svc.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,6 +65,8 @@ class PackageChallengeUnitTests(unittest.TestCase):
         self.service._host_sessions = {}
         self.service._futures = {}
         self.service._engine_paused = False
+        self.service.routes = MagicMock()
+        self.service.routes.profiles.return_value = [{"id": "direct", "kind": "direct"}]
 
         def mock_transition(task, state, event_type, reason=None):
             task.state = state

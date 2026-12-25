@@ -1,5 +1,11 @@
 //! Fast Rust URL matcher against `plugins/plugins_index.json` with parity to
 //! `engine/plugins.py` (`PluginRegistry.provider_for` / `_matches_manifest`).
+//!
+//! Only `GenericDirectCandidate` lets Rust act on a URL; every other outcome is
+//! handed to Python. So Rust may claim more URLs than Python (demoted, disabled,
+//! quarantined or `match`-hook plugins, which only Python can rule out) but must
+//! never call a URL generic when Python would give it to a plugin.
+//! Shared cases: `tests/fixtures/plugin_matcher_cases.json`.
 
 use serde::Deserialize;
 use std::path::Path;
@@ -12,6 +18,8 @@ pub enum UrlMatchOutcome {
     MatchedPlugin { plugin_id: String, dir: String },
     GenericDirectCandidate { reason: &'static str },
     UnsupportedScheme { scheme: String },
+    /// Python and Rust read this URL differently, so Python has to pick.
+    DeferToPython { reason: &'static str },
 }
 
 #[derive(Debug, Clone)]
@@ -108,7 +116,14 @@ impl PluginIndexMatcher {
         if host.is_empty() {
             return UrlMatchOutcome::UnsupportedScheme { scheme };
         }
+        // Python keeps backslashes where `url` turns them into `/`, which can
+        // change which host each side sees.
+        if raw_url.contains('\\') {
+            return defer(&host, "backslash_in_url");
+        }
         let path = parsed.path();
+        // Python matches the path as typed; `url` collapses `.` and `..`.
+        let typed = typed_path(raw_url);
         for rule in &self.rules {
             if !rule.schemes.is_empty() && !rule.schemes.iter().any(|s| s == &scheme) {
                 continue;
@@ -116,13 +131,33 @@ impl PluginIndexMatcher {
             if !rule.hosts.iter().any(|pat| host_matches(&host, pat)) {
                 continue;
             }
-            if rule.path_regex.as_deref().is_some_and(|pat| !path_matches(pat, path)) {
-                continue;
+            if let Some(pat) = rule.path_regex.as_deref() {
+                if !path_matches(pat, path) {
+                    if typed.as_deref().is_some_and(|p| path_matches(pat, p)) {
+                        return defer(&host, "dot_segments_change_plugin_path");
+                    }
+                    continue;
+                }
             }
             return UrlMatchOutcome::MatchedPlugin { plugin_id: rule.id.clone(), dir: rule.dir.clone() };
         }
         UrlMatchOutcome::GenericDirectCandidate { reason: "no_specialized_plugin_match" }
     }
+}
+
+fn defer(host: &str, reason: &'static str) -> UrlMatchOutcome {
+    eprintln!("[PluginMatcher] DeferToPython host={host} reason={reason}");
+    UrlMatchOutcome::DeferToPython { reason }
+}
+
+/// The path before `url` normalisation, as Python's `urlsplit` returns it.
+fn typed_path(raw_url: &str) -> Option<String> {
+    let clean = raw_url.trim().replace(['\t', '\r', '\n'], "");
+    let rest = clean.split_once("://")?.1;
+    let start = rest.find(['/', '?', '#'])?;
+    let tail = &rest[start..];
+    let end = tail.find(['?', '#']).unwrap_or(tail.len());
+    Some(tail[..end].to_string())
 }
 
 fn host_matches(host: &str, pat: &str) -> bool {
@@ -159,11 +194,21 @@ fn glob_match(text: &[u8], pat: &[u8]) -> bool {
     pi == pat.len()
 }
 
+/// True when the first path segment is an id of exactly `len` allowed bytes.
+fn id_segment(path: &str, len: usize, allowed: fn(u8) -> bool) -> bool {
+    path.strip_prefix('/').and_then(|r| r.split('/').next()).is_some_and(|id| id.len() == len && id.bytes().all(allowed))
+}
+
 fn path_matches(pattern: &str, path: &str) -> bool {
     match pattern {
         "" | ".*" => true,
         "^/.+" => path.starts_with('/') && path.len() > 1,
         "^/(file|folder)/" => path.starts_with("/file/") || path.starts_with("/folder/"),
+        "^/[0-9a-fA-F]{32}(?:/|$)" => id_segment(path, 32, |b| b.is_ascii_hexdigit()),
+        "^/[0-9a-z]{12}(?:/|$)" => id_segment(path, 12, |b| b.is_ascii_digit() || b.is_ascii_lowercase()),
+        "^/[A-Za-z0-9]{4,40}/file(?:/|$)" => path.strip_prefix('/').and_then(|r| r.split_once('/')).is_some_and(|(id, rest)| {
+            (4..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric()) && (rest == "file" || rest.starts_with("file/"))
+        }),
         "^/(?:d/|t/|[^/]+)" => path.starts_with("/d/") || path.starts_with("/t/") || (path.starts_with('/') && path.len() > 1 && !path[1..].starts_with('/')),
         "^/(mod|plugin|datapack|shader|resourcepack|modpack|project)/[^/]+" => {
             ["/mod/", "/plugin/", "/datapack/", "/shader/", "/resourcepack/", "/modpack/", "/project/"]
@@ -171,13 +216,21 @@ fn path_matches(pattern: &str, path: &str) -> bool {
         }
         "^/(?:projects/[^/]+/files/.+/download/?|project/[^/]+/.+)$" => {
             path.strip_prefix("/projects/").and_then(|r| r.split_once("/files/"))
-                .is_some_and(|(p, rest)| !p.is_empty() && (rest.ends_with("/download") || rest.ends_with("/download/")))
+                .is_some_and(|(p, rest)| {
+                    let rest = rest.strip_suffix('/').unwrap_or(rest);
+                    !p.is_empty() && !p.contains('/')
+                        && rest.strip_suffix("/download").is_some_and(|file| !file.is_empty())
+                })
                 || path.strip_prefix("/project/").and_then(|r| r.split_once('/')).is_some_and(|(p, rest)| !p.is_empty() && !rest.is_empty())
         }
-        p if p.starts_with('^') && !p[1..].contains(['(', ')', '[', ']', '*', '+', '?', '|', '\\']) => {
+        p if p.starts_with('^') && !p[1..].contains(['(', ')', '[', ']', '{', '}', '*', '+', '?', '|', '.', '^', '$', '\\']) => {
             path.starts_with(&p[1..])
         }
-        _ => true,
+        // Untranslated regex: claim the URL so Python, which can run it, decides.
+        _ => {
+            eprintln!("[PluginMatcher] path_regex not translated, leaving match to Python: {pattern}");
+            true
+        }
     }
 }
 
@@ -215,5 +268,43 @@ mod tests {
         assert!(matches!(matcher.match_url("https://cdn.example.org/releases/app-v1.0.zip"), UrlMatchOutcome::GenericDirectCandidate { .. }));
         assert!(matches!(matcher.match_url("https://mega.nz/about"), UrlMatchOutcome::GenericDirectCandidate { .. }));
         assert_eq!(matcher.match_url("ftp://files.example.org/pub/archive.tar.gz"), UrlMatchOutcome::UnsupportedScheme { scheme: "ftp".into() });
+    }
+
+    #[test]
+    fn untranslated_path_regex_is_never_read_literally() {
+        for pattern in ["^/a.b", "^/x$", "^/x{2}", "^/(new)/"] {
+            assert!(path_matches(pattern, "/anything"), "{pattern}");
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct ParityCase {
+        url: String,
+        python: String,
+        /// Present only where Rust is meant to answer differently (see the Python test).
+        rust: Option<String>,
+    }
+
+    #[test]
+    fn matches_shared_python_parity_cases() {
+        let matcher = PluginIndexMatcher::from_index_file(&repo_index_path()).expect("load index");
+        let cases: Vec<ParityCase> = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/plugin_matcher_cases.json"
+        ))
+        .expect("parse parity cases");
+        let mut differences = Vec::new();
+        for case in &cases {
+            let got = match matcher.match_url(&case.url) {
+                UrlMatchOutcome::MatchedPlugin { plugin_id, .. } => plugin_id,
+                UrlMatchOutcome::GenericDirectCandidate { .. } => "generic".into(),
+                UrlMatchOutcome::UnsupportedScheme { .. } => "unsupported".into(),
+                UrlMatchOutcome::DeferToPython { .. } => "defer".into(),
+            };
+            let want = case.rust.as_ref().unwrap_or(&case.python);
+            if &got != want {
+                differences.push(format!("{:?} python={} want={want} rust={got}", case.url, case.python));
+            }
+        }
+        assert!(differences.is_empty(), "{} of {} differ:\n{}", differences.len(), cases.len(), differences.join("\n"));
     }
 }

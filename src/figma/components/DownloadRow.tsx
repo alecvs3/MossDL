@@ -1,4 +1,6 @@
 import { ArchivePasswordButton } from "./ArchivePasswordDialog";
+import { InnerArchivesButton } from "./InnerArchivesDialog";
+import { innerArchiveOwner } from "../innerArchives";
 import { archiveTarget } from "../archiveTargets";
 // One download row for every row size. Small, medium and large differ only in
 // height and density; all three render through the shared column layout, so
@@ -12,6 +14,10 @@ import { archiveProgress, fmtBytes, isArchiveStage, isGenuinelyDownloading, isTr
 import { Icon, ic, detectProvider, providerLabel } from "../icons";
 import { ColumnCells, type ColumnLayout } from "../ui/ColumnHeader";
 import { StatusBadge } from "../ui/StatusBadge";
+import { NeedsUserActions } from "./NeedsUserActions";
+import { OtherHosts } from "./OtherHosts";
+import { hostStopReason, otherHosts } from "../../lib/otherHosts";
+import { isWaitingForUser, stopReason } from "../../lib/stopReason";
 import { TypeChip } from "../ui/TypeChip";
 import { Sparkline } from "../ui/Sparkline";
 
@@ -93,6 +99,8 @@ export function isSameDownloadData(a: DownloadWithHistory, b: DownloadWithHistor
     a.waitCode === b.waitCode &&
     a.stageEnteredAt === b.stageEnteredAt &&
     a.speedHistory === b.speedHistory &&
+    a.user_action === b.user_action &&
+    sameShallowRecord(a.user_challenge, b.user_challenge) &&
     sameShallowRecord(
       a.stageDetail as Record<string, unknown> | undefined,
       b.stageDetail as Record<string, unknown> | undefined
@@ -123,6 +131,9 @@ export const DownloadRow = React.memo(function DownloadRow({
   const small = size === "small";
   const provider = detectProvider(d.url, d.provider);
   const live = isGenuinelyDownloading(d);
+  const waitingForUser = isWaitingForUser(d);
+  const hostStopped = otherHosts(d).length > 0;
+  const reason = hostStopped ? hostStopReason(d) : waitingForUser ? stopReason(d) : "";
   const extracting = isArchiveStage(d.stage);
   const arch = extracting ? archiveProgress(d) : null;
   const barPct = extracting && arch && arch.totalMB > 0 ? arch.percent : p;
@@ -147,7 +158,7 @@ export const DownloadRow = React.memo(function DownloadRow({
 
   return (
     <div
-      className={`${small ? "dl-row-small" : "dl-row"} group${size === "large" ? " dl-row-large" : ""}${d.selected ? " selected" : ""}${focused ? " focused" : ""}`}
+      className={`${small ? "dl-row-small" : "dl-row"} group${size === "large" ? " dl-row-large" : ""}${d.selected ? " selected" : ""}${focused ? " focused" : ""}${hostStopped ? " host-stopped" : ""}`}
       role="row"
       aria-selected={d.selected}
       onClick={onClick}
@@ -197,18 +208,22 @@ export const DownloadRow = React.memo(function DownloadRow({
               onClick={(e) => e.stopPropagation()}
             />
           ) : (
-            <div className="min-w-0">
-              <p className="truncate" style={{ fontSize: small ? "11px" : size === "large" ? "12.5px" : "12px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1.25 }} title={d.name}>
+            <div className={small && hostStopped ? "min-w-0 flex items-center gap-2" : "min-w-0"}>
+              <p className="truncate dl-name" style={{ fontSize: small ? "11px" : size === "large" ? "12.5px" : "12px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1.25 }} title={d.name}>
                 {d.name}
               </p>
               {!small && (
-                <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-45)", marginTop: "2px" }}>
-                  {providerLabel(provider)} · {d.added}
-                </p>
+                <div className="flex items-center gap-2 min-w-0" style={{ marginTop: "2px" }}>
+                  <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-45)" }} title={reason || undefined}>
+                    {providerLabel(provider)} · {reason ? <span style={{ color: "var(--warning)" }}>{reason}</span> : d.added}
+                  </p>
+                  {hostStopped && <OtherHosts tasks={[d]} />}
+                </div>
               )}
+              {small && hostStopped && <OtherHosts tasks={[d]} />}
             </div>
           ),
-          status: archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : (
+          status: archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : innerArchiveOwner([d]) ? <InnerArchivesButton tasks={[d]} /> : (
             <StatusBadge
               status={d.status}
               rawState={d.rawState}
@@ -243,7 +258,9 @@ export const DownloadRow = React.memo(function DownloadRow({
           folder: <span className="truncate" style={{ fontSize: "9.5px", color: "var(--ink-35)" }} title={d.destination}>{d.destination || "—"}</span>,
           actions: (
             <div className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-              {d.status === "error" || d.status === "cancelled" ? (
+              {waitingForUser ? (
+                <NeedsUserActions d={d} btn={btn} iconSize={iconSize} onRetry={onRestart} />
+              ) : d.status === "error" || d.status === "cancelled" ? (
                 <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onRestart(); }}

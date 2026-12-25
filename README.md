@@ -10,7 +10,7 @@
 <p><strong>English</strong> · <a href="docs/readme/es.md">Español</a> · <a href="docs/readme/fr.md">Français</a> · <a href="docs/readme/de.md">Deutsch</a> · <a href="docs/readme/pt-BR.md">Português (Brasil)</a> · <a href="docs/readme/zh-Hans.md">简体中文</a> · <a href="docs/readme/ja.md">日本語</a></p>
 <!-- /languages -->
 
-<p>Drop any link — 87 native file hosts, 3,194+ video/audio/gallery sites (bundled <code>yt-dlp</code> &amp; <code>gallery-dl</code>), cloud folders, or direct URLs — and pull it at full speed with our #1 benchmarked Rust engine (<strong>4.17× faster than IDM</strong> on 1 GiB files, <strong>21.3×</strong> on 100-file batches, <strong>4.64× faster than JDownloader 2</strong>). Free, open-source (GPL-3.0) for Windows, macOS, and Linux — zero Java, zero Electron, zero adware (also known as MossDownloader / MDL).</p>
+<p>MossDL (short for MossDownloader) takes any link — 87 native file hosts, 3,194+ video/audio/gallery sites (bundled <code>yt-dlp</code> &amp; <code>gallery-dl</code>), cloud folders, or direct URLs — and pulls it at full speed with our #1 benchmarked Rust engine (<strong>4.17× faster than IDM</strong> on 1 GiB files, <strong>21.3×</strong> on 100-file batches, <strong>4.64× faster than JDownloader 2</strong>). Free, open-source (GPL-3.0) for Windows, macOS, and Linux — zero Java, zero Electron, zero adware.</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download</strong></a> ·
@@ -154,6 +154,13 @@ Apart from the downloads you ask for, this is every host MossDL contacts on its 
 The full [privacy policy](docs/PRIVACY.md) says the same, for the app and the browser extension.
 
 ## How MossDL compares
+
+<a href="https://mossdownloader.com/compare/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/bench-1g-dark.webp">
+    <img src="docs/brand/bench-1g-light.webp" width="900" alt="MossDL v0.2.0 led nine clients at 1,206.2 MiB/s on a local 1 GiB download. It won four tests and placed fifth with an 8 MiB/s cap.">
+  </picture>
+</a>
 
 In our reproducible 9-client Windows 11 NVMe benchmark (SHA-256 verified, default client settings), MossDL ranked **#1 of 9** on every unthrottled workload:
 

@@ -6,6 +6,7 @@ import type { CaptchaChallenge, CaptchaVendor } from "../../../api";
 import { openCaptchaInBrowser, openPath } from "../../../api";
 import { CaptchaVendorLogo } from "../../components/activity";
 import { Icon, ic } from "../../icons";
+import { ClickPicture, isClickPicture } from "./ClickPicture";
 
 export function captchaVendorFor(captchaType: string): CaptchaVendor {
   const value = captchaType.toLowerCase();
@@ -104,6 +105,7 @@ export function CaptchaQueue({ pending, solverProgress, onSolve, onSkip }: {
             {isImage && image && (
               <div className="cp-image"><img src={image} alt={t("routesExt.captchaToRead")} /><span>{t("routesExt.typeCharactersShown")}</span></div>
             )}
+            {isClickPicture(c) ? <ClickPicture challenge={c} onSolve={onSolve} onSkip={onSkip} /> : (
             <div className="cp-item-actions">
               <input className="ui-input" value={inputs[c.id] ?? ""} aria-label={t("routesExt.answer")}
                 placeholder={isImage ? t("routesExt.charactersInImagePlaceholder") : t("routesExt.pasteTokenOrLinkPlaceholder")}
@@ -133,6 +135,7 @@ export function CaptchaQueue({ pending, solverProgress, onSolve, onSkip }: {
                   onClick={() => void run(c.id, () => onSkip(c.id, c.lifecycle?.generation), t("routesExt.couldNotSkip"))}>{t("routesExt.skip")}</button>
               )}
             </div>
+            )}
           </article>
         );
       })}

@@ -49,6 +49,7 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
 
   const defaultRoute = data.routes.find((r) => r.id === data.defaultVpnId);
   const onDirect = !active || active.kind === "direct";
+  const direct = data.routes.find((r) => r.kind === "direct");
 
   return (
     <div className="page-shell">
@@ -65,6 +66,11 @@ export function ConnectionsPage({ routes: initialRoutes, settings, onSettingChan
           <span className={`ui-dot ${!active || active.kind === "direct" ? "muted" : activeHealth?.checking ? "busy" : activeHealth?.healthy ? "ok" : activeHealth ? "bad" : "muted"}`} aria-hidden="true" />
           {t("routesExt.downloadsUse")} <b>{routeLabel(active)}</b>
         </span>
+        {!onDirect && direct && (
+          <button type="button" className="ui-link" onClick={() => useRoute(direct)} title={t("routesExt.disconnectTitle")}>
+            {t("routesExt.useDirect")}
+          </button>
+        )}
         <span className="cx-sep" aria-hidden="true" />
         <button
           type="button"

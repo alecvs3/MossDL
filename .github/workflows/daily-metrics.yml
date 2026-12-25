@@ -2,7 +2,8 @@ name: Daily Metrics Snapshot
 
 on:
   schedule:
-    - cron: '15 0 * * *'
+    # 00:05 Edmonton (Alberta Time). Record the day that just ended.
+    - cron: '5 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -22,7 +23,8 @@ jobs:
 
       - name: Snapshot GitHub & AMO metrics to Cloudflare D1
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_TRAFFIC_TOKEN || secrets.GITHUB_TOKEN }}
+          HAS_TRAFFIC_TOKEN: ${{ secrets.GH_TRAFFIC_TOKEN != '' }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
@@ -30,4 +32,7 @@ jobs:
             echo "Add CLOUDFLARE_API_TOKEN (D1 Edit permission) in GitHub repo secrets to enable daily snapshots."
             exit 0
           fi
-          python scripts/snapshot_github_daily.py
+          if [ "$HAS_TRAFFIC_TOKEN" != "true" ]; then
+            echo "Note: GH_TRAFFIC_TOKEN is not set. Falling back to GITHUB_TOKEN (traffic/referrers/paths require a PAT with Administration: Read)."
+          fi
+          python scripts/snapshot_github_daily.py --completed-day

@@ -1,7 +1,8 @@
 // Turns the Explore tree into visible rows: filtering, sorting, alternative
 // groupings, expansion and tri-state checkbox state. Pure functions only.
 import { KINDS } from "../../../lib/fileKinds.ts";
-import { siteOf, walk, type ExploreNode } from "./exploreModel.ts";
+import { NAMED_FILE, siteOf, walk, type ExploreNode } from "./exploreModel.ts";
+import type { FacetCounts } from "./exploreClear.ts";
 import { compileSearch, type SearchProbe } from "./exploreSearch.ts";
 
 export type GroupBy = "site" | "source" | "kind" | "host";
@@ -69,8 +70,13 @@ const SIZE_TEST: Record<SizeBucket, (bytes: number) => boolean> = {
   any: () => true, small: (b) => b < MB, medium: (b) => b >= MB && b <= 100 * MB, large: (b) => b > 100 * MB,
 };
 
-function facetsMatch(n: ExploreNode, view: ViewState): boolean {
-  if (!isDownloadable(n)) return false;
+/** Whether a host describes this row: any file, or a link worth following (not share buttons and the like). */
+const hasHostFacet = (n: ExploreNode, low: boolean) => isDownloadable(n) || (!low && isFollowableTarget(n));
+
+/** `low`: the row, or a heading above it, is marked low confidence. */
+function facetsMatch(n: ExploreNode, view: ViewState, low: boolean): boolean {
+  // Types and sizes describe files only.
+  if (!hasHostFacet(n, low) || (!isDownloadable(n) && (view.kind !== "all" || view.size !== "any"))) return false;
   if (view.kind !== "all" && n.kind !== view.kind) return false;
   if (view.hosts.length && !view.hosts.includes(n.host ?? "")) return false;
   return view.size === "any" || (n.size != null && SIZE_TEST[view.size](n.size));
@@ -78,23 +84,100 @@ function facetsMatch(n: ExploreNode, view: ViewState): boolean {
 
 /**
  * Works out which rows the search and filters let through. Searching for a page
- * or folder by name shows what is inside it, so this needs the whole tree.
+ * or folder by name shows what is inside it, so this needs the whole tree. A
+ * scan nested under a row is a page of its own: neither that row's name nor the
+ * nested page's title says anything about its links, so they must match themselves.
  */
 export function applySearch(tree: ExploreNode[], view: ViewState): ViewState {
   if (!filtering(view)) return { ...view, shown: undefined };
   const search = compileSearch(view.query);
   const facets = faceted(view);
   const shown = new Set<string>();
-  const visit = (n: ExploreNode, insideHit: boolean) => {
-    const hit = search.matches(n, view.probe);
-    const inside = insideHit || (hit && search.textOnly);
-    if ((hit || inside) && (!facets || facetsMatch(n, view))) shown.add(n.id);
-    n.children.forEach((child) => visit(child, inside));
+  const visit = (n: ExploreNode, insideHit: boolean, nested: boolean, lowAbove: boolean): boolean => {
+    const low = lowAbove || Boolean(n.low);
+    // Group headings ("Detected downloads", "Other links", etc.) are UI layout, not searchable results.
+    const hit = n.type !== "group" && search.matches(n, view.probe);
+    const nestedScan = nested && n.origin.kind === "crawl";
+    const inside = !nestedScan && (insideHit || (hit && search.textOnly));
+    let matchedSelf = false;
+    if ((hit || inside) && (!facets || facetsMatch(n, view, low))) {
+      shown.add(n.id);
+      matchedSelf = true;
+    }
+    let anyChildMatched = false;
+    for (const child of n.children) {
+      if (visit(child, inside, true, low)) anyChildMatched = true;
+    }
+    // If the user followed a matching row during an active search and the newly opened
+    // nested crawl has zero direct text matches (e.g. searching "1080p" -> clicking a link
+    // that opens "Click to Unlock Links"), surface its non-low actionable rows so the crawl
+    // does not appear empty — without dragging in 40 menu links when real matches exist.
+    if (nestedScan && insideHit && !matchedSelf && !anyChildMatched && !facets) {
+      const actionable: ExploreNode[] = [];
+      const collect = (node: ExploreNode, isLow: boolean) => {
+        const nextLow = isLow || Boolean(node.low);
+        if (nextLow) return;
+        if (node.type !== "group" && node.type !== "source" && (node.followable || isDownloadable(node))) {
+          actionable.push(node);
+        }
+        node.children.forEach((c) => collect(c, nextLow));
+      };
+      n.children.forEach((c) => collect(c, false));
+      if (actionable.length > 0 && actionable.length <= 10) {
+        shown.add(n.id);
+        actionable.forEach((a) => shown.add(a.id));
+        return true;
+      }
+    }
+    return matchedSelf || anyChildMatched;
   };
-  tree.forEach((root) => visit(root, false));
+  tree.forEach((root) => visit(root, false, false, false));
   return { ...view, shown };
 }
+
+/**
+ * How many rows the search found, out of how many it looked at. Both count the
+ * whole tree, collapsed rows included, so found can never exceed total. Group
+ * headings are layout, not results.
+ */
+export function searchCounts(tree: ExploreNode[], view: ViewState): { found: number; total: number } {
+  const facets = faceted(view);
+  const filesOnly = view.groupBy === "kind" || view.groupBy === "host";
+  let found = 0, total = 0;
+  const visit = (n: ExploreNode, lowAbove: boolean) => {
+    if (hidden(n, view)) return;
+    const low = lowAbove || Boolean(n.low);
+    if (n.type !== "group" && (!filesOnly || isDownloadable(n)) && (!facets || facetsMatch(n, view, low))) {
+      total++;
+      if (passes(n, view)) found++;
+    }
+    n.children.forEach((child) => visit(child, low));
+  };
+  tree.forEach((root) => visit(root, false));
+  return { found, total };
+}
+/** A page's starred result that the search or filters leave out of the list, if there is one. */
+export function hiddenBest(tree: ExploreNode[], view: ViewState): ExploreNode | null {
+  if (!view.shown) return null;
+  const starred = (n: ExploreNode): ExploreNode | null => {
+    if (hidden(n, view)) return null;
+    if (n.best) return n;
+    for (const child of n.children) { const found = starred(child); if (found) return found; }
+    return null;
+  };
+  const listed = (n: ExploreNode): boolean => passes(n, view) || n.children.some(listed);
+  return tree.map(starred).find((n) => n && !listed(n)) ?? null;
+}
 const passes = (n: ExploreNode, view: ViewState) => !view.shown || view.shown.has(n.id);
+/** Visits every row the list can show, skipping whatever lies under a hidden one. */
+function walkShown(nodes: ExploreNode[], view: ViewState, visit: (n: ExploreNode, low: boolean) => void, lowAbove = false) {
+  for (const n of nodes) {
+    if (hidden(n, view)) continue;
+    const low = lowAbove || Boolean(n.low);
+    visit(n, low);
+    walkShown(n.children, view, visit, low);
+  }
+}
 function visible(n: ExploreNode, view: ViewState): boolean {
   if (hidden(n, view)) return false;
   return passes(n, view) || n.children.some((c) => visible(c, view));
@@ -173,22 +256,40 @@ export function visibleRows(tree: ExploreNode[], given: ViewState): Row[] {
 /** Downloadable files at or under a node, leaving out what is hidden or filtered away. */
 export function filesUnder(n: ExploreNode, view: ViewState): ExploreNode[] {
   const out: ExploreNode[] = [];
-  walk([n], (x) => { if (isDownloadable(x) && !hidden(x, view) && passes(x, view)) out.push(x); });
+  walkShown([n], view, (x) => { if (isDownloadable(x) && passes(x, view)) out.push(x); });
   return out;
 }
 
 /** Followable links/buttons at or under a node, leaving out hidden or filtered rows. */
 export function followablesUnder(n: ExploreNode, view: ViewState): ExploreNode[] {
   const out: ExploreNode[] = [];
-  walk([n], (x) => { if (isFollowableTarget(x) && !hidden(x, view) && passes(x, view)) out.push(x); });
+  walkShown([n], view, (x) => { if (isFollowableTarget(x) && passes(x, view)) out.push(x); });
   return out;
 }
+
+/**
+ * What "Download best match" sends for a page: the starred files, else its files, else the starred
+ * links. Links nobody starred are left out: on an ad page they are adverts and social profiles.
+ */
+export function bestTargetsUnder(n: ExploreNode, view: ViewState): ExploreNode[] {
+  let best: ExploreNode | null = null;
+  walk([n], (child) => { if (!best && child !== n && child.best) best = child; });
+  const bestFiles = best ? filesUnder(best, view) : [];
+  if (bestFiles.length) return bestFiles;
+  const files = filesUnder(n, view);
+  if (files.length) return files;
+  return best ? followablesUnder(best, view) : [];
+}
+
+/** A link checked before its file was named keeps that file checked. */
+const linkOf = (id: string) => (id.endsWith(NAMED_FILE) ? id.slice(0, -NAMED_FILE.length) : id);
+const isSelected = (n: ExploreNode, selected: Set<string>) => selected.has(n.id) || selected.has(linkOf(n.id));
 
 export type CheckState = "on" | "off" | "mixed";
 export function checkState(n: ExploreNode, selected: Set<string>, view: ViewState): CheckState {
   const files = filesUnder(n, view);
   if (files.length) {
-    const count = files.filter((f) => selected.has(f.id)).length;
+    const count = files.filter((f) => isSelected(f, selected)).length;
     return count === 0 ? "off" : count === files.length ? "on" : "mixed";
   }
   const links = followablesUnder(n, view);
@@ -203,7 +304,7 @@ export function checkState(n: ExploreNode, selected: Set<string>, view: ViewStat
 export function setChecked(selected: Set<string>, nodes: ExploreNode[], on: boolean, view: ViewState): Set<string> {
   const next = new Set(selected);
   for (const n of nodes) {
-    walk([n], (x) => { if (!on) next.delete(x.id); else if (!hidden(x, view) && passes(x, view)) next.add(x.id); });
+    walk([n], (x) => { if (!on) { next.delete(x.id); next.delete(linkOf(x.id)); } else if (!hidden(x, view) && passes(x, view)) next.add(x.id); });
   }
   return next;
 }
@@ -211,7 +312,7 @@ export function setChecked(selected: Set<string>, nodes: ExploreNode[], on: bool
 /** Every downloadable file the selection covers, de-duplicated. */
 export function selectedFiles(tree: ExploreNode[], selected: Set<string>, view: ViewState): ExploreNode[] {
   const out = new Map<string, ExploreNode>();
-  walk(tree, (n) => { if (selected.has(n.id) && isDownloadable(n) && !hidden(n, view)) out.set(n.id, n); });
+  walkShown(tree, view, (n) => { if (isSelected(n, selected) && isDownloadable(n)) out.set(n.id, n); });
   return [...out.values()];
 }
 
@@ -242,20 +343,28 @@ export function selectedRemoveTargets(rows: Row[], selected: Set<string>): Explo
 /** Every followable link/button the selection covers, de-duplicated. */
 export function selectedFollowables(tree: ExploreNode[], selected: Set<string>, view: ViewState): ExploreNode[] {
   const out = new Map<string, ExploreNode>();
-  walk(tree, (n) => { if (selected.has(n.id) && isFollowableTarget(n) && !hidden(n, view)) out.set(n.id, n); });
+  walkShown(tree, view, (n) => { if (selected.has(n.id) && isFollowableTarget(n)) out.set(n.id, n); });
   return [...out.values()];
 }
 
-export function facetCounts(tree: ExploreNode[], view: ViewState) {
+/**
+ * What the filter column offers: files per type, and per host the rows that
+ * picking it leaves (files, plus promising links to follow unless grouping lists files only).
+ */
+export function facetCounts(tree: ExploreNode[], view: Pick<ViewState, "removed" | "showLow" | "groupBy">): FacetCounts {
+  const filesOnly = view.groupBy === "kind" || view.groupBy === "host";
   const kinds: Record<string, number> = { all: 0 };
   const hosts: Record<string, number> = {};
-  walk(tree, (n) => {
+  walkShown(tree, { ...initialView, ...view }, (n, low) => {
     // Noise (bot challenges, analytics) is not something to filter by.
-    if (!isDownloadable(n) || n.low || view.removed.has(n.id)) return;
+    if (n.origin.kind === "capture" && n.origin.candidate.noise) return;
+    const file = isDownloadable(n);
+    if (!hasHostFacet(n, low) || (filesOnly && !file)) return;
+    if (n.host) hosts[n.host] = (hosts[n.host] ?? 0) + 1;
+    if (!file) return;
     kinds.all++;
     const k = n.kind || "other";
     kinds[k] = (kinds[k] ?? 0) + 1;
-    if (n.host) hosts[n.host] = (hosts[n.host] ?? 0) + 1;
   });
   return { kinds, hosts };
 }

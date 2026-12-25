@@ -97,11 +97,34 @@ impl ProgressReporter {
             "method": "progress",
             "params": {
                 "job_id": self.job_id,
+                "phase": "extracting",
                 "extracted_bytes": extracted_bytes,
                 "total_bytes": self.total_bytes,
                 "extracted_files": extracted_files,
                 "total_files": self.total_files,
                 "speed_bps": speed_bps.round(),
+            }
+        });
+        if let Ok(mut w) = self.output.lock() {
+            let _ = writeln!(w, "{notif}");
+            let _ = w.flush();
+        }
+    }
+
+    /// Emit an explicit lifecycle phase notification (e.g. `"finalizing"` before
+    /// directory promotion) so the UI never looks frozen at 100% during AV scans.
+    pub fn report_phase(&self, phase: &str, extracted_bytes: u64, extracted_files: u64) {
+        let notif = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "progress",
+            "params": {
+                "job_id": self.job_id,
+                "phase": phase,
+                "extracted_bytes": extracted_bytes,
+                "total_bytes": self.total_bytes,
+                "extracted_files": extracted_files,
+                "total_files": self.total_files,
+                "speed_bps": 0.0,
             }
         });
         if let Ok(mut w) = self.output.lock() {
@@ -477,7 +500,9 @@ fn files_equal(first: &Path, second: &Path) -> Result<bool, String> {
     }
 }
 
-pub fn promote(staging: &Path, output: &Path) -> Result<PromoteOutcome, String> {
+/// Move the staged files to `output`, still marked as downloaded when `archive` is.
+pub fn promote(archive: &Path, staging: &Path, output: &Path) -> Result<PromoteOutcome, String> {
+    super::origin_mark::carry_over(archive, staging)?;
     let mut staged_files = Vec::new();
     let mut directories = Vec::new();
     let mut pending = vec![staging.to_path_buf()];

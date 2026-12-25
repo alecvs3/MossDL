@@ -12,6 +12,7 @@ import re
 import urllib.parse
 from typing import Any
 
+from . import route_http
 from .extractor_index import lookup_url
 from .media_classifier import sanitize_segment
 from .models import ResolvedItem
@@ -110,7 +111,41 @@ class GalleryExtractor:
             return False
         return True
 
-    def enumerate(self, url: str, *, max_items: int | None = None, _depth: int = 0) -> dict[str, Any] | None:
+    @staticmethod
+    def _use_login(extr: Any, url: str, cookies: dict[str, str] | None, browser: str | None) -> None:
+        """Load the person's login into gallery-dl, limited to the extractor's own cookie domain."""
+        domain = str(getattr(extr, "cookies_domain", None) or "")
+        base_init = getattr(extr, "_init_cookies", None)
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        bare = domain.lstrip(".").lower()
+        if not bare or base_init is None or not (host == bare or host.endswith("." + bare)):
+            logger.info("[GALLERY_DL] login cookies not used for %s: no matching cookie domain", host)
+            return
+
+        # Extractors derive tokens from the jar in _init(), so cookies must be there before it runs.
+        def init_cookies() -> None:
+            base_init()
+            if browser:
+                try:
+                    from gallery_dl.cookies import load_cookies
+                    for cookie in load_cookies([browser, None, None, None, domain]):
+                        extr.cookies.set_cookie(cookie)
+                except Exception as exc:
+                    logger.warning("[GALLERY_DL] could not read %s cookies for %s: %s", browser, bare, exc)
+            if cookies:
+                extr.cookies_update_dict(cookies, domain)
+
+        extr._init_cookies = init_cookies
+
+    def enumerate(
+        self,
+        url: str,
+        *,
+        max_items: int | None = None,
+        cookies: dict[str, str] | None = None,
+        browser: str | None = None,
+        _depth: int = 0,
+    ) -> dict[str, Any] | None:
         """Enumerate gallery items via gallery-dl without downloading any files."""
         if not self.available or not url:
             return None
@@ -129,6 +164,14 @@ class GalleryExtractor:
             logger.info("[GALLERY_DL] no extractor matched %s", url)
             return None
 
+        # Raises when the selected route is unusable. The instance override keeps
+        # concurrent galleries on different routes apart.
+        proxy = route_http.active_proxy()
+        configured = extr.config
+        extr.config = lambda key, default=None: (
+            proxy if key == "proxy" else False if key == "proxy-env" else configured(key, default))
+        if cookies or browser:
+            self._use_login(extr, url, cookies, browser)
         extr.initialize()
         category = str(getattr(extr, "category", "") or "gallery")
         headers: dict[str, str] = {}
@@ -253,7 +296,9 @@ class GalleryExtractor:
         # user pages, etc.) when the parent extractor only delegates to sub-extractors.
         if not resolved_items and queued_urls and _depth < 2:
             for child_url in queued_urls:
-                sub = self.enumerate(child_url, max_items=cap - len(resolved_items), _depth=_depth + 1)
+                same_host = urllib.parse.urlsplit(child_url).hostname == urllib.parse.urlsplit(url).hostname
+                sub = self.enumerate(child_url, max_items=cap - len(resolved_items), browser=browser,
+                                     cookies=cookies if same_host else None, _depth=_depth + 1)
                 if sub and sub.get("resolved_items"):
                     return sub
 

@@ -55,7 +55,7 @@ class SchedulerDeadlockFixTests(unittest.TestCase):
                 mock_solve.side_effect = _pending_solve
                 control = self.service._controls.get(task.id) or _TaskControl()
                 with patch.object(self.service.plugins, 'resolve_chain', return_value=task.resolved), \
-                     patch.object(self.service, '_download_item_with_refresh', side_effect=NeedsCaptcha(CaptchaType.TURNSTILE, mock_challenge)):
+                     patch.object(self.service, '_download_item_with_refresh', side_effect=NeedsCaptcha('Check needed', CaptchaType.TURNSTILE, mock_challenge)):
                     # _run_task_async must return immediately (yielding the scheduler slot)
                     # even while captcha.request_solution is still pending.
                     await asyncio.wait_for(

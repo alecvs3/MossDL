@@ -1,0 +1,43 @@
+{
+  "category": "file-host",
+  "schema_version": 1,
+  "roles": [
+    "resolver"
+  ],
+  "id": "nitroflare",
+  "version": "1.0.0",
+  "display_name": "NitroFlare",
+  "hosts": [
+    "nitroflare.com",
+    "nitro.download"
+  ],
+  "match": {
+    "schemes": [
+      "https",
+      "http"
+    ],
+    "path_regex": "^/view/"
+  },
+  "capabilities": {
+    "http": true,
+    "folders": false,
+    "refresh": true,
+    "ranges": false
+  },
+  "free_download": {
+    "quota": "limited",
+    "asks": ["captcha", "wait"],
+    "note": "A pause between free downloads; a wait and hCaptcha for each",
+    "source": "engine/providers/nitroflare.py"
+  },
+  "limits": {
+    "max_concurrent_items": 1,
+    "requests_per_second": 2
+  },
+  "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
+    "resolve": "resolve",
+    "refresh": "refresh"
+  }
+}

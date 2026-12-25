@@ -24,6 +24,7 @@ helper-bins = []
 embed-resource.workspace = true
 
 [dependencies]
+mossdl-file-types = { path = "../file-types" }
 adblock.workspace = true
 aes.workspace = true
 base64.workspace = true
@@ -35,6 +36,7 @@ flate2.workspace = true
 futures-util.workspace = true
 md-5.workspace = true
 mimalloc.workspace = true
+regex = "1"
 reqwest.workspace = true
 scraper.workspace = true
 serde.workspace = true

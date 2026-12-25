@@ -7,6 +7,7 @@
   },
   "display_name": "MediaFire",
   "hooks": {
+    "describe": "describe",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -17,6 +18,12 @@
   ],
   "id": "mediafire",
   "implementation": "python",
+  "free_download": {
+    "quota": "none",
+    "asks": [],
+    "note": "Free downloads show adverts and have no stated allowance; only paid plans count their traffic",
+    "source": "https://www.mediafire.com/upgrade/"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 4

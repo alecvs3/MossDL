@@ -73,13 +73,20 @@ class NodeDriverManagerTests(unittest.TestCase):
                 self.assertEqual(src, "system")
 
     def test_ensure_node_driver_range_zip_extracts_only_node_binary(self) -> None:
+        self._install_from_zip(good=True)
+
+    def test_a_changed_node_binary_is_refused_and_removed(self) -> None:
+        self._install_from_zip(good=False)
+
+    def _install_from_zip(self, good: bool) -> None:
         zip_buf = io.BytesIO()
         with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("node-v22.14.0-win-x64/node.exe", b"NODE_BINARY_BYTES" * 1024)
             zf.writestr("node-v22.14.0-win-x64/node_modules/npm/big.js", b"NPM_SKIPPED" * 4096)
         zip_bytes = zip_buf.getvalue()
         sha = hashlib.sha256(zip_bytes).hexdigest()
-        shasums = f"{sha}  node-v22.14.0-win-x64.zip\n".encode("utf-8")
+        node_sha = hashlib.sha256(b"NODE_BINARY_BYTES" * 1024).hexdigest() if good else "0" * 64
+        shasums = f"{sha}  node-v22.14.0-win-x64.zip\n{node_sha}  win-x64/node.exe\n".encode("utf-8")
 
         handler_cls = type("DistHandler", (_RangeDistServer,), {
             "files": {
@@ -101,6 +108,11 @@ class NodeDriverManagerTests(unittest.TestCase):
                      mock.patch.object(ndm, "_platform_archive_name", return_value=("node-v22.14.0-win-x64.zip", "/node.exe")), \
                      mock.patch.object(ndm, "_node_bin_name", return_value="node.exe"), \
                      mock.patch.object(ndm, "probe_node_version", side_effect=lambda p: "v22.14.0" if p.is_file() else None):
+                    if not good:
+                        with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                            ndm.ensure_node_driver(allow_system=False, base_url=f"http://127.0.0.1:{port}")
+                        self.assertFalse((managed_dir / "node.exe").exists())
+                        return
                     status = ndm.ensure_node_driver(
                         progress_callback=lambda pct, msg: seen.append((pct, msg)),
                         allow_system=False,

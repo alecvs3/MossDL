@@ -86,12 +86,18 @@ pub struct ExploreElementInput {
     pub element_classes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExploreRankRequest {
     #[serde(default)]
     pub page_title: String,
     #[serde(default)]
     pub source_url: String,
+    #[serde(default)]
+    pub goal_title: String,
+    #[serde(default)]
+    pub target_os: String,
+    #[serde(default)]
+    pub target_arch: String,
     #[serde(default)]
     pub elements: Vec<ExploreElementInput>,
     #[serde(default)]
@@ -120,6 +126,46 @@ pub struct LogicalPayloadGroup {
     pub mirrors: Vec<MirrorCluster>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankerMode {
+    Legacy,
+    Shadow,
+    M1,
+    M2,
+    M1M2,
+}
+
+impl RankerMode {
+    pub fn from_env() -> Self {
+        match std::env::var("MOSSDL_RANKER_MODE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "legacy" => Self::Legacy,
+            "shadow" => Self::Shadow,
+            "m1" => Self::M1,
+            "m2" => Self::M2,
+            _ => Self::M1M2,
+        }
+    }
+
+    pub fn is_authoritative(self) -> bool {
+        matches!(self, Self::M1 | Self::M2 | Self::M1M2)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::Shadow => "shadow",
+            Self::M1 => "m1",
+            Self::M2 => "m2",
+            Self::M1M2 => "m1_m2",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ElementAnnotation {
     pub id: String,
@@ -135,6 +181,12 @@ pub struct ElementAnnotation {
     pub gbdt_score: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gbdt_top_features: Vec<(String, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_score: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_logit: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +196,14 @@ pub struct ExploreRankResponse {
     pub winner_group_id: Option<String>,
     pub winner_host: Option<String>,
     pub page_has_real_downloads: bool,
+    #[serde(default)]
+    pub v2_authoritative: bool,
+    #[serde(default)]
+    pub ranker_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_answerable_prob: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_state: Option<String>,
 }
 
 pub fn handle_request(params: &Value) -> Result<Value, String> {
@@ -172,12 +232,22 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
         .any(|kw| lower_text.contains(kw))
     };
 
+    let is_related_nav = |el: &ExploreElementInput| -> bool {
+        is_related_section_heading(&el.section_heading)
+            && !el.is_direct_file
+            && !el.is_known_hoster
+            && !el.is_shortlink
+            && !el.method.eq_ignore_ascii_case("POST")
+            && !is_dl_button_fn(el)
+    };
+
     // Pre-pass: detect whether the page contains real archive/binary/hoster downloads
     // or high-intent download buttons/shortlinks/POST forms (including sidebar download accordions).
     let page_has_real_downloads = req.elements.iter().any(|el| {
         let is_dl_button = is_dl_button_fn(el);
         let in_aside_dl = el.dom_region.eq_ignore_ascii_case("aside") && is_dl_button;
         (!is_chrome_region(&el.dom_region) || in_aside_dl)
+            && !is_related_nav(el)
             && !el.is_image
             && el.file_kind != "pictures"
             && (el.file_kind == "archives"
@@ -221,7 +291,7 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
             || lower_url.ends_with(".ts")
             || (lower_url.contains(".b-cdn.net/") && (lower_url.contains("playlist") || lower_url.contains("video")));
         let in_aside_dl = el.dom_region.eq_ignore_ascii_case("aside") && is_dl_button_fn(el);
-        let is_chrome = (is_chrome_region(&el.dom_region) && !in_aside_dl) || is_theme_icon;
+        let is_chrome = (is_chrome_region(&el.dom_region) && !in_aside_dl) || is_theme_icon || is_related_nav(el);
         let filename = effective_filename(el);
         let (raw_stem, part_num) = split_multipart_filename(&filename);
         let role = if is_hls_preview {
@@ -421,6 +491,116 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
     };
     let feat_vecs = crate::explore_features::extract_page_features(&feat_cands, &feat_ctx);
     let gbdt_model = crate::explore_gbdt::default_model();
+    let mode = RankerMode::from_env();
+
+    // Evaluate V2 Context-GBDT (M1) + Set-Attention (M2) + Platt MetaCombiner when not in `legacy` mode.
+    let v2_eval: Option<(Vec<u32>, Vec<f32>, Vec<&'static str>, Vec<bool>, Option<(f32, String)>)> = if mode != RankerMode::Legacy && !parsed.is_empty() {
+        let v2_inputs: Vec<crate::explore_features_v2::V2CandidateInput<'_>> = parsed
+            .iter()
+            .map(|p| crate::explore_features_v2::V2CandidateInput {
+                url: &p.el.url,
+                text: &p.el.text,
+                filename_hint: &p.el.filename_hint,
+                host: &p.el.host,
+                dom_region: &p.el.dom_region,
+                section_heading: &p.el.section_heading,
+            })
+            .collect();
+        let m1_v2 = crate::explore_gbdt::default_v2_model();
+        let m2_set = crate::explore_set_ranker::default_set_model();
+        let meta = crate::explore_set_ranker::default_meta_combiner();
+        let m1_dim = m1_v2.feature_names.len();
+        let m2_dim = m2_set.feature_names.len();
+        // Legacy 54-feature V6.2 artifacts were calibrated against the legacy argument order;
+        // 64-feature V6.3+ artifacts use the fixed (page_title, source_url, goal_title, target_os) path.
+        let v2_feats = if m1_dim >= 64 {
+            crate::explore_features_v2::extract_v2_features_with_context(
+                &v2_inputs,
+                &req.page_title,
+                &req.source_url,
+                &req.goal_title,
+                &req.target_os,
+                &req.target_arch,
+            )
+        } else {
+            crate::explore_features_v2::extract_v2_features(
+                &v2_inputs,
+                &req.source_url,
+                &req.page_title,
+            )
+        };
+        let route_feats = if m1_dim >= 84 || m2_dim >= 84 {
+            Some(crate::explore_features_route::extract_route_features(&feat_cands, &req.source_url))
+        } else {
+            None
+        };
+        let rows_full: Vec<Vec<f64>> = feat_vecs
+            .iter()
+            .zip(v2_feats.iter())
+            .enumerate()
+            .map(|(i, (f0, f2))| {
+                let mut row: Vec<f64> = f0.iter().copied().chain(f2.iter().copied()).collect();
+                if let Some(ref rf) = route_feats {
+                    row.extend_from_slice(&rf[i]);
+                }
+                row
+            })
+            .collect();
+        let rows_m2: Vec<Vec<f64>> = rows_full
+            .iter()
+            .map(|r| r[..m2_dim.min(r.len())].to_vec())
+            .collect();
+        let v7_pred = m2_set.predict_page_v7(&rows_m2);
+        let m2_scores = v7_pred.candidates;
+        let has_v7_heads = m2_set.has_v7_page_heads();
+        let page_ans_prob = v7_pred.page_answerable_prob;
+        let page_state_str = v7_pred.page_state;
+
+        let mut pcts = Vec::with_capacity(rows_full.len());
+        let mut logits = Vec::with_capacity(rows_full.len());
+        let mut roles = Vec::with_capacity(rows_full.len());
+        let mut ext_payload_like = Vec::with_capacity(rows_full.len());
+        for (i, row) in rows_full.iter().enumerate() {
+            let m1_raw = m1_v2.predict_raw(&row[..m1_dim.min(row.len())]) as f32;
+            let m2_s = m2_scores[i];
+            let is_self_loop = route_feats.as_ref().map(|rf| rf[i][0] > 0.5).unwrap_or(false);
+            let is_fragment_anchor = parsed[i].el.tag.eq_ignore_ascii_case("a")
+                && parsed[i].el.url.contains('#');
+            let self_pen = if is_self_loop && is_fragment_anchor { 2.5_f32 } else { 0.0_f32 };
+            let (comb_logit, pct) = match mode {
+                RankerMode::M1 => {
+                    let z = m1_raw - self_pen;
+                    (z, meta.calibrate_logit(z))
+                }
+                RankerMode::M2 => {
+                    let z = m2_s.combined_logit - self_pen;
+                    (z, meta.calibrate_logit(z))
+                }
+                RankerMode::M1M2 | RankerMode::Shadow => {
+                    let z = meta.alpha_m1 * m1_raw + (1.0 - meta.alpha_m1) * m2_s.combined_logit - self_pen;
+                    (z, meta.calibrate_logit(z))
+                }
+                RankerMode::Legacy => (0.0, 0),
+            };
+            pcts.push(pct);
+            logits.push(comb_logit);
+            roles.push(m2_s.predicted_role());
+            // External link advertising a payload extension or hoster-ID path (e.g. usersdrive.com/*.mkv)
+            let is_same_origin = feat_vecs[i][25] > 0.5;
+            let anchor_payload = v2_feats[i][3] > 0.5;
+            let hoster_id = v2_feats[i][17] > 0.5;
+            let is_seq = v2_feats[i][13] > 0.5;
+            ext_payload_like.push(!is_same_origin && (anchor_payload || hoster_id || is_seq));
+        }
+        let v7_meta = if has_v7_heads {
+            Some((page_ans_prob, page_state_str))
+        } else {
+            None
+        };
+        Some((pcts, logits, roles, ext_payload_like, v7_meta))
+    } else {
+        None
+    };
 
     let element_annotations: Vec<ElementAnnotation> = parsed
         .iter()
@@ -429,55 +609,107 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
             let fvec = &feat_vecs[idx];
             let g_score = gbdt_model.predict_score_0_100(fvec);
             let g_top = gbdt_model.explain_top_features(fvec, 3);
-            if let Some((gid, pkg_name, mhost, mscore, is_best)) = elem_to_group.get(&p.el.id) {
-                ElementAnnotation {
-                    id: p.el.id.clone(),
-                    score: *mscore,
-                    role: p.role,
-                    is_chrome: false,
-                    logical_group_id: Some(gid.clone()),
-                    package_name: Some(pkg_name.clone()),
-                    mirror_host: Some(mhost.clone()),
-                    part_number: p.part_num,
-                    is_best: *is_best,
-                    gbdt_score: Some(g_score),
-                    gbdt_top_features: g_top,
-                }
-            } else {
-                let cap = p.role.score_cap(page_has_real_downloads);
-                let score = if p.is_chrome {
-                    (p.el.base_score as u32).min(15)
-                } else if matches!(p.role, PayloadRole::Other)
-                    && p.el.base_score >= 25.0
-                    && g_score >= 75
-                    && (p.el.tag.eq_ignore_ascii_case("button")
+            let v2_pct = v2_eval.as_ref().map(|(pcts, _, _, _, _)| pcts[idx]);
+            let v2_logit = v2_eval.as_ref().map(|(_, logits, _, _, _)| logits[idx]);
+            let v2_role_str = v2_eval.as_ref().map(|(_, _, roles, _, _)| roles[idx]);
+            let is_ext_payload = v2_eval.as_ref().map(|(_, _, _, ext, _)| ext[idx]).unwrap_or(false);
+            let v2_role = v2_role_str.map(str::to_string);
+
+            let (mut score, is_chrome, logical_group_id, package_name, mirror_host, is_best) =
+                if let Some((gid, pkg_name, mhost, mscore, is_best)) = elem_to_group.get(&p.el.id) {
+                    (
+                        *mscore,
+                        false,
+                        Some(gid.clone()),
+                        Some(pkg_name.clone()),
+                        Some(mhost.clone()),
+                        *is_best,
+                    )
+                } else {
+                    let cap = p.role.score_cap(page_has_real_downloads);
+                    let s = if p.is_chrome {
+                        (p.el.base_score as u32).min(15)
+                    } else if matches!(p.role, PayloadRole::Other)
+                        && p.el.base_score >= 25.0
+                        && g_score >= 75
+                        && (p.el.tag.eq_ignore_ascii_case("button")
+                            || p.el.method.eq_ignore_ascii_case("POST")
+                            || p.el.is_shortlink
+                            || p.el.is_known_hoster)
+                    {
+                        // Only break close races between plausible controls. A rank score
+                        // isn't a calibrated probability of a successful download.
+                        let base = p.el.base_score as u32;
+                        (base + (g_score.saturating_sub(base) / 4).min(10)).min(cap)
+                    } else {
+                        (p.el.base_score as u32).min(cap)
+                    };
+                    (s, p.is_chrome, None, None, None, false)
+                };
+
+            if mode.is_authoritative() {
+                if let Some(vp) = v2_pct {
+                    let cap = p.role.score_cap(page_has_real_downloads);
+                    let is_interactive_control = p.el.tag.eq_ignore_ascii_case("button")
                         || p.el.method.eq_ignore_ascii_case("POST")
                         || p.el.is_shortlink
-                        || p.el.is_known_hoster)
-                {
-                    // Only break close races between plausible controls. A rank score
-                    // isn't a calibrated probability of a successful download.
-                    let base = p.el.base_score as u32;
-                    (base + (g_score.saturating_sub(base) / 4).min(10)).min(cap)
-                } else {
-                    (p.el.base_score as u32).min(cap)
-                };
-                ElementAnnotation {
-                    id: p.el.id.clone(),
-                    score,
-                    role: p.role,
-                    is_chrome: p.is_chrome,
-                    logical_group_id: None,
-                    package_name: None,
-                    mirror_host: None,
-                    part_number: p.part_num,
-                    is_best: false,
-                    gbdt_score: Some(g_score),
-                    gbdt_top_features: g_top,
+                        || p.el.is_known_hoster
+                        || p.el.base_score >= 65.0;
+                    if is_chrome {
+                        score = vp.min(15);
+                    } else if p.role == PayloadRole::Other
+                        && p.el.base_score <= 0.0
+                        && !p.el.is_known_hoster
+                        && !p.el.is_shortlink
+                        && !is_ext_payload
+                    {
+                        // Deterministic non-download traps penalized to base_score=0 (e.g. GitHub
+                        // /issues, /reactions POST forms, UI chrome) never outrank real downloads.
+                        score = vp.min(35);
+                    } else if p.role == PayloadRole::PageMedia {
+                        score = if !page_has_real_downloads && v2_role_str == Some("payload") {
+                            vp
+                        } else {
+                            vp.min(cap)
+                        };
+                    } else if p.role == PayloadRole::Other && page_has_real_downloads && !is_interactive_control && !is_ext_payload {
+                        // Never promote same-origin article/navigation/homepage links into
+                        // Detected downloads (>=70) when the page already has real downloads.
+                        score = vp.min(cap);
+                    } else if matches!(
+                        p.role,
+                        PayloadRole::UpdatePatch | PayloadRole::SelectiveLanguage | PayloadRole::OptionalBonus
+                    ) {
+                        score = vp.min(cap);
+                    } else {
+                        score = vp;
+                    }
                 }
+            }
+
+            ElementAnnotation {
+                id: p.el.id.clone(),
+                score,
+                role: p.role,
+                is_chrome,
+                logical_group_id,
+                package_name,
+                mirror_host,
+                part_number: p.part_num,
+                is_best,
+                gbdt_score: Some(g_score),
+                gbdt_top_features: g_top,
+                v2_score: v2_pct,
+                v2_logit,
+                v2_role,
             }
         })
         .collect();
+
+    let (page_answerable_prob, page_state) = match v2_eval.and_then(|(_, _, _, _, vm)| vm) {
+        Some((p, st)) => (Some(p), Some(st)),
+        None => (None, None),
+    };
 
     ExploreRankResponse {
         payload_groups,
@@ -485,6 +717,10 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
         winner_group_id,
         winner_host,
         page_has_real_downloads,
+        v2_authoritative: mode.is_authoritative(),
+        ranker_mode: mode.as_str().to_string(),
+        page_answerable_prob,
+        page_state,
     }
 }
 
@@ -512,6 +748,48 @@ fn is_chrome_region(region: &str) -> bool {
     matches!(
         region.trim().to_lowercase().as_str(),
         "aside" | "nav" | "header" | "footer" | "sidebar" | "comments" | "related"
+    )
+}
+
+fn is_related_section_heading(heading: &str) -> bool {
+    let h = heading.trim().to_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    contains_any(
+        &h,
+        &[
+            "similar roms",
+            "similar games",
+            "similar files",
+            "similar posts",
+            "similar apps",
+            "similar software",
+            "similar mods",
+            "similar titles",
+            "similar downloads",
+            "similar movies",
+            "similar videos",
+            "related roms",
+            "related games",
+            "related posts",
+            "related articles",
+            "related apps",
+            "related software",
+            "related mods",
+            "related downloads",
+            "you may also like",
+            "you might also like",
+            "also like",
+            "more roms",
+            "more games",
+            "popular roms",
+            "popular games",
+            "recommended roms",
+            "recommended games",
+            "trending roms",
+            "trending games",
+        ],
     )
 }
 
@@ -858,6 +1136,7 @@ mod tests {
             source_url: "https://fitgirl-repacks.site/cyberpunk-2077/".into(),
             elements,
             host_quality: HashMap::new(),
+            ..Default::default()
         };
         let resp = rank_explore(&req);
 
@@ -891,5 +1170,58 @@ mod tests {
             .unwrap();
         assert!(aside.is_chrome);
         assert!(aside.score <= 15);
+    }
+
+    #[test]
+    fn similar_roms_card_with_zip_in_title_does_not_outrank_page_download() {
+        let mut gow = mk_el(
+            "gow-dl",
+            "https://www.consoleroms.com/roms/psp/god-of-war-chains-of-olympus/download",
+            "consoleroms.com",
+            "",
+            "",
+            false,
+        );
+        gow.text = "DOWNLOAD God Of War - Chains Of Olympus ROM".into();
+        gow.file_kind = "other".into();
+        gow.is_direct_file = false;
+        gow.is_known_hoster = false;
+        gow.section_heading = "God Of War - Chains Of Olympus".into();
+        gow.base_score = 25.0;
+
+        let mut metal_slug = mk_el(
+            "similar-ms",
+            "https://www.consoleroms.com/roms/psp/metal-slug-anthology-europe-v1-01-zip",
+            "consoleroms.com",
+            "",
+            "",
+            false,
+        );
+        metal_slug.text = "Metal Slug Anthology (Europe) (v1.01).zip".into();
+        metal_slug.file_kind = "other".into();
+        metal_slug.is_direct_file = false;
+        metal_slug.is_known_hoster = false;
+        metal_slug.section_heading = "Similar ROMs".into();
+        metal_slug.base_score = 15.0;
+
+        let req = ExploreRankRequest {
+            page_title: "God Of War - Chains Of Olympus ROM Free Download for PSP - ConsoleRoms".into(),
+            source_url: "https://www.consoleroms.com/roms/psp/god-of-war-chains-of-olympus".into(),
+            elements: vec![gow, metal_slug],
+            host_quality: HashMap::new(),
+            ..Default::default()
+        };
+        let resp = rank_explore(&req);
+
+        let gow_ann = resp.element_annotations.iter().find(|a| a.id == "gow-dl").unwrap();
+        let ms_ann = resp.element_annotations.iter().find(|a| a.id == "similar-ms").unwrap();
+        assert!(ms_ann.is_chrome, "Similar ROMs card should be demoted as chrome");
+        assert!(ms_ann.score <= 15, "Similar ROMs card score={}", ms_ann.score);
+        assert!(
+            gow_ann.score > ms_ann.score,
+            "God of War ({}) must outrank Similar ROMs card ({})",
+            gow_ann.score,
+            ms_ann.score
+        );
     }
 }

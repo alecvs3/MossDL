@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
+import contextvars
 import importlib
 import logging
 import os
@@ -23,12 +25,12 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Iterator, List, Optional
 
 from .camoufox_manager import camoufox_launch_env, ensure_playwright_node_path, get_camoufox_executable
 from .clearcote_manager import get_clearcote_executable, get_clearcote_status
 from .dom_cleaner import is_ad_domain, is_solver_blocked_embed
-from . import route_http
+from . import route_http, server_down
 from .http_client import clearance_cache
 from .telemetry import telemetry_bus
 from .timer_detector import TimerDetector
@@ -67,10 +69,29 @@ def direct_url_matches_request(requested_url: str, direct_url: str) -> bool:
     return wanted == got
 
 
-IDLE_REAP_SECONDS = 60.0
+IDLE_REAP_SECONDS = 30.0
 DEFAULT_MAX_LANES = 3
 DEFAULT_STAGGER_INTERVAL = 1.2
 DATANODES_STEP_ADVANCE_ACK_SECONDS = 2.0
+
+# Fingerprint-safe Clearcote launch flags: disable web-invisible desktop/background
+# services, spare renderers, and disk/shader caches without altering any web-observable
+# API (WebGL/ANGLE, plugins, PDFium, WebRTC, codecs, window.chrome, or --headless=new).
+CLEARCOTE_LAUNCH_ARGS = [
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-default-apps",
+    "--disable-component-extensions-with-background-pages",
+    "--metrics-recording-only",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disk-cache-size=1",
+    "--media-cache-size=1",
+    "--disable-gpu-shader-disk-cache",
+    "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,SpareRendererForSitePerProcess,BackForwardCache",
+]
 
 
 # Playwright resource types in the filter lists' vocabulary.
@@ -174,6 +195,24 @@ async def hide_ads(page: Any, blocker: Any) -> int:
         return 0
 
 
+_TURNSTILE_HOST = "challenges.cloudflare.com"
+
+
+async def try_turnstile_checkbox(page) -> bool:
+    """Try the existing browser interaction without moving the session."""
+    for frame in page.frames:
+        if frame != page.main_frame and urllib.parse.urlsplit(frame.url).hostname == _TURNSTILE_HOST:
+            try:
+                box = await frame.query_selector("input[type=checkbox], #challenge-stage, .ctp-checkbox-label")
+                if box:
+                    await box.click()
+                    return True
+            except Exception as exc:
+                telemetry_bus.record(level="INFO", subsystem="engine:browser_solver", tier="engine",
+                                     message="[TURNSTILE_INTERACTION_FAILED]", context={"error": type(exc).__name__})
+    return False
+
+
 class BrowserSolverDaemon:
     """Daemon managing on-demand warm browser sessions with multi-tab concurrency on an actor thread."""
 
@@ -201,10 +240,128 @@ class BrowserSolverDaemon:
         from .solver_lane_policy import SolverLanePolicy
         self._lane_policy = SolverLanePolicy()
         self._stage_callback: Optional[Callable[[str, str, dict[str, Any]], None]] = None
+        self._stopped_callback: Optional[Callable[[str], Optional[str]]] = None
+        self._jobs_lock = threading.Lock()
+        self._jobs: dict[str, set[concurrent.futures.Future]] = {}
+        # Bounded warm-tab handoff pool (Solve/Render -> Follow): key = (urldefrag_url, route)
+        self._warm_tabs: dict[tuple[str, str], tuple[Any, Any, float]] = {}
+        self._warm_tab_max = 2
+        self._warm_tab_ttl = 25.0
+
+    @staticmethod
+    def _warm_tab_key(url: str, route_proxy: str | None) -> tuple[str, str]:
+        return (urllib.parse.urldefrag(str(url or "")).url, route_proxy or "direct")
+
+    async def _reap_warm_tabs(self, *, force_all: bool = False) -> None:
+        now = time.monotonic()
+        stale_keys = [
+            k for k, (_ctx, _page, exp) in list(self._warm_tabs.items())
+            if force_all or exp <= now
+        ]
+        for k in stale_keys:
+            entry = self._warm_tabs.pop(k, None)
+            if entry is not None:
+                c, p, _exp = entry
+                for obj in (p, c):
+                    try:
+                        await obj.close()
+                    except Exception:
+                        pass
+
+    async def _stash_warm_tab(self, url: str, route_proxy: str | None, ctx: Any, page: Any) -> bool:
+        if ctx is None or page is None or not url:
+            return False
+        await self._reap_warm_tabs()
+        key = self._warm_tab_key(url, route_proxy)
+        old = self._warm_tabs.pop(key, None)
+        if old is not None:
+            for obj in (old[1], old[0]):
+                try:
+                    await obj.close()
+                except Exception:
+                    pass
+        while len(self._warm_tabs) >= self._warm_tab_max:
+            oldest_key = min(self._warm_tabs, key=lambda k: self._warm_tabs[k][2])
+            evicted = self._warm_tabs.pop(oldest_key, None)
+            if evicted is not None:
+                for obj in (evicted[1], evicted[0]):
+                    try:
+                        await obj.close()
+                    except Exception:
+                        pass
+        self._warm_tabs[key] = (ctx, page, time.monotonic() + self._warm_tab_ttl)
+        telemetry_bus.record(
+            level="DEBUG",
+            subsystem="engine:browser_solver",
+            message=f"[WARM_TAB_STASHED] {key[0]} (ttl={self._warm_tab_ttl:.0f}s, pool={len(self._warm_tabs)})",
+            context={"url": key[0], "pool": len(self._warm_tabs)},
+            tier="engine",
+        )
+        return True
+
+    async def _pop_warm_tab(self, url: str, route_proxy: str | None) -> tuple[Any, Any] | None:
+        await self._reap_warm_tabs()
+        key = self._warm_tab_key(url, route_proxy)
+        entry = self._warm_tabs.pop(key, None)
+        if entry is None:
+            return None
+        ctx, page, _exp = entry
+        is_closed = getattr(page, "is_closed", None)
+        if callable(is_closed) and is_closed():
+            try:
+                await ctx.close()
+            except Exception:
+                pass
+            return None
+        # Clear any narrow solver route handler before handing the live tab to button_follower.
+        unroute = getattr(page, "unroute", None)
+        if callable(unroute):
+            try:
+                await unroute("**/*")
+            except Exception:
+                pass
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="engine:browser_solver",
+            message=f"[WARM_TAB_REUSED] {key[0]}",
+            context={"url": key[0]},
+            tier="engine",
+        )
+        return ctx, page
 
     def set_stage_callback(self, cb: Optional[Callable[[str, str, dict[str, Any]], None]]) -> None:
         """Register a callback to receive real-time solver stage updates: (task_id, stage, data)."""
         self._stage_callback = cb
+
+    def set_stopped_callback(self, cb: Optional[Callable[[str], Optional[str]]]) -> None:
+        """Ask the engine whether a download was stopped; returns why, or None."""
+        self._stopped_callback = cb
+
+    @contextlib.contextmanager
+    def _job(self, task_id: Optional[str], job: concurrent.futures.Future) -> Iterator[None]:
+        """Let cancel_task stop this browser work while the caller waits for it."""
+        if not task_id:
+            yield
+            return
+        with self._jobs_lock:
+            self._jobs.setdefault(task_id, set()).add(job)
+        try:
+            # A stop just before the line above found nothing to cancel, so ask now.
+            if self._stopped_callback is not None and self._stopped_callback(task_id):
+                job.cancel()
+            yield
+        finally:
+            with self._jobs_lock:
+                jobs = self._jobs.get(task_id, set())
+                jobs.discard(job)
+                if not jobs:
+                    self._jobs.pop(task_id, None)
+
+    def cancel_task(self, task_id: str) -> int:
+        """Stop the browser work of a paused, canceled or deleted download."""
+        with self._jobs_lock:
+            jobs = list(self._jobs.get(task_id, ()))
+        return sum(job.cancel() for job in jobs)
 
     def _notify_stage(self, task_id: Optional[str], stage: str, data: dict[str, Any]) -> None:
         """Notify registered listener of solver stage transitions."""
@@ -262,6 +419,7 @@ class BrowserSolverDaemon:
                     await self._async_reap_browser()
 
     async def _async_reap_browser(self) -> None:
+        await self._reap_warm_tabs(force_all=True)
         if not (self._browser or self._camoufox_browser or self._pw or self._camoufox_pw):
             return
         reaped: list[str] = []
@@ -325,7 +483,7 @@ class BrowserSolverDaemon:
             return
         from .node_driver_manager import ensure_env_node_path
         if not ensure_env_node_path():
-            raise RuntimeError("Install the browser Node driver in Setup or Captchas → Solvers")
+            raise RuntimeError("Install the browser Node driver in Setup or Captchas â†’ Solvers")
         from patchright.async_api import async_playwright
         self._pw = await async_playwright().start()
 
@@ -371,10 +529,7 @@ class BrowserSolverDaemon:
                 browser = await self._pw.chromium.launch(
                     executable_path=str(clearcote_exe),
                     headless=True,
-                    args=[
-                        "--no-sandbox",
-                        "--disable-dev-shm-usage",
-                    ],
+                    args=list(CLEARCOTE_LAUNCH_ARGS),
                 )
                 self._browser = browser
                 self._active_engine = "clearcote"
@@ -477,7 +632,9 @@ class BrowserSolverDaemon:
         # keeps a package at one user click despite the isolation.
         # The solve's route, per context: one shared browser serves every route.
         ctx = await browser.new_context(viewport={"width": 1280, "height": 720},
+                                        accept_downloads=True,
                                         proxy=route_http.playwright_proxy())
+        stashed_warm = False
 
         if initial_cookies:
             try:
@@ -494,6 +651,7 @@ class BrowserSolverDaemon:
         page: Any = None
         try:
             page = await ctx.new_page()
+            main_document = server_down.MainDocument(page)
             step_request_event = asyncio.Event()
 
             def _on_request(request: Any) -> None:
@@ -528,7 +686,12 @@ class BrowserSolverDaemon:
                 else:
                     await route.continue_()
 
-            await page.route("**/*", route_handler)
+            may_send = route_http.request_check()
+
+            async def on_route(route: Any) -> None:
+                await (route_handler(route) if await may_send() else route.abort())
+
+            await page.route("**/*", on_route)
             page.on("dialog", lambda d: asyncio.create_task(d.dismiss()))
             page.on("popup", lambda p: asyncio.create_task(p.close()))
             page.on("request", _on_request)
@@ -726,7 +889,7 @@ class BrowserSolverDaemon:
                         telemetry_bus.record(
                             level="INFO",
                             subsystem="engine:captcha",
-                            message=f"{pfx}[TIMER_REBASELINE] Page changed ({current_url!r}, title={title!r}) — resetting countdown tracking",
+                            message=f"{pfx}[TIMER_REBASELINE] Page changed ({current_url!r}, title={title!r}) â€” resetting countdown tracking",
                             context={
                                 **t_ctx,
                                 "url": current_url,
@@ -867,13 +1030,7 @@ class BrowserSolverDaemon:
 
                 # If Turnstile token not yet acquired, attempt to click challenge checkbox in iframe
                 if not turnstile_token:
-                    for cf in [f for f in page.frames if "challenges.cloudflare.com" in f.url]:
-                        try:
-                            box = await cf.query_selector("input[type=checkbox], #challenge-stage, .ctp-checkbox-label")
-                            if box:
-                                await box.click()
-                        except Exception:
-                            pass
+                    await try_turnstile_checkbox(page)
 
                 has_turnstile_widget = False
                 try:
@@ -1036,7 +1193,8 @@ class BrowserSolverDaemon:
                     resolved = True
                     harvested_cookies = cookies
                     break
-                elif "cf_clearance" in cookies and not has_turnstile_widget and not is_interstitial_now and not saw_step_advance:
+                elif ("cf_clearance" in cookies and not has_turnstile_widget and not is_interstitial_now and not saw_step_advance
+                      and not (title.lower().startswith("loading ") and elapsed < timeout_seconds / 2)):  # the page behind it is still opening
                     resolved = True
                     harvested_cookies = cookies
                     break
@@ -1051,6 +1209,35 @@ class BrowserSolverDaemon:
                 await asyncio.sleep(0.35)
 
             dur = (time.perf_counter() - t0) * 1000.0
+
+            down = None
+            if not captured_direct_url and not turnstile_token:
+                try:
+                    title_now = await page.title() or ""
+                    on_check = _is_challenge_interstitial_title(title_now) or bool(await page.query_selector(
+                        ".cf-turnstile, [name=cf-turnstile-response], iframe[src*='challenges.cloudflare.com']"))
+                    down = None if on_check else main_document.server_error(title_now)
+                except Exception:
+                    pass  # an unreadable page is judged by the rules below
+            if down:
+                ua_val = ""
+                try:
+                    ua_val = await page.evaluate("navigator.userAgent")
+                    harvested_cookies = {c["name"]: c["value"] for c in await ctx.cookies()}
+                except Exception:
+                    pass
+                if harvested_cookies:  # a check that was passed stays passed
+                    clearance_cache.set_clearance(url, harvested_cookies, user_agent=ua_val)
+                telemetry_bus.record(
+                    level="WARN",
+                    subsystem="engine:captcha",
+                    message=f"{pfx}[SOLVER_SITE_DOWN] The page behind {url} is a server error ({down})",
+                    context={**t_ctx, "url": url, "engine": engine_name, "status": down, "title": final_title},
+                    duration_ms=dur,
+                    tier="engine",
+                )
+                return {"success": False, "engine": engine_name, "server_status": down,
+                        "error": server_down.message(down), "cookies": harvested_cookies, "user_agent": ua_val}
 
             if resolved:
                 ua_val = ""
@@ -1092,7 +1279,7 @@ class BrowserSolverDaemon:
                     level="INFO",
                     subsystem="engine:captcha",
                     message=f"{pfx}[CHALLENGE_SOLVED] Passed challenge on {url} in {dur:.1f}ms ({engine_name})"
-                           + (f" — direct URL captured" if captured_direct_url else ""),
+                           + (f" â€” direct URL captured" if captured_direct_url else ""),
                     context={
                         **t_ctx,
                         "url": url,
@@ -1106,16 +1293,29 @@ class BrowserSolverDaemon:
                     duration_ms=dur,
                     tier="engine",
                 )
+                final_html = ""
+                try:
+                    final_html = await page.content()
+                except Exception:
+                    pass
+                final_page_url = page.url or url
+                if not captured_direct_url and final_page_url:
+                    try:
+                        stashed_warm = await self._stash_warm_tab(final_page_url, route_http.active_proxy(), ctx, page)
+                    except Exception:
+                        stashed_warm = False
                 return {
                     "success": True,
                     "engine": engine_name,
                     "cookies": harvested_cookies,
                     "user_agent": ua_val,
                     "title": final_title,
-                    "url": page.url,
+                    "url": final_page_url,
+                    "html": final_html,
                     "turnstile_token": turnstile_token,
                     "direct_url": captured_direct_url,
                     "duration_ms": dur,
+                    "warm_tab_stashed": stashed_warm,
                     "timer": {
                         "detected": timer_detected,
                         "seconds": timer_initial_seconds,
@@ -1144,14 +1344,15 @@ class BrowserSolverDaemon:
                 }
 
         finally:
-            try:
-                await page.close()
-            except Exception:
-                pass
-            try:
-                await ctx.close()
-            except Exception:
-                pass
+            if not stashed_warm:
+                try:
+                    await page.close()
+                except Exception:
+                    pass
+                try:
+                    await ctx.close()
+                except Exception:
+                    pass
             self._last_used = time.time()
 
     async def _execute_solve_on_actor(
@@ -1163,6 +1364,9 @@ class BrowserSolverDaemon:
         completion_mode: str = "direct_or_token_wait",
     ) -> dict[str, Any]:
         """Actor thread execution hook for challenge resolution."""
+        from . import fileditch_page
+        if fileditch_page.handles(url):
+            return await fileditch_page.solve(self, url, timeout_seconds, initial_cookies, task_id)
         return await self._async_execute_solve(
             url, timeout_seconds, initial_cookies, task_id, completion_mode,
         )
@@ -1270,15 +1474,23 @@ class BrowserSolverDaemon:
         future = concurrent.futures.Future()
         trace_identity = critical_trace.current_identity()
         critical_trace.mark("solver.submitted", event="state", resource="solver_lane")
-        asyncio.run_coroutine_threadsafe(
+        job = asyncio.run_coroutine_threadsafe(
             self._dispatch_solve(
                 url, timeout_seconds, initial_cookies, task_id, completion_mode,
                 future, trace_identity, route_proxy,
             ),
             self._loop,
         )
+
+        def _on_stop(stopped: concurrent.futures.Future) -> None:
+            if stopped.cancelled() and not future.done():
+                future.set_result({"success": False, "cancelled": True, "engine": self._active_engine or "actor_queue",
+                                   "error": "The download was stopped"})
+
+        job.add_done_callback(_on_stop)
         try:
-            return future.result(timeout=timeout_seconds + 15.0)
+            with self._job(task_id, job):
+                return future.result(timeout=timeout_seconds + 15.0)
         except concurrent.futures.TimeoutError:
             return {
                 "success": False,
@@ -1297,9 +1509,10 @@ class BrowserSolverDaemon:
         """Asynchronously await challenge resolution from the pinned actor queue."""
         self._ensure_actor_started()
         loop = asyncio.get_running_loop()
-        # run_in_executor does not carry context, so the route goes explicitly.
+        # run_in_executor does not carry context: the copy brings the route's id, the proxy goes explicitly.
         return await loop.run_in_executor(
             None,
+            contextvars.copy_context().run,
             self.solve_challenge_sync,
             url,
             timeout_seconds,
@@ -1316,6 +1529,8 @@ class BrowserSolverDaemon:
         initial_cookies: list[dict[str, Any]] | None = None,
         http_credentials: dict[str, str] | None = None,
         button_hint: dict[str, Any] | None = None,
+        referer: str = "",
+        disable_adblock: bool = False,
     ) -> dict[str, Any]:
         """Click through from `url` to the file it leads to (see button_follower)."""
         route_proxy = route_http.active_proxy()  # captured here, where the caller's route is bound
@@ -1329,11 +1544,15 @@ class BrowserSolverDaemon:
                 initial_cookies=initial_cookies,
                 http_credentials=http_credentials,
                 button_hint=button_hint,
+                referer=referer,
+                disable_adblock=disable_adblock,
             ),
             self._loop,
         )
         try:
-            return future.result(timeout=timeout_seconds)
+            from .live_challenge import result_within
+            with self._job(critical_trace.current_identity().task_id, future):
+                return result_within(future, timeout_seconds)
         except concurrent.futures.TimeoutError:
             future.cancel()
             telemetry_bus.record(
@@ -1353,59 +1572,148 @@ class BrowserSolverDaemon:
         initial_cookies: list[dict[str, Any]] | None = None,
         http_credentials: dict[str, str] | None = None,
         button_hint: dict[str, Any] | None = None,
+        referer: str = "",
+        disable_adblock: bool = False,
     ) -> dict[str, Any]:
         self._active_solves += 1
         try:
-            return await self._follow_in_browser(url, route_proxy, initial_cookies, http_credentials, button_hint)
+            return await self._follow_in_browser(
+                url, route_proxy, initial_cookies, http_credentials, button_hint, referer,
+                disable_adblock=disable_adblock,
+            )
         finally:
             self._active_solves -= 1
             self._last_used = time.time()
 
     async def _follow_in_browser(
         self, url: str, route_proxy: str | None, initial_cookies: list[dict[str, Any]] | None,
-        http_credentials: dict[str, str] | None, button_hint: dict[str, Any] | None,
+        http_credentials: dict[str, str] | None, button_hint: dict[str, Any] | None, referer: str = "",
+        *, disable_adblock: bool = False,
     ) -> dict[str, Any]:
         from .button_follower import follow
         from .host_capability import host_capability_cache
         route_http.bind_task_route(route_proxy)
-        cap = host_capability_cache.get(url)
-        if cap and cap.preferred_engine == "camoufox":
-            try:
-                browser, _engine = await self._ensure_camoufox_browser()
-            except Exception as exc:
-                telemetry_bus.record(
-                    level="INFO",
-                    subsystem="engine:button_follower",
-                    message=f"[FOLLOW_FALLBACK] Camoufox preferred for {cap.host} but unavailable ({exc}); using primary",
-                    tier="engine",
-                )
-                browser, _engine = await self._ensure_browser()
+        reused = None if disable_adblock else await self._pop_warm_tab(url, route_proxy)
+        if reused is not None:
+            ctx, page = reused
+            already_loaded = True
         else:
-            browser, _engine = await self._ensure_browser()
-        ctx_kwargs: dict[str, Any] = {
-            "viewport": {"width": 1280, "height": 900},
-            "accept_downloads": True,
-            "proxy": route_http.playwright_proxy(),
-        }
-        if http_credentials:
-            ctx_kwargs["http_credentials"] = http_credentials
-        ctx = await browser.new_context(**ctx_kwargs)
-        try:
+            already_loaded = False
+            cap = host_capability_cache.get(url)
+            if cap and cap.preferred_engine == "camoufox":
+                try:
+                    browser, _engine = await self._ensure_camoufox_browser()
+                except Exception as exc:
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:button_follower",
+                        message=f"[FOLLOW_FALLBACK] Camoufox preferred for {cap.host} but unavailable ({exc}); using primary",
+                        tier="engine",
+                    )
+                    browser, _engine = await self._ensure_browser()
+            else:
+                browser, _engine = await self._ensure_browser()
+            ctx_kwargs: dict[str, Any] = {
+                "viewport": {"width": 1280, "height": 900},
+                "accept_downloads": True,
+                "proxy": route_http.playwright_proxy(),
+            }
+            if http_credentials:
+                ctx_kwargs["http_credentials"] = http_credentials
+            ctx = await browser.new_context(**ctx_kwargs)
             if initial_cookies:
                 try:
                     await ctx.add_cookies(initial_cookies)
                 except Exception:
                     pass
             page = await ctx.new_page()
-            blocker = _ad_blocker()
+        follow_result: dict[str, Any] | None = None
+        try:
+            blocker = None if disable_adblock else _ad_blocker()
             try:
                 from .plugins import PluginRegistry
                 _plugins = PluginRegistry()
             except Exception:
                 _plugins = None
-            return (await follow(page, url, blocker, button_hint=button_hint, plugins=_plugins)).to_dict()
+            follow_result = (await follow(
+                page, url, blocker, button_hint=button_hint, plugins=_plugins,
+                referer=referer, already_loaded=already_loaded,
+            )).to_dict()
+            return follow_result
         finally:
-            await ctx.close()
+            # H12: Guaranteed cookie sync-back to clearance_cache from active tab + direct/final target hosts.
+            try:
+                active_page = ctx.pages[-1] if getattr(ctx, "pages", None) else page
+                ctx_cookies = await ctx.cookies()
+                if ctx_cookies:
+                    ua_now = ""
+                    try:
+                        ua_now = str(await active_page.evaluate("() => navigator.userAgent") or "")
+                    except Exception:
+                        try:
+                            ua_now = str(await page.evaluate("() => navigator.userAgent") or "")
+                        except Exception:
+                            pass
+                    candidate_urls: list[str] = []
+                    for u in (
+                        (follow_result or {}).get("direct_url"),
+                        (follow_result or {}).get("final_url"),
+                        getattr(active_page, "url", ""),
+                        getattr(page, "url", ""),
+                        url,
+                    ):
+                        su = str(u or "").strip()
+                        if su.startswith(("http://", "https://")) and su not in candidate_urls:
+                            candidate_urls.append(su)
+                    seen_hosts: set[str] = set()
+                    for target_u in candidate_urls:
+                        host = (urllib.parse.urlsplit(target_u).hostname or "").lower()
+                        if not host or host in seen_hosts:
+                            continue
+                        seen_hosts.add(host)
+                        jar = {}
+                        for c in ctx_cookies:
+                            name = str(c.get("name") or "")
+                            val = c.get("value")
+                            if not name or val is None:
+                                continue
+                            cdom = str(c.get("domain") or "").lstrip(".").lower()
+                            if not cdom or host == cdom or host.endswith("." + cdom):
+                                jar[name] = str(val)
+                        if jar:
+                            clearance_cache.set_clearance(target_u, jar, user_agent=ua_now)
+            except Exception:
+                pass
+            try:
+                await ctx.close()
+            except Exception:
+                pass
+
+    def start_visit(self, visit: Any, *, cookies: list[dict[str, Any]] | None = None,
+                    viewport: dict[str, int] | None = None) -> concurrent.futures.Future:
+        """Run `visit(context, blocker)` in a private browser context on the caller's route, for as long as it takes."""
+        route_proxy = route_http.active_proxy()
+        self._ensure_actor_started()
+        if not self._loop or not self._loop.is_running():
+            raise RuntimeError("BrowserSolver actor event loop is not running")
+
+        async def work() -> None:
+            route_http.bind_task_route(route_proxy)
+            self._active_solves += 1
+            try:
+                browser, _engine = await self._ensure_browser()
+                context = await browser.new_context(viewport=viewport, accept_downloads=True, proxy=route_http.playwright_proxy())
+                try:
+                    if cookies:
+                        await context.add_cookies(cookies)
+                    await visit(context, _ad_blocker())
+                finally:
+                    await context.close()
+            finally:
+                self._active_solves -= 1
+                self._last_used = time.time()
+
+        return asyncio.run_coroutine_threadsafe(work(), self._loop)
 
     async def _ensure_camoufox_browser(self, task_id: str | None = None) -> tuple[Any, str]:
         if self._camoufox_launch.locked():
@@ -1450,6 +1758,73 @@ class BrowserSolverDaemon:
         )
         return self._camoufox_browser, "camoufox"
 
+    def _try_rust_stealth_cdp_render(
+        self,
+        url: str,
+        route_proxy: str | None,
+        *,
+        timeout_seconds: float,
+        initial_cookies: list[dict[str, Any]] | None,
+        wait_seconds: float,
+    ) -> dict[str, Any] | None:
+        """Optional pure-Rust `stealth-cdp-render` fast path (eliminates Node/Patchright)."""
+        if os.getenv("MOSSDL_USE_RUST_STEALTH_CDP", "0") != "1":
+            return None
+        bin_name = "stealth-cdp-render.exe" if os.name == "nt" else "stealth-cdp-render"
+        repo_root = Path(__file__).resolve().parent.parent
+        candidates = [
+            repo_root / "src-tauri" / "target" / "release" / bin_name,
+            repo_root / "src-tauri" / "target" / "debug" / bin_name,
+        ]
+        exe = next((p for p in candidates if p.is_file()), None)
+        if exe is None:
+            return None
+        payload = {
+            "url": url,
+            "proxy": route_proxy,
+            "initial_cookies": list(initial_cookies or []),
+            "timeout_seconds": float(timeout_seconds),
+            "wait_seconds": float(wait_seconds),
+            "prune_assets": True,
+        }
+        try:
+            proc = subprocess.run(
+                [str(exe)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=max(15.0, float(timeout_seconds) + float(wait_seconds) + 10.0),
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            if proc.returncode != 0 or not proc.stdout.strip():
+                return None
+            data = json.loads(proc.stdout.strip().splitlines()[-1])
+            if not isinstance(data, dict) or not data.get("ok") or not data.get("html"):
+                return None
+            return {
+                "html": data["html"],
+                "status": 200,
+                "headers": {},
+                "final_url": data.get("final_url") or url,
+                "title": data.get("title") or "",
+                "engine": data.get("engine") or "clearcote:stealth-cdp",
+                "cookies": data.get("cookies") or {},
+                "user_agent": data.get("user_agent") or "",
+                "live_elements": [],
+                "network_media": [],
+            }
+        except Exception as exc:
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:solver",
+                tier="engine",
+                message=f"[STEALTH_CDP_FALLBACK] Falling back to Patchright: {exc}",
+                context={"url": url},
+            )
+            return None
+
     def render_page_sync(
         self,
         url: str,
@@ -1459,9 +1834,24 @@ class BrowserSolverDaemon:
         wait_seconds: float = 0.0,
         allow_media_embeds: bool = False,
         engine: str = "auto",
+        visit: Any | None = None,
+        referer: str = "",
     ) -> dict[str, Any]:
-        """Render a JS/bot-protected page using Clearcote (default) or Camoufox ('camoufox')."""
+        """Render a JS/bot-protected page using Clearcote (default) or Camoufox ('camoufox').
+
+        `visit` drives one site's page: `prepare(page)` before it loads, `finish(page)` in place of the usual waits.
+        """
         route_proxy = route_http.active_proxy()
+        if visit is None and http_credentials is None and not allow_media_embeds and engine != "camoufox":
+            rust_rendered = self._try_rust_stealth_cdp_render(
+                url,
+                route_proxy,
+                timeout_seconds=timeout_seconds,
+                initial_cookies=initial_cookies,
+                wait_seconds=wait_seconds,
+            )
+            if rust_rendered is not None:
+                return rust_rendered
         self._ensure_actor_started()
         if not self._loop or not self._loop.is_running():
             raise RuntimeError("BrowserSolver actor event loop is not running")
@@ -1475,6 +1865,8 @@ class BrowserSolverDaemon:
                 wait_seconds=wait_seconds,
                 allow_media_embeds=allow_media_embeds,
                 engine=engine,
+                visit=visit,
+                referer=referer,
             ),
             self._loop,
         )
@@ -1496,6 +1888,8 @@ class BrowserSolverDaemon:
         wait_seconds: float = 0.0,
         allow_media_embeds: bool = False,
         engine: str = "auto",
+        visit: Any | None = None,
+        referer: str = "",
     ) -> dict[str, Any]:
         from .dom_cleaner import is_ad_domain, is_solver_blocked_embed
 
@@ -1520,6 +1914,34 @@ class BrowserSolverDaemon:
                 except Exception:
                     pass
             page = await ctx.new_page()
+
+            # H8 (browser-use MIT): auto-dismiss blocking JS dialogs and record main-frame
+            # navigation failures so alert()/beforeunload never stalls and chrome-error:// has a real cause.
+            dialog_messages: list[str] = []
+            nav_failure_text: str = ""
+
+            def _on_dialog(dlg: Any) -> None:
+                try:
+                    dialog_messages.append(str(getattr(dlg, "message", "") or "")[:160])
+                except Exception:
+                    pass
+                asyncio.ensure_future(dlg.dismiss())
+
+            def _on_request_failed(req: Any) -> None:
+                nonlocal nav_failure_text
+                try:
+                    if getattr(req, "is_navigation_request", lambda: False)() and getattr(req, "frame", None) == page.main_frame:
+                        failure = getattr(req, "failure", None)
+                        if failure:
+                            nav_failure_text = str(failure)[:200]
+                except Exception:
+                    pass
+
+            try:
+                page.on("dialog", _on_dialog)
+                page.on("requestfailed", _on_request_failed)
+            except Exception:
+                pass
 
             blocker = _ad_blocker()
             check_list = list_verdicts(page, blocker, url) if blocker is not None else None
@@ -1568,7 +1990,12 @@ class BrowserSolverDaemon:
 
             page.on("download", _on_download)
 
+            may_send = route_http.request_check()
+
             async def _filter_route(route: Any) -> None:
+                if not await may_send():
+                    await route.abort()
+                    return
                 req_url = route.request.url
                 if is_ad_domain(req_url):
                     await route.abort()
@@ -1582,10 +2009,15 @@ class BrowserSolverDaemon:
                 await route.continue_()
 
             await page.route("**/*", _filter_route)
+            if visit is not None:
+                await visit.prepare(page)
             try:
-                response = await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000))
+                response = await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000),
+                                           **({"referer": referer} if referer else {}))
             except Exception as nav_exc:
                 if "download is starting" not in str(nav_exc).lower():
+                    if nav_failure_text and nav_failure_text not in str(nav_exc):
+                        raise RuntimeError(f"{nav_exc} ({nav_failure_text})") from nav_exc
                     raise
                 cookies_dict: dict[str, str] = {}
                 user_agent = ""
@@ -1615,12 +2047,28 @@ class BrowserSolverDaemon:
                     last_nav_headers = dict(response.headers or {})
                 except Exception:
                     pass
-            try:
-                await page.wait_for_load_state("networkidle", timeout=4000)
-            except Exception:
-                pass
-            if wait_seconds > 0:
-                await asyncio.sleep(min(wait_seconds, 45.0))
+            if visit is not None:
+                await visit.finish(page)
+            else:
+                from .late_content import (
+                    POST_GATE_STABILITY_MAX_WAIT,
+                    wait_for_late_content,
+                    wait_for_link_stability,
+                )
+                pre_wait_url = str(getattr(page, "url", "") or "")
+                try:
+                    await wait_for_link_stability(page)
+                except Exception:
+                    pass
+                if wait_seconds > 0:
+                    await asyncio.sleep(min(wait_seconds, 45.0))
+                late_waited = await wait_for_late_content(page)
+                post_wait_url = str(getattr(page, "url", "") or "")
+                if late_waited > 0 or (pre_wait_url and post_wait_url and post_wait_url != pre_wait_url):
+                    try:
+                        await wait_for_link_stability(page, max_wait=POST_GATE_STABILITY_MAX_WAIT)
+                    except Exception:
+                        pass
 
             # Gentle scroll pass triggers IntersectionObserver lazy-loaded galleries/media.
             live_elements: list[dict[str, Any]] = []
@@ -1631,6 +2079,74 @@ class BrowserSolverDaemon:
                 extracted_live = await page.evaluate(LIVE_DOM_EXTRACTOR_JS)
                 if isinstance(extracted_live, list):
                     live_elements = extracted_live
+                # Also extract interactive download buttons/links from non-ad child iframes
+                # (including nested cross-origin mirror/countdown widgets).
+                frame_extract_js = r"""() => {
+                  const out = [];
+                  const seen = new Set();
+                  const abs = (raw) => { try { return raw ? new URL(raw, document.baseURI).href : ''; } catch { return ''; } };
+                  const els = document.querySelectorAll('a[href], button, input[type=submit], input[type=button], [role=button]');
+                  for (const el of els) {
+                    const tag = (el.tagName || '').toLowerCase();
+                    const text = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+                    if (!text) continue;
+                    const form = el.closest ? el.closest('form') : null;
+                    const isBtn = tag !== 'a';
+                    const url = isBtn ? (form ? abs(form.getAttribute('action') || '') : '') : abs(el.getAttribute('href') || '');
+                    const method = isBtn && form ? (form.getAttribute('method') || 'GET').toUpperCase() : 'GET';
+                    const formData = {};
+                    if (isBtn && form) {
+                      for (const inp of form.querySelectorAll('input[name], select[name], textarea[name]')) {
+                        const t = (inp.type || '').toLowerCase();
+                        if ((t === 'checkbox' || t === 'radio') && !inp.checked) continue;
+                        if (t === 'submit' || t === 'button' || t === 'image' || t === 'reset') continue;
+                        if (inp.name) formData[inp.name] = inp.value || '';
+                      }
+                    }
+                    const key = tag + '|' + (el.id || '') + '|' + text + '|' + url;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    out.push({
+                      kind: isBtn ? 'button' : 'link',
+                      url,
+                      method,
+                      form_data: Object.keys(formData).length ? formData : null,
+                      text,
+                      id: el.id || '',
+                      classes: [...(el.classList || [])],
+                      in_frame: true,
+                      disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
+                    });
+                  }
+                  return out;
+                }"""
+                main_frame = getattr(page, "main_frame", None)
+                child_frames = [
+                    f for f in getattr(page, "frames", [])
+                    if f != main_frame and str(getattr(f, "url", "") or "").startswith(("http://", "https://"))
+                    and not is_ad_domain(str(getattr(f, "url", "") or ""))
+                ]
+                if child_frames:
+                    # Brief settle for short iframe readiness countdowns (e.g. 1s mirror slots)
+                    # when a child frame currently shows a disabled button.
+                    for _wait_round in range(4):
+                        any_disabled = False
+                        frame_items: list[dict[str, Any]] = []
+                        for cf in child_frames[:6]:
+                            try:
+                                items = await cf.evaluate(frame_extract_js)
+                                if isinstance(items, list):
+                                    for it in items:
+                                        if it.get("disabled"):
+                                            any_disabled = True
+                                        else:
+                                            frame_items.append(it)
+                            except Exception:
+                                continue
+                        if not any_disabled or _wait_round == 3:
+                            live_elements.extend(frame_items)
+                            break
+                        await asyncio.sleep(0.45)
             except Exception:
                 pass
 
@@ -1655,6 +2171,23 @@ class BrowserSolverDaemon:
             except Exception:
                 pass
 
+            if captured_download.get("url"):
+                dl_url = captured_download["url"]
+                return {
+                    "is_direct_download": True,
+                    "download_url": dl_url,
+                    "suggested_filename": captured_download.get("suggested_filename") or "",
+                    "headers": last_nav_headers,
+                    "cookies": cookies_dict,
+                    "user_agent": user_agent,
+                    "engine": engine_name,
+                    "final_url": dl_url,
+                    "status": last_nav_status,
+                }
+
+            if final_url.startswith("chrome-error://") and nav_failure_text:
+                last_nav_status = 0
+
             return {
                 "html": html,
                 "status": last_nav_status,
@@ -1666,6 +2199,8 @@ class BrowserSolverDaemon:
                 "user_agent": user_agent,
                 "live_elements": live_elements,
                 "network_media": network_media,
+                "nav_failure": nav_failure_text,
+                "dialogs_dismissed": len(dialog_messages),
             }
         finally:
             self._active_solves = max(0, self._active_solves - 1)

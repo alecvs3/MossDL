@@ -86,12 +86,14 @@ class ClearanceCache:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._cache: dict[str, DomainClearance] = {}
+        self._quarantined: dict[str, float] = {}
 
     def set_clearance(self, url_or_domain: str, cookies: dict[str, str], user_agent: str, ttl: float = 7200.0) -> None:
         domain = self._normalize_domain(url_or_domain)
         if not domain:
             return
         with self._lock:
+            self._quarantined.pop(domain, None)
             self._cache[domain] = DomainClearance(
                 hostname=domain,
                 cookies=dict(cookies),
@@ -134,9 +136,30 @@ class ClearanceCache:
                 self._cache.pop(entry.hostname, None)
             return None
 
+    def find_subdomain_clearance(self, url_or_domain: str, user_agent: str | None = None) -> Optional[DomainClearance]:
+        """Match exact, parent, or subdomain clearance (e.g. download.megaup.net for megaup.net)."""
+        direct = self.get_clearance(url_or_domain, user_agent=user_agent)
+        if direct is not None:
+            return direct
+        from .challenge_artifacts import reuse_decision
+        domain = self._normalize_domain(url_or_domain)
+        if not domain:
+            return None
+        suffix = "." + domain
+        with self._lock:
+            candidates = [e for d, e in self._cache.items() if d.endswith(suffix) and e.is_valid()]
+        candidates.sort(key=lambda e: e.created_at, reverse=True)
+        for entry in candidates:
+            ok, _ = reuse_decision({"route": entry.route, "user_agent": entry.user_agent},
+                                   {"route": _current_route(), "user_agent": user_agent})
+            if ok:
+                return entry
+        return None
+
     def clear(self) -> None:
         with self._lock:
             self._cache.clear()
+            self._quarantined.clear()
 
     def quarantine(self, url_or_domain: str) -> None:
         """Drop the domain's clearance after the site rejected an answer that used it."""
@@ -145,10 +168,35 @@ class ClearanceCache:
             dropped = [d for d in self._cache if d == domain or d.endswith("." + domain) or domain.endswith("." + d)]
             for d in dropped:
                 del self._cache[d]
+            if domain:
+                self._quarantined[domain] = time.time()
         if dropped:
             telemetry_bus.record(level="WARN", subsystem="engine:http_client",
                                  message=f"[CLEARANCE_QUARANTINED] {domain}: rejected by the site",
                                  context={"domain": domain, "dropped": dropped}, tier="engine")
+
+    def evict_cookie(self, url_or_domain: str, cookie_name: str = "__cf_bm") -> bool:
+        """H14: Evict a stale single cookie (e.g. `__cf_bm` on `cf-mitigated: challenge`)
+        while preserving valid long-lived clearance cookies like `cf_clearance`."""
+        domain = self._normalize_domain(url_or_domain)
+        if not domain or not cookie_name:
+            return False
+        removed_from: list[str] = []
+        with self._lock:
+            for d, entry in list(self._cache.items()):
+                if d == domain or d.endswith("." + domain) or domain.endswith("." + d):
+                    if cookie_name in entry.cookies:
+                        entry.cookies.pop(cookie_name, None)
+                        removed_from.append(d)
+        if removed_from:
+            telemetry_bus.record(
+                level="INFO",
+                subsystem="engine:http_client",
+                message=f"[CLEARANCE_COOKIE_EVICTED] evicted '{cookie_name}' for {domain}",
+                context={"domain": domain, "cookie": cookie_name, "entries": removed_from},
+                tier="engine",
+            )
+        return bool(removed_from)
 
     @staticmethod
     def _normalize_domain(url_or_domain: str) -> str:
@@ -288,6 +336,11 @@ def close_sessions() -> None:
             pass
 
 
+def _header_pairs(headers: Any) -> list[tuple[str, str]]:
+    """Every header as it was sent, repeated ones included."""
+    return list(headers.multi_items() if hasattr(headers, "multi_items") else headers.items())
+
+
 class HttpResponseAdapter:
     """
     Adapter mimicking urllib.response / http.client response for seamless
@@ -349,8 +402,9 @@ class HttpStreamAdapter:
 
         self.headers = HTTPMessage()
         raw_headers = getattr(raw_resp, "headers", {})
-        for k, v in raw_headers.items():
-            self.headers[k] = v
+        # items() joins repeated headers into one, which loses every Set-Cookie but the first.
+        for k, v in _header_pairs(raw_headers):
+            self.headers.add_header(str(k), str(v))
         observation = response_observation(
             status=self.status, headers=raw_headers, final_url=url,
         )
@@ -423,6 +477,8 @@ def request(
     proxies = route_http.curl_proxies(proxy)
     req_headers = dict(headers or {})
     req_cookies = dict(cookies or {})
+    # The caller's own Cookie header wins: a site given two values for one name may read the stale one.
+    given = {pair.partition("=")[0].strip() for k, v in req_headers.items() if k.lower() == "cookie" for pair in str(v).split(";")} - {""}
 
     clearance_hit = False
     if use_clearance:
@@ -430,7 +486,7 @@ def request(
         if domain_clearance:
             clearance_hit = True
             for ck, cv in domain_clearance.cookies.items():
-                if ck not in req_cookies:
+                if ck not in req_cookies and ck not in given:
                     req_cookies[ck] = cv
             if domain_clearance.user_agent and "User-Agent" not in req_headers:
                 req_headers["User-Agent"] = domain_clearance.user_agent
@@ -443,6 +499,9 @@ def request(
             if session is None:
                 raise RuntimeError("curl_cffi session unavailable")
             exec_session = _new_stream_session(impersonate, session) if stream else session
+            if stream:
+                for name in given:
+                    exec_session.cookies.delete(name)
             resp = exec_session.request(
                 method=method,
                 url=url,
@@ -486,20 +545,13 @@ def request(
                         prior = clearance_cache.get_clearance(url)
                         merged = dict(prior.cookies) if prior else {}
                         merged["cf_clearance"] = m.group(1)
-                        clearance_cache.set_clearance(
-                            url,
-                            merged,
-                            user_agent=req_headers.get("User-Agent", ""),
-                        )
+                        effective_ua = req_headers.get("User-Agent") or (prior.user_agent if prior else "")
+                        if effective_ua:
+                            clearance_cache.set_clearance(url, merged, user_agent=effective_ua)
 
             if stream:
                 return HttpStreamAdapter(resp, resp.url or url)
-            raw_headers = (
-                list(resp.headers.multi_items())
-                if hasattr(resp.headers, "multi_items")
-                else dict(resp.headers)
-            )
-            return HttpResponseAdapter(resp.content, resp.status_code, resp.url or url, raw_headers)
+            return HttpResponseAdapter(resp.content, resp.status_code, resp.url or url, _header_pairs(resp.headers))
 
         except Exception as exc:
             telemetry_bus.record(

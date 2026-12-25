@@ -4,7 +4,8 @@
 //! us its limit. Two such refusals set a cap, which later transfers start at
 //! instead of rediscovering it; the cap is forgotten after `DECAY`, and raised
 //! as soon as more connections than it allows are seen receiving at once.
-//! Without refusals nothing is capped. Only connection-limit style answers
+//! Without refusals only `SHARED_LIMIT` applies, split between the transfers
+//! running on the host. Only connection-limit style answers
 //! teach: an expired link or a login wall (403/401) says nothing about how
 //! many connections are welcome.
 use super::range_budget::Scope;
@@ -14,6 +15,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
+/// Connections all transfers to one host may hold together: four files at the
+/// default eight each. Half of this made four files take twice as long on
+/// hosts that limit the speed of each connection.
+pub const SHARED_LIMIT: usize = 32;
 /// Refusals needed before a cap applies; one can be a hiccup.
 const NEEDED: usize = 2;
 /// How long a cap lasts without being confirmed.
@@ -294,6 +299,22 @@ impl Link {
         })
     }
 
+    /// This transfer's share of `limit` connections to the host. It grows as
+    /// other transfers finish.
+    pub fn share(&self, limit: usize) -> usize {
+        self.with(|host| limit.div_ceil(host.transfers.max(1)).max(1))
+    }
+
+    /// One more connection for a transfer already holding `own`, within the
+    /// host's learned cap, its shared `limit` and this transfer's share of it.
+    pub fn open_extra(&self, own: usize, limit: usize) -> Option<Connection> {
+        let share = self.share(limit);
+        if own >= share || self.with(|host| host.live) >= limit {
+            return None;
+        }
+        self.open(false)
+    }
+
     fn opened(&self, host: &mut Host) -> Connection {
         host.live += 1;
         Connection { link: self.clone(), hung_up: AtomicBool::new(false) }
@@ -515,6 +536,21 @@ mod tests {
         }
         assert_eq!(a.active_transfers(), 0);
         assert!(hosts.state.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn transfers_share_a_hosts_connections_and_inherit_them_when_one_finishes() {
+        let hosts = Arc::new(Hosts::default());
+        let link = link(&hosts, "https://files.example/a");
+        let mut guards: Vec<_> = (0..4).map(|_| link.enter_transfer()).collect();
+        assert_eq!(link.share(16), 4);
+        let mut open: Vec<_> = (0..4).map(|_| link.open(true).unwrap()).collect();
+        assert!(link.open_extra(4, 16).is_none(), "its share is used");
+        open.extend((1..4).map(|own| link.open_extra(own, 16).unwrap()));
+        guards.truncate(2);
+        assert_eq!(link.share(16), 8);
+        open.push(link.open_extra(4, 16).expect("a finished transfer's connections are free"));
+        assert!(link.open_extra(1, open.len()).is_none(), "the host's limit holds");
     }
 
     #[test]

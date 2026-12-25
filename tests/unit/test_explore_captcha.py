@@ -41,6 +41,23 @@ class ExploreCaptchaTests(unittest.TestCase):
                 self.assertIs(self.attempt(self.gate), self.gate)
         self.solver.solve.assert_not_called()
 
+    def test_a_search_solves_three_sites_once_each_and_no_more(self):
+        from engine.explore_request import SolveBudget
+        budget, solved = SolveBudget(), []
+        for host in ("a", "a", "b", "c", "d"):
+            url = f"https://{host}.test/file"
+            action = Mock(side_effect=[self.gate, {"gated": False}])
+            result = run_with_verification(self.service, url, ExploreAuth(), action, budget)
+            solved.append(not result["gated"])
+        self.assertEqual(solved, [True, False, True, True, False])
+
+    def test_a_solver_that_is_off_uses_none_of_the_budget(self):
+        from engine.explore_request import SolveBudget
+        self.prefs["captchaAutoSolve"] = False
+        budget = SolveBudget()
+        run_with_verification(self.service, self.url, ExploreAuth(), Mock(return_value=self.gate), budget)
+        self.assertEqual(budget.hosts, set())
+
     def test_host_skip_and_non_captcha_pages(self):
         for kind in (None, "login_gate", "countdown_gate", "monetized_ad_gate"):
             result = {"gate_type": kind}

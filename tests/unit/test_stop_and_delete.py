@@ -70,10 +70,9 @@ class StopAndDeleteTests(unittest.TestCase):
             pkg_dir / "DeleteMe.part01.rar.part.ranges.json",
             pkg_dir / "DeleteMe.part01.rar.part.ranges.json.tmp",
             pkg_dir / "DeleteMe.part01.rar.ranges.json",
-            pkg_dir / "DeleteMe.part01.rar.meta",
-            pkg_dir / "DeleteMe.part01.rar.tmp",
         ]
         final_file.write_bytes(b"final-data")
+        self.service.store.record_task_file(t.id, str(final_file), created=True)
         for cf in cache_files:
             cf.write_bytes(b"cache")
 

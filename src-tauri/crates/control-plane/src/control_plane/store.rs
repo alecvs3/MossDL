@@ -2,10 +2,13 @@
 
 #[path = "direct_store.rs"]
 mod direct_store;
+#[path = "engine_exit.rs"]
+mod engine_exit;
 
 use super::dev_log::DevLogSink;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -47,6 +50,9 @@ const PUBLIC_BROWSER_CONTEXT_KEYS: &[&str] = &[
     "account_ref",
     "page_url",
     "diagnostic_resolution_only",
+    "package_kind",
+    "package_name",
+    "collection_subtype",
 ];
 
 const ACCOUNT_SECRET_KEYS: &[&str] = &[
@@ -68,6 +74,23 @@ pub enum SchemaStatus {
     Ready { version: i64 },
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LiveProgress {
+    pub attempt: i64,
+    pub bytes: Option<u64>,
+    pub total: Option<u64>,
+    pub speed_bps: f64,
+}
+
+#[derive(Default)]
+struct ExternalRevTracker {
+    db_ver: Option<i64>,
+    tasks_fp: (i64, i64, i64),
+    links_fp: (i64, i64),
+    synced_tasks_rev: u64,
+    synced_links_rev: u64,
+}
+
 pub struct RustTaskStore {
     path: PathBuf,
     data_dir: PathBuf,
@@ -75,6 +98,24 @@ pub struct RustTaskStore {
     tasks_rev: AtomicU64,
     links_rev: AtomicU64,
     dev_log: OnceLock<Arc<DevLogSink>>,
+    live_progress_rev: AtomicU64,
+    pub(crate) live_progress: Mutex<HashMap<String, LiveProgress>>,
+    ext_rev: Mutex<ExternalRevTracker>,
+}
+
+/// A page can send links without being asked, so the list has a limit.
+const MAX_WAITING_CNL_LINKS: usize = 5000;
+
+/// A Click'N'Load row keeps its batch details as JSON; people see "Package (site)", never passwords.
+/// Older rows also used the package as every file's title, which is dropped. Same as `linkgrabber.py`.
+fn link_label(context: Option<String>, title: Option<String>) -> (Option<String>, Option<String>) {
+    let batch = context.as_deref().filter(|c| c.starts_with('{')).and_then(|c| serde_json::from_str::<Value>(c).ok());
+    let Some(batch) = batch.filter(|b| b.get("package").is_some()) else { return (context, title) };
+    let site = batch["origin"].as_str().or(batch["source_url"].as_str()).unwrap_or("Click'N'Load");
+    match batch["package"].as_str() {
+        Some(package) => (Some(format!("{package} ({site})")), title.filter(|t| t != package)),
+        None => (Some(site.to_owned()), title),
+    }
 }
 
 impl RustTaskStore {
@@ -112,13 +153,52 @@ impl RustTaskStore {
         if bak.exists() {
             return Ok(Some(bak));
         }
-        std::fs::copy(src, &bak)
+        // Not a file copy: recent changes may still be in the -wal file next to it.
+        let partial = src.with_file_name(format!("{stem}.schema-v{from_version}.bak.tmp"));
+        let _ = std::fs::remove_file(&partial);
+        Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|conn| conn.execute("VACUUM INTO ?1", [partial.to_string_lossy()]))
+            .map_err(|e| e.to_string())
+            .and_then(|_| std::fs::rename(&partial, &bak).map_err(|e| e.to_string()))
             .map_err(|e| format!("failed to snapshot {} -> {}: {e}", src.display(), bak.display()))?;
         Ok(Some(bak))
     }
 
+    /// Called under the instance lock. Recheck the schema before initializing an empty database.
+    pub(super) fn open_or_bootstrap(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create db dir {}: {e}", parent.display()))?;
+        }
+        let store = Self::open(path)?;
+        {
+            let mut conn = store.conn.lock().map_err(|_| "store poisoned")?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if version == 0 {
+                let empty: bool = tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                if !empty {
+                    return Err("unversioned store requires migration".into());
+                }
+                tx.execute_batch(include_str!("../../../../../engine/schema.sql"))
+                    .map_err(|e| format!("create schema: {e}"))?;
+                tx.execute("INSERT INTO queues(id,name,created_at,updated_at) VALUES ('default','Default',?1,?1)",
+                    [now_secs()]).map_err(|e| e.to_string())?;
+                tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION).map_err(|e| e.to_string())?;
+            } else if version != CURRENT_SCHEMA_VERSION {
+                return Err(format!("store changed during startup: v{version}"));
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        Ok(store)
+    }
+
     /// Open a SQLite store with WAL, busy_timeout=5000, foreign_keys=ON,
-    /// in-memory temp_store, and a 16 MiB mmap_size.
+    /// in-memory temp_store, 64 MiB journal_size_limit, and mmap disabled for
+    /// safer I/O error handling on Windows and removable drives.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, String> {
         let path = db_path.as_ref().to_path_buf();
         let data_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
@@ -130,9 +210,21 @@ impl RustTaskStore {
              PRAGMA foreign_keys=ON;
              PRAGMA synchronous=NORMAL;
              PRAGMA temp_store=MEMORY;
-             PRAGMA mmap_size=16777216;",
+             PRAGMA journal_size_limit=67108864;
+             PRAGMA mmap_size=0;",
         )
         .map_err(|e| format!("failed to configure sqlite pragmas: {e}"))?;
+        // Upgrade legacy 3-column idx_tasks_queue to include created_at (eliminates temp B-tree sort).
+        let queue_idx_cols: usize = conn
+            .prepare("PRAGMA index_info(idx_tasks_queue)")
+            .and_then(|mut st| st.query_map([], |_| Ok(())).map(|it| it.count()))
+            .unwrap_or(0);
+        if queue_idx_cols > 0 && queue_idx_cols < 4 {
+            let _ = conn.execute_batch(
+                "DROP INDEX IF EXISTS idx_tasks_queue;
+                 CREATE INDEX IF NOT EXISTS idx_tasks_queue ON tasks(queue_id, priority DESC, queue_order, created_at);",
+            );
+        }
         Ok(Self {
             path,
             data_dir,
@@ -140,11 +232,29 @@ impl RustTaskStore {
             tasks_rev: AtomicU64::new(1),
             links_rev: AtomicU64::new(1),
             dev_log: OnceLock::new(),
+            live_progress_rev: AtomicU64::new(0),
+            live_progress: Mutex::new(HashMap::new()),
+            ext_rev: Mutex::new(ExternalRevTracker::default()),
         })
     }
 
     pub fn attach_dev_log(&self, sink: Arc<DevLogSink>) {
         let _ = self.dev_log.set(sink);
+    }
+
+    /// Run a fast O(pages) B-tree structural check (`PRAGMA quick_check(1)`).
+    /// Returns a damage-classified error string when corruption is detected so
+    /// startup can route directly into `db_rescue::rescue`.
+    pub fn quick_check(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "sqlite mutex poisoned".to_string())?;
+        let status: String = conn
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .map_err(|e| format!("sqlite quick_check failed: {e}"))?;
+        if status.eq_ignore_ascii_case("ok") {
+            Ok(())
+        } else {
+            Err(format!("database disk image is malformed (quick_check): {status}"))
+        }
     }
 
     fn record_db_timing(&self, op: &str, started: Instant, err: Option<&str>) {
@@ -190,6 +300,71 @@ impl RustTaskStore {
         self.links_rev.load(Ordering::Relaxed)
     }
 
+    pub fn live_progress_revision(&self) -> u64 {
+        self.live_progress_rev.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record_live_progress(
+        &self,
+        id: &str,
+        attempt: i64,
+        bytes: Option<u64>,
+        total: Option<u64>,
+        speed_bps: f64,
+    ) {
+        let mut map = self.live_progress.lock().unwrap_or_else(|p| p.into_inner());
+        if map.get(id).is_some_and(|existing| existing.attempt > attempt) {
+            return;
+        }
+        map.insert(
+            id.to_owned(),
+            LiveProgress {
+                attempt,
+                bytes,
+                total,
+                speed_bps,
+            },
+        );
+        self.live_progress_rev.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn clear_live_progress(&self, id: &str, attempt: i64) {
+        let mut map = self.live_progress.lock().unwrap_or_else(|p| p.into_inner());
+        if map.get(id).is_some_and(|existing| existing.attempt <= attempt) {
+            map.remove(id);
+            self.live_progress_rev.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn apply_live_overlay(&self, task: &mut Value) {
+        let Some(id) = task.get("id").and_then(Value::as_str) else {
+            return;
+        };
+        if task.get("state").and_then(Value::as_str) != Some("downloading") {
+            return;
+        }
+        let task_attempt = task.get("attempt_count").and_then(Value::as_i64).unwrap_or(0);
+        let live = {
+            let map = self.live_progress.lock().unwrap_or_else(|p| p.into_inner());
+            map.get(id).copied()
+        };
+        let Some(live) = live else {
+            return;
+        };
+        if live.attempt != task_attempt {
+            return;
+        }
+        if let Some(obj) = task.as_object_mut() {
+            if let Some(b) = live.bytes {
+                obj.insert("completed_bytes".into(), json!(b));
+            }
+            if let Some(t) = live.total {
+                obj.insert("size".into(), json!(t));
+            }
+            obj.insert("speed_bytes_per_second".into(), json!(live.speed_bps));
+        }
+    }
+
     pub fn schema_version(&self) -> Result<i64, String> {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         conn.query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -229,6 +404,55 @@ impl RustTaskStore {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         conn.query_row("PRAGMA data_version", [], |r| r.get(0))
             .map_err(|e| format!("PRAGMA data_version failed: {e}"))
+    }
+
+    /// Advance `tasks_rev` / `links_rev` only when an external SQLite connection
+    /// actually modified `tasks` or `link_grabber` (so unrelated writes like
+    /// settings or diagnostic logs never force a full task-list reload).
+    pub fn sync_external_revisions(&self) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let db_ver: i64 = conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .map_err(|e| format!("PRAGMA data_version failed: {e}"))?;
+        let mut tracker = self.ext_rev.lock().unwrap_or_else(|p| p.into_inner());
+        let cur_tasks_rev = self.tasks_rev.load(Ordering::Relaxed);
+        let cur_links_rev = self.links_rev.load(Ordering::Relaxed);
+        let external_changed = tracker.db_ver.is_some_and(|v| v != db_ver);
+        let need_tasks = tracker.db_ver.is_none() || external_changed || tracker.synced_tasks_rev != cur_tasks_rev;
+        let need_links = tracker.db_ver.is_none() || external_changed || tracker.synced_links_rev != cur_links_rev;
+        if !need_tasks && !need_links {
+            return Ok(db_ver);
+        }
+        if need_tasks {
+            let tasks_fp: (i64, i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(revision), 0), CAST(COALESCE(MAX(updated_at), 0.0) * 1000000 AS INTEGER) FROM tasks",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap_or((0, 0, 0));
+            if external_changed && tasks_fp != tracker.tasks_fp {
+                self.tasks_rev.fetch_add(1, Ordering::Relaxed);
+            }
+            tracker.tasks_fp = tasks_fp;
+            tracker.synced_tasks_rev = self.tasks_rev.load(Ordering::Relaxed);
+        }
+        if need_links {
+            let links_fp: (i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*), CAST(COALESCE(MAX(updated_at), 0.0) * 1000000 AS INTEGER) FROM link_grabber",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap_or((0, 0));
+            if external_changed && links_fp != tracker.links_fp {
+                self.links_rev.fetch_add(1, Ordering::Relaxed);
+            }
+            tracker.links_fp = links_fp;
+            tracker.synced_links_rev = self.links_rev.load(Ordering::Relaxed);
+        }
+        tracker.db_ver = Some(db_ver);
+        Ok(db_ver)
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<Value>, String> {
@@ -408,7 +632,15 @@ impl RustTaskStore {
             let rows = stmt
                 .query_map([], row_to_task_public)
                 .map_err(|e| format!("list_tasks query failed: {e}"))?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("list_tasks row error: {e}"))
+            let mut items = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("list_tasks row error: {e}"))?;
+            drop(stmt);
+            drop(conn);
+            for item in &mut items {
+                self.apply_live_overlay(item);
+            }
+            Ok(items)
         })();
         self.record_db_timing("list_tasks", started, res.as_ref().err().map(String::as_str));
         res
@@ -416,9 +648,15 @@ impl RustTaskStore {
 
     pub fn get_task(&self, task_id: &str) -> Result<Option<Value>, String> {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
-        conn.query_row("SELECT * FROM tasks WHERE id = ?1", [task_id], row_to_task_public)
+        let mut task = conn
+            .query_row("SELECT * FROM tasks WHERE id = ?1", [task_id], row_to_task_public)
             .optional()
-            .map_err(|e| format!("get_task({task_id}) failed: {e}"))
+            .map_err(|e| format!("get_task({task_id}) failed: {e}"))?;
+        drop(conn);
+        if let Some(ref mut t) = task {
+            self.apply_live_overlay(t);
+        }
+        Ok(task)
     }
 
     pub fn list_queues(&self) -> Result<Vec<Value>, String> {
@@ -499,14 +737,14 @@ impl RustTaskStore {
         let rows = stmt
             .query_map([], |r| {
                 let url: String = r.get(1)?;
-                let title: Option<String> = r.get(7)?;
+                let (context, title) = link_label(r.get(4)?, r.get(7)?);
                 let file_kind = classify_file_kind(&url, title.as_deref());
                 Ok(json!({
                     "id": r.get::<_, String>(0)?,
                     "url": url,
                     "normalized_url": r.get::<_, String>(2)?,
                     "source": r.get::<_, String>(3)?,
-                    "source_context": r.get::<_, Option<String>>(4)?,
+                    "source_context": context,
                     "state": r.get::<_, String>(5)?,
                     "provider_id": r.get::<_, Option<String>>(6)?,
                     "title": title,
@@ -594,6 +832,16 @@ impl RustTaskStore {
         Ok(None)
     }
 
+    /// An engine setting that is stored as plain true or false.
+    pub fn flag(&self, key: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned")?;
+        let raw: Option<String> = conn
+            .query_row("SELECT value_json FROM settings WHERE key=?1", [key], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(raw.as_deref() == Some("true"))
+    }
+
     pub fn count_active_non_direct_tasks(&self) -> Result<usize, String> {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         let count: i64 = conn
@@ -655,13 +903,15 @@ impl RustTaskStore {
         let rows = stmt
             .query_map(params![after_id, clamped], |r| {
                 let payload_json: String = r.get(3)?;
-                let payload = parse_json_or(&payload_json, json!({}));
+                let id = r.get::<_, i64>(0)?;
+                let task_id = r.get::<_, Option<String>>(2)?;
                 Ok(json!({
-                    "id": r.get::<_, i64>(0)?,
+                    "id": id,
+                    "event_id": id.to_string(),
                     "event_type": r.get::<_, String>(1)?,
-                    "task_id": r.get::<_, Option<String>>(2)?,
-                    "payload_json": payload_json,
-                    "payload": payload,
+                    "task_id": task_id,
+                    "resource_id": task_id,
+                    "payload": public_event_payload(&parse_json_or(&payload_json, json!({}))),
                     "dedupe_key": r.get::<_, Option<String>>(4)?,
                     "created_at": r.get::<_, f64>(5)?,
                     "published_at": r.get::<_, Option<f64>>(6)?,
@@ -686,6 +936,53 @@ impl RustTaskStore {
             })
             .map_err(|e| format!("list_history query failed: {e}"))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Clear all download history rows, or only the specified `task_ids`.
+    pub fn clear_history(&self, task_ids: Option<&[String]>) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let removed = match task_ids {
+            Some(ids) if !ids.is_empty() => {
+                let tx = conn.transaction().map_err(|e| format!("begin tx failed: {e}"))?;
+                let mut total = 0usize;
+                for id in ids {
+                    total += tx
+                        .execute("DELETE FROM download_history WHERE task_id = ?1", [id])
+                        .map_err(|e| format!("clear_history({id}) failed: {e}"))?;
+                }
+                tx.commit().map_err(|e| format!("clear_history commit failed: {e}"))?;
+                total
+            }
+            Some(_) => 0,
+            None => conn
+                .execute("DELETE FROM download_history", [])
+                .map_err(|e| format!("clear_history failed: {e}"))?,
+        };
+        Ok(removed)
+    }
+
+    /// Delete all `completed` tasks from `tasks`, returning their IDs.
+    pub fn clear_completed_tasks(&self) -> Result<Vec<String>, String> {
+        let mut conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("begin tx failed: {e}"))?;
+        let ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM tasks WHERE state = 'completed'")
+                .map_err(|e| format!("clear_completed_tasks select failed: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("clear_completed_tasks query failed: {e}"))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        if !ids.is_empty() {
+            tx.execute("DELETE FROM tasks WHERE state = 'completed'", [])
+                .map_err(|e| format!("clear_completed_tasks delete failed: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("clear_completed_tasks commit failed: {e}"))?;
+        if !ids.is_empty() {
+            self.tasks_rev.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(ids)
     }
 
     /// List saved shared browser login session metadata from `settings['browser_shared_sessions']`,
@@ -718,12 +1015,9 @@ impl RustTaskStore {
     /// into `event_outbox` so batches are never lost whether or not Python is running.
     pub fn ingest_cnl_batch(
         &self,
-        urls: &[String],
-        package: Option<&str>,
-        source_url: Option<&str>,
-        passwords: &[String],
+        batch: &crate::cnl::server::CnlBatch,
     ) -> Result<usize, String> {
-        if urls.is_empty() {
+        if batch.urls.is_empty() {
             return Ok(0);
         }
         let mut conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
@@ -731,12 +1025,22 @@ impl RustTaskStore {
         let now = now_secs();
         let mut inserted = 0usize;
         let mut added_ids = Vec::new();
+        let (urls, package) = (&batch.urls, batch.package.as_deref());
+        // Kept as one JSON value; `link_label` turns it into text wherever links are listed.
         let context_json = json!({
             "package": package,
-            "source_url": source_url,
-            "passwords": passwords,
+            "origin": batch.origin,
+            "source_url": batch.source_url,
+            "referrer": batch.referrer,
+            "passwords": batch.passwords,
         })
         .to_string();
+        let waiting: i64 = tx
+            .query_row("SELECT COUNT(*) FROM link_grabber WHERE source='clicknload' AND state='pending'", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if waiting as usize + urls.len() > MAX_WAITING_CNL_LINKS {
+            return Err(format!("[CNL_LIST_FULL] {waiting} Click'N'Load links are already waiting"));
+        }
         for (idx, raw_url) in urls.iter().enumerate() {
             let trimmed = raw_url.trim();
             if trimmed.is_empty() {
@@ -748,8 +1052,8 @@ impl RustTaskStore {
                 .execute(
                     "INSERT OR IGNORE INTO link_grabber
                      (id, url, normalized_url, source, source_context, state, title, selected, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, 'clicknload', ?4, 'pending', ?5, 1, ?6, ?6)",
-                    params![&id, trimmed, &normalized, &context_json, package, now],
+                     VALUES (?1, ?2, ?3, 'clicknload', ?4, 'pending', NULL, 1, ?5, ?5)",
+                    params![&id, trimmed, &normalized, &context_json, now],
                 )
                 .map_err(|e| format!("ingest_cnl_batch insert failed: {e}"))?;
             if changed > 0 {
@@ -760,7 +1064,8 @@ impl RustTaskStore {
         let payload = json!({
             "source": "clicknload",
             "package": package,
-            "source_url": source_url,
+            "source_url": batch.source_url,
+            "origin": batch.origin,
             "count": urls.len(),
             "added": inserted,
             "entry_ids": added_ids,
@@ -930,6 +1235,25 @@ impl RustTaskStore {
         Ok((deleted_ids, skipped))
     }
 
+    /// Finished files recorded for a task, and whether the task created each one.
+    /// Databases Python has not opened since the table was added have no records.
+    pub fn task_files(&self, task_id: &str) -> Result<Vec<(PathBuf, bool)>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let known: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_files')", [], |r| r.get(0))
+            .map_err(|e| format!("task_files lookup failed: {e}"))?;
+        if !known {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare("SELECT path, created FROM task_files WHERE task_id=?1")
+            .map_err(|e| format!("task_files prepare failed: {e}"))?;
+        let rows = stmt
+            .query_map([task_id], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, bool>(1)?)))
+            .map_err(|e| format!("task_files query failed: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("task_files row error: {e}"))
+    }
+
     /// Delete one or more idle tasks; refuses the entire batch if any task is active.
     pub fn delete_idle_tasks(&self, task_ids: &[String]) -> Result<usize, String> {
         let (deleted_ids, _) = self.delete_idle_tasks_detailed(task_ids)?;
@@ -951,6 +1275,109 @@ impl RustTaskStore {
         )
         .map_err(|e| format!("rename_idle_task failed: {e}"))?;
         self.tasks_rev.fetch_add(1, Ordering::Relaxed);
+        conn.query_row("SELECT * FROM tasks WHERE id=?1", [task_id], row_to_task_public)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Update validated metadata/queue options on an idle task.
+    pub fn update_idle_task_options(
+        &self,
+        task_id: &str,
+        opts: &Map<String, Value>,
+    ) -> Result<Value, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let (state, rev): (String, i64) = conn
+            .query_row("SELECT state, revision FROM tasks WHERE id=?1", [task_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("task not found: {task_id}"))?;
+        ensure_idle_state(task_id, &state)?;
+        if let Some(expected) = opts.get("expected_revision").and_then(Value::as_i64) {
+            if rev != expected {
+                return Err(format!("task revision conflict: expected {expected}, got {rev}"));
+            }
+        }
+        if let Some(qid) = opts.get("queue_id").and_then(Value::as_str) {
+            let exists: bool = conn
+                .query_row("SELECT 1 FROM queues WHERE id=?1", [qid], |_| Ok(true))
+                .optional()
+                .map_err(|e| e.to_string())?
+                .unwrap_or(false);
+            if !exists {
+                return Err("unknown queue".into());
+            }
+        }
+        if let Some(dup) = opts.get("duplicate_strategy").and_then(Value::as_str) {
+            if !matches!(dup, "skip" | "overwrite" | "rename" | "prompt") {
+                return Err("invalid duplicate strategy".into());
+            }
+        }
+        let mut sets: Vec<String> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut push_param = |col: &str, v: rusqlite::types::Value| {
+            values.push(v);
+            sets.push(format!("{col}=?{}", values.len()));
+        };
+        if let Some(v) = opts.get("priority") {
+            if let Some(n) = v.as_i64() {
+                push_param("priority", rusqlite::types::Value::Integer(n));
+            } else if !v.is_null() {
+                return Err("priority must be an integer".into());
+            }
+        }
+        if let Some(v) = opts.get("queue_order") {
+            if let Some(n) = v.as_i64() {
+                push_param("queue_order", rusqlite::types::Value::Integer(n));
+            } else if !v.is_null() {
+                return Err("queue_order must be an integer".into());
+            }
+        }
+        if let Some(v) = opts.get("scheduled_at") {
+            if v.is_null() {
+                push_param("scheduled_at", rusqlite::types::Value::Null);
+            } else if let Some(f) = v.as_f64() {
+                push_param("scheduled_at", rusqlite::types::Value::Real(f));
+            } else {
+                return Err("scheduled_at must be a timestamp number".into());
+            }
+        }
+        if let Some(v) = opts.get("queue_id") {
+            if let Some(s) = v.as_str() {
+                push_param("queue_id", rusqlite::types::Value::Text(s.to_owned()));
+            }
+        }
+        if let Some(v) = opts.get("category") {
+            if v.is_null() {
+                push_param("category", rusqlite::types::Value::Null);
+            } else if let Some(s) = v.as_str() {
+                push_param("category", rusqlite::types::Value::Text(s.to_owned()));
+            }
+        }
+        if let Some(v) = opts.get("duplicate_strategy") {
+            if let Some(s) = v.as_str() {
+                push_param("duplicate_strategy", rusqlite::types::Value::Text(s.to_owned()));
+            }
+        }
+        if let Some(v) = opts.get("display_name") {
+            if let Some(s) = v.as_str() {
+                push_param("display_name", rusqlite::types::Value::Text(s.to_owned()));
+            }
+        }
+        if !sets.is_empty() {
+            values.push(rusqlite::types::Value::Real(now_secs()));
+            let ts_idx = values.len();
+            values.push(rusqlite::types::Value::Text(task_id.to_owned()));
+            let id_idx = values.len();
+            let sql = format!(
+                "UPDATE tasks SET {}, revision=revision+1, updated_at=?{ts_idx} WHERE id=?{id_idx}",
+                sets.join(", ")
+            );
+            conn.execute(&sql, rusqlite::params_from_iter(values.iter()))
+                .map_err(|e| format!("update_idle_task_options failed: {e}"))?;
+            self.tasks_rev.fetch_add(1, Ordering::Relaxed);
+        }
         conn.query_row("SELECT * FROM tasks WHERE id=?1", [task_id], row_to_task_public)
             .map_err(|e| e.to_string())
     }
@@ -1231,7 +1658,23 @@ fn validate_setting_value(section: &str, key: &str, _existing: &Value, value: &V
 impl Drop for RustTaskStore {
     fn drop(&mut self) {
         if let Ok(conn) = self.conn.lock() {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+                if let Some(sink) = self.dev_log.get() {
+                    sink.record(
+                        "WARN",
+                        "control_plane",
+                        "cp:store",
+                        &format!("Shutdown WAL checkpoint warning: {err}"),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    );
+                } else {
+                    eprintln!("[ControlPlane] Shutdown WAL checkpoint warning: {err}");
+                }
+            }
         }
     }
 }
@@ -1256,16 +1699,23 @@ pub fn ui_setting_defaults() -> Value {
 }
 
 fn classify_file_kind(url: &str, title: Option<&str>) -> &'static str {
-    let probe = title.filter(|t| !t.is_empty()).unwrap_or(url);
-    let lower = probe.split('?').next().unwrap_or(probe).to_ascii_lowercase();
-    let ext = lower.rsplit('.').next().unwrap_or("");
-    match ext {
-        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "iso" => "archive",
-        "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" | "flv" => "video",
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => "audio",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "svg" => "image",
-        "pdf" | "epub" | "txt" | "md" | "doc" | "docx" | "csv" => "document",
-        "exe" | "msi" | "dmg" | "appimage" | "deb" | "rpm" | "apk" => "installer",
-        _ => "other",
+    mossdl_file_types::classify(None, title, Some(url), true)
+}
+
+/// What a client may see of an event: the same rules as `_redact_diagnostic` in `engine/service.py`.
+fn public_event_payload(value: &Value) -> Value {
+    const SECRET: [&str; 7] = ["authorization", "cookie", "password", "token", "secret", "signature", "credential"];
+    match value {
+        Value::Object(map) => Value::Object(map.iter().map(|(key, item)| {
+            let lower = key.to_lowercase();
+            let secret = lower.contains("signed_url") || SECRET.iter().any(|part| lower.contains(part));
+            (key.clone(), if secret { json!("[redacted]") } else { public_event_payload(item) })
+        }).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(public_event_payload).collect()),
+        Value::String(text) if text.starts_with("http://") || text.starts_with("https://") => {
+            json!(text.split(['?', '#']).next().unwrap_or_default())
+        }
+        Value::String(text) => json!(text.chars().take(1000).collect::<String>()),
+        other => other.clone(),
     }
 }

@@ -30,9 +30,13 @@ pub(super) fn host_signal(inner: &mut Inner, params: &Value, now_ms: u64) -> Res
     let ok = params.get("ok").and_then(Value::as_bool).unwrap_or(false);
     let pressure = params.get("pressure").and_then(Value::as_bool).unwrap_or(false);
     let retry_after_s = params.get("retry_after_s").and_then(Value::as_f64).filter(|s| *s > 0.0);
+    let progress = params.get("progress").and_then(Value::as_bool).unwrap_or(false);
     let jitter = inner.next_jitter_unit();
 
-    let (outcome, delay_ms) = if ok {
+    let (outcome, delay_ms) = if ok && progress {
+        let recovered = breaker(inner, &host, &route_id, &stage)?.record_progress(now_ms);
+        (if recovered { "recovered" } else { "progress" }, 0)
+    } else if ok {
         let cb = breaker(inner, &host, &route_id, &stage)?;
         // Work started before the trip can still finish while the breaker is open;
         // that proves nothing about the host now, so it does not close the breaker.
@@ -87,6 +91,7 @@ pub(super) fn host_width_sample(inner: &mut Inner, params: &Value) -> Result<Val
         ctrl.max_limit = ceiling as f64;
         ctrl.limit = ctrl.limit.min(ctrl.max_limit);
     }
+    ctrl.begin_sample(params.get("seed_width").and_then(Value::as_u64).filter(|w| *w > 0).map(|w| w as usize));
     if ok {
         ctrl.observe_window(ttfb_ms, goodput_bps, active_width);
     } else {
@@ -239,7 +244,8 @@ pub(super) fn host_status(inner: &Inner, now_ms: u64) -> Value {
                 "ctrl_state": ctrl.ctrl_cb.state,
                 "data_state": ctrl.data_cb.state,
                 "cooling_down": open_until > 0,
-                "data_width": ctrl.data_ctrl.effective_width(),
+                // 0 = no finished transfer yet, so no opinion.
+                "data_width": if ctrl.data_ctrl.samples > 0 { ctrl.data_ctrl.effective_width() } else { 0 },
                 "remaining_ms": open_until.saturating_sub(now_ms),
                 "learned_item_ceiling": ctrl.item_prober.learned_ceiling,
                 "item_probe_state": ctrl.item_prober.state_name(),

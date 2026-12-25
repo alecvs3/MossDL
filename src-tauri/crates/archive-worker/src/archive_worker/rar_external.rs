@@ -154,12 +154,35 @@ pub struct Entry {
     pub compressed_size: u64,
     pub encrypted: bool,
     pub is_link: bool,
+    pub hard_link: Option<String>,
 }
 
-fn password_flag(password: Option<&str>) -> String {
+/// Start 7-Zip. Other programs can read a command line, so on Windows the
+/// password goes through stdin instead. Older Linux builds ask the terminal and
+/// ignore stdin, so elsewhere it stays an argument.
+fn run(mut cmd: Command, password: Option<&str>) -> Result<std::process::Child, String> {
+    let password = password.filter(|p| !p.is_empty());
+    let through_stdin = cfg!(windows) && password.is_some();
+    if through_stdin {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("could not run 7-Zip: {e}"))?;
+    if let (true, Some(password), Some(mut stdin)) = (through_stdin, password, child.stdin.take()) {
+        use std::io::Write;
+        // 7-Zip closes the pipe without reading when no password is needed.
+        if let Err(error) = writeln!(stdin, "{password}") {
+            eprintln!("[SEVENZIP_PASSWORD_UNREAD] {error}");
+        }
+    }
+    Ok(child)
+}
+
+/// `-p` alone means "no password", so 7-Zip fails instead of asking.
+fn password_flag(password: Option<&str>) -> Option<String> {
     match password.filter(|p| !p.is_empty()) {
-        Some(pw) => format!("-p{pw}"),
-        None => "-p".to_string(),
+        Some(_) if cfg!(windows) => None,
+        Some(pw) => Some(format!("-p{pw}")),
+        None => Some("-p".to_string()),
     }
 }
 
@@ -190,12 +213,10 @@ fn classify_error(stderr: &str, password: Option<&str>, context: &str) -> String
 pub fn list(archive: &Path, password: Option<&str>) -> Result<Vec<Entry>, String> {
     let tool = seven_zip().ok_or(MISSING)?;
     let pw_arg = password_flag(password);
-    let output = command(&tool)
-        .args(["l", "-slt", "-ba", "-sccUTF-8"])
-        .arg(&pw_arg)
-        .arg("--")
-        .arg(archive)
-        .output()
+    let mut cmd = command(&tool);
+    cmd.args(["l", "-slt", "-ba", "-sccUTF-8"]).args(&pw_arg).arg("--").arg(archive);
+    let output = run(cmd, password)?
+        .wait_with_output()
         .map_err(|e| format!("could not run 7-Zip: {e}"))?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
@@ -222,7 +243,6 @@ pub fn parse_listing(text: &str) -> Vec<Entry> {
         let attrs = field("Attributes").unwrap_or_default();
         let mode = field("Mode").unwrap_or_default();
         let is_link = field("Symbolic Link").is_some_and(|v| !v.is_empty())
-            || field("Hard Link").is_some_and(|v| !v.is_empty())
             || mode.starts_with('l')
             || attrs.contains('L');
         entries.push(Entry {
@@ -234,6 +254,7 @@ pub fn parse_listing(text: &str) -> Vec<Entry> {
                 .unwrap_or(0),
             encrypted: field("Encrypted").as_deref() == Some("+"),
             is_link,
+            hard_link: field("Hard Link").filter(|v| !v.is_empty()).map(|v| v.replace('\\', "/")),
         });
     }
     entries
@@ -248,14 +269,14 @@ pub fn extract(
 ) -> Result<(), String> {
     let tool = seven_zip().ok_or(MISSING)?;
     let pw_arg = password_flag(password);
-    let mut child = command(&tool)
-        .args(["x", "-y", "-aoa"])
-        .arg(&pw_arg)
+    let mut cmd = command(&tool);
+    // -bso0 -bsp0: nobody reads stdout here, and a full pipe would stop 7-Zip.
+    cmd.args(["x", "-y", "-aoa", "-sccUTF-8", "-bso0", "-bsp0"])
+        .args(&pw_arg)
         .arg(format!("-o{}", staging.display()))
         .arg("--")
-        .arg(archive)
-        .spawn()
-        .map_err(|e| format!("could not run 7-Zip: {e}"))?;
+        .arg(archive);
+    let mut child = run(cmd, password)?;
     loop {
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();

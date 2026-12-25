@@ -330,9 +330,13 @@ pub fn rar_entries(
         return Err("external fallback disabled for password probe".into());
     }
     let raw = rar_external::list(path, password)?;
+    let files: std::collections::HashSet<String> =
+        raw.iter().filter(|entry| !entry.directory).map(|entry| entry.path.clone()).collect();
     let mut entries = Vec::with_capacity(raw.len());
     for entry in raw {
-        if entry.is_link {
+        // A second name for another file of this archive is safe; any other link is not.
+        let outside = entry.hard_link.as_ref().is_some_and(|target| !files.contains(target));
+        if entry.is_link || outside {
             return Err(format!("symlink archive entry rejected: {}", entry.path));
         }
         entries.push(ArchiveEntrySummary {

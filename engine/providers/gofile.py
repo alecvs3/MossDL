@@ -11,6 +11,8 @@ from ..models import ResolvedItem
 from .. import route_http
 
 
+_PAGE_SIZE = 100
+_MAX_PAGES = 1000
 _TEMP_TOKEN_CACHE: dict[str, Any] = {"token": "", "created_at": 0.0}
 
 
@@ -36,13 +38,29 @@ def _get_temp_token(user_agent: str) -> str:
     return ""
 
 
-def _get_json(url: str, headers: dict[str, str]) -> dict:
+def _get_response(url: str, headers: dict[str, str]) -> tuple[dict, dict]:
     request = urllib.request.Request(url, headers=headers)
     with route_http.urlopen(request, timeout=30) as response:
         data = json.loads(response.read().decode("utf-8"))
     if data.get("status") != "ok":
         raise ProviderUnavailable(f"Gofile API failed: {data.get('status', 'unknown')}")
-    return data.get("data", {})
+    return data.get("data", {}), data.get("metadata") or {}
+
+
+def _has_more_pages(page: int, merged_count: int, added: int, data: dict, metadata: dict) -> bool:
+    if added <= 0:
+        return False
+    if "hasNextPage" in metadata:
+        return bool(metadata["hasNextPage"])
+    total_pages = metadata.get("totalPages")
+    if isinstance(total_pages, int) and total_pages > 0:
+        return page < total_pages
+    total_count = metadata.get("totalCount")
+    if not isinstance(total_count, int):
+        total_count = data.get("childrenCount")
+    if isinstance(total_count, int) and total_count > 0:
+        return merged_count < total_count
+    return False
 
 
 class GofileProvider:
@@ -70,7 +88,13 @@ class GofileProvider:
 
         secrets = secrets or {}
         password = secrets.get("password") or urllib.parse.parse_qs(parsed.query).get("password", [""])[0]
-        query = {"cache": "true", "sortField": "createTime", "sortDirection": "1", "pageSize": "100"}
+        query = {
+            "cache": "true",
+            "sortField": "createTime",
+            "sortDirection": "1",
+            "page": "1",
+            "pageSize": str(_PAGE_SIZE),
+        }
         if password:
             query["password"] = hashlib.sha256(password.encode()).hexdigest()
         user_agent = "transfer-manager/0.1"
@@ -83,9 +107,30 @@ class GofileProvider:
             headers["Cookie"] = secrets["cookie"]
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        data = _get_json(f"https://api.gofile.io/contents/{content_id}?{urllib.parse.urlencode(query)}", headers)
+        data, metadata = _get_response(
+            f"https://api.gofile.io/contents/{content_id}?{urllib.parse.urlencode(query)}",
+            headers,
+        )
         if data.get("password") and data.get("passwordStatus") != "passwordOk":
             raise NeedsUser("Gofile link requires a password", "password")
+        if data.get("type") == "folder":
+            merged_children = dict(data.get("children") or {})
+            page = 1
+            added = len(merged_children)
+            while page < _MAX_PAGES and _has_more_pages(page, len(merged_children), added, data, metadata):
+                page += 1
+                query["page"] = str(page)
+                next_data, metadata = _get_response(
+                    f"https://api.gofile.io/contents/{content_id}?{urllib.parse.urlencode(query)}",
+                    headers,
+                )
+                page_children = next_data.get("children") or {}
+                before = len(merged_children)
+                for child_id, child_node in page_children.items():
+                    merged_children.setdefault(child_id, child_node)
+                added = len(merged_children) - before
+                data = next_data
+            data = {**data, "children": merged_children}
         return data, token
 
     @staticmethod

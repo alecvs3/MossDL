@@ -29,7 +29,7 @@ class TransferBenchmarkTests(unittest.TestCase):
             "retry", "refresh", "throttling", "slow-server", "pause-resume", "integrity",
         })
 
-    def test_custom_benchmark_uses_real_fixture_and_reports_normalized_metrics(self):
+    def test_rust_benchmark_uses_real_fixture_and_reports_normalized_metrics(self):
         with tempfile.TemporaryDirectory() as raw:
             report = BenchmarkRunner(Path(raw), payload_size=2 * 1024 * 1024,
                                      advertised_rate_bytes_per_second=1024 * 1024).run("all")
@@ -49,7 +49,22 @@ class TransferBenchmarkTests(unittest.TestCase):
             self.assertIn("integrity", item)
             self.assertIn("availability", item)
         self.assertEqual(len(data["fixture_matrix"]), len(FIXTURE_CASES))
+        for row in data["fixture_matrix"]:
+            self.assertEqual(row["backend"], "rust")
+            if row["availability"]["available"]:
+                self.assertGreater(row["metrics"]["read_bytes"], 0, row)
+                self.assertEqual(row["integrity"]["state"], "verified", row)
+                self.assertTrue(row["gate"]["passed"], row)
+            else:
+                self.assertFalse(data["summary"]["all_gates_passed"])
         self.assertTrue(data["eligibility"]["live_is_corrobating_only"])
+
+    @patch("engine.benchmarking.RustTransferBackend.available", return_value=False)
+    def test_missing_rust_helper_fails_benchmark(self, _available):
+        with tempfile.TemporaryDirectory() as raw:
+            report = BenchmarkRunner(raw).run("all").to_dict()
+        self.assertFalse(report["summary"]["all_gates_passed"])
+        self.assertEqual(set(report["summary"]["failed_fixtures"]), set(CORE_SCENARIOS + FIXTURE_CASES))
 
     def test_optional_adapters_are_available_or_explicitly_unavailable(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -163,21 +178,18 @@ class TransferBenchmarkTests(unittest.TestCase):
             self.assertIn("ACCELERATION BENCHMARK COMPARISON", output)
             self.assertIn("single-stream", output)
 
-    def test_corruption_guard_scenarios_handled_fail_closed(self):
+    def test_http_faults_are_injected_and_output_is_verified(self):
         with tempfile.TemporaryDirectory() as raw:
-            runner = BenchmarkRunner(Path(raw), payload_size=64 * 1024,
-                                     advertised_rate_bytes_per_second=64 * 1024)
-            # malformed-206 must be handled fail-closed without crashing
-            report_malformed = runner.run("malformed-206")
-            self.assertTrue(report_malformed.results)
-            for res in report_malformed.results:
-                self.assertIn("gate", res.to_dict())
-
-            # validator-mismatch must be detected and recorded fail-closed
-            report_validator = runner.run("validator-mismatch")
-            self.assertTrue(report_validator.results)
-            for res in report_validator.results:
-                self.assertIn("gate", res.to_dict())
+            runner = BenchmarkRunner(Path(raw), payload_size=64 * 1024, uncapped=True)
+            for case in ("416", "malformed-206", "validator-mismatch"):
+                with self.subTest(case=case):
+                    result = runner.run(case).results[0]
+                    if result.availability["available"]:
+                        self.assertGreater(result.metrics["fault_responses"], 0)
+                        self.assertTrue(result.integrity["checksum_verified"])
+                        self.assertTrue(result.gate["passed"], result.failure)
+                    else:
+                        self.assertFalse(result.gate["passed"])
 
 
 if __name__ == "__main__":

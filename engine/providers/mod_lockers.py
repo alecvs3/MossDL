@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from typing import Any, ClassVar
 
 from .. import http_client
+from ..content_disposition import filename_from_disposition
 from ..errors import NeedsCaptcha, NeedsUser, ProviderMappedError, ProviderUnavailable
 from ..models import ResolvedItem
 from ..page_state_detector import CLOUDFLARE_CHALLENGE, TURNSTILE_WIDGET
@@ -86,16 +87,8 @@ def _detect_captcha_or_waf(markup: str, status: int, url: str, host_label: str) 
 
 
 def _extract_filename_from_cd(content_disposition: str) -> str | None:
-    if not content_disposition:
-        return None
-    m_star = re.search(r"filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;\r\n]+)", content_disposition, re.I)
-    if m_star:
-        return _safe_name(m_star.group(1).strip().strip("\"'"))
-    m_plain = re.search(r'filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)', content_disposition, re.I)
-    if m_plain:
-        raw = (m_plain.group(1) or m_plain.group(2) or "").strip()
-        return _safe_name(raw)
-    return None
+    name = filename_from_disposition(content_disposition)
+    return _safe_name(name) if name else None
 
 
 def _extract_total_size(headers: dict[str, str]) -> int | None:
@@ -580,6 +573,14 @@ class SourceForgeProvider(HostedProvider):
             target = f"https://downloads.sourceforge.net/project/{project}/{rel}"
             fallback = urllib.parse.unquote(rel.rsplit("/", 1)[-1]) or f"{project}.bin"
         return target, fallback
+
+    @classmethod
+    def describe(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        """The link itself names the file, so nothing is requested."""
+        target, name = cls._to_direct_mirror_url(url)
+        if target.endswith("/latest/download"):
+            raise ProviderUnavailable("SourceForge names its latest file only when it is downloaded")
+        return [cls._item(url, target, name, None, metadata={"type": "file"})]
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:

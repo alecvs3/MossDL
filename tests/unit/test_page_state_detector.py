@@ -15,6 +15,8 @@ from engine.page_state_detector import (
     detect_bot_and_waf,
     detect_waiting_page,
 )
+from engine.timer_detector import TimerDetector
+from engine.timer_skipper.policy import extract_static_redirect
 
 
 class _FakeHTTPResponse:
@@ -253,6 +255,70 @@ class TestStaticWaitingAndCountdownDetection(unittest.TestCase):
         kwargs = mock_record.call_args.kwargs
         self.assertEqual(kwargs["message"], "[PAGE_STATE_DETECTED]")
         self.assertEqual(kwargs["context"]["waf_vendor"], "cloudflare")
+
+
+class TestRefreshOnlyCountsWhereABrowserReadsIt(unittest.TestCase):
+    """A refresh spelled in text that a browser does not act on is not a waiting page."""
+
+    REFRESH = '<meta http-equiv="refresh" content="0; url=https://example.test/next">'
+    ANTI_COPY = (
+        '<script>if("exam"+"ple.test"!==document.domain){ document.write('
+        '\'<meta http-equiv="refresh" content="0; url=https://exam\'+\'ple.test">\');}</script>'
+    )
+
+    def signals(self, html: str) -> list[str]:
+        return detect_waiting_page(html)[0]
+
+    def test_text_that_is_not_a_tag(self) -> None:
+        for html in (
+            self.ANTI_COPY,
+            f"<!-- {self.REFRESH} -->",
+            f"<noscript>{self.REFRESH}</noscript>",
+            f"<template><div>{self.REFRESH}</div></template>",
+            f"<textarea>{self.REFRESH}</textarea>",
+            f"<script type='text/template'>document.write(\'{self.REFRESH}\')</script>",
+            f"<script>function later() {{ document.write(\'{self.REFRESH}\'); }}</script>",
+            f"<script>var tpl = \'{self.REFRESH}\';</script>",
+        ):
+            with self.subTest(html=html):
+                self.assertEqual(self.signals(f"<html><head>{html}</head></html>"), [])
+
+    def test_real_refresh(self) -> None:
+        for html in (
+            self.REFRESH,
+            self.ANTI_COPY + self.REFRESH,
+            "<!-- old --><noscript>x</noscript><template></template>" + self.REFRESH,
+            '<meta content="5" http-equiv=refresh />',
+        ):
+            with self.subTest(html=html):
+                self.assertEqual(self.signals(html), ["meta_refresh_wait"])
+
+    def test_unconditional_write_still_counts(self) -> None:
+        html = (
+            '<script type="text/javascript"><!--\n'
+            'document.write(\'<meta http-equiv="refresh" content="7; url=https://exam\' + "ple.test\\">");\n'
+            "//--></script>"
+        )
+        self.assertEqual(detect_waiting_page(html), (["meta_refresh_wait"], 7))
+
+    def test_other_waiting_signals_unchanged(self) -> None:
+        html = (
+            self.ANTI_COPY
+            + '<div id="countdown" data-wait="9"></div><button disabled>Please wait</button>'
+            + "<script>setTimeout(function(){ location.href = '/go' }, 9000)</script>"
+        )
+        self.assertEqual(
+            self.signals(html), ["js_countdown_unlock", "countdown_dom_attr", "disabled_download_wait"],
+        )
+
+    def test_timer_readers_ignore_it_too(self) -> None:
+        inert = f"<!-- {self.REFRESH.replace('0;', '15;')} -->"
+        live = self.REFRESH.replace("0;", "15;")
+        self.assertIsNone(extract_static_redirect(inert))
+        self.assertEqual(extract_static_redirect(inert + live), "https://example.test/next")
+        sources = [c.source for c in TimerDetector.detect_candidates(inert)]
+        self.assertNotIn("meta_refresh", sources)
+        self.assertIn("meta_refresh", [c.source for c in TimerDetector.detect_candidates(live)])
 
 
 class TestOrchestratorIntegration(unittest.TestCase):

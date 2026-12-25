@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import re
-import sys
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
+from . import explore_systems
 from .opendir_extractor import is_open_directory_html
 
 _ENDPOINT = re.compile(r"(?:[?&]fileid=\d+|/(?:getfile|download)(?:[.?]|/\d+))", re.I)
@@ -85,12 +85,14 @@ def installer_links(html: str, source: str, *, checksums: set[str] | None = None
     return parser.targets
 
 
-def rank_listing(html: str, source: str, items: list) -> None:
+def rank_listing(html: str, source: str, items: list) -> bool:
+    """Rank a folder or installer listing. True when it settled the page: a folder, or an installer for this computer."""
     directory = is_open_directory_html(html[:8192].encode())
     checksums = set()
     targets = {} if directory else installer_links(html, source, checksums=checksums)
+    native_found = False
     if directory or targets:
-        native = "windows" if sys.platform == "win32" else "mac" if sys.platform == "darwin" else "linux"
+        native = explore_systems.this_computer()[0].replace("macos", "mac")
         for item in items:
             if item.tag == "a" and item.followable and not item.is_chrome:
                 if directory and child_directory(source, item.target_url):
@@ -105,4 +107,6 @@ def rank_listing(html: str, source: str, items: list) -> None:
                     version, platform = targets[item.target_url]
                     item.text = f"{version} — {platform}"
                     item.score = 94 if native in platform.lower() else 80
+                    native_found = native_found or item.score == 94
                     item.category = "high_utility"
+    return directory or native_found

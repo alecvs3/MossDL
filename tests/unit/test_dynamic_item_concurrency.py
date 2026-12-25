@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from engine.captcha import BrowserLoopbackSolver, CaptchaChallenge, CaptchaManager, CaptchaStatus, CaptchaType
-from engine.concurrency_auditor import HostConcurrencyAuditor
+from engine.concurrency_auditor import HostConcurrencyAuditor, HostPressureBreaker
 from engine.db import CURRENT_SCHEMA_VERSION, TaskStore
 from engine.host_control import HostControl
 from engine.limits import ResourceManager, SchedulerPolicy, item_admission_limit
@@ -106,8 +106,7 @@ class DynamicConcurrencyPersistenceAndHydrationTests(unittest.TestCase):
 
         hc = HostControl(request=fake_req)
         hc.configure(lambda: "rust")
-        fake_prof = SimpleNamespace(
-            host="cdn.example",
+        fake_prof = SimpleNamespace(breaker=HostPressureBreaker(), host="cdn.example",
             learned_item_ceiling=3,
             learned_item_set_at=time.time(),
             item_probe_cooldown_until=time.time() + 120.0,

@@ -201,7 +201,8 @@ class ArchiveBackend:
             raise RuntimeError("archive-worker binary is unavailable")
         from .platform import host_subprocess_env
         process_options: dict[str, Any] = {
-            "text": True, "stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
+            # The worker speaks UTF-8; the Windows default would garble names outside English.
+            "text": True, "encoding": "utf-8", "errors": "replace", "stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
             "env": host_subprocess_env(),
         }
         if os.name == "nt":
@@ -438,6 +439,12 @@ class ArchiveBackend:
             ),
             control,
         )
+
+    def repair(self, path: str | Path, control=None, *, job_id: str,
+               progress_detail: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        """Repair the volumes of the archive at ``path`` from PAR2 files in its folder, if there are any."""
+        return self.call("repair", self._params(path, job_id=job_id), control,
+                         watch=Path(path).parent, progress_detail=progress_detail)
 
     def extract(
         self,

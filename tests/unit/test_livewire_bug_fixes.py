@@ -59,7 +59,7 @@ class TestLiveWireBugFixes(unittest.TestCase):
 
             svc = SimpleNamespace(
                 data_dir=tmp_path / "data",
-                store=SimpleNamespace(get_setting=lambda _k: str(dest)),
+                store=SimpleNamespace(get_setting=lambda _k: str(dest), task_files=lambda _id: {}),
                 _safe_unlink=EngineService._safe_unlink,
             )
             task = DownloadTask(

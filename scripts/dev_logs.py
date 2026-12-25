@@ -34,7 +34,9 @@ def resolve_logs_dir(override: str | None = None) -> Path:
     """Resolve the active dev logs directory matching src-tauri active_data_dir()."""
     if override:
         p = Path(override)
-        return p if p.name == "logs" else p / "logs"
+        if p.name == "logs" or (p / "engine.jsonl").is_file() or (p / "shell.jsonl").is_file():
+            return p
+        return p / "logs"
 
     env_dev = os.environ.get("MOSSDL_DEV_DATA_DIR", "").strip()
     if env_dev:
@@ -110,9 +112,20 @@ def _read_jsonl(
     return rows
 
 
-def load_merged_events(logs_dir: Path) -> list[dict[str, Any]]:
-    """Load and merge shell.jsonl and engine.jsonl ordered by epoch_ms."""
+def _views():
+    try:
+        from scripts import dev_logs_views as _m
+        return _m
+    except ImportError:
+        import dev_logs_views as _m  # type: ignore[no-redef]
+        return _m
+
+
+def load_merged_events(logs_dir: Path, extra_jsonl: list[Path] | None = None) -> list[dict[str, Any]]:
+    """Load and merge shell.jsonl, engine.jsonl, and any extra JSONL logs ordered by epoch_ms."""
     rows = _read_jsonl(logs_dir / "shell.jsonl", 0) + _read_jsonl(logs_dir / "engine.jsonl", 1)
+    for rank, extra_path in enumerate(extra_jsonl or [], start=2):
+        rows.extend(_read_jsonl(extra_path, rank))
     rows.sort(key=lambda r: (r[0], r[1], r[2]))
     return [r[3] for r in rows]
 
@@ -265,6 +278,76 @@ def configure_utf8_stdio() -> None:
                 pass
 
 
+def render_explore_scorecard(events: list[dict[str, Any]], session_meta: dict[str, Any] | None, logs_dir: Path) -> str:
+    """Summarize Explore-to-file outcomes and handoff telemetry invariant health."""
+    explored = 0
+    followed = 0
+    completed = 0
+    failed = 0
+    quota_hits = 0
+    template_hits = 0
+    route_probes = 0
+    outcomes_by_host: dict[str, dict[str, int]] = {}
+    invariant_counts = {
+        "clearance_not_reused_ua": 0,
+        "stall_detected": 0,
+        "vpn_off_direct_rotation": 0,
+        "package_probe_on_needs_user": 0,
+    }
+    vpn_off_seen = False
+
+    for ev in events:
+        msg = str(ev.get("message") or "")
+        ctx = ev.get("context") if isinstance(ev.get("context"), dict) else {}
+        if "[VPN_OFF]" in msg:
+            vpn_off_seen = True
+        if "[EXPLORE_RANKED]" in msg:
+            explored += 1
+        elif "[FOLLOW_CAPTURE]" in msg:
+            followed += 1
+        elif "[TEMPLATE_MATCHED]" in msg:
+            template_hits += 1
+        elif "[ROUTE_PROBE_SUMMARY]" in msg:
+            route_probes += 1
+        elif "[EXPLORE_OUTCOME]" in msg:
+            host = str(ctx.get("host") or "unknown")
+            out = str(ctx.get("outcome") or "unknown")
+            bucket = outcomes_by_host.setdefault(host, {"completed": 0, "failed": 0, "quota": 0})
+            if out in bucket:
+                bucket[out] += 1
+        if "(complete) Download completed" in msg:
+            completed += 1
+        elif "(failure) Task failed" in msg:
+            failed += 1
+        elif "(quota_locked)" in msg:
+            quota_hits += 1
+        if "[CLEARANCE_NOT_REUSED]" in msg and "user_agent_mismatch" in msg:
+            invariant_counts["clearance_not_reused_ua"] += 1
+        if "[STALL DETECTED]" in msg:
+            invariant_counts["stall_detected"] += 1
+        if vpn_off_seen and "(route_rotation)" in msg and "to direct" in msg:
+            invariant_counts["vpn_off_direct_rotation"] += 1
+        if "[PACKAGE_PROBE_RELEASED]" in msg and "needs_user" in msg:
+            invariant_counts["package_probe_on_needs_user"] += 1
+
+    lines = [
+        f"Explore-to-File Scorecard ({logs_dir})",
+        f"Session:   {(session_meta or {}).get('session_id', 'unknown')}",
+        f"Funnel:    explored={explored}, follow_captures={followed}, completed={completed}, failed={failed}, quota_locks={quota_hits}",
+        f"Assist:    route_probes={route_probes}, template_matches={template_hits}",
+        "Invariants:",
+        f"  clearance_not_reused(ua_mismatch): {invariant_counts['clearance_not_reused_ua']}",
+        f"  stall_detected_warnings:           {invariant_counts['stall_detected']}",
+        f"  vpn_off_fake_direct_rotations:     {invariant_counts['vpn_off_direct_rotation']}",
+        f"  sibling_released_on_needs_user:    {invariant_counts['package_probe_on_needs_user']}",
+    ]
+    if outcomes_by_host:
+        lines.append("Outcomes by Host:")
+        for host, counts in sorted(outcomes_by_host.items()):
+            lines.append(f"  {host}: completed={counts['completed']}, failed={counts['failed']}, quota={counts['quota']}")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Query MossDL unified dev logs (shell.jsonl + engine.jsonl).")
@@ -282,6 +365,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--grep", help="Case-insensitive substring match on message/error.")
     parser.add_argument("--last", type=int, default=50, help="Show last N matching events (0 = all).")
     parser.add_argument("--summary", action="store_true", help="Print compact summary instead of event lines.")
+    parser.add_argument("--card", action="store_true", help="Print 1-screen FDB/Jepsen-style failure card.")
+    parser.add_argument("--timeline", metavar="OUT_HTML", help="Write self-contained interactive HTML timeline to OUT_HTML.")
+    parser.add_argument("--leaks", action="store_true", help="Audit paired resource open/close events for leaks.")
+    parser.add_argument("--sql", metavar="QUERY", help="Run read-only SQL against in-memory `events` table.")
+    parser.add_argument("--extra", action="append", default=[], help="Extra JSONL file to merge (e.g. server.jsonl).")
+    parser.add_argument("--include-global", action="store_true", help="With --task, broadcast global/nemesis events into the slice.")
+    parser.add_argument("--explore-scorecard", action="store_true", help="Print Explore-to-file outcome & invariant health scorecard.")
     parser.add_argument("--json", action="store_true", help="Output raw JSONL.")
     args = parser.parse_args(argv)
 
@@ -291,10 +381,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     session_meta = load_session_meta(logs_dir)
-    events = load_merged_events(logs_dir)
+    extra_paths = [Path(p) for p in (args.extra or [])]
+    events = load_merged_events(logs_dir, extra_jsonl=extra_paths)
 
     session_filter: str | None = None
-    if args.session == "current" and session_meta:
+    if args.session == "current" and session_meta and not extra_paths:
         session_filter = session_meta.get("session_id")
     elif args.session not in ("current", "all"):
         session_filter = args.session
@@ -303,18 +394,55 @@ def main(argv: list[str] | None = None) -> int:
     tiers = {t.strip().lower() for t in args.tier.split(",") if t.strip()} if args.tier else None
     since_ms = int((time.time() - parse_duration_seconds(args.since)) * 1000) if args.since else None
 
+    if args.task and args.include_global:
+        events = _views().slice_task_with_global(events, args.task)
+        task_filter = None
+    else:
+        task_filter = args.task
+
     filtered = filter_events(
         events,
         session_id=session_filter,
         min_level=min_level,
         tiers=tiers,
         subsystem=args.subsystem,
-        task_id=args.task,
+        task_id=task_filter,
         req_id=args.req,
         interaction_id=args.ix,
         since_epoch_ms=since_ms,
         grep=args.grep,
     )
+
+    if args.card:
+        print(_views().render_failure_card(filtered, session_meta, logs_dir))
+        return 0
+
+    if args.timeline:
+        out_path = Path(args.timeline)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(_views().render_timeline_html(filtered, title=f"MossDL Timeline ({logs_dir.name})"), encoding="utf-8")
+        print(f"Wrote timeline ({len(filtered)} events) to {out_path}")
+        return 0
+
+    if args.leaks:
+        report = _views().check_resource_leaks(filtered)
+        print(json.dumps(report, indent=2))
+        return 1 if (report["leaked"] or report["double_close"]) else 0
+
+    if args.sql:
+        cols, rows = _views().query_events_sql(filtered, args.sql)
+        if args.json:
+            print(json.dumps([dict(zip(cols, r)) for r in rows], indent=2))
+        else:
+            if cols:
+                print("\t".join(cols))
+            for r in rows:
+                print("\t".join("" if v is None else str(v) for v in r))
+        return 0
+
+    if args.explore_scorecard:
+        print(render_explore_scorecard(filtered, session_meta, logs_dir))
+        return 0
 
     if args.summary:
         print(render_summary(filtered, session_meta, logs_dir))

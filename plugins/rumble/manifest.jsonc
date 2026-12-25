@@ -8,6 +8,7 @@
   },
   "display_name": "Rumble",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },

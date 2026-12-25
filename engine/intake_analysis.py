@@ -28,6 +28,7 @@ import urllib.request
 from email.message import Message
 from typing import Any, Callable
 from . import route_http
+from .content_disposition import filename_from_disposition
 from .url_cleanup import strip_tracking_params
 
 _BROWSER_UA = (
@@ -43,11 +44,9 @@ _AUDIO_PROVIDER = {"provider_id": "media", "provider_name": "Audio", "media_kind
 
 
 def _filename_from_headers(headers: Message, url: str) -> str | None:
-    disposition = headers.get("Content-Disposition") or ""
-    match = re.search(r"filename\*=(?:UTF-8'')?([^;]+)", disposition, re.I) or re.search(
-        r'filename="?([^";]+)"?', disposition, re.I)
-    if match:
-        return urllib.parse.unquote(match.group(1).strip().strip('"')) or None
+    name = filename_from_disposition(headers.get("Content-Disposition"))
+    if name:
+        return name
     leaf = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1])
     return leaf if "." in leaf else None
 
@@ -159,6 +158,12 @@ def probe_url(url: str, timeout: float = 12.0) -> dict[str, Any]:
         response.close()
 
 
+def _refused_page(probed: dict[str, Any], url: str) -> bool:
+    """A site that answered a plain request with an error is still a page to open, not a file to save."""
+    leaf = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
+    return int(probed.get("status") or 0) >= 400 and "." not in leaf
+
+
 def _page_filename(title: str, url: str) -> str:
     base = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", title or "").strip(" .")
     if not base:
@@ -254,7 +259,7 @@ def analyze_link(
             **({"redirected_from": url} if final_url != url else {}),
         }
 
-    if not probed.get("is_page"):
+    if not probed.get("is_page") and not _refused_page(probed, final_url):
         return {**base, "kind": "file", "file": {
             "name": probed.get("filename"),
             "size": probed.get("size"),

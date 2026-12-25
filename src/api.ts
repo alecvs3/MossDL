@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ProviderTreeItem } from "./treePicker";
 import { getActiveInteractionId, noteLiveWireIpc } from "./lib/livewire/tracker";
+import { withActionKey } from "./lib/actionKey";
 
 export type { ProviderTreeItem } from "./treePicker";
 
@@ -26,6 +27,7 @@ export type MediaOptions = {
   mediaSubtitles?: MediaSubtitlesMode;
   mediaSubtitleLang?: string;
   mediaEmbedMetadata?: boolean;
+  mediaSkipSponsors?: boolean;
   mediaPlaylist?: MediaPlaylistMode;
   mediaFfmpegPath?: string;
   mediaCookiesBrowser?: string;
@@ -99,6 +101,10 @@ export type MediaPreview = {
 
 export type Task = {
   id: string;
+  /** Only on the answer of adding a link. */
+  duplicate?: KnownDuplicate;
+  /** Only on that answer: a stopped download from another host with the same name and size. */
+  same_file?: { task_id: string; name: string; host: string };
   source_url: string;
   destination: string;
   display_name?: string;
@@ -125,6 +131,7 @@ export type Task = {
   package_part_number?: number | null;
   package_part_count?: number | null;
   package_leader_id?: string | null;
+  browser_context?: Record<string, unknown>;
   speed_bytes_per_second?: number;
   average_speed_bytes_per_second?: number;
   eta_seconds?: number | null;
@@ -296,6 +303,9 @@ export type CaptureBatch = {
   created_at: number;
   updated_at: number;
 };
+
+/** On the answer of adding a link that is already in Downloads: the task is the one that has it. */
+export type KnownDuplicate = { status: "waiting" | "retried" | "finished"; existing_task_id: string; path: string | null };
 
 export type CaptureImportResult = {
   status: "imported" | "duplicate" | string;
@@ -504,6 +514,8 @@ export function getEngineFailureLog(): readonly EngineFailureRecord[] {
 }
 
 const DEDUPABLE_READ_METHODS = new Set([
+  "hosts_refusing",
+  "archive_preview",
   "media_capabilities",
   "media_preview",
   "route_health",
@@ -755,7 +767,8 @@ export async function importCaptureCandidate(params: {
   duplicateStrategy?: "skip" | "rename" | string;
   addAnyway?: boolean;
 }): Promise<CaptureImportResult> {
-  return engine<CaptureImportResult>("capture_import", {
+  return withActionKey(params, (key) => engine<CaptureImportResult>("capture_import", {
+    idempotency_key: key,
     batch_id: params.batchId,
     ...(params.candidateId ? { candidate_id: params.candidateId } : {}),
     ...(params.candidateIndex !== undefined ? { candidate_index: params.candidateIndex } : {}),
@@ -764,7 +777,7 @@ export async function importCaptureCandidate(params: {
     ...(params.queueId ? { queue_id: params.queueId } : {}),
     ...(params.duplicateStrategy ? { duplicate_strategy: params.duplicateStrategy } : {}),
     ...(params.addAnyway ? { add_anyway: true } : {}),
-  });
+  }));
 }
 
 export async function browserImportCandidate(params: {
@@ -877,18 +890,30 @@ export async function addTask(
     packagePartNumber?: number;
     packagePartCount?: number;
     packageKind?: "archive" | "collection";
+    collectionSubtype?: "album" | "playlist" | "series" | "gallery" | "folder" | "feed" | "collection";
     mirrorHost?: string;
     referrer?: string;
     pageUrl?: string;
     passwordHints?: string[];
+    alternateUrls?: (string | { url: string; host?: string; found_on?: string; provider_id?: string })[];
+    size?: number;
+    acceptRanges?: boolean;
+    /** The name is only a link's or button's text: one the plugin or server reports replaces it. */
+    nameIsLinkText?: boolean;
+    /** Used in place of a missing name, or one the host only generated. */
+    releaseName?: string;
+    /** A second copy, under its own name. */
+    addAnyway?: boolean;
   }
 ): Promise<Task> {
-  return engine<Task>("add_task", {
+  const params: Record<string, unknown> = {
     url,
     destination,
     ...(selectedItemIds ? { selected_item_ids: selectedItemIds } : {}),
     ...(duplicateStrategy ? { duplicate_strategy: duplicateStrategy } : {}),
     ...(displayName ? { display_name: displayName } : {}),
+    ...(displayName && archiveOptions?.nameIsLinkText ? { name_source: "link" } : {}),
+    ...(archiveOptions?.releaseName ? { release_name: archiveOptions.releaseName } : {}),
     ...(autoExtract !== undefined ? { auto_extract: autoExtract } : {}),
     ...(archiveOptions?.packageSubfolder !== undefined ? { package_subfolder: archiveOptions.packageSubfolder } : {}),
     ...(archiveOptions?.deleteArchivesAfterExtract !== undefined
@@ -902,11 +927,45 @@ export async function addTask(
     ...(archiveOptions?.packagePartNumber !== undefined ? { package_part_number: archiveOptions.packagePartNumber } : {}),
     ...(archiveOptions?.packagePartCount !== undefined ? { package_part_count: archiveOptions.packagePartCount } : {}),
     ...(archiveOptions?.packageKind ? { package_kind: archiveOptions.packageKind } : {}),
+    ...(archiveOptions?.collectionSubtype ? { collection_subtype: archiveOptions.collectionSubtype } : {}),
     ...(archiveOptions?.mirrorHost ? { mirror_host: archiveOptions.mirrorHost } : {}),
     ...(archiveOptions?.referrer ? { referrer: archiveOptions.referrer } : {}),
     ...(archiveOptions?.pageUrl ? { browser_context: { page_url: archiveOptions.pageUrl } } : {}),
     ...(archiveOptions?.passwordHints?.length ? { password_hints: archiveOptions.passwordHints } : {}),
-  });
+    ...(archiveOptions?.alternateUrls?.length
+      ? {
+          alternate_urls: archiveOptions.alternateUrls.map((alt) =>
+            typeof alt === "string" ? { url: alt } : { ...alt }
+          ),
+        }
+      : {}),
+    ...(archiveOptions?.size && archiveOptions.size > 0 ? { size: Math.round(archiveOptions.size) } : {}),
+    ...(archiveOptions?.acceptRanges !== undefined ? { known_accept_ranges: archiveOptions.acceptRanges } : {}),
+    ...(archiveOptions?.addAnyway ? { add_anyway: true } : {}),
+  };
+  return withActionKey(params, (key) =>
+    engine<Task>("add_task", Object.keys(params).every((name) => NATIVE_ADD_OPTIONS.has(name)) ? params : { ...params, idempotency_key: key }));
+}
+
+/** What Rust's direct_intake.rs adds by itself. Any other field, a key too, wakes Python; a repeated plain link is recognised without one. */
+const NATIVE_ADD_OPTIONS = new Set([
+  "url", "destination", "display_name", "duplicate_strategy", "auto_extract", "package_subfolder",
+  "subfolder_applied", "delete_archives_after_extract", "route_profile_id",
+]);
+
+/** Downloads that are a further copy of another one in the list; the engine keeps the one furthest along. */
+export async function duplicateTasks(): Promise<string[]> {
+  return (await engine<{ ids: string[] }>("duplicate_tasks")).ids;
+}
+
+/** Finished files stay on disk. */
+export async function removeDuplicateTasks(ids: string[]): Promise<{ removed: string[] }> {
+  return engine<{ removed: string[] }>("remove_duplicate_tasks", { ids });
+}
+
+/** `id` leaves the list; its link becomes another host of the stopped download `into`. */
+export async function useAsOtherHost(id: string, into: string): Promise<Task> {
+  return engine<Task>("use_as_other_host", { id, into });
 }
 
 export async function getMediaCapabilities(ffmpegPath?: string): Promise<MediaCapabilities> {
@@ -969,8 +1028,20 @@ export async function stopTask(task: Pick<Task, "id" | "revision">): Promise<Tas
   return engine<Task>("cancel_task", { id: task.id, expected_revision: task.revision });
 }
 
-export async function restartTask(task: Pick<Task, "id" | "revision">): Promise<Task> {
+export async function restartTask(task: Pick<Task, "id"> & Partial<Pick<Task, "revision">>): Promise<Task> {
   return engine<Task>("retry_task", { id: task.id, expected_revision: task.revision });
+}
+
+/** Continue a download its host stopped from another host that has the file: one of its `user_challenge.other_hosts`. */
+export async function switchTaskHost(id: string, host: string): Promise<Task> {
+  return engine<Task>("switch_task_host", { id, host });
+}
+
+/** What a host wants right now; `until` is Unix seconds, or null when no end is known. */
+export type RefusingHost = { why: "captcha" | "browser" | "sign_in" | "cooldown"; until: number | null };
+
+export async function hostsRefusing(hosts: string[]): Promise<Record<string, RefusingHost>> {
+  return engine("hosts_refusing", { hosts });
 }
 
 export async function deleteTask(id: string, deleteFiles: boolean = false): Promise<{ deleted?: string; affected_ids: string[]; skipped: Array<{ id: string; reason: string }>; revision?: number }> {
@@ -1005,6 +1076,11 @@ export async function setTrayLabels(labels: Record<string, string>): Promise<voi
 export async function getDownloadDirectory(): Promise<string | null> {
   const result = await engine<{ path?: string }>("get_download_directory");
   return result.path || null;
+}
+
+/** Checks a folder without creating it or changing the saved one. */
+export async function validateDownloadDirectory(directory: string): Promise<{ valid: boolean; error?: string }> {
+  return engine<{ valid: boolean; error?: string }>("validate_download_directory", { directory });
 }
 
 export async function putSecret(name: string | undefined, value: string, kind = "opaque"): Promise<{ credential_ref: string }> {
@@ -1545,9 +1621,11 @@ export async function resolveShortlinkChain(
   formData?: Record<string, string> | null,
   explore = false,
   exploreProgressId?: string,
+  sourceUrl?: string,
 ): Promise<ShortlinkResolutionResult> {
   return engine<ShortlinkResolutionResult>("shortlink_resolve", {
     url,
+    ...(sourceUrl ? { source_url: sourceUrl } : {}),
     ...(exploreProgressId ? { explore_progress_id: exploreProgressId } : {}),
     task_id: taskId,
     method: method || "GET",
@@ -1947,6 +2025,7 @@ export type EventEnvelope = {
   id: number;
   event_id: string;
   event_type: string;
+  published_at?: number | null;
   task_id?: string | null;
   resource_id?: string | null;
   created_at?: number;
@@ -1998,6 +2077,106 @@ export async function retryArchiveJob(
       ...(password.rememberForOrigin ? { remember_for_origin: true } : {}),
     } : {}),
     ...(outputDirectory ? { output_directory: outputDirectory } : {}),
+  });
+}
+
+export interface InnerArchive {
+  path: string;
+  name: string;
+  parts: number;
+  missing: number[];
+  size: number;
+  files: number | null;
+  unpacked_size: number | null;
+  encrypted: boolean;
+  entries: { path: string; size: number }[];
+  error?: string;
+}
+
+export interface ArchivePreview {
+  entries?: { path: string; size: number }[];
+  files?: number;
+  unpacked_size?: number;
+  encrypted?: boolean;
+  /** False when the reading stopped before the end of the list. */
+  complete?: boolean;
+  /** A reason code; `previewProblem` has the sentence. */
+  error?: string;
+  parts: number;
+  read_bytes: number;
+}
+
+/** What an archive holds, read from its link without downloading it. Parts go in order. */
+export async function previewArchiveLinks(links: { url: string; referrer?: string }[]): Promise<ArchivePreview> {
+  return engine<ArchivePreview>("archive_preview", { links });
+}
+
+export async function previewArchiveTasks(taskIds: string[]): Promise<ArchivePreview> {
+  return engine<ArchivePreview>("archive_preview", { task_ids: taskIds });
+}
+
+/** Archives that a finished extraction left packed, with the files each one holds. */
+export async function listInnerArchives(taskId: string): Promise<{ archives: InnerArchive[]; deletes_archives: boolean }> {
+  return engine<{ archives: InnerArchive[]; deletes_archives: boolean }>("archive_inner_list", { task_id: taskId });
+}
+
+export async function extractInnerArchive(taskId: string, path: string): Promise<ArchiveJob> {
+  return engine<ArchiveJob>("archive_inner_extract", { task_id: taskId, path });
+}
+
+export interface RemoteExtractResult {
+  extracted: number;
+  skipped: number;
+  bytes_fetched: number;
+  total_archive_bytes: number;
+  requests: number;
+}
+
+export async function extractRemoteZipSelected(
+  url: string,
+  targetDir: string,
+  selectedPaths: string[],
+): Promise<RemoteExtractResult> {
+  return engine<RemoteExtractResult>("archive_extract_remote_zip", {
+    url,
+    target_dir: targetDir,
+    selected_paths: selectedPaths,
+  });
+}
+
+export interface MultipartCheckResult {
+  packages: {
+    key: string;
+    base_name: string;
+    format_type: string;
+    present_parts: number[];
+    missing_parts: number[];
+    duplicate_parts: number[];
+    complete: boolean;
+  }[];
+  has_missing_parts: boolean;
+  par2_index: string[];
+  par2_recovery: string[];
+  checksums: string[];
+}
+
+export async function checkMultipartLinks(items: string[]): Promise<MultipartCheckResult> {
+  return engine<MultipartCheckResult>("archive_check_multipart", { items });
+}
+
+export interface SidecarVerifyResult {
+  sidecar: string;
+  ok: boolean;
+  passed: string[];
+  failed: { file: string; algorithm: string; expected: string; actual: string }[];
+  missing: string[];
+  needs_repair: boolean;
+}
+
+export async function verifyArchiveSidecar(sidecarPath: string, baseDir?: string): Promise<SidecarVerifyResult> {
+  return engine<SidecarVerifyResult>("archive_verify_sidecar", {
+    sidecar_path: sidecarPath,
+    ...(baseDir ? { base_dir: baseDir } : {}),
   });
 }
 
@@ -2071,6 +2250,8 @@ export type MatrixElement = {
   mirror_host?: string;
   is_best?: boolean;
   dom_region?: string;
+  /** Nearest preceding heading or container label extracted from the DOM. */
+  section_heading?: string;
   /** DOM identity hints so follow_download clicks the exact button the user chose. */
   element_id?: string;
   element_classes?: string[];
@@ -2089,6 +2270,8 @@ export type MatrixElement = {
   item_id?: string | null;
   /** Nested folder path segments for structured collections (albums, galleries, S3, feeds). */
   group_path?: string[];
+  /** Semantic collection subtype when grouped into a collection folder. */
+  collection_subtype?: "album" | "playlist" | "series" | "gallery" | "folder" | "feed" | "collection" | "";
   /** Optional duration in seconds for media items. */
   duration?: number | null;
   /** Optional 1-based track/episode index preserving album order. */
@@ -2097,6 +2280,29 @@ export type MatrixElement = {
   quality_badge?: string | null;
   /** Optional media options / track metadata forwarded to add_task. */
   media_options?: MediaOptions | null;
+  /** Chance (0-1) that this is the file the request asked for. Separate from `score`. */
+  chance?: number;
+  /** Codes for why, most useful first (`exploreExt.why.*`). */
+  chance_reasons?: string[];
+  /** Page the file was found on, when a search opened more than one. */
+  found_on?: string;
+  /** A site plugin listed this file. */
+  supported_site?: boolean;
+  /** Other places offering the same file, in the order to try them. Archive sets list a host and its part count instead of an address. */
+  mirrors?: { host: string; url?: string; found_on?: string; parts?: number }[];
+};
+
+/** What a search for a described file did. */
+export type ExplorePick = {
+  request: string;
+  pages: string[];
+  stopped: "sure" | "no_more_pages" | "page_limit" | "time_limit" | "cancelled";
+  files: number;
+  /** Chance that none of the files is the one asked for. */
+  none: number;
+  /** Ids of download buttons worth trying. The search never presses one. */
+  buttons?: string[];
+  gates: { url: string; page_url: string; chance: number; gate_type?: string | null; reason?: string | null }[];
 };
 
 export type ExploreAuthPayload = {
@@ -2128,6 +2334,10 @@ export type CrawlPageMatrixResponse = {
   terminal?: boolean;
   terminal_reason?: string | null;
   password_hints?: string[];
+  /** Present only when a request was given and rated. */
+  pick?: ExplorePick;
+  /** Why a request was given but ordinary results are shown. */
+  pick_unavailable?: string;
 };
 
 export async function crawlPageMatrix(
@@ -2136,6 +2346,7 @@ export async function crawlPageMatrix(
   auth?: ExploreAuthPayload,
   sourceUrl?: string,
   exploreProgressId?: string,
+  request?: string,
 ): Promise<CrawlPageMatrixResponse> {
   return engine<CrawlPageMatrixResponse>("crawl_page_matrix", {
     url,
@@ -2143,7 +2354,36 @@ export async function crawlPageMatrix(
     force_headless: forceHeadless,
     ...(sourceUrl ? { source_url: sourceUrl } : {}),
     ...(auth ? { auth } : {}),
+    ...(request ? { request } : {}),
   });
+}
+
+/** Stops a running search; what it found so far is still returned by the original call. */
+export async function cancelExploreSearch(exploreProgressId: string): Promise<{ cancelled: boolean }> {
+  return engine("explore_search_cancel", { explore_progress_id: exploreProgressId });
+}
+
+/** What a plugin says a link holds, read without starting a download. */
+export interface FileDetails {
+  name: string;
+  size: number | null;
+  /** 1 for a file; more for a folder, whose name this then is. */
+  files: number;
+  /** File category; "" for a folder. */
+  kind: string;
+  /** By page address: the link's score there, now that its host confirmed a file named after that page. */
+  scores?: Record<string, number>;
+  /** True when the host confirmed the file is gone (HTTP 404/410). */
+  dead?: boolean;
+  /** HTTP status returned for a dead link (e.g. 404 or 410). */
+  status?: number | null;
+  /** Short refusal detail for a dead link. */
+  error?: string;
+}
+
+/** Answers with what is known now; the rest follows as ExploreFileDetails events. */
+export async function exploreFileDetails(urls: string[], pages: Record<string, { title: string; urls: string[] }> = {}): Promise<{ known: Record<string, FileDetails>; pending: string[] }> {
+  return engine("explore_file_details", { urls, pages });
 }
 
 export type ShortlinkResolutionResult = {
@@ -2157,6 +2397,8 @@ export type ShortlinkResolutionResult = {
   gated?: boolean;
   outcome?: string | null;
   error?: string | null;
+  /** Set when the button leads to more than one file: the parts of one archive (`is_multipart`), or separate links. */
+  parts?: MatrixElement[];
 };
 
 export type FollowButtonHint = {
@@ -2174,13 +2416,50 @@ export async function followDownload(
   auth?: ExploreAuthPayload,
   buttonHint?: FollowButtonHint,
   exploreProgressId?: string,
+  sourceUrl?: string,
+  disableAdblock?: boolean,
 ): Promise<ShortlinkResolutionResult> {
   return engine<ShortlinkResolutionResult>("follow_download", {
     url,
+    ...(sourceUrl ? { source_url: sourceUrl } : {}),
     ...(exploreProgressId ? { explore_progress_id: exploreProgressId } : {}),
     ...(auth ? { auth } : {}),
     ...(buttonHint ? { button_hint: buttonHint } : {}),
+    ...(disableAdblock ? { disable_adblock: true } : {}),
   });
+}
+
+/** A site's page the engine shows as pictures; the user's own clicks lead through it. */
+export type PageWindowView = {
+  session: string;
+  state: "opening" | "open" | "found" | "closed" | "failed";
+  version: number;
+  host?: string;
+  /** Why the last press did nothing. */
+  notice?: "changed" | "advert_closed" | null;
+  reason?: string;
+  can_go_back?: boolean;
+  /** Set when the presses led to a file or to a link a plugin downloads. */
+  found?: { url: string; page: string } | null;
+  /** The newest picture, when it is newer than the one asked with. */
+  image?: string | null;
+};
+
+export async function openPageWindow(url: string, sourceUrl?: string): Promise<{ session: string }> {
+  return engine<{ session: string }>("page_window_open", { url, ...(sourceUrl ? { source_url: sourceUrl } : {}) });
+}
+
+export async function lookAtPageWindow(session: string, known: number): Promise<PageWindowView> {
+  return engine<PageWindowView>("page_window_look", { session, known });
+}
+
+/** `x` and `y` are shares of the picture numbered `version`. */
+export async function actOnPageWindow(
+  session: string,
+  action: "press" | "scroll" | "back" | "close",
+  details: { version?: number; x?: number; y?: number; by?: number } = {},
+): Promise<{ done: boolean }> {
+  return engine<{ done: boolean }>("page_window_do", { session, action, ...details });
 }
 
 export const resolveShortlink = resolveShortlinkChain;
@@ -2445,4 +2724,25 @@ export async function debridUnlock(
   providerId?: string,
 ): Promise<{ unlocked: boolean; provider_id: string; filename: string | null; size: number | null; host: string | null; masked_url: string }> {
   return engine("debrid_unlock", providerId ? { url, provider_id: providerId } : { url });
+}
+
+export type LinkProbeOutcome = {
+  url: string;
+  final_url: string;
+  status: number | null;
+  alive: boolean;
+  size_bytes: number | null;
+  accept_ranges: boolean;
+  filename: string | null;
+  content_type: string;
+  is_trap_exe: boolean;
+  latency_ms: number;
+  error: string | null;
+};
+
+export async function probeExploreLinks(
+  urls: string[],
+  options?: { max_concurrency?: number; timeout_ms?: number },
+): Promise<{ outcomes: LinkProbeOutcome[] }> {
+  return engine("probe_links", { urls, ...(options ?? {}) });
 }

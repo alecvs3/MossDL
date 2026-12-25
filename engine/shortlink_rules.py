@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from .click_diff import decode_safelink_url
 from .shortlinks import _safe_url
 from . import route_http
 
@@ -69,11 +70,12 @@ class DeepParamDecoder:
         if not token:
             return None
 
-        # A. Plain URL
-        if token.startswith(("http://", "https://")):
-            return token
+        # A. Plain URL, HTML-entity escaped URL, or URL-safe base64 token
+        safelink = decode_safelink_url(token)
+        if safelink:
+            return safelink
 
-        # B. Standard & URL-safe Base64
+        # B. Standard & URL-safe Base64 (JSON envelope fallback)
         try:
             padded = token + "=" * (-len(token) % 4)
             decoded = base64.b64decode(padded).decode("utf-8", errors="ignore").strip()
@@ -155,7 +157,7 @@ class SpecializedRuleRegistry:
         m_ouo = re.search(r'ouo\.(?:io|press)/([A-Za-z0-9_-]+)', clean)
         if m_ouo and not clean.startswith("https://ouo.io/xreallcygo"):
             slug = m_ouo.group(1)
-            if slug not in ("go", "fbc"):
+            if slug not in ("go", "fbc", "qs"):  # "qs" is ouo's quick-link script, not a link
                 return f"https://ouo.io/xreallcygo/{slug}"
 
         return None

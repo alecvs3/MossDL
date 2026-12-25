@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<!-- A release page and the check its host buttons open, in the shape a real site uses. Names, ids and tokens are made up. -->
+<html><head><meta charset="utf-8"><title>Star Kart</title><style>
+.w3-modal{z-index:3;display:none;padding-top:100px;position:fixed;left:0;top:0;width:100%;height:100%;overflow:auto;background-color:rgba(0,0,0,0.4)}
+.w3-modal-content{margin:auto;background-color:#fff;position:relative;padding:0;outline:0;width:600px}
+</style></head><body>
+<noscript> <div class="w3-container w3-red w3-margin-top w3-margin-bottom"> <p><b>Important note:</b> JavaScript appears to be disabled in your browser. Some essential features of this site – such as the download buttons for displaying captchas and accessing links to parts, NZB, and DLC files (including Click'n'Load) – are therefore <b>not</b> available. You can only use our links if you enable JavaScript.</p> </div> </noscript>
+<ul><li><a href="/en/game/24643-moon-miner">Moon.Miner.Deluxe.Edition.v1.11.0-GROUP Download</a></li>
+<li><a href="/en/game/25589-deep-harbour">Deep.Harbour.v1.3.3-GROUP Download</a></li></ul>
+<h1>Star Kart</h1>
+<p>Star Kart is a racing game with forty tracks, eight characters and a map editor. Star Kart is a racing game with forty tracks, eight characters and a map editor. Star Kart is a racing game with forty tracks, eight characters and a map editor. Star Kart is a racing game with forty tracks, eight characters and a map editor. Star Kart is a racing game with forty tracks, eight characters and a map editor. </p>
+<button onclick="openCaptchaLinksModal(0, 11, 0)" class="w3-button w3-indigo">nzb <small>(usenet)</small></button>
+<button onclick="openCaptchaLinksModal(0, 11, 3)" class="w3-button w3-orange">ddownload</button>
+<button onclick="openCaptchaLinksModal(0, 11, 5)" class="w3-button w3-orange">rapidgator</button>
+<div id="captchaLinksModal" class="w3-modal" data-mode="0" data-release-id="11" data-hoster-id="3" style="display: none;">
+	  <div class="w3-modal-content w3-card-4 w3-animate-opacity" style="max-width: 600px;">
+		<div class="w3-container">
+			<div id="captcha_links"><style>
+#captchaImage {
+    cursor: pointer;
+    max-width: 100%;
+    height: auto;
+    display: block;
+    touch-action: manipulation;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+}
+.captchaHint { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.captchaHint svg { flex: none; background: #dcdcdc; border: 1px solid #999; border-radius: 4px; }
+#captchaImage.loading {
+    cursor: wait;
+    opacity: 0.6;
+}
+</style>
+<div class="w3-container w3-center w3-light-grey w3-margin-top w3-margin-bottom">
+		<p class="captchaHint">
+		<svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+			<path d="M24.8 9.2 A11 11 0 1 0 24.8 24.8" fill="none" stroke="#E69F00" stroke-width="4"></path>
+		</svg>
+		<span>
+					Click inside the <b>orange circle with a gap</b>.
+				</span>
+	</p>
+	<input type="hidden" id="csrf_token" value="0">
+	<input type="hidden" id="captcha_id" value="a1">
+	<div id="captchaContainer" style="position: relative; display: inline-block;">
+		<img id="captchaImage" class="w3-border" src="/plugins/captcha/captcha.php?id=a1" data-captcha-id="a1" alt="Captcha" draggable="false" width="400" height="140" data-natural-width="400" data-natural-height="140" style="display: block;">
+			</div>
+	<p><small>
+				If entered incorrectly, the captcha will automatically reload.
+	</small></p>
+</div>
+</div>
+			<div class="w3-center w3-margin-bottom">
+				<div onclick="document.getElementById('captchaLinksModal').style.display='none'" class="w3-button w3-red w3-padding-small"><i class="fas fa-times"></i> Close window</div>
+			</div>
+		</div>
+	  </div>
+	</div>
+<footer>games.test | load 0.009s | alpha v4</footer>
+<script>
+function openCaptchaLinksModal() { document.getElementById('captchaLinksModal').style.display = 'block'; }
+</script>
+</body></html>

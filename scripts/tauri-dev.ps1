@@ -108,7 +108,8 @@ try {
         Write-DevLog ("Cargo build completed with exit code {0}" -f $buildExitCode)
     }
 
-    $env:TRANSFER_DEV_URL = "http://127.0.0.1:1420/"
+    # Must match devUrl in tauri.conf.json: Tauri refuses every engine call from any other address.
+    $env:TRANSFER_DEV_URL = "http://localhost:1420/"
     Write-DevLog "Launching Transfer Manager GUI"
     $app = Start-Process -FilePath $exe -WorkingDirectory $Root -PassThru
     $windowReady = $false

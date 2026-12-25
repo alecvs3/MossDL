@@ -40,7 +40,8 @@ def _request(method: str, path: str, *, api_version: str = "3.4", body: dict[str
     # Prefer curl_cffi for Cloudflare TLS compatibility if installed.
     try:
         from curl_cffi import requests as cf_requests  # type: ignore
-        resp = cf_requests.request(method, url, headers=headers, json=body, timeout=25, impersonate="chrome")
+        resp = cf_requests.request(method, url, headers=headers, json=body, timeout=25, impersonate="chrome",
+                                   proxies=route_http.curl_proxies())
         if resp.status_code >= 400:
             raise RuntimeError(f"IPVanish API error (HTTP {resp.status_code}): {resp.text[:220]}")
         return resp.json() if resp.text else {}

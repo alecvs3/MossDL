@@ -92,8 +92,15 @@ def scan_engine_contracts() -> List[Tuple[str, int, str, str, str]]:
     providers_dir = ROOT / "engine" / "providers"
     if providers_dir.exists():
         files_to_scan.extend(providers_dir.glob("*.py"))
-    # Scan core service
+    # Scan core service and extracted service modules
     files_to_scan.append(ROOT / "engine" / "service.py")
+    for extra_name in ("task_runner.py", "archive_service.py", "scheduler_pump.py", "multipart_service.py"):
+        extra_path = ROOT / "engine" / extra_name
+        if extra_path.exists():
+            files_to_scan.append(extra_path)
+    rpc_dir = ROOT / "engine" / "rpc"
+    if rpc_dir.exists():
+        files_to_scan.extend(sorted(rpc_dir.glob("*.py")))
 
     all_violations: List[Tuple[str, int, str, str, str]] = []
     for file_path in files_to_scan:
@@ -133,19 +140,30 @@ def check_ui_rpc_parity() -> Tuple[List[str], int]:
 
     ui_methods = _extract_ui_rpc_methods()
 
-    service_content = service_py.read_text(encoding="utf-8", errors="replace")
-    handled_methods = set(re.findall(r"method\s*==\s*[\"']([a-zA-Z0-9_]+)[\"']", service_content))
-    for group in re.findall(r"method\s+in\s+\{([^}]+)\}", service_content):
-        for m in re.findall(r"[\"']([a-zA-Z0-9_]+)[\"']", group):
-            handled_methods.add(m)
-    for m in re.findall(r"[\"']([a-zA-Z0-9_]+)[\"']\s*:\s*self\._", service_content):
-        handled_methods.add(m)
+    service_sources = [service_py]
+    rpc_dir = ROOT / "engine" / "rpc"
+    if rpc_dir.exists():
+        service_sources.extend(sorted(rpc_dir.glob("*.py")))
 
-    rust_router = ROOT / "src-tauri" / "crates" / "control-plane" / "src" / "control_plane" / "router.rs"
-    if rust_router.exists():
-        router_content = rust_router.read_text(encoding="utf-8", errors="replace")
-        for m in re.findall(r"\"([a-zA-Z0-9_]+)\"\s*(?:\|[^=]*?)?=>", router_content):
+    handled_methods: Set[str] = set()
+    for src_file in service_sources:
+        service_content = src_file.read_text(encoding="utf-8", errors="replace")
+        handled_methods.update(re.findall(r"method\s*==\s*[\"']([a-zA-Z0-9_]+)[\"']", service_content))
+        for group in re.findall(r"method\s+in\s+\{([^}]+)\}", service_content):
+            for m in re.findall(r"[\"']([a-zA-Z0-9_]+)[\"']", group):
+                handled_methods.add(m)
+        for m in re.findall(r"[\"']([a-zA-Z0-9_]+)[\"']\s*:\s*self\._", service_content):
             handled_methods.add(m)
+
+    rust_cp_dir = ROOT / "src-tauri" / "crates" / "control-plane" / "src" / "control_plane"
+    rust_routers = [rust_cp_dir / "router.rs"]
+    if (rust_cp_dir / "router").exists():
+        rust_routers.extend(sorted((rust_cp_dir / "router").rglob("*.rs")))
+    for rust_router in rust_routers:
+        if rust_router.exists():
+            router_content = rust_router.read_text(encoding="utf-8", errors="replace")
+            for m in re.findall(r"\"([a-zA-Z0-9_]+)\"\s*(?:\|[^=]*?)?=>", router_content):
+                handled_methods.add(m)
 
     missing = sorted(list(ui_methods - handled_methods))
     return (

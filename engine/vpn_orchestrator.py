@@ -35,9 +35,16 @@ def _pretty_express_region(slug: str) -> str:
     )
 
 
+def _log_skip(candidate: str, why: str) -> None:
+    telemetry_bus.record(level="INFO", subsystem="engine:vpn_orchestrator", tier="engine",
+                         message=f"[VPN_ROTATE_SKIPPED] {candidate}: {why}", context={"candidate": candidate, "reason": why})
+
+
 class VpnRotationOrchestrator:
     def __init__(self, max_history: int = 32) -> None:
         self._lock = threading.Lock()
+        self._rotating = threading.Lock()
+        self._last_rotation: tuple[int, str | None, bool, dict[str, Any]] = (0, None, False, {})
         self._recent_ips: deque[str] = deque(maxlen=max_history)
         self._recent_routes: deque[str] = deque(maxlen=max_history)
         self._recent_evpn_regions: deque[str] = deque(maxlen=max_history)
@@ -64,17 +71,41 @@ class VpnRotationOrchestrator:
                     self._recent_ts_nodes.remove(ts_node)
                 self._recent_ts_nodes.append(ts_node)
 
-    def _current_ip(self, service: Any, current_id: str | None) -> str | None:
+    def _current_ip(self, service: Any, current_id: str | None) -> tuple[str | None, bool]:
+        """Return (effective_public_ip, effectively_direct).
+
+        When a system VPN profile is disconnected/unhealthy and traffic fell back
+        to direct ISP egress, query ``direct`` for the true egress IP so pool
+        rotation never treats a disconnected VPN -> direct switch as an IP change.
+        """
         if not current_id:
-            return None
-        cached = service.routes._health_cache.get(current_id)
-        if cached and cached[1].get("public_ip"):
-            return str(cached[1]["public_ip"])
+            return None, False
+        vpn_is_off = False
         try:
-            h = service.routes.health(current_id, force=False)
-            return str(h["public_ip"]) if h.get("public_ip") else None
+            from . import vpn_guard
+            vpn_is_off = bool(vpn_guard.off(service, current_id))
         except Exception:
-            return None
+            vpn_is_off = False
+        if not vpn_is_off:
+            cached = service.routes._health_cache.get(current_id)
+            if cached and cached[1].get("healthy") and cached[1].get("public_ip"):
+                return str(cached[1]["public_ip"]), (current_id == "direct")
+            try:
+                h = service.routes.health(current_id, force=False)
+                if h.get("healthy") and h.get("public_ip"):
+                    return str(h["public_ip"]), (current_id == "direct")
+                if current_id != "direct" and not h.get("healthy"):
+                    vpn_is_off = True
+            except Exception:
+                if current_id != "direct":
+                    vpn_is_off = True
+        if vpn_is_off and current_id != "direct":
+            try:
+                dh = service.routes.health("direct", force=False)
+                return (str(dh["public_ip"]) if dh.get("public_ip") else None), True
+            except Exception:
+                return None, True
+        return None, (current_id == "direct")
 
     def rotate(
         self,
@@ -84,16 +115,59 @@ class VpnRotationOrchestrator:
         include_proxies: bool = True,
         allow_direct: bool = False,
         activate: bool = True,
+        switch_system_vpn: bool = True,
         exclude_routes: set[str] | None = None,
     ) -> dict[str, Any]:
+        """Move to another exit. Callers leaving the same route at the same time share one move.
+
+        `activate` also makes the new exit the app-wide connection. `switch_system_vpn` allows
+        connecting or moving a VPN app, which changes the connection of the whole computer.
+        Both are for the user's own "Next best"; a download that hit a quota uses neither.
+
+        Two downloads that hit a quota together used to reconnect the VPN twice, the second
+        time underneath the first download's new connection.
+        """
+        seen = self._last_rotation[0]
+        with self._rotating:
+            count, left, activated, result = self._last_rotation
+            route = str((result.get("route") or {}).get("id") or "")
+            if count != seen and left == current_id and activated == activate and route and route not in (exclude_routes or ()):
+                telemetry_bus.record(
+                    level="INFO", subsystem="engine:vpn_orchestrator", tier="engine",
+                    message=f"[VPN_ROTATE_SHARED] Using the move to {route} that just finished",
+                    context={"from_route": current_id, "route_id": route},
+                )
+                return result
+            result = self._rotate(service, current_id, include_proxies=include_proxies, allow_direct=allow_direct,
+                                  activate=activate, switch_system_vpn=switch_system_vpn, exclude_routes=exclude_routes)
+            self._last_rotation = (count + 1, current_id, activate, result)
+            return result
+
+    def _rotate(
+        self,
+        service: Any,
+        current_id: str | None,
+        *,
+        include_proxies: bool,
+        allow_direct: bool,
+        activate: bool,
+        switch_system_vpn: bool,
+        exclude_routes: set[str] | None,
+    ) -> dict[str, Any]:
         active_id = current_id or str(service.store.get_setting("active_route_profile", "direct") or "direct")
-        prev_ip = self._current_ip(service, active_id)
+        prev_ip, effectively_direct = self._current_ip(service, active_id)
+        if effectively_direct and active_id != "direct":
+            allow_direct = False
+            exclude_routes = set(exclude_routes or ()) | {"direct"}
+            _log_skip("direct", "already exiting over direct connection while VPN is off")
         if active_id != "direct":
             self.record_used(route_id=active_id, ip=prev_ip)
 
         # 1. Dynamic in-provider hop when currently on ExpressVPN, Tor, or Tailscale.
         low_id = active_id.lower()
-        if "expressvpn" in low_id:
+        if ("expressvpn" in low_id or "tailscale" in low_id) and not switch_system_vpn:
+            _log_skip(active_id, "moving this VPN would change the connection of the whole computer")
+        elif "expressvpn" in low_id:
             res = self._rotate_expressvpn(service, prev_ip, activate=activate)
             if res is not None:
                 return res
@@ -151,6 +225,7 @@ class VpnRotationOrchestrator:
             try:
                 new_st = expressvpn.connect(candidate)
                 if not new_st.get("connected"):
+                    _log_skip(candidate, "ExpressVPN did not connect")
                     continue
                 slug = re.sub(r"[^a-z0-9]+", "-", candidate.lower()).strip("-") or "region"
                 route_id = f"sys-expressvpn-{slug}"
@@ -159,8 +234,10 @@ class VpnRotationOrchestrator:
                 health = service.routes.health(route_id, force=True)
                 new_ip = health.get("public_ip")
                 if not health.get("healthy"):
+                    _log_skip(route_id, str(health.get("error") or "health check failed"))
                     continue
                 if prev_ip and new_ip and new_ip == prev_ip:
+                    _log_skip(route_id, "same exit IP")
                     continue
                 if activate:
                     service.store.set_setting("active_route_profile", route_id)
@@ -251,8 +328,9 @@ class VpnRotationOrchestrator:
                         "strategy": "tailscale_exit_hop",
                         "health": health,
                     }
-            except Exception:
-                continue
+                _log_skip(route_id, str(health.get("error") or "same exit IP"))
+            except Exception as exc:
+                _log_skip(str(node.get("name") or node["id"]), str(exc)[:200])
         return None
 
     def _rotate_pool(
@@ -287,11 +365,14 @@ class VpnRotationOrchestrator:
         candidates = []
         for p in profiles:
             if p["id"] == active_id or p["id"] in excluded:
+                _log_skip(p["id"], "in use" if p["id"] == active_id else "already tried for this download")
                 continue
             kind = str(p.get("kind") or "")
             if not include_proxies and kind in {"http_proxy", "socks5", "docker_socks5"}:
+                _log_skip(p["id"], "proxies are left out of switching")
                 continue
             if not allow_direct and kind == "direct":
+                _log_skip(p["id"], "going without the VPN is turned off")
                 continue
             candidates.append(p)
 
@@ -310,9 +391,11 @@ class VpnRotationOrchestrator:
         for cand in candidates[:8]:
             try:
                 health = service.routes.health(cand["id"], force=True)
-            except Exception:
+            except Exception as exc:
+                _log_skip(cand["id"], str(exc)[:200])
                 continue
             if not health.get("healthy"):
+                _log_skip(cand["id"], str(health.get("error") or "health check failed"))
                 continue
             new_ip = health.get("public_ip")
             if prev_ip and new_ip and new_ip == prev_ip:

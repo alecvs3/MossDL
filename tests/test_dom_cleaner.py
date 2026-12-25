@@ -279,5 +279,53 @@ class TestCrawlPageMatrixRPC(unittest.TestCase):
             shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+class TestClickableNonButtonAndAnubis(unittest.TestCase):
+    def test_clickable_span_onclick_and_role_button_extraction(self):
+        html = """
+        <html><body>
+          <div class="fbottom">
+            <ul>
+              <li class="download">
+                <span class="btn btn-dl" onclick="mfile('/en/consoles/xbox/emuls?act=dlmfile&amp;id=4353', 'mfile_4353')" title="Download">Download</span>
+              </li>
+            </ul>
+          </div>
+          <div role="button" class="dl-trigger">Get Archive</div>
+          <div onclick="openCard()"><a href="https://example.org/post">Wrapper Card</a></div>
+          <span onclick="return false;">No-op</span>
+        </body></html>
+        """
+        cleaner = DomCleaner(base_url="https://www.emu-land.net/en/consoles/xbox/emuls?act=showonly&id=4353")
+        cleaner.feed(html)
+
+        buttons = [e for e in cleaner.elements if e.tag == "button"]
+        texts = [b.text for b in buttons]
+        self.assertIn("Download", texts)
+        self.assertIn("Get Archive", texts)
+        self.assertNotIn("Wrapper Card", texts)
+        self.assertNotIn("No-op", texts)
+
+        dl_btn = next(b for b in buttons if b.text == "Download")
+        self.assertEqual(dl_btn.target_url, "")
+        self.assertIn("mfile(", dl_btn.attributes.get("onclick", ""))
+
+    def test_anubis_challenge_detection_and_download_unwrap(self):
+        from engine.button_follower import _is_challenge_interstitial_url, _unwrap_challenge_download_url
+
+        anubis_url = (
+            "https://www.emu-land.net/.within.website/x/cmd/anubis/api/pass-challenge"
+            "?id=01a2af68&response=00007b0a&nonce=202405"
+            "&redir=https%3A%2F%2Fwww.emu-land.net%2Fconsoles%2Fxbox%2Femuls%3Fact%3Ddlmfile%26id%3D4353%26fid%3D1"
+        )
+        self.assertTrue(_is_challenge_interstitial_url(anubis_url))
+        unwrapped_url, unwrapped_name = _unwrap_challenge_download_url(anubis_url, "pass-challenge")
+        self.assertEqual(unwrapped_url, "https://www.emu-land.net/consoles/xbox/emuls?act=dlmfile&id=4353&fid=1")
+        self.assertEqual(unwrapped_name, "")
+
+        normal_url = "https://cdn.example.org/files/xbased-1.3.0.zip"
+        self.assertFalse(_is_challenge_interstitial_url(normal_url))
+        self.assertEqual(_unwrap_challenge_download_url(normal_url, "xbased-1.3.0.zip"), (normal_url, "xbased-1.3.0.zip"))
+
+
 if __name__ == "__main__":
     unittest.main()

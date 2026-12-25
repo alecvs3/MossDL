@@ -17,7 +17,7 @@
 # then stop before the installers. Run this before tagging: it covers the
 # steps every platform's release job shares. CI on main runs the test suite
 # (and publish waits for it), so -Preflight skips the gate unless -Full.
-param([switch]$SkipGate, [switch]$Preflight, [switch]$Full)
+param([switch]$SkipGate, [switch]$Preflight, [switch]$Full, [switch]$SkipFrontendBuild, [switch]$SkipExtensionPackage, [switch]$Parallel, [switch]$Locked)
 
 $ErrorActionPreference = "Stop"
 $env:PYTHONDONTWRITEBYTECODE = "1"
@@ -31,7 +31,10 @@ if (-not $SkipGate -and (-not $Preflight -or $Full)) {
   if ($LASTEXITCODE -ne 0) { throw "Quality gate failed; not building a release." }
 }
 
-& "$PSScriptRoot/build_engine.ps1"
+$buildEngineArgs = @{}
+if ($Parallel) { $buildEngineArgs.Parallel = $true }
+if ($Locked) { $buildEngineArgs.Locked = $true }
+& "$PSScriptRoot/build_engine.ps1" @buildEngineArgs
 if ($LASTEXITCODE -ne 0) { throw "Engine build failed." }
 python "$PSScriptRoot/verify_packaged_engine.py"
 if ($LASTEXITCODE -ne 0) { throw "Packaged engine smoke failed." }
@@ -61,12 +64,16 @@ New-Item -ItemType Directory -Force -Path ".build" | Out-Null
 $configFile = Join-Path (Resolve-Path ".build") "tauri.release.json"
 $overrides | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $configFile
 
-npm run build
-if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
+if (-not $SkipFrontendBuild) {
+  npm run build
+  if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
+}
 $previousConfig = $env:TAURI_CONFIG
 try {
   $env:TAURI_CONFIG = Get-Content $configFile -Raw
-  cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin transfer-manager
+  $cargoArgs = @("build", "--manifest-path", "src-tauri/Cargo.toml", "--release", "--features", "custom-protocol", "--bin", "transfer-manager")
+  if ($Locked) { $cargoArgs += "--locked" }
+  cargo @cargoArgs
   if ($LASTEXITCODE -ne 0) { throw "Desktop build failed." }
 } finally { $env:TAURI_CONFIG = $previousConfig }
 Copy-Item src-tauri/target/release/transfer-manager.exe src-tauri/target/release/MossDL.exe
@@ -82,8 +89,10 @@ if ($LASTEXITCODE -ne 0) { throw "Installer bundling/signing failed." }
 
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
-python scripts/build_browser_extension.py package --output "$out/browser-extension"
-if ($LASTEXITCODE -ne 0) { throw "Browser extension packaging failed." }
+if (-not $SkipExtensionPackage) {
+  python scripts/build_browser_extension.py package --output "$out/browser-extension"
+  if ($LASTEXITCODE -ne 0) { throw "Browser extension packaging failed." }
+}
 
 $bundle = "src-tauri/target/release/bundle"
 Get-ChildItem "$bundle/nsis/*_$($version)_*.exe", "$bundle/msi/*_$($version)_*.msi", "$bundle/nsis/*_$($version)_*.sig", "$bundle/msi/*_$($version)_*.sig" -ErrorAction SilentlyContinue |

@@ -384,6 +384,42 @@ class SecurityCheckGateTests(unittest.TestCase):
         self.assertNotEqual(gate_btn.payload_role, "core_payload")
         self.assertFalse(gate_btn.is_best)
 
+    def test_injected_advert_never_hides_the_security_check(self) -> None:
+        from unittest.mock import patch
+        from engine import explore_likely
+        from engine.explore_orchestrator import _evaluate_page_gate, _parse_html, links_kept_behind_gate, rank_page_links
+
+        url = "https://filecrypt.cc/Container/A1DB8C2A67.html"
+
+        def favours_adverts(params):
+            first = next((i for i, l in enumerate(params["links"]) if l["text"].endswith(("Premium", "AllHosters"))), None)
+            return {"first": first, "lead": 0.87, "clear": first is not None, "is_file": False, "download_word": True}
+
+        def page(advert: str, form: str = "") -> str:
+            return self._FILECRYPT_GATE_HTML.replace("</body>", f"<a href='/Link/EA7DB8719F.html'>{advert}</a>{form}</body>")
+
+        def gate(html: str):
+            return _evaluate_page_gate(_parse_html(html, url), html, url, 200, used_headless=True, static_signals=[])[0]
+
+        real = explore_likely.star_likely
+        with patch("engine.explore_orchestrator.star_likely",
+                   side_effect=lambda items, here, **kw: real(items, here, favours_adverts, **kw)):
+            for advert in ("All hosters. One price. Get Premium", "Get AllHosters"):
+                with self.subTest(advert):
+                    html = page(advert)
+                    self.assertEqual(gate(html), "captcha_gate")
+                    self.assertEqual(links_kept_behind_gate(_parse_html(html, url), html, url), [])
+            premium = page("All hosters. One price. Get Premium")
+            items, _ = rank_page_links(_parse_html(premium, url), premium, url, contextual=True)
+            self.assertFalse(any(item.is_best for item in items if "Premium" in item.text))
+
+            # A contact form protected by a CAPTCHA does not turn an ordinary page into a gate.
+            ordinary = ("<html><head><title>My app</title></head><body><main><a href='/get'>Get AllHosters</a>"
+                        "<a href='/about'>About</a><a href='/blog'>Blog</a></main><form method='POST' action='/contact'>"
+                        "<input name='email'><div class='g-recaptcha'></div><input type='hidden' name='g-recaptcha-response'>"
+                        "<button type='submit'>Send message</button></form></body></html>")
+            self.assertIsNone(gate(ordinary))
+
     def test_orchestrator_reports_gated_captcha_on_200_security_check_with_many_links(self) -> None:
         from unittest.mock import MagicMock, patch
         from engine.explore_orchestrator import orchestrate_explore

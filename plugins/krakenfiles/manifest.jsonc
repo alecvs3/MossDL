@@ -8,6 +8,12 @@
   "hosts": ["krakenfiles.com"],
   "match": { "schemes": ["https"], "path_regex": ".*" },
   "capabilities": { "http": true, "refresh": true, "ranges": true },
+  "free_download": {
+    "quota": "unknown",
+    "asks": [],
+    "note": "No statement found",
+    "source": "engine/providers/hosted.py (KrakenfilesProvider)"
+  },
   "limits": { "max_concurrent_items": 2, "requests_per_second": 4 },
-  "hooks": { "resolve": "resolve", "refresh": "refresh" }
+  "hooks": { "describe": "describe", "resolve": "resolve", "refresh": "refresh" }
 }

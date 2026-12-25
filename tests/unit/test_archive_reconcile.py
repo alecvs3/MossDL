@@ -61,6 +61,16 @@ class ReconcileStrandedArchiveTests(unittest.TestCase):
         self.assertEqual(len(self.queued), 1, "a stranded finished package was not reconciled")
         self.assertEqual(self.queued[0].package_key, PKEY)
 
+    def test_a_package_that_yields_no_job_is_offered_once(self) -> None:
+        """Seen live: a package whose parts were already cleaned up was queued every 2 s for days."""
+        self.service.store.list.return_value = [_part(1), _part(2)]
+        for _ in range(3):
+            self._run()
+        self.assertEqual(len(self.queued), 1)
+        self.service.store.list.return_value = [_part(1), _part(2), _part(3)]
+        self._run()
+        self.assertEqual(len(self.queued), 2, "a package that gained a part must be offered again")
+
     def test_package_with_a_completed_job_is_left_alone(self) -> None:
         self.service.store.list.return_value = [_part(1), _part(2)]
         self.service.store.list_archive_jobs.return_value = [

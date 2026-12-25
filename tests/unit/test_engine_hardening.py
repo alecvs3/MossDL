@@ -153,6 +153,8 @@ class HardeningTests(unittest.TestCase):
         """Multipart packages must maintain backend consistency with rust even if task.backend was set to custom."""
         with TemporaryDirectory() as tmp:
             svc = EngineService(Path(tmp))
+            # The test runs the task itself; the pump would start it a second time.
+            svc._engine_paused = True
             try:
                 task = DownloadTask(
                     source_url='https://node42.datanodes.to/game.part3.rar',

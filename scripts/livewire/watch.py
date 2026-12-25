@@ -205,6 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--slow-ms", type=float, default=50.0, help="Slow-click threshold in ms (default: 50).")
     parser.add_argument("--replay", type=int, default=25, help="Replay last N events on connect (default: 25).")
     parser.add_argument("--exit-on-bundle", action="store_true", help="Exit cleanly as soon as a Flight Recorder bundle arrives.")
+    parser.add_argument("--follow", action="store_true", help="Keep watching across app restarts; print only bundles, errors and connection changes.")
+    parser.add_argument("--warnings", action="store_true", help="With --follow, also print WARN events.")
+    parser.add_argument("--since", default="0s", metavar="DURATION", help="With --follow, also report errors from the last DURATION of this app session (e.g. 5m).")
     parser.add_argument("--trace", metavar="IX_ID", help="Render end-to-end causal waterfall for interaction ID (e.g. ix-12).")
     parser.add_argument("--leaderboard", action="store_true", help="Show Top-15 latency leaderboard ranked by wasted user time.")
     parser.add_argument("--bundles", action="store_true", help="List captured Flight Recorder bundles.")
@@ -226,6 +229,16 @@ def main(argv: list[str] | None = None) -> int:
         rows = build_leaderboard(events)
         print(format_leaderboard(rows))
         return 0
+
+    if args.follow:
+        from livewire.follow import follow
+
+        return follow(
+            logs_dir,
+            load_livewire_meta,
+            include_warnings=args.warnings,
+            since_secs=dev_logs.parse_duration_seconds(args.since),
+        )
 
     return stream_live(
         logs_dir,

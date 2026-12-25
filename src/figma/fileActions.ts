@@ -8,10 +8,24 @@ import {
   type FileLocationLike,
 } from "../lib/filePaths";
 import { toast } from "./ui/Toasts";
+import { tr } from "../lib/i18nBridge";
+import { browserPage } from "../lib/stopReason";
+import type { Download } from "./types";
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
   return typeof err === "string" ? err : "Unknown error";
+}
+
+/** Open the page of a download that has to continue in the user's own browser. */
+export async function openDownloadPage(d: Download): Promise<void> {
+  const page = browserPage(d);
+  if (!page) return;
+  try {
+    await openPath(page);
+  } catch (err) {
+    toast(`${tr("wizard.extension.linkError", "Could not open the link in your browser.")} ${formatError(err)}`, { tone: "danger" });
+  }
 }
 
 /** Open a completed download with the OS default application. */

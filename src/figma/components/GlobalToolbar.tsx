@@ -31,7 +31,7 @@ export const GlobalToolbar = React.memo(function GlobalToolbar({
   onDeduplicate?: () => void;
 }) {
   const { t } = useTranslation();
-  const { targetIds, selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget, dupCount } = React.useMemo(() => {
+  const { targetIds, selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget } = React.useMemo(() => {
     const targetIds = resolveTargetIds(selectedIds, focusedId, downloads.map((d) => d.id));
     const selected = downloads.filter((d) => targetIds.includes(d.id));
     const scope = targetIds.length ? selected : downloads;
@@ -47,14 +47,7 @@ export const GlobalToolbar = React.memo(function GlobalToolbar({
     const failed = scope.filter((d) => d.status === "error");
     const folderTarget = [...selected, ...downloads].find((d) => d.destination)?.destination;
 
-    const seen = new Map<string, number>();
-    for (const d of downloads) {
-      const key = (d as { source_fingerprint?: string }).source_fingerprint || `${d.url}|${d.size}`;
-      seen.set(key, (seen.get(key) ?? 0) + 1);
-    }
-    const dupCount = [...seen.values()].filter((c) => c > 1).reduce((a, c) => a + c - 1, 0);
-
-    return { targetIds, selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget, dupCount };
+    return { targetIds, selected, scope, activeIds, resumableIds, pausableIds, failed, folderTarget };
   }, [downloads, selectedIds, focusedId]);
 
   const deleteState = getCommandState("delete-selected", { selectedCount: targetIds.length, capabilities: {} });
@@ -109,11 +102,10 @@ export const GlobalToolbar = React.memo(function GlobalToolbar({
       {
         label: t("shellExt.toolbarDedupe"),
         icon: ic.dedupe,
-        title: dupCount > 0 ? t("shellExt.toolbarDedupeTitleCount", { count: dupCount }) : t("shellExt.toolbarDedupeTitle"),
+        title: t("shellExt.toolbarDedupeTitle"),
         action: () => onDeduplicate?.(),
-        disabled: dupCount === 0,
+        disabled: downloads.length < 2,
         variant: "dedupe",
-        badge: dupCount > 0 ? dupCount : undefined,
       },
       {
         label: t("shellExt.toolbarClear"),

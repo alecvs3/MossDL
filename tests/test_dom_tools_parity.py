@@ -241,6 +241,23 @@ class TestDomToolsLiveRpcParity(unittest.TestCase):
             self.assertEqual(rs_item.is_chrome, py_item.is_chrome, f"is_chrome mismatch for {key}")
             self.assertEqual(rs_item.followable, py_item.followable, f"followable mismatch for {key}")
 
+    def test_nitroflare_is_known_by_host_and_by_name(self) -> None:
+        html = (
+            '<main><h2>Mirrors</h2><a href="https://nitro.download/view/ABC123">Mirror one</a>'
+            '<a href="https://nitroflare.com/view/ABC123">Mirror two</a>'
+            '<button data-link-key="k1" data-post-id="9" data-shortcode-id="s1">Nitroflare</button></main>'
+        )
+        results = []
+        for use_rust in (False, True):
+            cleaner = DomCleaner(base_url=SOURCE_URL, use_rust=use_rust)
+            cleaner.feed(html)
+            cleaner.close()
+            scored = ElementScorer.score_all(cleaner.elements, source_url=SOURCE_URL, page_title="", use_rust=use_rust)
+            results.append(sorted((e.tag, e.text, e.host, e.mirror_host, e.score, e.category) for e in scored))
+        self.assertEqual(len(results[0]), 3)
+        self.assertIn("nitroflare.com", {row[3] for row in results[0] if row[0] == "button"})
+        self.assertEqual(results[1], results[0])
+
 
 if __name__ == "__main__":
     unittest.main()

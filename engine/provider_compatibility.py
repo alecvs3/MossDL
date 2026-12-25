@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .plugin_contracts import example_path
 from .plugin_catalog import ManifestError, load_manifest
 
 
@@ -112,7 +113,7 @@ def _synthetic_url(manifest: dict[str, Any]) -> str:
         path = match.group(1).rstrip("$") if match else "/fixture"
         if not path.startswith("/"):
             path = "/" + path
-    return urllib.parse.urlunsplit((scheme, host, path, "", ""))
+    return urllib.parse.urlunsplit((scheme, host, example_path(pattern, path), "", ""))
 
 
 def _slug(provider_id: str) -> str:

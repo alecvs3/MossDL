@@ -69,31 +69,44 @@ def _install_telemetry_bridge() -> None:
         critical_trace.set_external_sink(_critical_bridge)
     except Exception:
         pass
+    try:
+        from . import provider_wait
+
+        def _wait_bridge(state: str, context: dict[str, Any]) -> None:
+            sys.stderr.write("@@PLUGIN_WAIT@@" + json.dumps({"state": state, "context": context}, default=str) + "\n")
+            sys.stderr.flush()
+
+        provider_wait.set_external_sink(_wait_bridge)
+    except Exception:
+        pass
 
 
 def _seed_clearance(clearance: dict[str, Any]) -> None:
-    """Install engine-supplied clearance cookies into this worker's cache.
+    """Install or refresh engine-supplied clearance cookies into this worker's cache.
 
-    Re-seeding on every call would emit a [CLEARANCE_CACHED] record per request,
-    so this only writes when the worker has no valid entry for the domain.
+    Skips re-writing when the worker already holds the exact same cookies and UA
+    (keeping repeated requests idempotent), refreshes immediately when cookies/UA
+    change after a re-solve, and honors explicit quarantine/clear signals.
     """
     from .http_client import clearance_cache
 
     domain = str(clearance.get("domain") or "")
+    if not domain:
+        return
+    if clearance.get("quarantine") or clearance.get("clear"):
+        clearance_cache.quarantine(domain)
+        return
     cookies = dict(clearance.get("cookies") or {})
-    # An empty-cookie entry is worse than a cold cache: requests would report
-    # clearance_hit=True while sending no clearance at all.
-    if not domain or not cookies or clearance_cache.get_clearance(domain) is not None:
+    if not cookies:
         return
     ttl = float(clearance.get("ttl_remaining") or 0.0)
     if ttl <= 0:
         return
-    clearance_cache.set_clearance(
-        domain,
-        cookies,
-        str(clearance.get("user_agent") or ""),
-        ttl=ttl,
-    )
+    ua = str(clearance.get("user_agent") or "")
+    existing = clearance_cache.get_clearance(domain)
+    if existing is not None and existing.cookies == cookies and existing.user_agent == ua:
+        return
+    clearance_cache.set_clearance(domain, cookies, ua, ttl=ttl)
 
 
 def main() -> int:
@@ -128,8 +141,15 @@ def main() -> int:
                 from . import route_http
                 route_http.bind_task_route(route.get("proxy"))
             clearance = params.pop("clearance", None) if isinstance(params, dict) else None
-            if isinstance(clearance, dict) and clearance.get("cookies"):
+            if isinstance(clearance, dict):
                 _seed_clearance(clearance)
+                # Ensure provider helpers adopt the solved clearance User-Agent
+                # instead of falling back to a hardcoded UA that triggers user_agent_mismatch.
+                cl_ua = str(clearance.get("user_agent") or "")
+                if cl_ua and not clearance.get("quarantine") and not clearance.get("clear") and isinstance(params, dict):
+                    secrets = params.get("secrets")
+                    if isinstance(secrets, dict) and not secrets.get("user_agent"):
+                        secrets["user_agent"] = cl_ua
             if method == "manifest":
                 result: Any = manifest
             elif method == "match":
@@ -149,11 +169,16 @@ def main() -> int:
                     and (not host_patterns or any(_host_matches(hostname, pattern) for pattern in host_patterns))
                     and (not match.get("path_regex") or re.search(match["path_regex"], parsed.path) is not None)
                 )
-            elif method in {"resolve", "refresh", "authenticate", "metadata", "enumerate", "health", "extract", "extract_links", "helper"}:
+            elif method in {"resolve", "refresh", "authenticate", "metadata", "enumerate", "health", "extract", "extract_links", "helper", "describe"}:
                 declared = declared_operations(manifest)
                 if method not in declared:
                     raise ProviderContractError(f"provider operation is not declared: {method}")
-                if recipe_runtime is not None:
+                if method == "describe":
+                    from .lookup_only import lookup_only
+                    with lookup_only():
+                        result = (recipe_runtime.call(method, params) if recipe_runtime is not None
+                                  else _load_hook(plugin_dir, manifest["hooks"][method])(params))
+                elif recipe_runtime is not None:
                     if isinstance(trace_context, dict):
                         from .critical_trace import bind
                         with bind(**trace_context):

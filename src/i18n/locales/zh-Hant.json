@@ -96,6 +96,7 @@
     "titleSandbox": "設定精靈（全新沙盒）",
     "closeAria": "關閉設定精靈",
     "stepsAria": "設定步驟",
+    "folderError": "無法使用該資料夾。請確認它存在，且您可以在其中儲存檔案。目前的資料夾未變更。",
     "steps": {
       "solver": {
         "label": "隱身瀏覽器",
@@ -110,8 +111,8 @@
         "description": "將瀏覽器連線至 MossDL。"
       },
       "protection": {
-        "label": "防護",
-        "description": "選擇 MossDL 如何處理驗證碼和誤導性廣告。"
+        "label": "一般",
+        "description": "選擇下載內容的儲存位置，以及 MossDL 如何處理驗證碼和誤導性廣告。"
       },
       "media": {
         "label": "Optional tools",
@@ -199,6 +200,7 @@
       "failed": "已失敗"
     },
     "status": {
+      "needsYou": "需要您處理",
       "downloading": "下載中",
       "queued": "佇列中",
       "paused": "已暫停",
@@ -215,7 +217,9 @@
       "waitingPart1": "等待第 1 部分",
       "gettingMetadata": "正在取得中繼資料",
       "pausedOnClose": "關閉 MossDL 時已暫停；按一下「繼續」即可恢復下載",
-      "partialMissing": "磁碟上缺少暫存分片檔案；按一下「繼續」以重新開始"
+      "vpnOff": "{{vpn}} 已關閉。請重新連線，然後按一下「繼續」",
+      "partialMissing": "磁碟上缺少暫存分片檔案；按一下「繼續」以重新開始",
+      "repairing": "正在修復"
     },
     "actions": {
       "pause": "暫停",
@@ -421,7 +425,58 @@
       "queue_paused": "佇列已暫停",
       "queue_window": "超出排程時段",
       "scheduled": "已排程稍後開始",
+      "free_limit": "正在等待免費限制結束",
       "host_cooldown": "主機冷卻中"
+    },
+    "failure": {
+      "removed": {
+        "title": "檔案已不存在",
+        "help": "網站已刪除或移動此檔案。請尋找其他連結。"
+      },
+      "login": {
+        "title": "需要登入",
+        "help": "此網站需要帳號。請在設定中新增帳號，然後重試。"
+      },
+      "denied": {
+        "title": "網站拒絕存取",
+        "help": "檔案可能為私人檔案，或在你所在的地區遭到封鎖。請在瀏覽器中開啟頁面查看。"
+      },
+      "busy": {
+        "title": "已達下載上限",
+        "help": "網站正在限制下載。請稍候再重試。"
+      },
+      "expired": {
+        "title": "連結已過期",
+        "help": "請從網站複製新連結並重新加入。"
+      },
+      "network": {
+        "title": "無法連線至網站",
+        "help": "請檢查網路連線後重試。也可能是網站發生故障。"
+      },
+      "disk": {
+        "title": "磁碟已滿",
+        "help": "請釋放一些空間，然後重試。"
+      },
+      "folder": {
+        "title": "無法儲存至資料夾",
+        "help": "請關閉正在使用該檔案的程式，或下載至其他資料夾。"
+      },
+      "content": {
+        "title": "檔案損毀或不正確",
+        "help": "收到的不是預期的檔案。請重試或尋找其他連結。"
+      },
+      "unsupported": {
+        "title": "不支援",
+        "help": "該檔案受版權保護，或格式無法下載。"
+      },
+      "route": {
+        "title": "VPN 或代理伺服器無法使用",
+        "help": "所選連線無法使用，下載已停止。請檢查連線後重試。"
+      },
+      "ffmpeg": {
+        "title": "需要 FFmpeg",
+        "help": "請在媒體設定中安裝 FFmpeg，然後重試。"
+      }
     }
   },
   "settingsExt": {
@@ -697,8 +752,6 @@
     "captchaAutoSolveSub": "將新驗證挑戰直接交給解析器，無須點擊橫幅確認",
     "captchaAutoOpenTurnstile": "在瀏覽器自動開啟 Cloudflare Turnstile",
     "captchaAutoOpenTurnstileSub": "遇到 Cloudflare 驗證時自動在預設瀏覽器啟動輔助頁",
-    "captchaShowAutoBanner": "顯示自動驗證碼橫幅",
-    "captchaShowAutoBannerSub": "在 Clearcote 自動解析期間保持橫幅顯示",
     "sectionPendingChallenges": "待處理的驗證挑戰",
     "noPendingChallenges": "目前沒有待處理的驗證碼。",
     "captchaTransferFallback": "傳輸任務",
@@ -737,9 +790,14 @@
     "accountStateHealthy": "正常",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "略過贊助片段",
+    "mediaSkipSponsorsSub": "使用 SponsorBlock 社群資料剪掉 YouTube 影片中的贊助內容"
   },
   "shellExt": {
+    "useHostInstead": "改用 {{host}}",
+    "moreHosts": "有此檔案的其他空間",
+    "useHostFailed": "無法切換到 {{host}}。",
     "aboutAccelerationLabel": "加速引擎：",
     "aboutAccelerationValue": "32 串流分段範圍擷取器",
     "aboutArchitectureDesc": "採用雙層架構：原生桌面外殼（Tauri v2 + React 19）結合直寫磁碟的多串流加速引擎（Rust + Python 後端）。",
@@ -1056,7 +1114,15 @@
     "toolbarCopyUrl": "複製 URL",
     "toolbarDedupe": "去除重複",
     "toolbarDedupeTitle": "移除重複的下載",
-    "toolbarDedupeTitleCount": "移除重複的下載（找到 {{count}} 項）",
+    "dupAlready": "已在下載清單中：{{name}}",
+    "dupFinished": "已下載過：{{name}}",
+    "dupRetrying": "正在重試：{{name}}",
+    "dupDownloadAgain": "重新下載",
+    "dupSameFile": "與來自 {{host}} 的下載名稱和大小相同：{{name}}",
+    "dupUseAsBackup": "用作備用空間",
+    "dupUseAsBackupFor": "用作 {{host}} 下載的備用空間",
+    "dedupeBody": "發現重複項目：{{number}}。會保留進度最多的一份。已完成的檔案會留在磁碟上。",
+    "dedupeNone": "沒有重複的下載",
     "toolbarDelete": "刪除",
     "toolbarDeleteSelected": "刪除所選",
     "toolbarFolder": "資料夾",
@@ -1113,6 +1179,15 @@
     "chartWaiting": "正在等待傳輸資料…"
   },
   "exploreExt": {
+    "pageShow": "顯示頁面",
+    "pageHint": "請點擊網站自己的下載按鈕。廣告仍會被封鎖，此處無法輸入任何內容。",
+    "pageOpening": "正在開啟頁面…",
+    "pageChanged": "您的點擊送達前頁面已變更，因此未使用。請再次點擊。",
+    "pageAdvertClosed": "已關閉一個廣告分頁。如果沒有反應，請再次點擊按鈕。",
+    "pageOwnBrowser": "只有您自己的瀏覽器才能儲存此檔案。",
+    "pageNotLoaded": "無法載入頁面。",
+    "pageClosed": "頁面已關閉。",
+    "pageAdded": "已加入下載",
     "errorBoundaryTitle": "應用程式發生錯誤",
     "errorBoundaryMessage": "使用者介面發生未預期的錯誤。錯誤與診斷詳細資訊已自動記錄至診斷日誌。",
     "errorBoundaryReload": "重新載入應用程式",
@@ -1317,6 +1392,8 @@
     "exploreRemovedRows_other": "已移除 {{count}} 列",
     "exploreCouldNotOpen": "無法開啟：{{error}}",
     "exploreTerminalNotice": "「{{label}}」已是最終項目 — {{reason}}",
+    "asksForDrive": "網站要求先存取你的 Google 雲端硬碟，才會傳送此檔案。MossDL 不會代你執行此操作。",
+    "asksForField": "網站要求先提供「{{field}}」，才會傳送此檔案。請在瀏覽器中開啟該頁面。",
     "exploreNoFurtherLinks": "沒有更多可前往的連結。",
     "exploreActionsFor": "{{label}} 的動作",
     "exploreClearedSites_one": "已清除 {{count}} 個先前的網站",
@@ -1366,6 +1443,7 @@
     "exploreAddFilesToDownloads_other": "將 {{count}} 個檔案加入下載",
     "exploreAddPartsToDownloads_one": "將 {{count}} 個分割檔加入下載",
     "exploreAddPartsToDownloads_other": "將 {{count}} 個分割檔加入下載",
+    "exploreBestHidden": "最佳相符項目已隱藏：{{name}}",
     "exploreMatchCount": "符合 {{found}} / {{total}} 項",
     "exploreSiteCount_one": "{{count}} 個網站",
     "exploreSiteCount_other": "{{count}} 個網站",
@@ -1415,9 +1493,34 @@
     "devLogContextJsonLabel": "內容 JSON",
     "devLogCopyJson": "複製 JSON",
     "devLogRawEventLabel": "原始事件",
-    "devLogCopyRawEventJson": "複製原始事件 JSON"
+    "devLogCopyRawEventJson": "複製原始事件 JSON",
+    "requestChance": "有 {{match}}% 的可能是您要找的檔案",
+    "requestClear": "清除搜尋內容",
+    "requestLabel": "您在找什麼？",
+    "requestPlaceholder": "您在找什麼？（選填）",
+    "requestStop": "停止",
+    "requestSwitch": "描述您想要的檔案（試用）",
+    "requestSwitchFailed": "無法儲存此設定：{{error}}",
+    "requestTitle": "範例：適用於 Windows 的可攜版。接著「探索」會檢查幾個頁面，並為每個檔案評分。",
+    "why_chip_match": "處理器類型相符",
+    "why_chip_other": "處理器類型不同",
+    "why_excluded_word": "包含您已排除的內容",
+    "why_form_match": "套件類型相符",
+    "why_form_other": "套件類型不同",
+    "why_name_match": "名稱相符",
+    "why_newest_version": "此處的最新版本",
+    "why_older_version": "較舊版本",
+    "why_same_site": "位於同一網站",
+    "why_system_match": "作業系統相符",
+    "why_system_other": "作業系統不同",
+    "why_test_version": "測試版",
+    "why_version_match": "您要求的版本",
+    "why_version_other": "版本不同"
   },
   "routesExt": {
+    "clickPicture": "請點擊圖片中網站要求的位置。",
+    "clickPictureAgain": "網站未接受該點擊，並再次要求驗證。",
+    "clickPictureChanged": "您的點擊送達前圖片已更換，因此未使用。這是新圖片。",
     "otherWireGuard": "其他 WireGuard",
     "confLooksGood": "設定有效 · {{endpoint}}",
     "providerSetupPage": "{{name}} 設定頁面",
@@ -1514,6 +1617,7 @@
     "inUseLower": "使用中",
     "connectTo": "連線至 {{name}}",
     "disconnectTitle": "切回您原本的網路連線",
+    "useDirect": "使用直連",
     "disconnect": "中斷連線",
     "nextBestTitle": "引擎會自動挑選下一個可用的連線",
     "nextBest": "下一個最佳",
@@ -1537,8 +1641,8 @@
     "autoSwitchOnQuotaHint": "觸及主機限制時將下載移至其他連線",
     "autoSwitchOnQuotaHeaderTitle": "觸及主機下載限制時，將下載移至其他連線",
     "includeProxies": "包含代理伺服器",
-    "allowDirectFallback": "允許回退至直連",
-    "allowDirectFallbackHint": "關閉可隱藏您的真實 IP",
+    "allowDirectFallback": "VPN 關閉時繼續",
+    "allowDirectFallbackHint": "關閉後：下載會等待 VPN",
     "proxyCountOne": "{{count}} 個代理伺服器",
     "proxyCountOther": "{{count}} 個代理伺服器",
     "checkManyNow": "立即檢查 {{count}} 個",
@@ -1714,8 +1818,8 @@
     "autoSwitchQuotaLabel": "觸及主機配額時自動切換 VPN / 代理伺服器",
     "autoSwitchQuotaDesc": "如「已達每日上限」、「請等待 2 小時」等情況。下載會移至下一個健康連線並繼續。",
     "includeProxiesWhenSwitching": "切換時包含代理伺服器",
-    "allowDirectFallbackLabel": "允許回退至直連",
-    "allowDirectFallbackDesc": "關閉以隱藏您的真實 IP：下載會等待 VPN 或代理伺服器，而不會使用原本的連線。",
+    "allowDirectFallbackLabel": "VPN 關閉時透過一般連線繼續",
+    "allowDirectFallbackDesc": "關閉可隱藏您的真實 IP：下載會暫停直到 VPN 恢復，自動切換也不會選擇直連。",
     "newDownloads": "新下載",
     "connectionForNewDownloads": "新下載使用的連線",
     "connectionForNewDownloadsDesc": "也可從任何位置或代理伺服器選擇「用於下載」進行設定。",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "你的下載清單已損毀。MossDL 已還原所有仍可讀取的內容，並保留損毀的檔案。",
+    "vpnOffUsingDirect": "{{vpn}} 已關閉，因此下載使用您的一般連線"
   }
 }

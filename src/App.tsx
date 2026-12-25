@@ -74,10 +74,12 @@ import { tasksToFigmaDownloads, tasksToFigmaHistory, resolveDestinationWithPacka
 import { useSpeedHistory } from "./hooks/useSpeedHistory";
 import { settingDefinition, validateSetting } from "./figma/settingsSchema";
 import { useTranslation } from "react-i18next";
+import i18next from "./i18n";
 import { preloadCamoufoxStatus, preloadClearcoteStatus } from "./figma/ui/useClearcoteInstall";
 import { checkPythonEnvironment } from "./api";
 import { cacheAppearance, cachedAppearance } from "./figma/themes";
 import { toast } from "./figma/ui/Toasts";
+import { asOneAction, beginAdding, noteDuplicate, suggestSameFile } from "./figma/duplicateNotice";
 
 const PythonSetupModal = lazy(() =>
   import("./figma/components/PythonSetupModal").then((m) => ({ default: m.PythonSetupModal }))
@@ -228,6 +230,7 @@ export default function App() {
   const speedHistory = useSpeedHistory(tasks);
 
   const lastEventIdRef = useRef<number>(0);
+  const lastCnlFocusRef = useRef(0);
   const destinationLoadedRef = useRef(false);
   const lastRefreshRef = useRef(0);
   const autoOpenedCaptchaIdsRef = useRef<Set<string>>(new Set());
@@ -359,9 +362,21 @@ export default function App() {
           for (const event of events) {
             if (event.event_type === "ExploreSolverProgress") {
               window.dispatchEvent(new CustomEvent("mossdl:explore-solver", { detail: event.payload }));
+            } else if (event.event_type === "ExploreFileDetails") {
+              window.dispatchEvent(new CustomEvent("mossdl:explore-file-details", { detail: event.payload }));
             }
           }
-          const cnlEvents = events.filter((e) => e.event_type === "CnlBatchReceived");
+          // Events seen in an earlier run come back after a restart; say each thing once.
+          const unseen = events.filter((e) => e.published_at == null);
+          if (unseen.some((e) => e.event_type === "DatabaseRescued")) {
+            toast(i18next.t("notices.databaseRescued"), { tone: "danger", duration: 20000 });
+          }
+          const vpnOff = unseen.find((e) => e.event_type === "VpnOffUsingDirect");
+          if (vpnOff) {
+            const vpn = String((vpnOff.payload as Record<string, unknown> | undefined)?.vpn || "VPN");
+            toast(i18next.t("notices.vpnOffUsingDirect", { vpn }), { duration: 6000 });
+          }
+          const cnlEvents = unseen.filter((e) => e.event_type === "CnlBatchReceived");
           if (cnlEvents.length > 0) {
             const totalCount = cnlEvents.reduce((sum, e) => sum + Number((e.payload as Record<string, unknown> | undefined)?.count || 0), 0);
             const lastPayload = (cnlEvents[cnlEvents.length - 1].payload || {}) as Record<string, unknown>;
@@ -372,12 +387,16 @@ export default function App() {
               duration: 6000,
               action: { label: "View", run: () => setPage("explore") },
             });
-            setPage("explore");
-            void windowAction("show").catch((err) => {
-              console.warn("[App] Failed to surface window on Click'N'Load batch:", err);
-            });
+            // A page can send links again and again; come to the front for the first of them only.
+            if (Date.now() - lastCnlFocusRef.current > 60_000) {
+              setPage("explore");
+              void windowAction("show").catch((err) => {
+                console.warn("[App] Failed to surface window on Click'N'Load batch:", err);
+              });
+            }
+            lastCnlFocusRef.current = Date.now();
           }
-          const captureEvents = events.filter((e) => e.event_type === "CaptureBatchReceived");
+          const captureEvents = unseen.filter((e) => e.event_type === "CaptureBatchReceived");
           if (captureEvents.length > 0) {
             const totalCaptured = captureEvents.reduce(
               (sum, e) => sum + Number((e.payload as Record<string, unknown> | undefined)?.candidate_count || 0),
@@ -396,7 +415,7 @@ export default function App() {
               console.warn("[App] Failed to surface window on browser capture:", err);
             });
           }
-          const sessionEvents = events.filter((e) => e.event_type === "BrowserSessionSynced");
+          const sessionEvents = unseen.filter((e) => e.event_type === "BrowserSessionSynced");
           for (const ev of sessionEvents) {
             const payload = (ev.payload || {}) as Record<string, unknown>;
             const domain = String(payload.domain || "").trim();
@@ -623,7 +642,6 @@ export default function App() {
     captchaAutoSkip: Boolean(readSetting(uiSettings, "captcha", "captchaAutoSkip", true)),
     captchaAutoSkipSecs: String(readSetting(uiSettings, "captcha", "captchaAutoSkipSecs", "30")),
     captchaAutoOpenManual: Boolean(readSetting(uiSettings, "captcha", "captchaAutoOpenManual", false)),
-    captchaShowAutoBanner: Boolean(readSetting(uiSettings, "captcha", "captchaShowAutoBanner", true)),
     captchaAutoSolve: Boolean(readSetting(uiSettings, "captcha", "captchaAutoSolve", false)),
     captchaAutoSolveExplore: Boolean(readSetting(uiSettings, "captcha", "captchaAutoSolveExplore", true)),
     captchaSound: Boolean(readSetting(uiSettings, "captcha", "captchaSound", false)),
@@ -651,6 +669,7 @@ export default function App() {
     mediaSubtitles: String(readSetting(uiSettings, "media", "mediaSubtitles", "off")) as "off" | "embed" | "sidecar",
     mediaSubtitleLang: String(readSetting(uiSettings, "media", "mediaSubtitleLang", "en")),
     mediaEmbedMetadata: Boolean(readSetting(uiSettings, "media", "mediaEmbedMetadata", true)),
+    mediaSkipSponsors: Boolean(readSetting(uiSettings, "media", "mediaSkipSponsors", false)),
     mediaPlaylist: String(readSetting(uiSettings, "media", "mediaPlaylist", "single")) as "single" | "all",
     mediaFfmpegPath: String(readSetting(uiSettings, "media", "mediaFfmpegPath", "")),
     mediaCookiesBrowser: String(readSetting(uiSettings, "media", "mediaCookiesBrowser", "")),
@@ -671,24 +690,10 @@ export default function App() {
     displayName?: string,
     autoExtract?: boolean,
     shouldRefresh = true,
-    archiveOptions?: {
-      packageSubfolder?: boolean;
-      deleteArchivesAfterExtract?: boolean;
-      subfolderApplied?: boolean;
-      captureBatchId?: string;
-      mediaOptions?: import("./api").MediaOptions;
-      packageKey?: string;
-      packageName?: string;
-      packagePartNumber?: number;
-      packagePartCount?: number;
-      packageKind?: "archive" | "collection";
-      mirrorHost?: string;
-      referrer?: string;
-      pageUrl?: string;
-      passwordHints?: string[];
-    }
-  ) {
+    archiveOptions?: import("./figma/types").ArchiveDownloadOptions
+  ): Promise<Task> {
     setBusy(true);
+    const done = beginAdding();
     try {
       const useAutoExtract = autoExtract ?? (figmaSettings.autoExtractArchives ?? true);
       const useSubfolder = archiveOptions?.packageSubfolder ?? (figmaSettings.packageSubfolder ?? true);
@@ -715,19 +720,32 @@ export default function App() {
           packagePartNumber: archiveOptions?.packagePartNumber,
           packagePartCount: archiveOptions?.packagePartCount,
           packageKind: archiveOptions?.packageKind,
+          collectionSubtype: archiveOptions?.collectionSubtype,
           mirrorHost: archiveOptions?.mirrorHost,
           referrer: archiveOptions?.referrer,
           pageUrl: archiveOptions?.pageUrl,
           passwordHints: archiveOptions?.passwordHints,
+          alternateUrls: archiveOptions?.alternateUrls,
+          nameIsLinkText: archiveOptions?.nameIsLinkText,
+          releaseName: archiveOptions?.releaseName,
+          addAnyway: archiveOptions?.addAnyway,
         }
       );
-      await startTask(task);
-      setMessage("Transfer added");
+      if (task.duplicate) {
+        noteDuplicate(task, () => addUrl(url, overrideDestination, selectedItemIds, undefined, displayName, autoExtract, true,
+          { ...archiveOptions, addAnyway: true }));
+      } else {
+        await startTask(task);
+        setMessage("Transfer added");
+        suggestSameFile(task);
+      }
       if (shouldRefresh) await refresh();
+      return task;
     } catch (error) {
       reportError("Could not add transfer", error);
       throw error;
     } finally {
+      done();
       setBusy(false);
     }
   }
@@ -797,7 +815,7 @@ export default function App() {
           if (tasks.some((item) => item.id === id)) return taskAction({ id }, action, false);
           if (action === "restart") {
             const record = historyRecords.find((h) => h.id === id);
-            if (record) return addUrl(record.source_url, record.destination, undefined, undefined, undefined, undefined, false);
+            if (record) return addUrl(record.source_url, record.destination, undefined, undefined, undefined, undefined, false).then(() => undefined);
           }
           return Promise.resolve();
         }));
@@ -825,6 +843,9 @@ export default function App() {
         const mode = normalized.toLowerCase();
         patch.themeName = mode === "light" ? "daylight" : mode === "system" ? "system" : "midnight";
       }
+      // An address is only entered while the proxy is switched on; saving both together
+      // means the switch can never look on without the proxy being applied.
+      if (tab === "network" && key === "proxyAddr") patch.proxy = true;
       const saved = await updateUiSettings({ [tab]: patch });
       setUiSettings(saved.settings);
       cacheAppearance(saved.settings.appearance);
@@ -924,8 +945,13 @@ export default function App() {
     catch (error) { const result = { error: error instanceof Error ? error.message : "Could not inspect link" }; setMessage(result.error); return result; }
   }
 
-  async function enqueueLinks(ids: string[]) {
-    try { await enqueueLinkGrabber(ids, destination); await refresh(); setPage("downloads"); setMessage("Captured links queued"); }
+  async function enqueueLinks(ids: string[], overrideDestination?: string) {
+    try {
+      const added = await enqueueLinkGrabber(ids, overrideDestination ?? destination);
+      await asOneAction(async () => added.forEach((task) => noteDuplicate(task, () => addUrl(task.source_url, undefined, undefined, undefined, undefined, undefined, true, { addAnyway: true }))));
+      await refresh(); setPage("downloads"); setMessage("Captured links queued");
+      return added.filter((task) => !task.duplicate).length;
+    }
     catch (error) { setMessage(error instanceof Error ? error.message : "Could not queue links"); }
   }
 
@@ -1085,6 +1111,9 @@ export default function App() {
           sandboxMode
           sandboxDir={sandboxWizard.dir}
           onDismiss={dismissFreshSandboxWizard}
+          downloadFolder={destination}
+          onPickDirectory={() => pickDirectory(t("common.chooseDownloadDir"))}
+          onSaveDownloadFolder={(folder) => updateSetting("general", "savePath", folder)}
           onSettingChange={(tab, key, value) => void updateSetting(tab, key, value)}
           currentTheme={String(readSetting(uiSettings, "appearance", "themeName", "midnight"))}
           currentLanguage={String(readSetting(uiSettings, "appearance", "language", "auto"))}
@@ -1093,6 +1122,9 @@ export default function App() {
       )}
       {onboardingOpen && !sandboxWizard.open && (
         <WelcomeWizard
+          downloadFolder={destination}
+          onPickDirectory={() => pickDirectory(t("common.chooseDownloadDir"))}
+          onSaveDownloadFolder={(folder) => updateSetting("general", "savePath", folder)}
           currentAdblockLists={replayingWizard ? figmaSettings.adblockFullLists : undefined}
           currentAutoSolve={replayingWizard ? Boolean(figmaSettings.captchaMaster && figmaSettings.captchaAutoSolve) : undefined}
           onSaveAutoSolve={async (enabled) => {

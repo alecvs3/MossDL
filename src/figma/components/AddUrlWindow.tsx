@@ -13,6 +13,7 @@ import {
   type ProviderTreeItem,
 } from "../../api";
 import { Icon, ic, ProviderIcon, detectProvider, providerLabel } from "../icons";
+import { beginAdding } from "../duplicateNotice";
 import { fmtBytes, type ArchiveDownloadOptions } from "../types";
 import { ProviderTreePicker } from "./ProviderTreePicker";
 import { DEFAULT_MEDIA_OPTIONS, MediaOptionsPanel, type SelectedPlaylistItem } from "./MediaOptionsPanel";
@@ -30,7 +31,7 @@ type AddFn = (
   autoExtract?: boolean,
   shouldRefresh?: boolean,
   archiveOptions?: ArchiveDownloadOptions
-) => void | Promise<void>;
+) => void | Promise<unknown>;
 
 export type AddUrlWindowProps = {
   open: boolean;
@@ -566,18 +567,24 @@ export function AddUrlWindow({
 
   // A web page that is not a file, a file host, a video or a shortlink to one:
   // Open in Explore is the primary highlighted route; Download HTML stays available.
-  const explorePage = Boolean(onExplore && analysis?.kind === "page" && analysis.page);
+  // A site that didn't answer the check goes there too: Explore can open it in a browser.
+  const exploreTarget = !onExplore || !analysis ? undefined
+    : analysis.page?.url ?? (["shortlink", "unknown"].includes(analysis.kind) ? analysis.url : undefined);
+  const explorePage = Boolean(exploreTarget && (analysis?.kind === "page" || (analysis?.kind === "unknown" && !leafName(analysis.url))));
   const bringToExplore = () => {
-    if (!analysis?.page || !onExplore) return;
-    onExplore(analysis.page.url);
+    if (!exploreTarget || !onExplore) return;
+    onExplore(exploreTarget);
     onClose();
   };
 
   const submit = async () => {
     if (!plan.length || submitting) return;
     setSubmitting(true);
+    const done = beginAdding();
     try {
       const isMediaSingle = analysis?.provider_id === "media";
+      const isPlaylistBatch =
+        isMediaSingle && (selectedPlaylistItems !== null || selectedPlaylistUrls !== null);
       if (isMediaSingle && saveMediaAsDefault && onSaveMediaDefaults) {
         await onSaveMediaDefaults(mediaOptions);
       }
@@ -586,12 +593,24 @@ export function AddUrlWindow({
         const isLast = i === plan.length - 1;
         const tm = item.trackMetadata;
         const album = typeof tm?.album === "string" ? tm.album.trim() : "";
-        const albumArtist = typeof tm?.album_artist === "string" ? tm.album_artist.trim() : "";
-        const collectionKey = album
-          ? `collection:${(albumArtist ? `${albumArtist}::${album}` : album).toLowerCase()}`
+        const collectionTitle = album || (isPlaylistBatch ? name.trim() : "");
+        const collectionSubtype = album
+          ? ("album" as const)
+          : isPlaylistBatch
+          ? (analysis?.media_kind === "audio" ? ("album" as const) : ("playlist" as const))
           : undefined;
-        const trackNumber = typeof tm?.track_number === "number" ? tm.track_number : (collectionKey ? i + 1 : undefined);
-        const trackTotal = typeof tm?.track_total === "number" ? tm.track_total : (collectionKey ? plan.length : undefined);
+        const trackNumber =
+          typeof tm?.track_number === "number"
+            ? tm.track_number
+            : collectionTitle
+            ? i + 1
+            : undefined;
+        const trackTotal =
+          typeof tm?.track_total === "number"
+            ? tm.track_total
+            : collectionTitle
+            ? plan.length
+            : undefined;
         await onAdd(
           item.url,
           savePath,
@@ -604,13 +623,14 @@ export function AddUrlWindow({
             packageSubfolder,
             deleteArchivesAfterExtract,
             ...(captureBatchId ? { captureBatchId } : {}),
-            ...(collectionKey
+            ...(analysis?.url ? { pageUrl: analysis.url } : {}),
+            ...(collectionTitle
               ? {
-                  packageKey: collectionKey,
-                  packageName: album,
+                  packageName: collectionTitle,
                   packagePartNumber: trackNumber,
                   packagePartCount: trackTotal,
                   packageKind: "collection" as const,
+                  collectionSubtype,
                 }
               : {}),
             ...(isMediaSingle || tm
@@ -627,6 +647,7 @@ export function AddUrlWindow({
       onAdded?.(plan.length);
       onClose();
     } finally {
+      done();
       setSubmitting(false);
     }
   };
@@ -895,6 +916,12 @@ export function AddUrlWindow({
                 </button>
               </>
             ) : (
+              <>
+              {exploreTarget && (
+                <button type="button" onClick={bringToExplore} disabled={checking || submitting} className="dlg-button" title={t("shellExt.addUrlOpenInExploreTitle")}>
+                  {t("shellExt.openInExplore")}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void submit()}
@@ -904,6 +931,7 @@ export function AddUrlWindow({
               >
                 {submitting ? t("shellExt.addUrlAddingEllipsis") : checking ? t("shellExt.addUrlCheckingEllipsis") : actionLabel}
               </button>
+              </>
             )}
           </div>
         </div>

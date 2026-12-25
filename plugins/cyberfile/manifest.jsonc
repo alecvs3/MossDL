@@ -8,6 +8,7 @@
   },
   "display_name": "Cyberfile",
   "hooks": {
+    "describe": "describe",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -17,6 +18,9 @@
   ],
   "id": "cyberfile",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

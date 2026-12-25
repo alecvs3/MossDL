@@ -3,6 +3,7 @@
 import { ic } from "../../icons";
 import type { MenuEntry } from "../../ui/ActionMenu";
 import { KINDS } from "../../../lib/fileKinds";
+import { tr } from "../../../lib/i18nBridge";
 import type { ExploreNode } from "./exploreModel";
 import { isDownloadable, isFollowableTarget, type CheckState } from "./exploreView";
 
@@ -13,6 +14,8 @@ export interface MenuActions {
   reexplore: (n: ExploreNode, headless: boolean) => void;
   copy: (text: string, what: string) => void;
   openExternal: (url: string) => void;
+  /** Show the row's page inside MossDL; undefined when the row has none. */
+  showPage: (n: ExploreNode) => (() => void) | undefined;
   setChecked: (nodes: ExploreNode[], on: boolean) => void;
   selectWhere: (pred: (n: ExploreNode) => boolean) => void;
   filterKind: (kind: string) => void;
@@ -22,6 +25,8 @@ export interface MenuActions {
   remove: (nodes: ExploreNode[]) => void;
   /** Stream captures (HLS/DASH/media): pick a quality and merge. */
   media: (n: ExploreNode) => void;
+  /** Show what an archive holds; `parts` are its links in order. */
+  preview: (parts: ExploreNode[]) => void;
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -34,14 +39,20 @@ export function exploreMenu(n: ExploreNode, ctx: {
   followables: ExploreNode[];
   selection: ExploreNode[];
   followSelection: ExploreNode[];
-  bestTargets?: ExploreNode[];
+  bestTargets: ExploreNode[];
   queued: (n: ExploreNode) => boolean;
   mediaEligible: (n: ExploreNode) => boolean;
+  /** The parts of the one archive these rows are, or null. */
+  archive: (nodes: ExploreNode[]) => ExploreNode[] | null;
 }): MenuEntry[] {
   const { actions: a, open, check, files, followables, selection, followSelection } = ctx;
   const combinedSelection = [...selection, ...followSelection];
   const hasMixedOrFiles = selection.length > 0;
   const selNoun = hasMixedOrFiles ? "file" : "part";
+  const preview = (nodes: ExploreNode[]): MenuEntry[] => {
+    const parts = ctx.archive(nodes);
+    return parts ? [{ label: "Preview contents…", icon: ic.kindArchive, onSelect: () => a.preview(parts) }] : [];
+  };
 
   // Right-clicking inside a multi-row selection acts on the whole selection.
   if (combinedSelection.length > 1 && combinedSelection.some((s) => s.id === n.id)) {
@@ -49,6 +60,7 @@ export function exploreMenu(n: ExploreNode, ctx: {
       { heading: plural(combinedSelection.length, `selected ${selNoun}`) },
       { label: `Add ${plural(combinedSelection.length, selNoun)} to Downloads`, icon: ic.download, kbd: "Enter", onSelect: () => a.download(combinedSelection, { includeLinks: true }) },
       { label: "Download to folder…", icon: ic.folder, onSelect: () => a.download(combinedSelection, { pickFolder: true, includeLinks: true }) },
+      ...preview(combinedSelection),
       ...(followSelection.length ? [
         { label: `Follow ${plural(followSelection.length, "link")}`, icon: ic.play, onSelect: () => a.followMany(followSelection) },
         { label: `Follow ${plural(followSelection.length, "link")} in browser`, icon: ic.globe, onSelect: () => a.followMany(followSelection, true) },
@@ -62,6 +74,9 @@ export function exploreMenu(n: ExploreNode, ctx: {
     ];
   }
 
+  const show = a.showPage(n);
+  const page: MenuEntry[] = show ? [{ label: tr("exploreExt.pageShow", "Show the page"), icon: ic.eye, onSelect: show }] : [];
+
   const expand: MenuEntry[] = n.children.length ? [
     { label: open ? "Collapse" : "Expand", icon: open ? ic.collapse : ic.expand, kbd: open ? "←" : "→", onSelect: () => a.toggleOpen(n) },
     { label: "Expand everything below", kbd: "*", onSelect: () => a.openAll(n, true) },
@@ -73,6 +88,7 @@ export function exploreMenu(n: ExploreNode, ctx: {
     return [
       { label: ctx.queued(n) ? "Add to Downloads again" : "Add to Downloads", icon: ic.download, kbd: "Enter", onSelect: () => a.download([n]) },
       { label: "Download to folder…", icon: ic.folder, onSelect: () => a.download([n], { pickFolder: true }) },
+      ...preview([n]),
       ...(ctx.mediaEligible(n) ? [{ label: "Choose quality and merge streams…", icon: ic.layers, onSelect: () => a.media(n) }] : []),
       "-",
       select,
@@ -94,9 +110,7 @@ export function exploreMenu(n: ExploreNode, ctx: {
   }
 
   if (n.type === "source" || n.type === "site") {
-    const best = files.find((f) => f.best) ?? files[0];
-    const bestFollow = followables.filter((f) => f.best);
-    const bestTargets = ctx.bestTargets?.length ? ctx.bestTargets : best ? [best] : bestFollow.length ? bestFollow : followables;
+    const { bestTargets } = ctx;
     const allTargets = files.length ? files : followables;
     return [
       { label: "Download best match", icon: ic.download, disabled: !bestTargets.length, onSelect: () => bestTargets.length && a.download(bestTargets, { includeLinks: true }) },
@@ -113,6 +127,7 @@ export function exploreMenu(n: ExploreNode, ctx: {
         { label: "Explore again", icon: ic.refreshCw, onSelect: () => a.reexplore(n, false) },
         { label: "Explore again in browser", icon: ic.globe, onSelect: () => a.reexplore(n, true) },
       ] : []),
+      ...page,
       ...(n.url ? [
         { label: "Open page in browser", icon: ic.externalLink, onSelect: () => a.openExternal(n.url!) },
         { label: "Copy page address", icon: ic.copy, onSelect: () => a.copy(n.url!, "page address") },
@@ -129,6 +144,7 @@ export function exploreMenu(n: ExploreNode, ctx: {
       "-",
       { label: `Select all in “${n.label}”`, kbd: "Space", onSelect: () => a.setChecked([n], true) },
       { label: `Download all ${plural(allTargets.length, files.length ? "file" : "link")}`, icon: ic.download, disabled: !allTargets.length, onSelect: () => a.download(allTargets, { includeLinks: true }) },
+      ...preview(allTargets),
       { label: "Copy all addresses", icon: ic.copy, disabled: !allTargets.length, onSelect: () => a.copy(allTargets.map((f) => f.url).join("\n"), "addresses") },
     ];
   }
@@ -142,11 +158,13 @@ export function exploreMenu(n: ExploreNode, ctx: {
       { label: "Follow in browser", icon: ic.globe, onSelect: () => a.follow(n, true) },
       ...(isFollowableTarget(n) ? [
         { label: "Add to Downloads", icon: ic.download, onSelect: () => a.download([n], { includeLinks: true }) },
+        ...preview([n]),
       ] : []),
     ] : []),
     ...(folderTargets.length ? [
       { label: `Download all ${plural(folderTargets.length, folderNoun)}`, icon: ic.download, onSelect: () => a.download(folderTargets, { includeLinks: true }) },
       { label: "Download all to folder…", icon: ic.folder, onSelect: () => a.download(folderTargets, { pickFolder: true, includeLinks: true }) },
+      ...(n.followable ? [] : preview(folderTargets)),
       ...(files.length === 0 && followables.length > 0 ? [
         { label: `Follow all ${plural(followables.length, "part")}`, icon: ic.play, onSelect: () => a.followMany(followables) },
         { label: "Follow all in browser", icon: ic.globe, onSelect: () => a.followMany(followables, true) },
@@ -155,6 +173,7 @@ export function exploreMenu(n: ExploreNode, ctx: {
     ...expand,
     select,
     "-",
+    ...page,
     ...(n.url ? [
       { label: "Copy address", icon: ic.copy, kbd: "Ctrl+C", onSelect: () => a.copy(n.url!, "address") },
       { label: "Open in browser", icon: ic.externalLink, onSelect: () => a.openExternal(n.url!) },

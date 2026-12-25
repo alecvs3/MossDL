@@ -8,6 +8,7 @@
   },
   "display_name": "Voe",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },

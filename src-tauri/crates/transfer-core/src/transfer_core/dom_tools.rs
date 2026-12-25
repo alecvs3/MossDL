@@ -78,7 +78,7 @@ pub struct MirrorRow {
     pub links: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct DomScoreRequest {
     #[serde(default)]
     pub elements: Vec<CleanedElementDto>,
@@ -86,6 +86,12 @@ pub struct DomScoreRequest {
     pub source_url: String,
     #[serde(default)]
     pub page_title: String,
+    #[serde(default)]
+    pub goal_title: String,
+    #[serde(default)]
+    pub target_os: String,
+    #[serde(default)]
+    pub target_arch: String,
     #[serde(default = "default_true")]
     pub apply_structural_ranking: bool,
     #[serde(default)]
@@ -134,6 +140,12 @@ pub struct DomScoreResponse {
     pub elements: Vec<MatrixElementDto>,
     pub star_dropped: bool,
     pub star_dropped_context: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_diff_context: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_answerable_prob: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_state: Option<String>,
 }
 
 fn default_get() -> String {
@@ -209,7 +221,7 @@ const CONTENT_MEDIA_HOSTS: &[&str] = &[
 ];
 
 const DATA_URL_ATTRS: &[&str] = &[
-    "data-url", "data-href", "data-download-url", "data-target", "data-link", "data-destination",
+    "hx-get", "hx-post", "data-url", "data-href", "data-download-url", "data-target", "data-link", "data-destination",
 ];
 
 const KNOWN_STORAGE_HOSTS: &[&str] = &[
@@ -225,7 +237,7 @@ const KNOWN_STORAGE_HOSTS: &[&str] = &[
     "1drv.ms", "onedrive.live.com", "box.com", "app.box.com", "postimg.cc", "postimg.org", "postimages.org",
     "imgbox.com", "imagebam.com", "imx.to", "imagevenue.com", "pixhost.to", "pixhost.cc", "pixhost.org",
     "imgur.com",
-    "streamable.com", "sendvid.com", "whyp.it", "buzzheavier.com",
+    "streamable.com", "sendvid.com", "whyp.it", "buzzheavier.com", "bzzhr.to",
     "pillowcase.su", "pillowcase.zip", "pillows.su", "mixdrop.co", "mixdrop.to", "mixdrop.sx",
     "doodstream.com", "dood.so", "dood.to", "streamtape.com", "streamtape.to", "voe.sx",
     "fuckingfast.co", "datanodes.to", "filekeeper.net", "filecrypt.cc", "filecrypt.co",
@@ -237,7 +249,7 @@ const KNOWN_STORAGE_HOSTS: &[&str] = &[
     "uploadhaven.com", "megaup.net", "send.cm",
     "bowfile.com", "qiwi.gg", "simfileshare.net", "simfil.es", "modrinth.com",
     "docs.google.com", "uploadfiles.eu", "workupload.com", "filebin.net", "sendgb.com",
-    "ddownload.com", "katfile.com", "turbobit.net", "nitroflare.com", "hexupload.net",
+    "ddownload.com", "katfile.com", "turbobit.net", "nitroflare.com", "nitro.download", "hexupload.net",
     "userscloud.com", "uploadrar.com", "drop.download", "dailyuploads.net", "up-4ever.net",
     "file-upload.org", "file-upload.net", "smods.ru", "1cloudfile.com", "pixeldrain.net",
 ];
@@ -347,6 +359,13 @@ const STORAGE_BRAND_DOMAINS: &[(&str, &str)] = &[
     ("filecrypt", "filecrypt.cc"),
     ("multiup", "multiup.io"),
     ("onedrive", "onedrive.live.com"),
+    ("rootz", "rootz.so"),
+    ("sendcm", "send.now"),
+    ("send.cm", "send.now"),
+    ("send.now", "send.now"),
+    ("ddownload", "ddownload.com"),
+    ("nitroflare", "nitroflare.com"),
+    ("megaup", "megaup.net"),
 ];
 
 const SHARE_LINK_PREFIXES: &[&str] = &[
@@ -594,6 +613,183 @@ fn is_void_href(raw_href: &str) -> bool {
         || lower.starts_with("void(0)")
 }
 
+fn is_void_download_cta_label(label: &str) -> bool {
+    let norm: String = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    if norm.is_empty() || norm.len() > 64 {
+        return false;
+    }
+    let low = norm.to_lowercase();
+    const EXACT: &[&str] = &[
+        "download",
+        "download now",
+        "download here",
+        "download file",
+        "download link",
+        "download patch",
+        "download rom",
+        "download mod",
+        "download pack",
+        "download installer",
+        "download latest",
+        "download latest version",
+        "start download",
+        "free download",
+        "direct download",
+        "regular download",
+        "slow download",
+        "fast download",
+        "mirror download",
+        "get file",
+        "get link",
+        "get download",
+        "create download link",
+        "generate download link",
+        "create link",
+        "generate link",
+        "telecharger",
+        "télécharger",
+        "descargar",
+        "herunterladen",
+        "baixar",
+        "scarica",
+        "scaricare",
+        "pobierz",
+        "indir",
+        "скачать",
+        "загрузить",
+        "завантажити",
+        "下载",
+        "下載",
+        "ダウンロード",
+        "다운로드",
+        "تحميل",
+    ];
+    if EXACT.contains(&low.as_str()) {
+        return true;
+    }
+    // "mirror 1", "download mirror #2"
+    if let Some(rest) = low
+        .strip_prefix("download mirror")
+        .or_else(|| low.strip_prefix("mirror"))
+    {
+        let tail = rest.trim().trim_start_matches('#').trim();
+        if !tail.is_empty() && tail.len() <= 3 && tail.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    // "download (1.2 MB)", "download [zip]", "download from ...", "download server 1", "download for ..."
+    if let Some(rest) = low.strip_prefix("download ") {
+        let rest = rest.trim();
+        if (rest.starts_with('(') && rest.ends_with(')'))
+            || (rest.starts_with('[') && rest.ends_with(']'))
+            || rest.starts_with("from ")
+            || rest.starts_with("server ")
+            || rest.starts_with("for ")
+        {
+            return true;
+        }
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && (rest.ends_with("kb")
+                || rest.ends_with("mb")
+                || rest.ends_with("gb")
+                || rest.ends_with("tb")
+                || rest.ends_with("kib")
+                || rest.ends_with("mib")
+                || rest.ends_with("gib")
+                || rest.ends_with("bytes"))
+        {
+            return true;
+        }
+    }
+    // "(start|free|direct|regular|slow|fast|mirror) download (now|here|file|link)"
+    for prefix in [
+        "start download ",
+        "free download ",
+        "direct download ",
+        "regular download ",
+        "slow download ",
+        "fast download ",
+        "mirror download ",
+    ] {
+        if let Some(rest) = low.strip_prefix(prefix) {
+            if matches!(rest.trim(), "now" | "here" | "file" | "link") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_js_placeholder_href(raw_href: &str) -> bool {
+    let lower = raw_href.trim().to_lowercase();
+    lower.is_empty()
+        || matches!(lower.as_str(), "#" | "#!" | "#0")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("void(0)")
+}
+
+fn is_interactive_void_anchor(
+    text: &str,
+    attrs: &BTreeMap<String, String>,
+    element_id: &str,
+    classes: &[String],
+    dom_region: &str,
+    raw_href: &str,
+) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let has_custom_payload_attr = attrs.iter().any(|(k, v)| {
+        !v.trim().is_empty()
+            && !k.starts_with("aria-")
+            && !matches!(
+                k.as_str(),
+                "href"
+                    | "id"
+                    | "class"
+                    | "style"
+                    | "title"
+                    | "target"
+                    | "rel"
+                    | "role"
+                    | "tabindex"
+                    | "name"
+                    | "lang"
+                    | "dir"
+                    | "draggable"
+                    | "hidden"
+            )
+    });
+    let js_placeholder = is_js_placeholder_href(raw_href);
+    if attrs.contains_key("data-host")
+        || attrs.contains_key("data-sealed-link")
+        || attrs.contains_key("aria-controls")
+        || attrs.contains_key("onclick")
+        || attrs
+            .get("target")
+            .map(|v| v.trim().eq_ignore_ascii_case("_blank"))
+            .unwrap_or(false)
+        || attrs
+            .get("role")
+            .map(|v| v.trim().eq_ignore_ascii_case("button"))
+            .unwrap_or(false)
+        || (js_placeholder
+            && classes.iter().any(|c| {
+                let cl = c.to_ascii_lowercase();
+                cl.contains("download") || cl.contains("mirror")
+            }))
+        || (!element_id.is_empty() && has_custom_payload_attr)
+    {
+        return true;
+    }
+    js_placeholder
+        && !matches!(
+            dom_region.to_ascii_lowercase().as_str(),
+            "nav" | "header" | "footer"
+        )
+        && is_void_download_cta_label(text)
+}
+
 fn find_countdown_seconds_in_text(text: &str) -> Option<u64> {
     let lower = text.to_lowercase();
     const TRIGGERS: &[&str] = &[
@@ -673,6 +869,7 @@ fn extract_context_filename(text: &str) -> Option<String> {
 struct ActiveAnchor {
     href: String,
     raw_href: String,
+    method: String,
     id: String,
     classes: Vec<String>,
     attrs: BTreeMap<String, String>,
@@ -683,6 +880,64 @@ struct ActiveAnchor {
     dom_region: String,
     section_heading: String,
     spoiler_depth: u32,
+}
+
+const INTERACTIVE_NON_BUTTON_TAGS: &[&str] = &[
+    "span", "div", "li", "label", "p", "i", "b", "strong", "em", "small",
+];
+
+fn is_trivial_onclick(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    let trimmed = low.trim_end_matches(';').trim();
+    trimmed.is_empty()
+        || matches!(
+            trimmed,
+            "return false"
+                | "return true"
+                | "void(0)"
+                | "javascript:void(0)"
+                | "this.select()"
+                | "window.print()"
+                | "history.back()"
+                | "history.go(-1)"
+        )
+}
+
+fn is_clickable_non_button(tag_lower: &str, attrs: &BTreeMap<String, String>) -> bool {
+    if !INTERACTIVE_NON_BUTTON_TAGS.contains(&tag_lower) {
+        return false;
+    }
+    let has_button_role = attrs
+        .get("role")
+        .map(|r| r.trim().eq_ignore_ascii_case("button"))
+        .unwrap_or(false);
+    let has_onclick = attrs
+        .get("onclick")
+        .map(|v| !is_trivial_onclick(v))
+        .unwrap_or(false);
+    let has_action_attr = [
+        "hx-get",
+        "hx-post",
+        "data-download-url",
+        "data-sealed-link",
+        "data-host",
+    ]
+    .iter()
+    .any(|k| attrs.get(*k).map(|v| !v.trim().is_empty()).unwrap_or(false));
+    has_button_role || has_onclick || has_action_attr
+}
+
+fn has_interactive_descendant(el_ref: scraper::ElementRef<'_>) -> bool {
+    el_ref
+        .descendants()
+        .skip(1)
+        .filter_map(scraper::ElementRef::wrap)
+        .any(|node| {
+            matches!(
+                node.value().name().to_ascii_lowercase().as_str(),
+                "a" | "button" | "form" | "input" | "select" | "textarea"
+            )
+        })
 }
 
 struct ActiveButton {
@@ -699,6 +954,7 @@ struct ActiveButton {
     dom_region: String,
     section_heading: String,
     spoiler_depth: u32,
+    is_synthetic: bool,
 }
 
 struct ActiveForm {
@@ -730,6 +986,69 @@ fn extract_embedded_http_url(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn is_card_container_tag(tag: &str) -> bool {
+    matches!(tag, "div" | "li" | "tr" | "article" | "section" | "dd")
+}
+
+fn card_child_sig(el: scraper::ElementRef) -> Option<(String, Vec<String>)> {
+    let tag = el.value().name().to_ascii_lowercase();
+    if !is_card_container_tag(&tag) {
+        return None;
+    }
+    let mut child_tags: Vec<String> = Vec::new();
+    for ch in el.children() {
+        if let Some(ch_el) = scraper::ElementRef::wrap(ch) {
+            child_tags.push(ch_el.value().name().to_ascii_lowercase());
+            if child_tags.len() > 16 {
+                return None;
+            }
+        }
+    }
+    if child_tags.len() < 2 {
+        return None;
+    }
+    Some((tag, child_tags))
+}
+
+fn subtree_has_interactive(el: scraper::ElementRef) -> bool {
+    let tag = el.value().name().to_ascii_lowercase();
+    if matches!(tag.as_str(), "a" | "button" | "input" | "form" | "select") {
+        return true;
+    }
+    for desc in el.descendants() {
+        if let Some(d_el) = scraper::ElementRef::wrap(desc) {
+            let dt = d_el.value().name().to_ascii_lowercase();
+            if matches!(dt.as_str(), "a" | "button" | "input" | "form" | "select") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn extract_card_label(el: scraper::ElementRef) -> Option<String> {
+    let mut has_action = false;
+    let mut label: Option<String> = None;
+    for ch in el.children() {
+        if let Some(ch_el) = scraper::ElementRef::wrap(ch) {
+            let ct = ch_el.value().name().to_ascii_lowercase();
+            if matches!(ct.as_str(), "script" | "style" | "noscript" | "svg") {
+                continue;
+            }
+            if subtree_has_interactive(ch_el) {
+                has_action = true;
+            } else if label.is_none() {
+                let raw: String = ch_el.text().collect::<Vec<_>>().join(" ");
+                let cleaned: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                if cleaned.len() >= 2 && cleaned.len() <= 120 {
+                    label = Some(cleaned);
+                }
+            }
+        }
+    }
+    if has_action { label } else { None }
 }
 
 struct DomCleanerState {
@@ -874,7 +1193,8 @@ impl DomCleanerState {
                         c.as_str(),
                         "sidebar" | "left-sidebar" | "right-sidebar" | "widget-area"
                             | "site-footer" | "site-header" | "related-posts" | "comments-area"
-                            | "comment-list"
+                            | "comment-list" | "message-user" | "message-userdetails"
+                            | "message-cell--user" | "author-box" | "post-author" | "message-signature"
                     ) || (c.contains("sidebar")
                         && !["no-sidebar", "has-sidebar", "with-sidebar", "without-sidebar", "sidebar-open", "sidebar-collapsed", "layout-"]
                             .iter()
@@ -1013,6 +1333,7 @@ impl DomCleanerState {
             }
             "a" => {
                 let mut raw_href = attrs.get("href").map(|s| s.trim().to_string()).unwrap_or_default();
+                let mut anchor_method = "GET".to_string();
                 if is_void_href(&raw_href) {
                     for candidate_attr in DATA_URL_ATTRS {
                         if let Some(val) = attrs.get(*candidate_attr) {
@@ -1020,6 +1341,9 @@ impl DomCleanerState {
                             let vl = v.to_lowercase();
                             if !v.is_empty() && !vl.starts_with("javascript:") && !vl.starts_with('#') {
                                 raw_href = v.to_string();
+                                if *candidate_attr == "hx-post" {
+                                    anchor_method = "POST".to_string();
+                                }
                                 break;
                             }
                         }
@@ -1053,6 +1377,7 @@ impl DomCleanerState {
                 self.current_anchor = Some(ActiveAnchor {
                     href: target_url,
                     raw_href,
+                    method: anchor_method,
                     id: element_id.clone(),
                     classes: classes.clone(),
                     attrs: attrs.clone(),
@@ -1095,6 +1420,9 @@ impl DomCleanerState {
                             let vl = v.to_lowercase();
                             if !v.is_empty() && !vl.starts_with("javascript:") && !vl.starts_with('#') {
                                 target_url = resolve_url(&self.base_url, v);
+                                if *candidate_attr == "hx-post" {
+                                    method = "POST".to_string();
+                                }
                                 break;
                             }
                         }
@@ -1122,6 +1450,7 @@ impl DomCleanerState {
                     dom_region: self.effective_region(),
                     section_heading: self.current_heading.clone(),
                     spoiler_depth: self.spoiler_depth,
+                    is_synthetic: false,
                 });
                 started_button = true;
             }
@@ -1240,6 +1569,71 @@ impl DomCleanerState {
                 ) {
                     self.line_context.clear();
                 }
+                if self.current_anchor.is_none()
+                    && self.current_button.is_none()
+                    && is_clickable_non_button(&tag_lower, &attrs)
+                    && !has_interactive_descendant(el_ref)
+                {
+                    let mut target_url = String::new();
+                    let mut method = "GET".to_string();
+                    for candidate_attr in DATA_URL_ATTRS {
+                        if let Some(val) = attrs.get(*candidate_attr) {
+                            let v = val.trim();
+                            let vl = v.to_lowercase();
+                            if !v.is_empty() && !vl.starts_with("javascript:") && !vl.starts_with('#') {
+                                target_url = resolve_url(&self.base_url, v);
+                                if *candidate_attr == "hx-post" {
+                                    method = "POST".to_string();
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    let b_reason = if !reason.is_empty() {
+                        reason.clone()
+                    } else if self.ad_depth > 0 {
+                        "ad_container_child".to_string()
+                    } else {
+                        String::new()
+                    };
+                    self.current_button = Some(ActiveButton {
+                        target_url,
+                        method,
+                        form_inputs: BTreeMap::new(),
+                        id: element_id.clone(),
+                        classes: classes.clone(),
+                        attrs: attrs.clone(),
+                        text_chunks: Vec::new(),
+                        is_ad: self.ad_depth > 0,
+                        reason: b_reason,
+                        context_hint: self.line_context.clone(),
+                        dom_region: self.effective_region(),
+                        section_heading: self.current_heading.clone(),
+                        spoiler_depth: self.spoiler_depth,
+                        is_synthetic: true,
+                    });
+                    started_button = true;
+                }
+            }
+        }
+
+        // O(N) MDR sibling-tree card mining (Track #9):
+        // Outside chrome/ad regions, if >= 2 direct children share an identical card structure
+        // (e.g. div[div,div] or tr[td,td]) and pair a non-interactive label with an interactive
+        // control, scope that card's label into `current_heading` for its descendants.
+        let mut sig_counts: HashMap<(String, Vec<String>), usize> = HashMap::new();
+        let allow_card_mining = self.ad_depth == 0
+            && !matches!(
+                self.effective_region().as_str(),
+                "aside" | "nav" | "header" | "footer"
+            );
+        if allow_card_mining {
+            for child in el_ref.children() {
+                if let Some(child_el) = scraper::ElementRef::wrap(child) {
+                    if let Some(sig) = card_child_sig(child_el) {
+                        *sig_counts.entry(sig).or_insert(0) += 1;
+                    }
+                }
             }
         }
 
@@ -1251,7 +1645,25 @@ impl DomCleanerState {
                 }
                 Node::Element(_) => {
                     if let Some(child_el) = scraper::ElementRef::wrap(child) {
-                        self.walk_element(child_el);
+                        let card_label = if allow_card_mining {
+                            card_child_sig(child_el)
+                                .and_then(|sig| {
+                                    if sig_counts.get(&sig).copied().unwrap_or(0) >= 2 {
+                                        extract_card_label(child_el)
+                                    } else {
+                                        None
+                                    }
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some(lbl) = card_label {
+                            let prev_heading = std::mem::replace(&mut self.current_heading, lbl);
+                            self.walk_element(child_el);
+                            self.current_heading = prev_heading;
+                        } else {
+                            self.walk_element(child_el);
+                        }
                     }
                 }
                 _ => {}
@@ -1288,7 +1700,19 @@ impl DomCleanerState {
                 .chars()
                 .take(160)
                 .collect();
-            if !heading_text.is_empty() {
+            let h_region = self.effective_region();
+            let h_low = heading_text.to_ascii_lowercase();
+            let is_author_meta = matches!(h_region.as_str(), "aside" | "nav" | "header" | "footer")
+                || ["usertitle", "userbanner", "message-name", "author", "signature", "badge", "breadcrumb"]
+                    .iter()
+                    .any(|tok| cls_joined.contains(tok))
+                || matches!(
+                    h_low.as_str(),
+                    "moderator" | "administrator" | "admin" | "staff" | "staff member"
+                    | "member" | "well-known member" | "new member" | "active member"
+                    | "vip" | "donator" | "guest" | "author" | "banned" | "original poster"
+                );
+            if !heading_text.is_empty() && !is_author_meta {
                 self.current_heading = heading_text;
             }
             self.heading_chunks.clear();
@@ -1315,48 +1739,27 @@ impl DomCleanerState {
                 } else {
                     String::new()
                 };
-                let has_custom_payload_attr = data.attrs.iter().any(|(k, v)| {
-                    !v.trim().is_empty()
-                        && !k.starts_with("aria-")
-                        && !matches!(
-                            k.as_str(),
-                            "href"
-                                | "id"
-                                | "class"
-                                | "style"
-                                | "title"
-                                | "target"
-                                | "rel"
-                                | "role"
-                                | "tabindex"
-                                | "name"
-                                | "lang"
-                                | "dir"
-                                | "draggable"
-                                | "hidden"
-                        )
-                });
                 let is_interactive_mirror = is_void
-                    && !full_text.is_empty()
-                    && (data.attrs.contains_key("data-host")
-                        || data.attrs.contains_key("data-sealed-link")
-                        || data.attrs.contains_key("aria-controls")
-                        || data.attrs.contains_key("onclick")
-                        || data
-                            .attrs
-                            .get("target")
-                            .map(|v| v.trim().eq_ignore_ascii_case("_blank"))
-                            .unwrap_or(false)
-                        || data.classes.iter().any(|c| {
-                            let cl = c.to_ascii_lowercase();
-                            cl.contains("download") || cl.contains("mirror")
-                        })
-                        || (!data.id.is_empty() && has_custom_payload_attr));
+                    && is_interactive_void_anchor(
+                        &full_text,
+                        &data.attrs,
+                        &data.id,
+                        &data.classes,
+                        &data.dom_region,
+                        &data.raw_href,
+                    );
+                // A void/JS placeholder ("javascript:void(0)", "#") is not a destination URL;
+                // clearing target_url lets scorer, ranker, and browser follower treat it as a JS button.
+                let target_url = if is_void && is_interactive_mirror {
+                    String::new()
+                } else {
+                    data.href
+                };
                 let elem = CleanedElementDto {
                     tag: "a".to_string(),
                     text: full_text,
-                    target_url: data.href,
-                    method: "GET".to_string(),
+                    target_url,
+                    method: data.method,
                     form_inputs: BTreeMap::new(),
                     element_id: data.id,
                     element_classes: data.classes,
@@ -1426,7 +1829,9 @@ impl DomCleanerState {
                     spoiler_depth: data.spoiler_depth,
                     is_image: false,
                 };
-                if is_ad {
+                if data.is_synthetic && (elem.text.is_empty() || elem.text.chars().count() > 120) {
+                    // Discard empty or paragraph-length synthetic clickable containers
+                } else if is_ad {
                     self.stripped_ads.push(elem);
                 } else {
                     self.elements.push(elem);
@@ -1844,23 +2249,35 @@ fn has_version_token(text: &str) -> bool {
     false
 }
 
+const FILENAME_HINT_EXTS: &[&str] = &[
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".bin", ".exe",
+    ".dmg", ".mp4", ".mkv", ".mp3", ".flac", ".apk", ".msi",
+];
+
 fn find_filename_hint(text: &str) -> Option<String> {
-    const EXTS: &[&str] = &[
-        ".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".bin", ".exe",
-        ".dmg", ".mp4", ".mkv", ".mp3", ".flac", ".apk", ".msi",
-    ];
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
     while i < len {
         if bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.') {
-            let start = i;
+            let mut start = i;
             while i < len && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.')) {
                 i += 1;
             }
+            if start > 0
+                && bytes[start - 1] == b'%'
+                && i >= start + 2
+                && bytes[start].is_ascii_hexdigit()
+                && bytes[start + 1].is_ascii_hexdigit()
+            {
+                start += 2;
+            }
+            if start >= i {
+                continue;
+            }
             let cand = &text[start..i];
             let lower = cand.to_lowercase();
-            for ext in EXTS {
+            for ext in FILENAME_HINT_EXTS {
                 if let Some(pos) = lower.find(ext) {
                     let end_pos = pos + ext.len();
                     if pos > 0 && end_pos == lower.len() {
@@ -1876,102 +2293,7 @@ fn find_filename_hint(text: &str) -> Option<String> {
 }
 
 fn classify_file_kind(mime: Option<&str>, filename: Option<&str>, source_url: Option<&str>) -> &'static str {
-    if let Some(m) = mime {
-        let norm = m.split(';').next().unwrap_or("").trim().to_lowercase();
-        if norm.starts_with("video/") { return "video"; }
-        if norm.starts_with("audio/") { return "audio"; }
-        if norm.starts_with("image/") { return "pictures"; }
-        if norm.starts_with("font/") { return "fonts"; }
-        if norm.starts_with("model/") { return "models_3d"; }
-        if norm.starts_with("text/") { return "documents"; }
-        if norm == "application/pdf" { return "documents"; }
-        if matches!(
-            norm.as_str(),
-            "application/zip" | "application/x-7z-compressed" | "application/x-rar-compressed" | "application/gzip"
-        ) {
-            return "archives";
-        }
-    }
-    for cand in [filename, source_url].into_iter().flatten() {
-        if let Some(ext) = extract_file_extension(cand) {
-            if let Some(cat) = extension_to_category(&ext) {
-                return cat;
-            }
-            if is_split_volume_ext(&ext) {
-                return "archives";
-            }
-        }
-    }
-    "other"
-}
-
-fn extract_file_extension(value: &str) -> Option<String> {
-    if value.is_empty() {
-        return None;
-    }
-    if value.contains("://") {
-        let parsed = url::Url::parse(value).ok()?;
-        if let Some(ext) = leaf_extension(parsed.path()) {
-            return Some(ext);
-        }
-        if let Some(frag) = parsed.fragment() {
-            let trimmed = frag.trim();
-            if trimmed.contains('.') {
-                return leaf_extension(trimmed);
-            }
-        }
-        return None;
-    }
-    leaf_extension(value)
-}
-
-fn leaf_extension(path: &str) -> Option<String> {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let dot = name.rfind('.')?;
-    if dot == 0 || dot + 1 >= name.len() {
-        return None;
-    }
-    Some(name[dot..].to_lowercase())
-}
-
-fn is_split_volume_ext(ext: &str) -> bool {
-    let b = ext.as_bytes();
-    if b.len() == 4 && b[0] == b'.' && b[1..].iter().all(|c| c.is_ascii_digit()) {
-        return true;
-    }
-    if b.len() == 4 && b[0] == b'.' && matches!(b[1], b'r' | b'z') && b[2..].iter().all(|c| c.is_ascii_digit()) {
-        return true;
-    }
-    false
-}
-
-fn extension_to_category(ext: &str) -> Option<&'static str> {
-    let name = ext.strip_prefix('.')?;
-    Some(match name {
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "alac" | "opus" | "ape" | "wma"
-        | "aiff" | "aif" | "dsf" | "dff" | "mka" | "wv" | "mid" | "midi" | "amr" | "ac3" | "dts" => "music",
-        "mp4" | "mkv" | "webm" | "avi" | "mov" | "wmv" | "m4v" | "mpeg" | "mpg" | "ts" | "m2ts"
-        | "mts" | "vob" | "3gp" | "flv" | "f4v" | "ogv" | "rm" | "rmvb" | "divx" | "asf" | "m3u8" | "mpd" => "video",
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "svg" | "heic" | "heif"
-        | "avif" | "jxl" | "ico" | "psd" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "xcf" => "pictures",
-        "epub" | "mobi" | "azw" | "azw3" | "fb2" | "djvu" | "cbz" | "cbr" | "cb7" => "ebooks",
-        "pdf" | "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "xls" | "xlsx" | "ods" | "csv"
-        | "ppt" | "pptx" | "odp" | "pages" | "numbers" | "key" | "tex" => "documents",
-        "iso" | "img" | "cue" | "nrg" | "mdf" | "mds" | "vhd" | "vhdx" | "vmdk" | "qcow2" | "wim" | "esd" => "disk_images",
-        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "lz" | "lz4" | "lzma"
-        | "tgz" | "tbz2" | "txz" | "cab" | "arj" | "lzh" | "ace" => "archives",
-        "exe" | "msi" | "msix" | "appx" | "appimage" | "dmg" | "pkg" | "deb" | "rpm" | "apk"
-        | "xapk" | "apks" | "ipa" | "jar" | "flatpak" | "snap" => "applications",
-        "py" | "js" | "tsx" | "jsx" | "rs" | "go" | "java" | "c" | "cpp" | "h" | "cs" | "json"
-        | "yaml" | "yml" | "xml" | "sql" | "toml" | "ini" | "cfg" | "db" | "sqlite" => "code_data",
-        "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup" | "lrc" | "ttml" => "subtitles",
-        "ttf" | "otf" | "woff" | "woff2" | "eot" => "fonts",
-        "obj" | "fbx" | "glb" | "gltf" | "stl" | "blend" | "3mf" | "dae" | "usdz" | "ply" => "models_3d",
-        "torrent" => "torrents",
-        "sfv" | "md5" | "sha1" | "sha256" | "sha512" | "sha256sum" | "sha512sum"
-        | "sig" | "asc" | "gpg" | "minisig" | "sum" | "sums" | "nfo" | "par2" => "checksums",
-        _ => return None,
-    })
+    mossdl_file_types::classify(mime, filename, source_url, false)
 }
 
 struct MultiPartMatch {
@@ -2468,11 +2790,18 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
         size_hint = sz.clone();
     }
     let fn_match = find_filename_hint(&combined_text);
-    if let Some(ref fm) = fn_match {
-        filename_hint = fm.clone();
+    if filename_hint.is_empty() {
+        if let Some(ref fm) = fn_match {
+            filename_hint = fm.clone();
+        }
     }
+    let has_filename_ctx = fn_match.is_some()
+        || (!filename_hint.is_empty()
+            && FILENAME_HINT_EXTS
+                .iter()
+                .any(|ext| filename_hint.to_lowercase().ends_with(ext)));
     let ver_match = has_version_token(&combined_text);
-    if size_match.is_some() || fn_match.is_some() || ver_match {
+    if size_match.is_some() || has_filename_ctx || ver_match {
         score += 15;
     }
 
@@ -2562,15 +2891,14 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
     let is_interactive_js_anchor = elem.tag == "a"
         && elem.target_url.is_empty()
         && (!elem.element_id.is_empty()
-            || elem.attributes.contains_key("onclick")
-            || elem
-                .attributes
-                .get("target")
-                .map(|v| v.trim().eq_ignore_ascii_case("_blank"))
-                .unwrap_or(false)
-            || elem.attributes.contains_key("data-host")
-            || elem.attributes.contains_key("data-sealed-link")
-            || elem.attributes.contains_key("aria-controls"));
+            || is_interactive_void_anchor(
+                &elem.text,
+                &elem.attributes,
+                &elem.element_id,
+                &elem.element_classes,
+                &elem.dom_region,
+                elem.attributes.get("href").map(String::as_str).unwrap_or(""),
+            ));
     let (followable, unfollowable_reason) = if matches!(final_file_kind, "pictures" | "video" | "audio" | "music")
         && !elem.target_url.is_empty()
     {
@@ -2654,6 +2982,9 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
             elements,
             star_dropped: false,
             star_dropped_context: None,
+            shadow_diff_context: None,
+            page_answerable_prob: None,
+            page_state: None,
         };
     }
 
@@ -2732,18 +3063,39 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
     // 4. In-process structural ranking via explore_ranker
     let mut star_dropped = false;
     let mut star_dropped_context: Option<Value> = None;
+    let mut shadow_diff_context: Option<Value> = None;
+    let mut page_answerable_prob: Option<f32> = None;
+    let mut page_state: Option<String> = None;
+    let mut annotations_logits: HashMap<String, f32> = HashMap::new();
 
     if !results.is_empty() {
         let rank_inputs: Vec<ExploreElementInput> = unique_elements
             .iter()
             .zip(results.iter())
             .map(|(raw, item)| {
-                let target_for_ext = if !item.filename_hint.is_empty() {
-                    item.filename_hint.to_lowercase()
-                } else {
-                    item.target_url.to_lowercase()
-                };
+                let parsed_url = url::Url::parse(&item.target_url).ok();
+                let url_path_low = parsed_url
+                    .as_ref()
+                    .map(|u| u.path().to_ascii_lowercase())
+                    .unwrap_or_else(|| item.target_url.to_ascii_lowercase());
+                let url_frag_low = parsed_url
+                    .as_ref()
+                    .and_then(|u| u.fragment())
+                    .map(|f| f.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let url_query_low = parsed_url
+                    .as_ref()
+                    .and_then(|u| u.query())
+                    .map(|q| q.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let url_is_html = HTML_PAGE_EXTS.iter().any(|ext| url_path_low.ends_with(ext))
+                    && !DIRECT_FILE_EXTENSIONS.iter().any(|ext| url_query_low.contains(ext));
                 let is_gate_form = is_captcha_form_data(&raw.tag, &raw.method, &raw.form_inputs, &raw.text);
+                let url_is_direct_file = !is_gate_form
+                    && !url_is_html
+                    && (DIRECT_FILE_EXTENSIONS.iter().any(|ext| url_path_low.ends_with(ext))
+                        || DIRECT_FILE_EXTENSIONS.iter().any(|ext| url_frag_low.ends_with(ext))
+                        || DIRECT_FILE_EXTENSIONS.iter().any(|ext| url_query_low.contains(ext)));
                 ExploreElementInput {
                     id: item.id.clone(),
                     url: item.target_url.clone(),
@@ -2759,11 +3111,8 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
                     section_heading: raw.section_heading.clone(),
                     spoiler_depth: raw.spoiler_depth,
                     is_image: raw.is_image,
-                    is_direct_file: !is_gate_form
-                        && DIRECT_FILE_EXTENSIONS
-                            .iter()
-                            .any(|ext| target_for_ext.ends_with(ext)),
-                    is_known_hoster: !is_gate_form && is_storage_host(&item.host),
+                    is_direct_file: url_is_direct_file,
+                    is_known_hoster: !is_gate_form && item.score > 0 && is_storage_host(&item.host),
                     size_bytes: None,
                     base_score: item.score as f64,
                     tag: item.tag.clone(),
@@ -2778,14 +3127,26 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
         let rank_req = ExploreRankRequest {
             page_title: req.page_title.clone(),
             source_url: req.source_url.clone(),
+            goal_title: req.goal_title.clone(),
+            target_os: req.target_os.clone(),
+            target_arch: req.target_arch.clone(),
             elements: rank_inputs,
             host_quality: req.host_quality.clone(),
         };
         let ranked = explore_ranker::rank_explore(&rank_req);
+        let v2_authoritative = ranked.v2_authoritative;
+        let ranker_mode = ranked.ranker_mode.clone();
+        page_answerable_prob = ranked.page_answerable_prob;
+        page_state = ranked.page_state.clone();
         let annotations: HashMap<String, _> = ranked
             .element_annotations
             .into_iter()
-            .map(|a| (a.id.clone(), a))
+            .map(|a| {
+                if let Some(lg) = a.v2_logit {
+                    annotations_logits.insert(a.id.clone(), lg);
+                }
+                (a.id.clone(), a)
+            })
             .collect();
         let page_has_real = ranked.page_has_real_downloads;
 
@@ -2794,6 +3155,8 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
             if let Some(ann) = annotations.get(&item.id) {
                 item.score = if is_gate_form {
                     0
+                } else if v2_authoritative {
+                    ann.score as i32
                 } else if ann.logical_group_id.is_some() {
                     item.score.min(ann.score as i32)
                 } else {
@@ -2871,29 +3234,67 @@ pub fn score_dom(req: &DomScoreRequest) -> DomScoreResponse {
                 }
             }
         }
+        // Shadow-mode telemetry: record top-1 disagreement between legacy and V2 ensemble.
+        if !v2_authoritative && ranker_mode == "shadow" {
+            let legacy_top = results
+                .iter()
+                .filter(|i| !i.is_chrome)
+                .max_by_key(|i| (u8::from(i.is_best), u8::from(i.payload_role == "core_payload"), i.score));
+            let v2_top = results
+                .iter()
+                .filter(|i| !i.is_chrome)
+                .filter_map(|i| annotations.get(&i.id).and_then(|a| a.v2_score.map(|s| (i, a, s))))
+                .max_by_key(|(_, _, s)| *s);
+            if let (Some(lt), Some((vt, va, vs))) = (legacy_top, v2_top) {
+                if lt.id != vt.id && vs >= 35 {
+                    shadow_diff_context = Some(serde_json::json!({
+                        "mode": ranker_mode,
+                        "url": req.source_url,
+                        "legacy_top_id": lt.id,
+                        "legacy_top_score": lt.score,
+                        "legacy_top_text": lt.text.chars().take(60).collect::<String>(),
+                        "v2_top_id": vt.id,
+                        "v2_top_score": vs,
+                        "v2_top_role": va.v2_role,
+                        "v2_top_text": vt.text.chars().take(60).collect::<String>(),
+                    }));
+                }
+            }
+        }
     }
 
-    // 5. Sort descending: starred core payload first, then score, then part order ascending
+    // 5. Sort descending: starred core payload first, then integer score, then exact float V7 logit
+    //    (breaks 100==100 saturation ties cleanly without falling back to DOM order!), then part order.
+    let logit_by_id: HashMap<String, f32> = if !unique_elements.is_empty() {
+        annotations_logits
+    } else {
+        HashMap::new()
+    };
     results.sort_by(|a, b| {
+        let la = logit_by_id.get(&a.id).copied().unwrap_or(f32::NEG_INFINITY);
+        let lb = logit_by_id.get(&b.id).copied().unwrap_or(f32::NEG_INFINITY);
         let ka = (
             u8::from(a.is_best),
             u8::from(a.payload_role == "core_payload"),
             a.score,
-            -(a.multipart_part as i64),
         );
         let kb = (
             u8::from(b.is_best),
             u8::from(b.payload_role == "core_payload"),
             b.score,
-            -(b.multipart_part as i64),
         );
         kb.cmp(&ka)
+            .then_with(|| lb.total_cmp(&la))
+            .then_with(|| a.multipart_part.cmp(&b.multipart_part))
     });
 
     DomScoreResponse {
         elements: results,
         star_dropped,
         star_dropped_context,
+        shadow_diff_context,
+        page_answerable_prob,
+        page_state,
     }
 }
 
@@ -3041,6 +3442,7 @@ mod tests {
             page_title: cleaned.page_title,
             apply_structural_ranking: true,
             host_quality: HashMap::new(),
+            ..Default::default()
         });
 
         let mega_parts: Vec<&MatrixElementDto> = scored
@@ -3124,5 +3526,36 @@ mod tests {
         assert!(!aside_btn["is_chrome"].as_bool().unwrap(), "aside download accordion not demoted to chrome");
         let shot = scored.iter().find(|e| e["target_url"] == "https://img.glitchify.net/shot.png").unwrap();
         assert!(shot["score"].as_u64().unwrap() < 70, "screenshot must not be high_utility: {}", shot["score"]);
+    }
+
+    #[test]
+    fn percent_encoded_direct_zip_url_decodes_full_filename_hint() {
+        let html = r#"
+          <main>
+            <p>If your download didn't start, please
+              <a href="https://downloads.consoleroms.com/roms/God%20of%20War%20-%20Chains%20of%20Olympus%20%28USA%29.zip" rel="nofollow">click here</a>.
+            </p>
+          </main>
+        "#;
+        let clean = handle_dom_clean(&serde_json::json!({
+            "html": html,
+            "base_url": "https://www.consoleroms.com/roms/psp/god-of-war-chains-of-olympus/download"
+        }))
+        .expect("clean ok");
+        let score = handle_dom_score(&serde_json::json!({
+            "elements": clean["elements"],
+            "source_url": "https://www.consoleroms.com/roms/psp/god-of-war-chains-of-olympus/download",
+            "page_title": "Download God Of War - Chains Of Olympus ROM - ConsoleRoms"
+        }))
+        .expect("score ok");
+        let scored = score["elements"].as_array().unwrap();
+        let dl = scored
+            .iter()
+            .find(|e| e["text"] == "click here")
+            .expect("download link present");
+        assert_eq!(
+            dl["filename_hint"].as_str(),
+            Some("God of War - Chains of Olympus (USA).zip")
+        );
     }
 }

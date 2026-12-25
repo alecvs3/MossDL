@@ -14,7 +14,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError, QuotaExceeded
+from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError, ProviderUnavailable, QuotaExceeded
+from .file_types import is_file_link
 from .models import ResolvedItem
 from .platform import subprocess_creationflags
 from .plugin_catalog import ManifestError, PLUGIN_INDEX_FILENAME, load_manifest, load_plugin_index
@@ -29,6 +30,28 @@ from .provider_sdk import (
 from .shortlinks import fetch_and_extract, looks_like_html_item
 
 logger = logging.getLogger("engine.plugins")
+
+
+def _mentions_login(detail: str) -> bool:
+    low = detail.lower()
+    return any(k in low for k in ("logged-in", "log in", "login", "cookies", "sign in", "authentication"))
+
+
+def _login_cookies_error(detail: str) -> EngineError:
+    return EngineError(
+        f"This site requires login cookies to download ({detail[:180]}). "
+        "Select your browser in Settings -> Media -> Browser cookies."
+    )
+
+
+def _gallery_login(secrets: Any, media_options: dict[str, Any] | None) -> dict[str, Any]:
+    """The same login yt-dlp gets: cookies captured for the task, then the browser chosen in Settings."""
+    from .media_tools import normalize_media_options
+    cookies = secrets.get("cookies") if isinstance(secrets, dict) else None
+    return {
+        "cookies": cookies if isinstance(cookies, dict) else None,
+        "browser": normalize_media_options(media_options).get("mediaCookiesBrowser") or None,
+    }
 
 
 def _filter_by_selected_item_ids(
@@ -165,6 +188,15 @@ class PluginProcess:
                             except Exception:
                                 pass
                             continue
+                        if stripped.startswith("@@PLUGIN_WAIT@@"):
+                            try:
+                                payload = json.loads(stripped[len("@@PLUGIN_WAIT@@"):])
+                                wait_cb = getattr(self, "_active_wait_notify", None)
+                                if callable(wait_cb) and isinstance(payload, dict):
+                                    wait_cb(str(payload.get("state") or "waiting"), dict(payload.get("context") or {}))
+                            except Exception:
+                                pass
+                            continue
                         if any(err_kw in stripped for err_kw in ("Traceback", "Error", "Exception")):
                             logger.warning("[PLUGIN_WORKER %s] %s", pid, stripped)
                         else:
@@ -207,13 +239,43 @@ class PluginProcess:
             from . import critical_trace
             if critical_trace.active():
                 call_params["_critical_trace"] = critical_trace.identity_payload()
-            self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self._id, "method": method, "params": call_params}) + "\n")
-            self.process.stdin.flush()
+            from . import provider_wait
+            active_wait_op = provider_wait.operation.get()
+            if active_wait_op is not None:
+                def _forward_wait(state: str, ctx: dict[str, Any]) -> None:
+                    active_wait_op.notify({
+                        **ctx,
+                        "task_id": active_wait_op.task_id,
+                        "generation": active_wait_op.generation,
+                        "wait_state": state,
+                        "countdown_captured_at": time.time(),
+                    })
+                self._active_wait_notify = _forward_wait
+            else:
+                self._active_wait_notify = None
             try:
-                line = self._stdout_queue.get(timeout=eff_timeout)
-            except queue.Empty as exc:
-                self.close()
-                raise EngineError(f"plugin {self.provider_id} timed out") from exc
+                self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self._id, "method": method, "params": call_params}) + "\n")
+                self.process.stdin.flush()
+                deadline = time.monotonic() + eff_timeout
+                line = None
+                while True:
+                    if active_wait_op is not None:
+                        try:
+                            active_wait_op.check()
+                        except Exception:
+                            self.close()
+                            raise
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        self.close()
+                        raise EngineError(f"plugin {self.provider_id} timed out")
+                    try:
+                        line = self._stdout_queue.get(timeout=min(0.25, remaining))
+                        break
+                    except queue.Empty:
+                        continue
+            finally:
+                self._active_wait_notify = None
             if not line:
                 raise EngineError(f"plugin {self.provider_id} exited unexpectedly")
             if len(line) > 4 * 1024 * 1024:
@@ -585,8 +647,11 @@ class PluginRegistry:
                 url = str(item.get("source_url") or item.get("direct_url") or "")
         if not url:
             return None
-        entry = clearance_cache.get_clearance(url)
+        entry = clearance_cache.find_subdomain_clearance(url)
         if not entry:
+            host = clearance_cache._normalize_domain(url)
+            if host and host in getattr(clearance_cache, "_quarantined", {}):
+                return {"domain": host, "quarantine": True}
             return None
         remaining = entry.ttl_seconds - (time.time() - entry.created_at)
         if remaining <= 0:
@@ -733,7 +798,9 @@ class PluginRegistry:
     def _pool(self, provider_id: str) -> PluginProcessPool:
         pool = self._pools.get(provider_id)
         if pool is None:
-            pool = PluginProcessPool(self.plugin_dirs[provider_id], max_workers=3, timeout=120.0)
+            # A host whose own wait is longer than a normal call says so in its manifest.
+            seconds = float((self.manifests.get(provider_id, {}).get("limits") or {}).get("call_seconds") or 120.0)
+            pool = PluginProcessPool(self.plugin_dirs[provider_id], max_workers=3, timeout=seconds)
             self._pools[provider_id] = pool
         return pool
 
@@ -745,6 +812,10 @@ class PluginRegistry:
             process = PluginProcess(self.plugin_dirs[provider_id])
             self._processes[provider_id] = process
         return process
+
+    def known_hosts(self) -> list[str]:
+        """Every host a plugin names in its manifest."""
+        return list(self._exact_host_index)
 
     def provider_for(self, url: str) -> str:
         parsed = urllib.parse.urlsplit(url)
@@ -865,7 +936,7 @@ class PluginRegistry:
                                                        "status_code": status_code, "secrets": secrets or {}})
         return [ResolvedItem(**value) for value in result]
 
-    def _enumerate_generic_collection(self, url: str) -> list[ResolvedItem]:
+    def _enumerate_generic_collection(self, url: str, found_on: str = "") -> list[ResolvedItem]:
         """Try gallery-dl, S3 bucket XML, RSS/Atom/Podcast/Sitemap XML, and Open-Dir HTML."""
         from .gallery_extractor import GalleryExtractor
         gdl = GalleryExtractor()
@@ -883,9 +954,10 @@ class PluginRegistry:
                 parse_open_directory_html,
                 parse_s3_bucket_xml,
             )
+            referer = route_http.source_referer(found_on, url)
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MossDL/1.0"},
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MossDL/1.0", **({"Referer": referer} if referer else {})},
             )
             with route_http.urlopen(req, timeout=12) as resp:
                 ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
@@ -939,6 +1011,30 @@ class PluginRegistry:
                 pass
         return []
 
+    def describe(self, url: str, timeout: float = 25.0) -> list[ResolvedItem]:
+        """What a link holds, from a plugin that can tell by reading a page or an API. Never falls back to resolve().
+
+        A lookup is a convenience, so it neither counts against the plugin's health nor touches the
+        host limits that downloads learn from. engine/file_details.py limits and caches these calls.
+        """
+        provider_id = self.provider_for(url)
+        if not self.can_describe(provider_id):
+            raise ProviderUnavailable(f"{provider_id} cannot name a file without downloading it")
+        params: dict[str, Any] = {"url": url, "secrets": {}}
+        clearance = self._clearance_for(params)
+        if clearance is not None:
+            params["clearance"] = clearance
+        pool = self._pool(provider_id)
+        proc = pool.acquire(timeout=timeout)
+        try:
+            return [ResolvedItem(**item) for item in proc.call("describe", params, timeout=timeout)]
+        finally:
+            pool.release(proc)
+
+    def can_describe(self, provider_id: str) -> bool:
+        usable = self.health.get(provider_id, {}).get("enabled", True) and not self.is_quarantined(provider_id)
+        return usable and self.has_operation(provider_id, "describe")
+
     def extract_links(self, url: str, secrets: dict[str, str] | None = None) -> list[ResolvedItem]:
         for provider_id in sorted(self.order, key=lambda value: (value != "shortlink", value)):
             manifest = self.manifests[provider_id]
@@ -955,12 +1051,7 @@ class PluginRegistry:
     def shortlink_extract(self, url: str, secrets: dict[str, str] | None = None) -> list[ResolvedItem]:
         if "shortlink" not in self.plugin_dirs or not self.health["shortlink"].get("enabled", True):
             return []
-        clean_path = urllib.parse.urlsplit(url).path.lower().split("?", 1)[0].split("#", 1)[0]
-        if any(clean_path.endswith(ext) for ext in (
-            ".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2", ".iso", ".bin", ".exe", ".dmg",
-            ".mp4", ".mkv", ".mp3", ".flac", ".apk", ".msi", ".001", ".002", ".003", ".004", ".005",
-            ".r00", ".r01", ".z01", ".z02",
-        )):
+        if is_file_link(url):
             return []
         from .shortlinks import is_catalogued, load_catalog
         catalog = getattr(self, "_shortlink_catalog", None)
@@ -1010,19 +1101,16 @@ class PluginRegistry:
                     # (e.g. Instagram carousels, Reddit galleries, Twitter/X photos, TikTok slideshows).
                     from .gallery_extractor import GalleryExtractor
                     gdl = GalleryExtractor()
+                    login = _gallery_login(secrets, media_options)
                     if gdl.can_handle(current):
                         logger.info("[MEDIA_FALLBACK] yt-dlp found 0 streams for %s; trying gallery-dl", current)
-                        gal_res = gdl.enumerate(current)
+                        gal_res = gdl.enumerate(current, **login)
                         if gal_res and gal_res.get("resolved_items"):
                             return list(gal_res["resolved_items"])
                     err_detail = str(getattr(extractor, "last_error", "") or "").strip()
                     if err_detail:
-                        low_err = err_detail.lower()
-                        if any(k in low_err for k in ("logged-in", "log in", "login", "cookies", "sign in", "authentication")):
-                            raise EngineError(
-                                f"This site requires login cookies to download ({err_detail[:180]}). "
-                                "Select your browser in Settings -> Media -> Browser cookies."
-                            )
+                        if _mentions_login(err_detail):
+                            raise _login_cookies_error(err_detail)
                         if is_client_challenge_error(err_detail):
                             raise NeedsCaptcha(
                                 f"This site served an anti-bot challenge ({err_detail[:160]}). "
@@ -1034,6 +1122,10 @@ class PluginRegistry:
                                     "response_reason": "client_challenge",
                                 },
                             )
+                        # yt-dlp may only say "unable to extract" where gallery-dl was sent to a login page.
+                        gal_err = str(gdl.last_error or "").strip()
+                        if _mentions_login(gal_err):
+                            raise _login_cookies_error(gal_err)
                         raise EngineError(f"Media extraction failed: {err_detail[:240]}")
                     raise EngineError(
                         "No downloadable media streams were found at this link. "
@@ -1045,13 +1137,15 @@ class PluginRegistry:
                 if gdl.can_handle(current):
                     if on_hop and traversed_shortlink:
                         on_hop(hop, current, "provider")
-                    gal_res = gdl.enumerate(current)
+                    gal_res = gdl.enumerate(current, **_gallery_login(secrets, media_options))
                     if gal_res and gal_res.get("resolved_items"):
                         return _filter_by_selected_item_ids(
                             list(gal_res["resolved_items"]), secrets, provider_id="gallery-dl", url=current
                         )
                     gal_err = str(getattr(gdl, "last_error", "") or "").strip()
                     if gal_err:
+                        if _mentions_login(gal_err):
+                            raise _login_cookies_error(gal_err)
                         raise EngineError(f"Gallery extraction failed: {gal_err[:220]}")
                     raise EngineError(
                         "No downloadable gallery items were found at this link. "
@@ -1064,7 +1158,7 @@ class PluginRegistry:
                 if on_hop and traversed_shortlink:
                     on_hop(hop, current, "provider")
                 if matched_provider == "generic":
-                    col_items = self._enumerate_generic_collection(current)
+                    col_items = self._enumerate_generic_collection(current, str((secrets or {}).get("referer") or ""))
                     if col_items:
                         return _filter_by_selected_item_ids(
                             col_items, secrets, provider_id=matched_provider, url=current
@@ -1156,6 +1250,9 @@ class PluginRegistry:
         raise EngineError("no media manifest plugin recognizes this URL")
 
     def close(self) -> None:
+        lookups = getattr(self, "_file_details", None)
+        if lookups is not None:
+            lookups.close()
         for pool in list(self._pools.values()):
             pool.close()
         self._pools.clear()

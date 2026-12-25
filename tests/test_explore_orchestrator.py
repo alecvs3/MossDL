@@ -512,6 +512,613 @@ class TestExploreEdgeCaseHardening(unittest.TestCase):
         finally:
             http_client.clearance_cache.set_clearance("www.ryuugames.com", {}, "", ttl=-1.0)
 
+    def test_host_capability_not_cached_when_browser_adds_no_links(self) -> None:
+        host_capability_cache.clear()
+        html = (
+            "<html><title>Game Page</title><body>"
+            '<a href="https://cdn.example/pack.zip">Download pack.zip</a>'
+            '<button class="download-btn" onclick="openDl()">Download</button>'
+            "<script>function openDl() {}</script></body></html>"
+        )
+        solver = MagicMock()
+        solver.render_page_sync.return_value = {
+            "html": html,
+            "status": 200,
+            "headers": {"content-type": "text/html"},
+            "final_url": "https://nogain.example/page",
+            "engine": "clearcote",
+            "cookies": {},
+            "user_agent": "Mozilla/5.0",
+        }
+        with patch("engine.explore_orchestrator.route_http.urlopen", return_value=_FakeHTTPResponse(html)), \
+             patch("engine.explore_orchestrator.detect_bot_protection", return_value=["js_download_card"]):
+            orchestrate_explore("https://nogain.example/page", solver_daemon=solver)
+        self.assertIsNone(host_capability_cache.get("https://nogain.example/page"))
+
+    def test_host_capability_cached_when_browser_adds_new_links(self) -> None:
+        host_capability_cache.clear()
+        static_html = "<html><title>Game Page</title><body><button>Show Mirrors</button></body></html>"
+        browser_html = (
+            "<html><title>Game Page</title><body>"
+            '<a href="https://cdn.example/pack.zip">Download pack.zip (1.2 GB)</a>'
+            "</body></html>"
+        )
+        solver = MagicMock()
+        solver.render_page_sync.return_value = {
+            "html": browser_html,
+            "status": 200,
+            "headers": {"content-type": "text/html"},
+            "final_url": "https://withgain.example/page",
+            "engine": "clearcote",
+            "cookies": {},
+            "user_agent": "Mozilla/5.0",
+        }
+        with patch("engine.explore_orchestrator.route_http.urlopen", return_value=_FakeHTTPResponse(static_html)), \
+             patch("engine.explore_orchestrator.detect_bot_protection", return_value=["js_download_card"]):
+            orchestrate_explore("https://withgain.example/page", solver_daemon=solver)
+        cap = host_capability_cache.get("https://withgain.example/page")
+        self.assertIsNotNone(cap)
+        self.assertTrue(cap.requires_headless)
+
+    def test_wait_for_link_stability_returns_early_on_stable_dom(self) -> None:
+        import asyncio
+        from engine.late_content import wait_for_link_stability
+
+        states = iter([
+            {"ready": "loading", "sig": "1:0:2"},
+            {"ready": "interactive", "sig": "5:2:10"},
+            {"ready": "complete", "sig": "5:2:10"},
+            {"ready": "complete", "sig": "5:2:10"},
+        ])
+
+        class _FakePage:
+            async def evaluate(self, _script: str):
+                return next(states, {"ready": "complete", "sig": "5:2:10"})
+
+        waited = asyncio.run(wait_for_link_stability(_FakePage(), max_wait=2.0, quiet_seconds=0.04, poll=0.02))
+        self.assertLess(waited, 0.5)
+
+    def test_stage2_reranker_boosts_pressed_links_and_caches_recipe(self) -> None:
+        from engine.element_scorer import MatrixElement
+        from engine.explore_stage2 import rerank_with_pressed_outcomes, site_recipe_cache
+        from types import SimpleNamespace
+
+        site_recipe_cache.clear()
+        e1 = MatrixElement(id="1", tag="a", text="Ad Button", target_url="https://ad.example/x", host="ad.example", score=72, category="utility", is_best=True)
+        e2 = MatrixElement(id="2", tag="a", text="VikingFile Mirror", target_url="https://vikingfile.com/f/abc", host="vikingfile.com", score=65, category="utility", is_best=False)
+        ch = SimpleNamespace(path=("Download", "Mirrors"), url="https://vikingfile.com/f/abc", host="vikingfile.com")
+        out = rerank_with_pressed_outcomes([e1, e2], [ch], page_url="https://game.example/release")
+        self.assertEqual(out[0].target_url, "https://vikingfile.com/f/abc")
+        self.assertTrue(out[0].is_best)
+        self.assertGreaterEqual(out[0].score, 88)
+        rec = site_recipe_cache.get("https://game.example/release")
+        self.assertIsNotNone(rec)
+        self.assertIn(("Download", "Mirrors"), rec.paths)
+
+    def test_dom_cleaner_skips_xenforo_author_moderator_heading(self) -> None:
+        html = """
+        <html><body>
+          <article class="message">
+            <div class="message-userDetails">
+              <h4 class="message-name">Uploader</h4>
+              <h5 class="userTitle">Moderator</h5>
+            </div>
+            <div class="message-body">
+              <a href="https://usersdrive.com/sleeup596d7g.html">Show.S01E01.1080p.mkv</a>
+            </div>
+          </article>
+        </body></html>
+        """
+        cleaner = DomCleaner(base_url="https://anime-sharing.com/threads/t.1/")
+        cleaner.feed(html)
+        ep = next(el for el in cleaner.elements if "usersdrive.com" in el.target_url)
+        self.assertNotEqual(ep.section_heading.lower(), "moderator")
+
+    def test_explore_features_v2_separates_episodes_from_theme_and_screenshots(self) -> None:
+        from engine.explore_features_v2 import extract_v2_features
+
+        cands = [
+            {
+                "url": f"https://usersdrive.com/abcde12345{i:02d}.html",
+                "text": f"Miss.Caretaker.of.Sunohara-sou.S01E{i:02d}.1080p.BluRay.FLAC.x265.mkv",
+                "filename_hint": f"Miss.Caretaker.of.Sunohara-sou.S01E{i:02d}.1080p.BluRay.FLAC.x265.mkv",
+                "host": "usersdrive.com",
+                "dom_region": "article",
+                "section_heading": "",
+            }
+            for i in range(1, 13)
+        ] + [
+            {
+                "url": "https://anime-sharing.com/styles/default/xenforo/add_to_home.mp4",
+                "text": "add_to_home.mp4",
+                "filename_hint": "add_to_home.mp4",
+                "host": "anime-sharing.com",
+                "dom_region": "",
+                "section_heading": "",
+            },
+            {
+                "url": "https://i.kek.sh/E7FfHBYu2om.jpg",
+                "text": "E7FfHBYu2om.jpg",
+                "filename_hint": "E7FfHBYu2om.jpg",
+                "host": "i.kek.sh",
+                "dom_region": "article",
+                "section_heading": "Screenshots",
+            },
+        ]
+        vecs = extract_v2_features(
+            cands,
+            page_title="[1080p] Sunohara-sou no Kanrinin-san [Bluray]",
+            source_url="https://www.anime-sharing.com/threads/sunohara.2160324/",
+        )
+        ep = vecs[0]
+        self.assertEqual(ep[0], 1.0)  # anchor_has_video_audio_ext
+        self.assertEqual(ep[2], 0.0)  # has_image_ext
+        self.assertEqual(ep[5], 1.0)  # anchor_url_ext_disagree
+        self.assertAlmostEqual(ep[13], 1.0, places=5)  # sequence_completeness
+        self.assertGreater(ep[12], 0.70)  # slot_entropy_norm
+        self.assertEqual(ep[15], 0.0)  # is_site_theme_asset
+        self.assertEqual(ep[17], 1.0)  # has_hoster_id_path
+        self.assertEqual(vecs[12][15], 1.0)  # add_to_home.mp4 -> theme asset
+        self.assertEqual(vecs[13][2], 1.0)  # screenshot -> image ext
+        self.assertEqual(vecs[13][16], 1.0)  # screenshot -> negative section
+
+
+class TestCascadePermanentGoneAndPostUnlock(unittest.TestCase):
+    def _mock_http_error(self, code: int, reason: str, body: bytes = b"<html><body>Gone</body></html>"):
+        import io
+        import urllib.error
+        return urllib.error.HTTPError("https://dead.example/item", code, reason, {}, io.BytesIO(body))
+
+    def test_http_410_without_bot_signals_skips_browser_escalation(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from engine.explore_orchestrator import orchestrate_explore
+
+        solver = MagicMock()
+        with patch("engine.route_http.urlopen", side_effect=self._mock_http_error(410, "Gone")):
+            with self.assertRaises(RuntimeError) as ctx:
+                orchestrate_explore("https://dead.example/item", solver_daemon=solver)
+        self.assertIn("410", str(ctx.exception))
+        solver.render_page_sync.assert_not_called()
+
+    def test_http_403_cloudflare_challenge_still_escalates_to_browser(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from engine.explore_orchestrator import orchestrate_explore
+
+        solver = MagicMock()
+        solver.render_page_sync.return_value = {
+            "html": "<html><title>Real Page</title><body><a href='https://cdn.example/f.zip'>Download</a></body></html>",
+            "final_url": "https://cf.example/item",
+            "status": 200,
+            "engine": "clearcote",
+        }
+        err = self._mock_http_error(403, "Forbidden", b"<html><title>Just a moment...</title>cf_chl_opt</html>")
+        with patch("engine.route_http.urlopen", side_effect=err):
+            res = orchestrate_explore("https://cf.example/item", solver_daemon=solver)
+        solver.render_page_sync.assert_called_once()
+        self.assertTrue(res["used_headless"])
+
+    def test_lone_post_unlock_button_with_disabled_wait_skips_passive_render(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from engine.explore_orchestrator import orchestrate_explore
+
+        html = b"<html><body><form method='POST' action='/locked'><button disabled>Click to Unlock Links</button></form></body></html>"
+
+        class _Resp:
+            status = 200
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def geturl(self):
+                return "https://post-unlock.example/locked"
+
+            def read(self, _n=-1):
+                return html
+
+        solver = MagicMock()
+        with patch("engine.route_http.urlopen", return_value=_Resp()):
+            res = orchestrate_explore("https://post-unlock.example/locked", solver_daemon=solver)
+        solver.render_page_sync.assert_not_called()
+        self.assertFalse(res["used_headless"])
+        self.assertTrue(any("Click to Unlock Links" in (e.get("text") or "") for e in res["elements"]))
+
+    def test_js_countdown_unlock_still_escalates_to_browser(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from engine.explore_orchestrator import orchestrate_explore
+
+        html = b"<html><body><p>Please wait 5 seconds...</p><script>setTimeout(() => {}, 5000)</script><form method='POST' action='/locked'><button disabled>Click to Unlock Links</button></form></body></html>"
+
+        class _Resp:
+            status = 200
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def geturl(self):
+                return "https://countdown-unlock.example/timer"
+
+            def read(self, _n=-1):
+                return html
+
+        solver = MagicMock()
+        solver.render_page_sync.return_value = {
+            "html": "<html><body><a href='https://cdn.example/f.zip'>Download f.zip</a></body></html>",
+            "final_url": "https://countdown-unlock.example/timer",
+            "status": 200,
+            "engine": "clearcote",
+        }
+        with patch("engine.route_http.urlopen", return_value=_Resp()):
+            res = orchestrate_explore("https://countdown-unlock.example/timer", solver_daemon=solver)
+        solver.render_page_sync.assert_called_once()
+        self.assertTrue(res["used_headless"])
+
+    def test_soft_404_with_real_links_is_not_aborted(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from engine.explore_orchestrator import orchestrate_explore
+
+        err = self._mock_http_error(
+            404, "Not Found",
+            b"<html><body><a href='https://cdn.example/game.zip'>Download game.zip</a></body></html>",
+        )
+        solver = MagicMock()
+        with patch("engine.route_http.urlopen", side_effect=err):
+            res = orchestrate_explore("https://soft404.example/item", solver_daemon=solver)
+        self.assertTrue(any("game.zip" in (e.get("target_url") or "") for e in res["elements"]))
+
+    def test_cloudflare_gate_tries_clearcote_solver_and_reuses_html_before_camoufox(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from engine.explore_orchestrator import orchestrate_explore
+
+        err = self._mock_http_error(403, "Forbidden", b"<html><title>Just a moment...</title>cf_chl_opt</html>")
+        solver = MagicMock()
+        solver.render_page_sync.return_value = {
+            "html": "<html><title>Just a moment...</title>cf_chl_opt</html>",
+            "final_url": "https://cf-reuse.example/item",
+            "status": 403,
+            "engine": "clearcote",
+        }
+        solver.solve_challenge_sync.return_value = {
+            "success": True,
+            "engine": "clearcote",
+            "url": "https://cf-reuse.example/item",
+            "html": "<html><title>Game.zip</title><body><a class='download-btn' hx-get='/item/download'>Download File 406.0MB</a></body></html>",
+            "cookies": {"cf_clearance": "ok"},
+        }
+        with patch("engine.route_http.urlopen", side_effect=err):
+            res = orchestrate_explore("https://cf-reuse.example/item", solver_daemon=solver, pass_check=True)
+        # Clearcote render called once; solver solved and reused HTML -> Camoufox NEVER launched!
+        self.assertEqual(solver.render_page_sync.call_count, 1)
+        solver.solve_challenge_sync.assert_called_once()
+        self.assertTrue(any(e.get("target_url") == "https://cf-reuse.example/item/download" for e in res["elements"]))
+        # Successful solve must be remembered in host_capability_cache.
+        from engine.host_capability import host_capability_cache
+        cap = host_capability_cache.get("https://cf-reuse.example/item")
+        self.assertIsNotNone(cap)
+        self.assertTrue(cap.requires_headless)
+
+    def test_failed_inline_solver_sets_verification_tried_preventing_double_solve(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from engine.explore_orchestrator import orchestrate_explore
+
+        err = self._mock_http_error(403, "Forbidden", b"<html><title>Just a moment...</title>cf_chl_opt</html>")
+        solver = MagicMock()
+        solver.render_page_sync.return_value = {
+            "html": "<html><title>Just a moment...</title>cf_chl_opt</html>",
+            "final_url": "https://cf-fail-once.example/item",
+            "status": 403,
+            "engine": "clearcote",
+        }
+        solver.solve_challenge_sync.return_value = {"success": False, "engine": "clearcote"}
+        with patch("engine.route_http.urlopen", side_effect=err):
+            res = orchestrate_explore("https://cf-fail-once.example/item", solver_daemon=solver, pass_check=True)
+        self.assertTrue(res.get("gated"))
+        self.assertTrue(res.get("verification_tried"), "explore_captcha must not re-run a second 35s solve")
+
+    def test_hx_get_and_hx_post_links_are_extracted_and_followable(self) -> None:
+        from engine.dom_cleaner import DomCleaner
+
+        html = (
+            "<html><body>"
+            "<a class='download-btn' hx-get='/ckr1sd1wbuy0/download'>Download File 406.0MB</a>"
+            "<button hx-post='/unlock/go'>Unlock</button>"
+            "</body></html>"
+        )
+        c = DomCleaner(base_url="https://bzzhr.to/ckr1sd1wbuy0")
+        c.feed(html)
+        c.close()
+        a_el = next(e for e in c.elements if e.tag == "a")
+        b_el = next(e for e in c.elements if e.tag == "button")
+        self.assertEqual(a_el.target_url, "https://bzzhr.to/ckr1sd1wbuy0/download")
+        self.assertEqual(a_el.method, "GET")
+        self.assertEqual(b_el.target_url, "https://bzzhr.to/unlock/go")
+        self.assertEqual(b_el.method, "POST")
+
+    def test_button_follower_detects_adblock_lock_in_title_and_language_neutral_collections(self) -> None:
+        from engine.button_follower import _control_key, detect_disabled_blocker, detect_revealed_collection
+
+        # anidl.org real shape: visible text is "Download", lock explanation is in title/aria_label.
+        adblock_title = [
+            {"visible": True, "disabled": True, "text": "Download", "title": "Disable your ad blocker to unlock downloads", "aria_label": "", "tag": "button", "href": ""},
+        ]
+        adblock_aria = [
+            {"visible": True, "disabled": True, "text": "Download", "title": "", "aria_label": "Turn off your ad-blocker to download", "tag": "button", "href": ""},
+        ]
+        self.assertEqual(detect_disabled_blocker(adblock_title), "adblock_locked")
+        self.assertEqual(detect_disabled_blocker(adblock_aria), "adblock_locked")
+        self.assertIsNone(detect_disabled_blocker([{"visible": True, "disabled": True, "text": "Please wait 5s", "title": "", "aria_label": "", "tag": "button", "href": ""}]))
+
+        before = [{"tag": "button", "text": "Download", "href": "", "visible": True, "disabled": False, "dom_region": "main"}]
+        before_keys = {_control_key(c) for c in before}
+
+        # English, German, Japanese numbered collections
+        for labels in (
+            [f"{i} Episode {i}: Title {i} 10 versions" for i in range(1, 9)],
+            [f"Folge {i}" for i in range(1, 5)],
+            [f"第{i}話" for i in range(1, 5)],
+        ):
+            after = before + [
+                {"tag": "button", "text": lbl, "href": "", "visible": True, "disabled": False, "dom_region": "main"}
+                for lbl in labels
+            ]
+            self.assertEqual(len(detect_revealed_collection(after, before_keys, key_fn=_control_key)), len(labels), labels)
+
+        # Quality tier list
+        qualities = before + [
+            {"tag": "button", "text": q, "href": "", "visible": True, "disabled": False, "dom_region": "main"}
+            for q in ("480p x264", "720p HEVC", "1080p HEVC", "2160p 4K")
+        ]
+        self.assertEqual(len(detect_revealed_collection(qualities, before_keys, key_fn=_control_key)), 4)
+
+        # Mirror list
+        mirrors = before + [
+            {"tag": "a", "text": name, "href": f"https://{host}/f/1", "data_host": host, "classes": ["btn", "mirror"], "visible": True, "disabled": False, "dom_region": "main"}
+            for name, host in (("Gofile", "gofile.io"), ("Pixeldrain", "pixeldrain.com"), ("BuzzHeavier", "bzzhr.to"))
+        ]
+        self.assertEqual(len(detect_revealed_collection(mirrors, before_keys, key_fn=_control_key)), 3)
+
+        # Opposite: single next button and nav links must not trigger collection stop
+        single = before + [{"tag": "button", "text": "Continue to Download", "href": "", "visible": True, "disabled": False, "dom_region": "main"}]
+        self.assertEqual(detect_revealed_collection(single, before_keys, key_fn=_control_key), [])
+        nav = before + [
+            {"tag": "button", "text": f"Page {i}", "href": "", "visible": True, "disabled": False, "dom_region": "nav"}
+            for i in range(1, 6)
+        ]
+        self.assertEqual(detect_revealed_collection(nav, before_keys, key_fn=_control_key), [])
+
+    def test_is_incomplete_spa_shell_detects_truncated_json_and_unhydrated_body(self) -> None:
+        from types import SimpleNamespace
+        from engine.late_content import is_incomplete_spa_shell
+
+        meta_only = [SimpleNamespace(element_classes=["structured-media"])]
+        real_link = [SimpleNamespace(element_classes=[])]
+
+        truncated_html = (
+            '<html><head><script type="8b4609d0c3be79e2073b3972-module" src="/assets/app.js"></script></head>'
+            '<body><script data-page="app" type="application/json">{"component":"games/show","isFeatured":fal</script></body></html>'
+        )
+        self.assertEqual(is_incomplete_spa_shell(truncated_html, meta_only), "truncated_json_script")
+        self.assertEqual(is_incomplete_spa_shell(truncated_html, real_link), "")
+
+        unhydrated_html = (
+            '<html><head><script type="8b4609d0c3be79e2073b3972-module" src="/assets/app.js"></script></head>'
+            '<body><div id="app"></div></body></html>'
+        )
+        self.assertEqual(is_incomplete_spa_shell(unhydrated_html, meta_only), "unhydrated_empty_body")
+        self.assertEqual(is_incomplete_spa_shell(unhydrated_html, []), "unhydrated_empty_body")
+        self.assertEqual(is_incomplete_spa_shell(unhydrated_html, real_link), "")
+
+        plain_empty = "<html><body><p>Nothing here.</p></body></html>"
+        self.assertEqual(is_incomplete_spa_shell(plain_empty, []), "")
+
+    def test_wait_for_link_stability_waits_past_empty_shell_and_url_change(self) -> None:
+        import asyncio
+        from engine.late_content import wait_for_link_stability
+
+        states = iter([
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "0:0:0", "emptyWithScripts": True},
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "0:0:0", "emptyWithScripts": True},
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "0:0:0", "emptyWithScripts": True},
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "3:1:5", "emptyWithScripts": False},
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "3:1:5", "emptyWithScripts": False},
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "3:1:5", "emptyWithScripts": False},
+        ])
+        calls = 0
+
+        class _FakePage:
+            async def evaluate(self, _script: str):
+                nonlocal calls
+                calls += 1
+                return next(states, {"ready": "complete", "url": "https://ex.test/game", "sig": "3:1:5", "emptyWithScripts": False})
+
+        asyncio.run(wait_for_link_stability(_FakePage(), max_wait=2.0, quiet_seconds=0.04, poll=0.02))
+        self.assertGreaterEqual(calls, 6)
+
+        url_change_states = iter([
+            {"ready": "complete", "url": "https://ex.test/gate", "sig": "1:0:2", "emptyWithScripts": False},
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "1:0:2", "emptyWithScripts": False},
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "1:0:2", "emptyWithScripts": False},
+            {"ready": "complete", "url": "https://ex.test/game", "sig": "1:0:2", "emptyWithScripts": False},
+        ])
+        url_calls = 0
+
+        class _RedirectPage:
+            async def evaluate(self, _script: str):
+                nonlocal url_calls
+                url_calls += 1
+                return next(url_change_states, {"ready": "complete", "url": "https://ex.test/game", "sig": "1:0:2", "emptyWithScripts": False})
+
+        asyncio.run(wait_for_link_stability(_RedirectPage(), max_wait=2.0, quiet_seconds=0.04, poll=0.02))
+        self.assertGreaterEqual(url_calls, 4)
+
+    def test_orchestrate_retries_incomplete_spa_shell_and_succeeds(self) -> None:
+        from engine.explore_orchestrator import orchestrate_explore
+
+        static_html = "<html><head><title>Making sure you're not a bot!</title></head><body>Checking browser</body></html>"
+        truncated_html = (
+            '<html><head><title>Game</title>'
+            '<script type="8b4609d0c3be79e2073b3972-module" src="/assets/app.js"></script>'
+            '<meta property="og:image" content="https://spa.example/cover.webp"></head>'
+            '<body><script data-page="app" type="application/json">{"isFeatured":fal</script></body></html>'
+        )
+        hydrated_html = (
+            '<html><head><title>Game</title></head><body>'
+            '<h1>Game Download</h1>'
+            '<a href="https://gofile.io/d/abc123">Download from Gofile</a>'
+            '</body></html>'
+        )
+        render_calls: list[dict] = []
+
+        class _FakeSolver:
+            def render_page_sync(self, url: str, **kwargs):
+                render_calls.append(dict(kwargs))
+                if len(render_calls) == 1:
+                    return {
+                        "html": truncated_html,
+                        "status": 200,
+                        "headers": {},
+                        "final_url": url,
+                        "title": "Game",
+                        "engine": "clearcote",
+                        "cookies": {"anubis_auth": "ok"},
+                        "user_agent": "UA",
+                    }
+                return {
+                    "html": hydrated_html,
+                    "status": 200,
+                    "headers": {},
+                    "final_url": url,
+                    "title": "Game",
+                    "engine": "clearcote",
+                    "cookies": {"anubis_auth": "ok"},
+                    "user_agent": "UA",
+                }
+
+        with patch("engine.explore_orchestrator.route_http.urlopen", return_value=_FakeHTTPResponse(static_html)), \
+             patch("engine.explore_orchestrator.detect_bot_protection", side_effect=lambda _s, _h, body, _c: ["pow_gate"] if "not a bot" in body else []):
+            res = orchestrate_explore("https://spa.example/games/1", solver_daemon=_FakeSolver())
+
+        self.assertEqual(len(render_calls), 2)
+        self.assertGreaterEqual(render_calls[1].get("wait_seconds", 0), 2.5)
+        self.assertEqual(render_calls[1].get("initial_cookies", {}).get("anubis_auth"), "ok")
+        self.assertFalse(res["terminal"])
+        self.assertTrue(any("gofile.io/d/abc123" in e["target_url"] for e in res["elements"]))
+
+    def test_orchestrate_marks_persistent_incomplete_spa_shell_terminal(self) -> None:
+        from engine.explore_orchestrator import orchestrate_explore
+        from engine.host_capability import host_capability_cache
+
+        host_capability_cache.invalidate("https://stubborn-spa.example/games/1")
+        static_html = "<html><head><title>Making sure you're not a bot!</title></head><body>Checking browser</body></html>"
+        truncated_html = (
+            '<html><head><title>Game</title>'
+            '<script type="8b4609d0c3be79e2073b3972-module" src="/assets/app.js"></script>'
+            '<meta property="og:image" content="https://stubborn-spa.example/cover.webp"></head>'
+            '<body><script data-page="app" type="application/json">{"isFeatured":fal</script></body></html>'
+        )
+        calls = 0
+
+        class _StubbornSolver:
+            def render_page_sync(self, url: str, **kwargs):
+                nonlocal calls
+                calls += 1
+                return {
+                    "html": truncated_html,
+                    "status": 200,
+                    "headers": {},
+                    "final_url": url,
+                    "title": "Game",
+                    "engine": "clearcote",
+                    "cookies": {"anubis_auth": "ok"},
+                    "user_agent": "UA",
+                }
+
+        with patch("engine.explore_orchestrator.route_http.urlopen", return_value=_FakeHTTPResponse(static_html)), \
+             patch("engine.explore_orchestrator.detect_bot_protection", side_effect=lambda _s, _h, body, _c: ["pow_gate"] if "not a bot" in body else []):
+            res = orchestrate_explore("https://stubborn-spa.example/games/1", solver_daemon=_StubbornSolver())
+
+        self.assertEqual(calls, 2)
+        self.assertTrue(res["terminal"])
+        self.assertEqual(res["outcome"], "no_assets")
+        self.assertEqual(res["stage_errors"].get("clearcote_shell"), "truncated_json_script")
+        self.assertIn("did not finish rendering", (res["terminal_reason"] or "").lower())
+        self.assertIsNone(host_capability_cache.get("https://stubborn-spa.example/games/1"))
+
+    def test_is_actionable_storage_url_filters_homepages_meta_routes_and_repo_pages(self) -> None:
+        from engine.element_scorer import ElementScorer
+
+        # Real downloadable targets remain actionable
+        for url, host in (
+            ("https://gofile.io/d/abc123", "gofile.io"),
+            ("https://vikingfile.com/f/OkcWOA4iSI", "vikingfile.com"),
+            ("https://mega.nz/#!abc!def", "mega.nz"),
+            ("https://1fichier.com/?1kdsdsx31td1apyouhro", "1fichier.com"),
+            ("https://github.com/org/app/releases/latest", "github.com"),
+            ("https://github.com/org/app/releases/download/v1.0/app.zip", "github.com"),
+            ("https://gitlab.com/org/app/-/archive/main/app.tar.gz", "gitlab.com"),
+            ("https://dropbox.com/pricing/setup.zip", "dropbox.com"),
+        ):
+            self.assertTrue(ElementScorer.is_actionable_storage_url(url, host), f"expected True for {url}")
+
+        # Homepages, marketing/account routes, Google Forms, and non-download forge pages are excluded
+        for url, host in (
+            ("https://vikingfile.com/", "vikingfile.com"),
+            ("https://gofile.io", "gofile.io"),
+            ("https://mega.nz/pricing", "mega.nz"),
+            ("https://1fichier.com/login", "1fichier.com"),
+            ("https://mediafire.com/terms", "mediafire.com"),
+            ("https://github.com/sharpemu/sharpemu", "github.com"),
+            ("https://github.com/org/app/issues/12", "github.com"),
+            ("https://github.com/org/app/blob/main/README.md", "github.com"),
+            ("https://gitlab.com/org/app", "gitlab.com"),
+            ("https://codeberg.org/org/app", "codeberg.org"),
+            ("https://docs.google.com/forms/d/e/123/viewform", "docs.google.com"),
+        ):
+            self.assertFalse(ElementScorer.is_actionable_storage_url(url, host), f"expected False for {url}")
+
+    def test_extract_best_page_title_upgrades_bare_brand_spa_titles(self) -> None:
+        from engine.live_dom_extractor import extract_best_page_title
+
+        jsonld_html = (
+            '<html><head><title>Axekin</title>'
+            '<script type="application/ld+json">'
+            '{"@context":"https://schema.org","@type":"VideoGame","name":"Cosmonious High"}'
+            '</script></head><body></body></html>'
+        )
+        self.assertEqual(
+            extract_best_page_title(jsonld_html, "https://www.axekin.com/games/PPSA09862", "Axekin"),
+            "Cosmonious High",
+        )
+        # Informative titles are preserved untouched
+        self.assertEqual(
+            extract_best_page_title(jsonld_html, "https://www.axekin.com/games/PPSA09862", "Custom Game Title - Axekin"),
+            "Custom Game Title - Axekin",
+        )
+        # Bare brand title on homepage is preserved (avoid overwriting with marketing slogan)
+        og_home = '<html><head><meta property="og:title" content="Share freely and privately"></head><body><h1>Fast & Free</h1></body></html>'
+        self.assertEqual(
+            extract_best_page_title(og_home, "https://example.org/", "Example"),
+            "Example",
+        )
+        # Falls back to og:title, then first informative <h1> when <title> is empty
+        og_html = '<html><head><meta property="og:title" content="Super App v2.0"></head><body><h1>Home</h1></body></html>'
+        self.assertEqual(
+            extract_best_page_title(og_html, "https://example.org/app", ""),
+            "Super App v2.0",
+        )
+        h1_html = '<html><body><h1>Home</h1><h1>Real Package Name</h1></body></html>'
+        self.assertEqual(
+            extract_best_page_title(h1_html, "https://example.org/pkg", ""),
+            "Real Package Name",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,11 +2,19 @@
 // pasted links via the link grabber, browser captures via capture import
 // (which refuses duplicates and says so), everything else via add_task.
 import { useCallback } from "react";
-import type { CaptureImportResult, FileCategory } from "../../../api";
+import type { CaptureImportResult, FileCategory, MatrixElement, Task } from "../../../api";
 import type { ArchiveDownloadOptions } from "../../types";
+import { asOneAction, noteDuplicate } from "../../duplicateNotice";
 import { toast } from "../../ui/Toasts";
 import type { ExploreNode } from "./exploreModel";
 import { isDownloadable, isFollowableTarget } from "./exploreView";
+import { isPackage, partRows } from "./followedParts";
+
+export interface FollowOutcome {
+  url: string;
+  filename?: string;
+  referer?: string;
+}
 
 export interface DownloadDeps {
   defaultSavePath: string;
@@ -19,9 +27,9 @@ export interface DownloadDeps {
     autoExtract?: boolean,
     shouldRefresh?: boolean,
     archiveOptions?: ArchiveDownloadOptions,
-  ) => void;
+  ) => Promise<unknown> | void;
   onCaptureImport?: (params: { batchId: string; candidateId?: string; candidateIndex: number; destination: string; category?: FileCategory; queueId: string; addAnyway?: boolean }) => Promise<CaptureImportResult>;
-  onLinkEnqueue?: (ids: string[]) => Promise<void>;
+  onLinkEnqueue?: (ids: string[], destination?: string) => Promise<number | void>;
   onPickDirectory?: () => Promise<string | null>;
   onShowDownloads?: () => void;
   getCrawlForId?: (crawlId: string) => { url: string; response?: { url?: string; password_hints?: string[] } } | undefined;
@@ -29,42 +37,77 @@ export interface DownloadDeps {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export function useExploreDownload(deps: DownloadDeps, followControl: (node: ExploreNode) => Promise<string | undefined>) {
-  const download = useCallback(async (nodes: ExploreNode[], opts: { pickFolder?: boolean; addAnyway?: boolean; includeLinks?: boolean } = {}): Promise<void> => {
+export function useExploreDownload(deps: DownloadDeps, followControl: (node: ExploreNode) => Promise<FollowOutcome | string | MatrixElement[] | undefined>) {
+  const add = useCallback(async (nodes: ExploreNode[], opts: { pickFolder?: boolean; addAnyway?: boolean; includeLinks?: boolean } = {}): Promise<void> => {
     const files = nodes.filter((n) => isDownloadable(n) || (opts.includeLinks && isFollowableTarget(n)));
     if (!files.length) return;
     const destination = opts.pickFolder ? await deps.onPickDirectory?.() : undefined;
     if (opts.pickFolder && !destination) return;
-    const duplicates: ExploreNode[] = [];
     let added = 0;
 
-    const entryIds = opts.pickFolder || !deps.onLinkEnqueue ? [] : files.flatMap((f) => (f.origin.kind === "entry" ? [f.origin.entry.id] : []));
-    if (entryIds.length) { await deps.onLinkEnqueue!(entryIds); added += entryIds.length; }
+    // Route LinkGrabber/CNL entries through linkgrabber_enqueue even when pickFolder=true
+    // so package folders, passwords, referrers, and queued state are never dropped.
+    const entryIds = !deps.onLinkEnqueue ? [] : files.flatMap((f) => (f.origin.kind === "entry" ? [f.origin.entry.id] : []));
+    if (entryIds.length) { added += (await deps.onLinkEnqueue!(entryIds, destination ?? undefined)) ?? entryIds.length; }
 
-    for (const f of files) {
+    // Sort multi-part items in ascending part order so Part 1 always lands first for leader election.
+    const queue = [...files].sort((a, b) => {
+      const pa = a.origin.kind === "matrix" ? (a.origin.element.multipart_part ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+      const pb = b.origin.kind === "matrix" ? (b.origin.element.multipart_part ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+      return pa - pb;
+    });
+    const pendingAdds: Array<{
+      url: string;
+      destination?: string;
+      selectedItemIds?: string[];
+      displayName?: string;
+      archiveOptions?: ArchiveDownloadOptions;
+    }> = [];
+
+    for (const f of queue) {
       if (f.origin.kind === "entry" && entryIds.includes(f.origin.entry.id)) continue;
       if (f.origin.kind === "capture" && deps.onCaptureImport) {
         const result = await deps.onCaptureImport({ batchId: f.origin.batchId, candidateId: f.origin.candidate.candidate_id, candidateIndex: f.origin.index,
           destination: destination ?? deps.defaultSavePath, queueId: "default", addAnyway: opts.addAnyway });
-        if (result.status === "duplicate") duplicates.push(f); else added++;
+        if (result.status === "duplicate" && result.task) noteDuplicate(result.task, () => add([f], { ...opts, addAnyway: true })); else added++;
       } else {
         const matrixEl = f.origin.kind === "matrix" ? f.origin.element : undefined;
         const alreadyResolved = Boolean(matrixEl && f.children.some((c) => c.id.endsWith("/final")) && f.url && f.url !== matrixEl.target_url);
         const needsFollow = Boolean(matrixEl && f.type === "button" && !alreadyResolved);
-        const targetUrl = needsFollow ? await followControl(f) : f.url;
+        const followed = needsFollow ? await followControl(f) : f.url;
+        if (!followed) continue;
+        if (Array.isArray(followed)) {
+          if (f.origin.kind === "matrix" && isPackage(followed)) queue.push(...partRows(f.id, f.origin.element, f.origin.crawlId, followed, f.match));
+          else toast(`“${f.label}” leads to ${followed.length} separate links. Choose the ones you want in Explore`);
+          continue;
+        }
+        const targetUrl = typeof followed === "string" ? followed : followed.url;
+        const followedFilename = typeof followed === "string" ? undefined : followed.filename;
+        const followedReferer = typeof followed === "string" ? undefined : followed.referer;
         if (!targetUrl) continue;
-        let displayName = f.label;
+        let displayName = followedFilename || f.label;
         const archiveOptions: import("../../types").ArchiveDownloadOptions = {};
         if (f.origin.kind === "matrix") {
           const crawl = deps.getCrawlForId?.(f.origin.crawlId);
-          const pageUrl = crawl?.response?.url || crawl?.url;
+          const pageUrl = matrixEl?.found_on || crawl?.response?.url || crawl?.url;
           if (pageUrl) {
             archiveOptions.pageUrl = pageUrl;
-            archiveOptions.referrer = pageUrl;
+            archiveOptions.referrer = followedReferer || pageUrl;
+          } else if (followedReferer) {
+            archiveOptions.referrer = followedReferer;
           }
           if (crawl?.response?.password_hints?.length) {
             archiveOptions.passwordHints = crawl.response.password_hints;
           }
+        }
+        const mirrors = (matrixEl?.mirrors ?? []).flatMap((m) =>
+          m.url && m.url !== targetUrl
+            ? [{ url: m.url, ...(m.host ? { host: m.host } : {}), ...((m as { found_on?: string }).found_on ? { found_on: (m as { found_on?: string }).found_on } : {}) }]
+            : []
+        );
+        if (mirrors.length) archiveOptions.alternateUrls = mirrors;
+        if (typeof f.size === "number" && Number.isFinite(f.size) && f.size > 0) {
+          archiveOptions.size = f.size;
         }
         if (matrixEl?.media_options) {
           archiveOptions.mediaOptions = matrixEl.media_options;
@@ -74,7 +117,7 @@ export function useExploreDownload(deps: DownloadDeps, followControl: (node: Exp
           const mirror = (matrixEl.mirror_host || matrixEl.host || "").toLowerCase();
           const groupScope = mirror || matrixEl.logical_group_id || "explore";
           archiveOptions.packageKey = `${groupScope}:${pkgName.toLowerCase()}`;
-          archiveOptions.packageName = pkgName;
+          archiveOptions.packageName = (f.hostName && f.release) || pkgName;
           archiveOptions.packagePartNumber = matrixEl.multipart_part ?? undefined;
           archiveOptions.packagePartCount = matrixEl.multipart_total ?? undefined;
           archiveOptions.packageKind = "archive";
@@ -85,36 +128,66 @@ export function useExploreDownload(deps: DownloadDeps, followControl: (node: Exp
             !displayName.toLowerCase().includes(pkgName.toLowerCase())
           ) {
             displayName = `${pkgName} - Part ${matrixEl.multipart_part}`;
+          } else if (f.linkText && !followedFilename) {
+            archiveOptions.nameIsLinkText = true;
           }
-        } else if (matrixEl?.group_path?.length || (matrixEl?.media_options as { trackMetadata?: Record<string, unknown> } | undefined)?.trackMetadata) {
+        } else if (
+          matrixEl?.group_path?.length ||
+          matrixEl?.collection_subtype ||
+          (matrixEl?.media_options as { trackMetadata?: Record<string, unknown> } | undefined)?.trackMetadata
+        ) {
           const tm = (matrixEl?.media_options as { trackMetadata?: Record<string, unknown> } | undefined)?.trackMetadata;
-          const album =
+          const collectionTitle =
             (typeof tm?.album === "string" && tm.album.trim()) ||
             matrixEl?.package_name ||
-            matrixEl?.group_path?.[matrixEl.group_path.length - 1] ||
+            matrixEl?.group_path?.[0] ||
             "";
-          const albumArtist = typeof tm?.album_artist === "string" ? tm.album_artist.trim() : "";
-          if (album) {
-            archiveOptions.packageKey = `collection:${(albumArtist ? `${albumArtist}::${album}` : album).toLowerCase()}`;
-            archiveOptions.packageName = album;
+          if (collectionTitle) {
+            archiveOptions.packageName = collectionTitle;
             archiveOptions.packagePartNumber = matrixEl?.track_number ?? matrixEl?.multipart_part ?? undefined;
             archiveOptions.packagePartCount = matrixEl?.multipart_total ?? undefined;
             archiveOptions.packageKind = "collection";
+            const inferredSubtype =
+              matrixEl?.collection_subtype ||
+              (typeof tm?.album === "string" && tm.album.trim() ? "album" : "collection");
+            archiveOptions.collectionSubtype = inferredSubtype as import("../../types").CollectionSubtype;
           }
+        } else if ((f.linkText || (matrixEl && f.type !== "file")) && !followedFilename) {
+          archiveOptions.nameIsLinkText = true;
         }
+        if (f.release && !f.hostName) archiveOptions.releaseName = f.release;
+        if (opts.addAnyway) archiveOptions.addAnyway = true;
         const hasArchiveOpts = Object.keys(archiveOptions).length > 0;
         const selectedItemIds = matrixEl?.item_id ? [matrixEl.item_id] : undefined;
-        deps.onAddUrl?.(
-          targetUrl,
-          destination ?? undefined,
+        pendingAdds.push({
+          url: targetUrl,
+          destination: destination ?? undefined,
           selectedItemIds,
+          displayName: needsFollow && !matrixEl?.is_multipart && !followedFilename ? undefined : displayName,
+          archiveOptions: hasArchiveOpts ? archiveOptions : undefined,
+        });
+      }
+    }
+
+    // Enqueue sequentially in part order with a single trailing snapshot refresh
+    // so multi-part packages do not flood 48 concurrent add_task + ui_snapshot calls.
+    for (let i = 0; i < pendingAdds.length; i++) {
+      const item = pendingAdds[i];
+      const isLast = i === pendingAdds.length - 1;
+      try {
+        const res = await deps.onAddUrl?.(
+          item.url,
+          item.destination,
+          item.selectedItemIds,
           undefined,
-          needsFollow && !matrixEl?.is_multipart ? undefined : displayName,
+          item.displayName,
           undefined,
-          undefined,
-          hasArchiveOpts ? archiveOptions : undefined,
+          isLast,
+          item.archiveOptions,
         );
-        added++;
+        if (!(res as Task | undefined)?.duplicate) added++;
+      } catch {
+        // Individual addUrl error handling already notifies the user.
       }
     }
 
@@ -123,11 +196,6 @@ export function useExploreDownload(deps: DownloadDeps, followControl: (node: Exp
         tone: "ok", action: deps.onShowDownloads ? { label: "Show", run: deps.onShowDownloads } : undefined,
       });
     }
-    if (duplicates.length) {
-      toast(`${duplicates.length === 1 ? `“${duplicates[0].label}” is` : `${plural(duplicates.length, "file")} are`} already in Downloads`, {
-        action: { label: "Add anyway", run: () => void download(duplicates, { addAnyway: true }) },
-      });
-    }
   }, [deps, followControl]);
-  return download;
+  return useCallback((...args: Parameters<typeof add>) => asOneAction(() => add(...args)), [add]);
 }

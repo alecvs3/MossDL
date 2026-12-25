@@ -37,6 +37,7 @@ SUITE_DIRS = (
 )
 CI_DIRS = ("tests/unit", "tests/integration")
 FAST_DIRS = ("tests/unit",)
+FAST_EXTRA = ("tests/integration/test_handoff_invariants.py",)
 
 # Root/unit tests that run multi-second stress or packaging flows; run in ci/full.
 SLOW_FOR_FAST = {
@@ -89,6 +90,10 @@ def _discover_modules(profile: str) -> list[str]:
         if profile == "fast" and rel in SLOW_FOR_FAST:
             continue
         modules.append(rel)
+    if profile == "fast":
+        for rel in FAST_EXTRA:
+            if (ROOT / rel).is_file() and rel not in modules:
+                modules.append(rel)
     return modules
 
 
@@ -166,6 +171,8 @@ def run_job(
     env = os.environ.copy()
     env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(temp_dir)
     env["PYTHONIOENCODING"] = "utf-8"
+    # Keep tests out of the real password store; the engine then keeps secrets in memory.
+    env.setdefault("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
     gate = heavy_gate if name in RESOURCE_INTENSIVE else nullcontext()
     with gate:
         heartbeat.start_job(name)

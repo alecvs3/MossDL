@@ -8,6 +8,7 @@
   },
   "display_name": "Upload.ee",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },
@@ -17,6 +18,9 @@
   ],
   "id": "upload_ee",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

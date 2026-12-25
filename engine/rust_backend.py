@@ -27,6 +27,11 @@ class HlsUnsupportedError(RuntimeError):
     """Raised when transfer-core declines an HLS playlist so the engine can fall back to FFmpeg."""
 
 
+_RATE_LIMIT_DETAIL_MARKERS = (
+    "too many", "rate limit", "rate-limit", "quota", "slow down", "concurrent", "limit exceeded",
+)
+
+
 def signal_from_core_error(message: str) -> TransportSignal | None:
     """Parse a structured transfer-core error string into a transport signal.
 
@@ -34,16 +39,25 @@ def signal_from_core_error(message: str) -> TransportSignal | None:
     followed by optional human-readable context. Unknown messages return None
     so callers keep their existing error handling.
     """
-    match = _CORE_ERROR_PATTERN.match(str(message or "").strip())
+    raw = str(message or "").strip()
+    match = _CORE_ERROR_PATTERN.match(raw)
     if not match:
         return None
     kind, status_text, retry_text = match.groups()
+    status_code = int(status_text)
     retry_after = float(retry_text)
+    category = _CORE_ERROR_CATEGORIES[kind]
+    # A plain HTTP 403 without Retry-After or rate-limit text is an expired/forbidden
+    # denial, not host throttling (which would otherwise inflate retries to 20x).
+    if kind == "THROTTLED" and status_code == 403 and retry_after <= 0.0:
+        detail = raw[match.end():].lower()
+        if not any(marker in detail for marker in _RATE_LIMIT_DETAIL_MARKERS):
+            category = "terminal"
     return TransportSignal(
-        category=_CORE_ERROR_CATEGORIES[kind],
+        category=category,
         retry_after_seconds=retry_after if retry_after > 0 else None,
-        status_code=int(status_text),
-        evidence=str(message).strip()[:300],
+        status_code=status_code,
+        evidence=raw[:300],
     )
 
 
@@ -52,6 +66,34 @@ def signal_from_core_error(message: str) -> TransportSignal | None:
 # floor (SchedulerPolicy.min_segment_size): the core's first request is already
 # the payload, so a second connection pays for itself on much smaller files.
 RANGE_THRESHOLD = 2 * 1024 * 1024
+
+# For metadata["whole_file_only"]: more than any file holds. The core then starts without asking for a range,
+# and the server's Content-Length sets the real size.
+_NO_RANGES = 1 << 62
+
+
+def _whole_file_params(partial: Path) -> dict[str, int | bool | None]:
+    """Core settings for a host that refuses any Range header and serves its link once.
+
+    Nothing can be continued there, so an old partial goes, and a cut transfer ends here instead of asking the
+    used link again.
+    """
+    for leftover in (partial, partial.with_name(partial.name + ".ranges.json")):
+        if leftover.exists():
+            telemetry_bus.record(level="INFO", subsystem="engine:transport", tier="engine",
+                                 message=f"[WHOLE_FILE_RESTART] {leftover.name}: this host cannot continue a partial file")
+            leftover.unlink()
+    return {"size": None, "known_size": _NO_RANGES, "known_accept_ranges": True, "max_range_bytes": None,
+            "min_segment_size": _NO_RANGES, "max_segments": 1, "max_retries": 0}
+
+
+def _readable(message: str, whole_file: bool = False) -> str:
+    """A bare core code, in words a download's row can show."""
+    if whole_file and message.startswith(("RETRYABLE:body_read_error", "RETRYABLE:size_mismatch")):
+        return "The transfer stopped before the end, and this host cannot continue a download. Retry to start over"
+    if message.strip() == "HTTP:400:0.000":
+        return "HTTP 400: the file server did not accept the request. Retry to get a new link, or pick another mirror"
+    return message
 
 
 class RustTransferBackend:
@@ -261,6 +303,8 @@ class RustTransferBackend:
                 "origin_queue_bytes": origin_queue_bytes,
             },
         }
+        if (item.metadata or {}).get("whole_file_only"):
+            payload["params"].update(_whole_file_params(destination.with_name(destination.name + ".part")))
         corrected_total_logged = False
         last_reported_bytes = -1
         transfer_id, inbox = rust_session.session().start_download(payload["params"])
@@ -321,6 +365,7 @@ class RustTransferBackend:
                     body_prefix=str(evidence.get("body_prefix") or "").encode("utf-8")[:65536],
                 )
             signal = signal_from_core_error(message)
+            message = _readable(message, bool((item.metadata or {}).get("whole_file_only")))
             if signal is not None:
                 raise TransportSignalError(signal, message)
             raise RuntimeError(message)

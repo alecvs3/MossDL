@@ -1,0 +1,44 @@
+{
+  "category": "file-host",
+  "schema_version": 1,
+  "roles": [
+    "resolver"
+  ],
+  "id": "akirabox",
+  "version": "1.0.0",
+  "display_name": "AkiraBox",
+  "hosts": [
+    "akirabox.to",
+    "akirabox.com"
+  ],
+  "match": {
+    "schemes": [
+      "https",
+      "http"
+    ],
+    "path_regex": "^/[A-Za-z0-9]{4,40}/file(?:/|$)"
+  },
+  "capabilities": {
+    "http": true,
+    "folders": false,
+    "refresh": true,
+    "ranges": false
+  },
+  "free_download": {
+    "quota": "unknown",
+    "asks": ["captcha"],
+    "note": "Its plan page names no limit; the plugin solves a Turnstile",
+    "source": "engine/providers/akirabox.py, https://akirabox.to/premium"
+  },
+  "limits": {
+    "max_concurrent_items": 1,
+    "requests_per_second": 2,
+    "call_seconds": 260
+  },
+  "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
+    "resolve": "resolve",
+    "refresh": "refresh"
+  }
+}

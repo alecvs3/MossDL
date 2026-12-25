@@ -8,7 +8,6 @@ developer workstation's network speed.
 
 from __future__ import annotations
 
-import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
@@ -24,7 +23,6 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import urlsplit
 
-from .custom_downloader import CustomAsyncBackend
 from .errors import DownloadPaused
 from .limits import ResourceManager, SchedulerPolicy
 from .models import ResolvedItem
@@ -160,6 +158,8 @@ class BenchmarkReport:
 
     def to_dict(self) -> dict[str, Any]:
         results = [result.to_dict() for result in self.results]
+        fixtures = [row for row in results if row["backend"] == "rust"] + self.fixture_matrix
+        failures = [row["scenario"] for row in fixtures if not row["gate"]["passed"]]
         gating_results = [item for item in results if bool(item["gate"].get("gating", False))]
         passed = sum(bool(item["gate"].get("passed", False)) for item in gating_results)
         gating = len(gating_results)
@@ -171,7 +171,8 @@ class BenchmarkReport:
             "results": results,
             "fixture_matrix": _redact(self.fixture_matrix),
             "summary": {"results": len(results), "gating_results": gating,
-                        "passed_gates": passed, "all_gates_passed": passed == gating},
+                        "passed_gates": passed, "failed_fixtures": failures,
+                        "all_gates_passed": passed == gating and not failures},
             "eligibility": {
                 "fixture_is_release_gate": self.source == "fixture",
                 "live_is_corrobating_only": True,
@@ -206,19 +207,20 @@ class _FixtureState:
         self.probe_requests = 0
         self.range_requests = 0
         self.retry_failures = 0
+        self.fault_responses = 0
         self.refresh_failures = 0
         self.bytes_sent = 0
         self.read_seconds = 0.0
         self.active_ranges = 0
         self.peak_ranges = 0
-        self.pause_observed = 0
+        self.body_started = threading.Event()
         self.active_sends = 0
         self.transfer_started_at = 0.0
         self.transfer_finished_at = 0.0
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
-            return {key: value for key, value in vars(self).items() if key != "lock"}
+            return {key: value for key, value in vars(self).items() if key not in {"lock", "body_started"}}
 
 
 class _FixtureHandler(BaseHTTPRequestHandler):
@@ -242,19 +244,22 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         if ranged:
             content_end = end
             if self.server.spec.case == "malformed-206":
+                self._record("fault_responses")
                 content_end = max(start, end - 1)
             self.send_header("Content-Range", f"bytes {start}-{content_end}/{self.server.spec.payload_size}")
         self.end_headers()
         if not is_probe:
             with self.server.state.lock:
-                if self.server.state.active_sends == 0:
+                if not self.server.state.transfer_started_at:
                     self.server.state.transfer_started_at = time.monotonic()
                 self.server.state.active_sends += 1
+                self.server.state.body_started.set()
         started = time.monotonic()
         try:
             rate = self.server.spec.rate_bytes_per_second
-            for offset in range(0, len(payload), _CHUNK_SIZE):
-                chunk = payload[offset:offset + _CHUNK_SIZE]
+            chunk_size = 16 * 1024 if self.server.spec.case == "pause-resume" else _CHUNK_SIZE
+            for offset in range(0, len(payload), chunk_size):
+                chunk = payload[offset:offset + chunk_size]
                 if rate > 0:
                     # Pace before writing so the client observes the fixture's
                     # advertised service rate. Sleeping after write lets a
@@ -280,12 +285,6 @@ class _FixtureHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:  # noqa: N802
         self._record("requests")
         self._record("head_requests")
-        if self.server.spec.case == "416":
-            self.send_response(416)
-            self.send_header("Content-Range", f"bytes */{self.server.spec.payload_size}")
-            self.send_header("ETag", self.server.spec.validator)
-            self.end_headers()
-            return
         self._headers(200, length=self.server.spec.payload_size,
                       ranged=self.server.spec.case not in {"no-range"}, validator=self.server.spec.validator)
         self.end_headers()
@@ -305,6 +304,17 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         is_probe = range_header == "bytes=0-0"
         if is_probe:
             self._record("probe_requests")
+        if self.server.spec.case == "416" and range_header:
+            with self.server.state.lock:
+                reject = not self.server.state.fault_responses
+                if reject:
+                    self.server.state.fault_responses += 1
+            if reject:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{self.server.spec.payload_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         if self.server.spec.case == "retry" and not is_probe:
             with self.server.state.lock:
                 should_fail = self.server.state.retry_failures < self.server.spec.retry_failures
@@ -340,6 +350,7 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         try:
             validator = self.server.spec.validator
             if self.server.spec.case == "validator-mismatch" and not is_probe:
+                self._record("fault_responses")
                 validator = '"fixture-v2"'
             payload = self.server.body[start:end + 1]
             self._send(payload, start=start, end=end,
@@ -360,7 +371,7 @@ class _FixtureServer(ThreadingHTTPServer):
         self.spec = spec
         self.state = _FixtureState()
         self.body = _generate_payload(spec.payload_size)
-        self.thread = threading.Thread(target=self.serve_forever, daemon=True, name="benchmark-fixture")
+        self.thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True, name="benchmark-fixture")
 
     def __enter__(self) -> "_FixtureServer":
         self.thread.start()
@@ -411,13 +422,11 @@ class BenchmarkRunner:
         return ["rust"]
 
     def _adapter(self, name: str, resources: ResourceManager) -> tuple[Any, bool, str | None]:
-        if name == "custom":
-            adapter = CustomAsyncBackend(resources)
-            return adapter, False, "[RUST_CORE_UNAVAILABLE] Legacy custom downloader retired; use rust transfer-core"
         if name == "rust":
             adapter = RustTransferBackend(max_segments=resources.policy.max_segments_per_file,
                                           min_segment_size=resources.policy.min_segment_size,
-                                          max_retries=resources.policy.max_retries)
+                                          max_retries=resources.policy.max_retries,
+                                          bandwidth_rate=resources.policy.bandwidth_bytes_per_second)
             return adapter, bool(adapter.available()), None if adapter.available() else "Rust transfer-core binary is unavailable"
         raise ValueError(f"unknown backend: {name}")
 
@@ -425,18 +434,11 @@ class BenchmarkRunner:
     def _item(url: str, size: int, checksum: str | None = None) -> ResolvedItem:
         return ResolvedItem("benchmark", url, "fixture.bin", size=size, direct_url=url, checksum=checksum)
 
-    async def _invoke(self, backend: Any, name: str, item: ResolvedItem, root: Path,
-                      control: _BenchmarkControl | None,
-                      progress: Callable[[int], None] | None = None) -> Path:
-        if name == "custom":
-            return await backend.download(item, root, progress=progress, control=control)
-        return await asyncio.to_thread(backend.download, item, root, progress, control)
-
     def _gate(self, scenario: BenchmarkScenario, backend: str, throughput: float,
               *, reference_single: float | None, reference_memory: float | None,
               available: bool, integrity_state: str, failure: str | None) -> dict[str, Any]:
         if not available:
-            return {"gating": False, "passed": True, "reason": failure or "adapter unavailable"}
+            return {"gating": False, "passed": False, "reason": failure or "adapter unavailable"}
         if not scenario.release_gate:
             return {"gating": False, "passed": True, "reason": "fixture behavior case is diagnostic, not a throughput gate"}
         if integrity_state not in {"verified", "size_verified"}:
@@ -522,7 +524,7 @@ class BenchmarkRunner:
                                     "write_amplification_factor": 1.00},
                                    {"state": "unavailable"},
                                    {"available": False, "reason": unavailable_reason},
-                                   {"gating": False, "passed": True, "reason": unavailable_reason},
+                                   {"gating": False, "passed": False, "reason": unavailable_reason},
                                    failure=unavailable_reason)
 
         checksum = "sha256:" + hashlib.sha256(_generate_payload(scenario.payload_size)).hexdigest()
@@ -545,7 +547,7 @@ class BenchmarkRunner:
                         pass
 
             def run_once(active_item: ResolvedItem, control: _BenchmarkControl | None = None) -> Path:
-                return asyncio.run(self._invoke(backend, backend_name, active_item, root, control, progress=on_progress))
+                return backend.download(active_item, root, progress=on_progress, control=control)
 
             started = time.monotonic()
             try:
@@ -560,12 +562,16 @@ class BenchmarkRunner:
 
                     worker = threading.Thread(target=paused_worker, daemon=True)
                     worker.start()
-                    time.sleep(0.08)
-                    control.pause.set()
+                    if server.state.body_started.wait(timeout=5):
+                        control.pause.set()
+                    else:
+                        control.cancel.set()
                     worker.join(timeout=5)
                     if worker.is_alive():
                         control.cancel.set()
                         worker.join(timeout=5)
+                    if not isinstance(holder.get("error"), DownloadPaused):
+                        raise RuntimeError(f"Missing pause acknowledgment: {holder.get('error')}")
                     pause_count = 1
                     control.pause.clear()
                     output_path = run_once(item)
@@ -581,6 +587,7 @@ class BenchmarkRunner:
             except Exception as exc:
                 failure = f"{type(exc).__name__}: {str(exc)[:240]}"
             elapsed = max(0.000001, time.monotonic() - started)
+            wall_seconds = elapsed
             stats = server.state.snapshot()
             if output_path and output_path.is_file():
                 observed_size = output_path.stat().st_size
@@ -592,7 +599,7 @@ class BenchmarkRunner:
                 integrity_report = verify_file(
                     output_path,
                     expected_size=scenario.payload_size,
-                    expected_checksum=(checksum.partition(":")[2] if case == "integrity" else None),
+                    expected_checksum=checksum.partition(":")[2],
                     algorithm="sha256",
                 )
         integrity_state = integrity_report.state if integrity_report else "failed"
@@ -613,6 +620,10 @@ class BenchmarkRunner:
         write_amplification_factor = 1.00
         metrics = {
             "queue_wait_seconds": 0.0,
+            "fault_responses": stats["fault_responses"],
+            "configured_throttle_bytes_per_second": throttle_rate,
+            "wall_seconds": wall_seconds,
+            "end_to_end_bytes_per_second": observed_size / wall_seconds,
             "connections": int(stats.get("get_requests", 0)),
             "connection_count": int(stats.get("range_requests", 0)),
             "worker_count": policy.max_segments_per_file,
@@ -635,7 +646,7 @@ class BenchmarkRunner:
         safe_integrity = {"state": integrity_state,
                           "expected_size": scenario.payload_size,
                           "observed_size": observed_size,
-                          "checksum_verified": integrity_state == "verified" if case == "integrity" else None,
+                          "checksum_verified": integrity_state == "verified",
                           "reason": integrity_report.reason if integrity_report else failure}
         reference_single = self._single_rates.get(backend_name)
         reference_memory = None
@@ -645,6 +656,17 @@ class BenchmarkRunner:
         gate = self._gate(scenario, backend_name, gate_throughput, reference_single=reference_single,
                           reference_memory=reference_memory, available=True,
                           integrity_state=integrity_state, failure=failure)
+        if not failure:
+            if integrity_state != "verified" or not wire_bytes:
+                failure = "Missing fixture bytes or failed checksum"
+            elif case in {"416", "validator-mismatch", "malformed-206"} and not stats["fault_responses"]:
+                failure = f"Fixture did not exercise {case}"
+            elif case == "retry" and not stats["retry_failures"]:
+                failure = "Fixture did not inject a retry"
+            elif case == "refresh" and not (stats["refresh_failures"] and refresh_count):
+                failure = "Expired URL was not refreshed"
+            elif case == "valid-206" and not stats["range_requests"]:
+                failure = "Missing range request"
         if failure and gate.get("passed"):
             gate = {"gating": bool(scenario.release_gate), "passed": False,
                     "reason": "fixture failure: " + failure, "classification": "fixture"}
@@ -661,14 +683,14 @@ class BenchmarkRunner:
         behaviors = {
             "no-range": "sequential downgrade",
             "valid-206": "validated ranged transfer",
-            "416": "re-probe then sequential downgrade",
-            "validator-mismatch": "validator conflict is not silently accepted",
-            "malformed-206": "malformed range falls back safely",
+            "416": "verified file after HTTP 416 on ranged GET",
+            "validator-mismatch": "verified file with changed body response validator",
+            "malformed-206": "verified file after malformed Content-Range",
             "retry": "bounded retry is observable",
             "refresh": "one explicit refresh is observable",
-            "throttling": "effective byte rate is reported",
+            "throttling": "transfer completes with a configured rate limit",
             "slow-server": "slow service is non-gating evidence",
-            "pause-resume": "durable pause boundary is exercised",
+            "pause-resume": "pause acknowledged and restarted output verified",
             "integrity": "checksum outcome is reported",
         }
 
@@ -676,7 +698,7 @@ class BenchmarkRunner:
             scenario = BenchmarkScenario.named(case, payload_size=min(self.payload_size, 256 * 1024),
                                                advertised_rate_bytes_per_second=self.advertised_rate,
                                                uncapped=self.uncapped)
-            result = self._run_backend(scenario, "custom")
+            result = self._run_backend(scenario, "rust")
             row = result.to_dict()
             row["matrix_case"] = case
             row["expected_behavior"] = behaviors.get(case, "fixture behavior")
@@ -818,15 +840,17 @@ def human_summary(report: BenchmarkReport) -> str:
             continue
         lines.append(
             f"- {result['backend']}/{result['scenario']}: "
-            f"{metrics.get('throughput_bytes_per_second', 0.0):.0f} B/s, "
-            f"connections={metrics.get('connection_count', 0)}, queue={metrics.get('queue_wait_seconds', 0.0):.3f}s, "
+            f"{metrics.get('end_to_end_bytes_per_second', metrics.get('throughput_bytes_per_second', 0.0)):.0f} B/s end-to-end, "
+            f"range requests={metrics.get('connection_count', 0)}, "
             f"read={metrics.get('read_bytes', 0)}, write={metrics.get('write_bytes', 0)}, "
             f"retry={metrics.get('retry_count', 0)}, refresh={metrics.get('refresh_count', 0)}, "
             f"throttle={metrics.get('effective_throttle_bytes_per_second', 0)} B/s, "
-            f"waf={metrics.get('write_amplification_factor', 1.0):.2f}, "
-            f"assembly={metrics.get('assembly_duration_seconds', 0.0) * 1000:.1f}ms, "
             f"integrity={result['integrity'].get('state')}, gate={'PASS' if gate.get('passed') else 'FAIL'}"
         )
+    if data["fixture_matrix"]:
+        lines.append(f"Rust diagnostic cases: {len(data['fixture_matrix'])}")
+    if data["summary"]["failed_fixtures"]:
+        lines.append("Failed fixtures: " + ", ".join(data["summary"]["failed_fixtures"]))
     lines.append(f"Release gates: {'PASS' if data['summary']['all_gates_passed'] else 'FAIL'}")
     return "\n".join(lines)
 

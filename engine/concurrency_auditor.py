@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import random
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -44,6 +45,8 @@ BREAKER_PROBATION = "probation"
 _BREAKER_BASELINE = 1
 _BREAKER_MIN_COOLDOWN = 5.0
 _BREAKER_MAX_COOLDOWN = 90.0
+# A wait the host asked for is honoured well past our own guesses.
+_BREAKER_MAX_RETRY_AFTER = 3600.0
 _BREAKER_K_SUCCESSES = 5
 _BREAKER_SUCCESS_SPAN_SECONDS = 10.0
 _BREAKER_RANGE_COMPLETIONS = 3
@@ -61,6 +64,8 @@ _STARVATION_LOCK_SECONDS = 600.0
 # The old 6s threshold fired constantly at high single-stream throughput.
 _PREEMPTION_IDLE_SECONDS = 45.0
 
+# transfer-core starts every 403 with this label; it is our wording, not the host's.
+_CORE_403_LABEL = re.compile(r"\bthrottled:403:[\d.]+")
 _THROTTLE_MARKERS = (
     "too many", "rate limit", "rate-limit", "ratelimit", "throttl", "concurr",
     "slow down", "retry later", "limit exceeded", "quota exceeded",
@@ -111,6 +116,7 @@ def classify_host_pressure(
     if status_code == 429:
         return "http_429"
     if status_code == 403:
+        text = _CORE_403_LABEL.sub("", text)
         if any(marker in text for marker in _THROTTLE_MARKERS + _HTML_MARKERS):
             return "http_403_throttle"
         return None
@@ -904,7 +910,7 @@ class HostConcurrencyAuditor:
         if retry_after and float(retry_after) > 0.0:
             # Honor server-provided Retry-After directly (bounded) instead of
             # overriding short Retry-After values with a multi-minute floor.
-            cooldown = min(max(1.0, float(retry_after)), _BREAKER_MAX_COOLDOWN)
+            cooldown = min(max(1.0, float(retry_after)), _BREAKER_MAX_RETRY_AFTER)
         else:
             cooldown = min(
                 _BREAKER_MIN_COOLDOWN * (2 ** (breaker.consecutive_trips - 1)),
@@ -1110,8 +1116,8 @@ class HostConcurrencyAuditor:
                 prof.breaker.state = BREAKER_PROBATION
                 prof.breaker.probe_started_at = now
             if prof.breaker.state == BREAKER_PROBATION:
-                recovered = self._advance_probation_locked(
-                    prof, task_id or "resolve", now, bytes_delta=0, completed_range=True,
+                recovered = self._note_probe_success_locked(
+                    prof, task_id or "resolve", bytes_delta=0, completed_range=True, at=now,
                 )
         if recovered:
             self.save_profile(clean)

@@ -9,6 +9,7 @@
     "refresh": true
   },
   "hooks": {
+    "describe": "enumerate",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -18,8 +19,14 @@
   ],
   "id": "mega",
   "implementation": "python",
+  "free_download": {
+    "quota": "limited",
+    "asks": [],
+    "note": "A free transfer allowance per address, amount not published",
+    "source": "engine/providers/mega.py (HTTP 509) and MEGA staff posts"
+  },
   "limits": {
-    "max_concurrent_items": 1,
+    "max_concurrent_items": 2,
     "requests_per_second": 4
   },
   "match": {

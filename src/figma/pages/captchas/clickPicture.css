@@ -1,0 +1,8 @@
+/* A check answered by clicking in its picture. The picture has no border or padding: its box is what a click is measured in. */
+.cp-click { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--ink-60); }
+.cp-click p { margin: 0; }
+.cp-click img { display: block; align-self: center; max-width: 100%; max-height: calc(100vh - 220px); width: auto; height: auto; cursor: crosshair; }
+.cp-click img[aria-busy="true"] { opacity: 0.55; cursor: progress; }
+.cp-click-foot { display: flex; align-items: center; gap: 12px; }
+.cp-click-dialog { padding: 16px 20px; min-width: 340px; max-width: calc(100% - 40px); border-radius: 8px; outline: none; }
+.cp-click-dialog h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink-90); }

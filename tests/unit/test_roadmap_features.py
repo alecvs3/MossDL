@@ -109,9 +109,9 @@ class RoadmapFeatureTests(unittest.TestCase):
                 # Run download task once
                 service.dispatch("download_task", {"id": task_id})
                 import time
-                for _ in range(30):
+                for _ in range(100):
                     time.sleep(0.1)
-                    if service.store.get(task_id).state != "resolving":
+                    if service.store.list_captcha_challenges(task_id):
                         break
 
                 updated = service.store.get(task_id)

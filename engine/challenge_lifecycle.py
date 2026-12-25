@@ -36,6 +36,10 @@ NEXT_ACTION = {
 _HISTORY = 20
 
 
+class ChallengeStopped(RuntimeError):
+    """The challenge was cancelled or skipped while a solver worked on it."""
+
+
 def _record(challenge: Any) -> dict[str, Any]:
     params = challenge.params if challenge.params is not None else {}
     challenge.params = params

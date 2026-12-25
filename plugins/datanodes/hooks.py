@@ -3,7 +3,7 @@
 from engine.providers.cyberdrop_hosts import DatanodesProvider as LegacyDatanodesProvider
 from engine.telemetry import telemetry_bus
 
-from provider import PrimaryFlowUnsupported, resolve as resolve_primary
+from provider import PrimaryFlowUnsupported, describe as describe_page, resolve as resolve_primary
 
 
 def _items(operation, params):
@@ -28,6 +28,10 @@ def _items(operation, params):
         )
         result = getattr(LegacyDatanodesProvider, operation)(url, secrets)
     return [item.to_dict() for item in result]
+
+
+def describe(params):
+    return [item.to_dict() for item in describe_page(params["url"], params.get("secrets"))]
 
 
 def resolve(params):

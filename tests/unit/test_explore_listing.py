@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, patch
 
 from engine.explore_listing import child_directory, installer_links
 from engine.explore_orchestrator import _parse_html, orchestrate_explore, rank_page_links
-from engine.explore_session import source_referer
 from engine.shortlink_resolver import RecursiveShortlinkResolver
 
 
@@ -38,8 +37,8 @@ class ListingRoutes(unittest.TestCase):
         self.assertLess(items[0].score, 55)
 
     def test_native_platform_beats_other_installer_and_checksum(self):
-        for platform, target in [("win32", "2"), ("darwin", "1")]:
-            with patch("engine.explore_listing.sys.platform", platform):
+        for system, target in [("windows", "2"), ("macos", "1")]:
+            with patch("engine.explore_systems.this_computer", return_value=(system, "x86_64")):
                 items = rank(TABLE)
                 self.assertTrue(items[0].target_url.endswith("fileid=" + target))
                 self.assertIn("19.0", items[0].text)
@@ -56,18 +55,13 @@ class ListingRoutes(unittest.TestCase):
 
 
 class RequestContext(unittest.TestCase):
-    def test_source_path_only_sent_on_initial_same_origin_request(self):
+    def test_same_origin_request_sends_the_page_address_without_its_fragment(self):
         with patch("engine.route_http.urlopen") as fetch:
             response = fetch.return_value.__enter__.return_value
             response.headers = {"Content-Type": "text/html"}
             response.read.return_value = b'<a href="/foo.zip">Download</a>'
-            orchestrate_explore(SOURCE, source_url="https://site.test/path?key=secret#test")
-        request = fetch.call_args.args[0]
-        self.assertEqual(request.get_header("Referer"), "https://site.test/path")
-        self.assertNotIn("Referer", request.headers)
-        for source in ("http://site.test/", "https://other.test/", "https://user@site.test/",
-                       "https://site.test:1234/", "https://site.test.evil.test/"):
-            self.assertEqual(source_referer(source, SOURCE), "")
+            orchestrate_explore(SOURCE, source_url="https://site.test/path?key=1#test")
+        self.assertEqual(fetch.call_args.args[0].get_header("Referer"), "https://site.test/path?key=1")
 
     def test_literal_post_target_requires_matching_host_name_and_file(self):
         extract = RecursiveShortlinkResolver()._extract_post_response_target

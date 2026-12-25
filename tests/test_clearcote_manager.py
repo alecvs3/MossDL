@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -87,23 +90,46 @@ class ClearcoteManagerFastStatusTests(unittest.TestCase):
                 self.assertEqual(cm.get_clearcote_status()["verification"], "verified")
                 self.assertEqual(launch.call_count, 3)
 
+    @staticmethod
+    def _github(digest: str | None = "right"):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("resources.pak", b"browser files")
+        body = archive.getvalue()
+        asset = {"name": "test-windows-x64.zip", "browser_download_url": "https://example.invalid/test.zip", "size": len(body)}
+        if digest:
+            asset["digest"] = "sha256:" + (hashlib.sha256(body).hexdigest() if digest == "right" else "0" * 64)
+
+        def urlopen(request, timeout=None):
+            reply = io.BytesIO(body if request.full_url.endswith("test.zip") else json.dumps({"assets": [asset]}).encode())
+            reply.headers = {}
+            return reply
+
+        return urlopen
+
+    def test_a_browser_without_the_published_checksum_is_never_unpacked(self) -> None:
+        for digest, reason in (("wrong", "SHA-256 mismatch"), (None, "published no checksum")):
+            with self.subTest(digest), tempfile.TemporaryDirectory() as tmp, \
+                 mock.patch.object(cm, "DEFAULT_INSTALL_DIR", Path(tmp)), \
+                 mock.patch.object(cm, "get_fresh_sandbox_root", return_value=None), \
+                 mock.patch.object(sys, "platform", "win32"), \
+                 mock.patch("engine.route_http.urlopen", side_effect=self._github(digest)):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    cm.install_clearcote()
+                self.assertEqual(list(Path(tmp).rglob("*.pak")) + list(Path(tmp).rglob("*.zip")), [])
+
     def test_install_job_never_reports_success_when_launch_raises(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             exe = root / "chrome.exe"
             exe.write_bytes(b"test")
-            asset = {"name": "test-windows-x64.zip", "browser_download_url": "https://example.invalid/test.zip", "size": 100}
-            release = mock.Mock()
-            release.read.return_value = json.dumps({"assets": [asset]}).encode()
-            summary = dict(bytes_fetched=80, total_archive_bytes=100, extracted=1, skipped=1, requests=2)
             api = mock.MagicMock()
             api.sync_playwright.return_value.__enter__.return_value.chromium.launch.side_effect = RuntimeError("failed")
             with mock.patch.object(cm, "DEFAULT_INSTALL_DIR", root), \
                  mock.patch.object(cm, "get_clearcote_executable", return_value=exe), \
                  mock.patch.object(cm, "get_fresh_sandbox_root", return_value=None), \
                  mock.patch.object(cm, "ensure_env_node_path", return_value="node"), \
-                 mock.patch.object(cm, "extract_remote_zip_filtered", return_value=summary), \
-                 mock.patch("engine.route_http.urlopen", return_value=release), \
+                 mock.patch("engine.route_http.urlopen", side_effect=self._github()), \
                  mock.patch.dict(sys.modules, {"patchright.sync_api": api}), \
                  mock.patch.object(sys, "platform", "win32"), \
                  self.assertLogs(cm.logger, level="WARNING"):
@@ -139,6 +165,22 @@ class ClearcoteManagerFastStatusTests(unittest.TestCase):
                 after = cm.get_clearcote_status()
                 self.assertFalse(after["installed"])
                 self.assertFalse(after["can_run"])
+
+    def test_stripped_members_omit_clearcote_lab_and_keep_chrome(self) -> None:
+        self.assertTrue(cm.is_clearcote_stripped_member("clearcote/clearcote_lab.exe"))
+        self.assertTrue(cm.is_clearcote_stripped_member("clearcote/clearcote_lab"))
+        self.assertTrue(cm.is_clearcote_stripped_member("clearcote/locales/fr.pak"))
+        self.assertFalse(cm.is_clearcote_stripped_member("clearcote/locales/en-US.pak"))
+        self.assertFalse(cm.is_clearcote_stripped_member("clearcote/chrome.exe"))
+
+    def test_clearcote_launch_args_never_include_fingerprint_unsafe_flags(self) -> None:
+        from engine.browser_solver import CLEARCOTE_LAUNCH_ARGS
+
+        forbidden = {"--disable-gpu", "--single-process", "--enable-automation", "--headless=old"}
+        for flag in forbidden:
+            self.assertNotIn(flag, CLEARCOTE_LAUNCH_ARGS)
+        self.assertIn("--no-sandbox", CLEARCOTE_LAUNCH_ARGS)
+        self.assertIn("--disable-background-networking", CLEARCOTE_LAUNCH_ARGS)
 
 
 if __name__ == "__main__":

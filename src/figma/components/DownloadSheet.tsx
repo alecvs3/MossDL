@@ -1,4 +1,6 @@
 import { ArchivePasswordButton } from "./ArchivePasswordDialog";
+import { InnerArchivesButton } from "./InnerArchivesDialog";
+import { innerArchiveOwner } from "../innerArchives";
 import { archiveTarget } from "../archiveTargets";
 import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -14,6 +16,8 @@ import { engine, nextHealthyRoute } from "../../api";
 import { canOpenDownloadedFile, resolveDownloadFilePath } from "../../lib/filePaths";
 import { cleanDisplayPath } from "../../lib/chartMath";
 import { openDownloadedFile, openDownloadedFileWith, revealDownloadedFile } from "../fileActions";
+import { FailureNotice } from "./FailureNotice";
+import { StopNotice } from "./StopNotice";
 import { TransferSpeedChart } from "./TransferSpeedChart";
 
 export function DownloadSheet({
@@ -194,6 +198,8 @@ export function DownloadSheet({
       </div>
 
       <div className="flex-1 overflow-y-auto">
+        {d && !quota && <FailureNotice d={d} onClose={onClose} onOpenSettings={onOpenSettings} onNavigate={onNavigate} />}
+        {d && !quota && <StopNotice d={d} onClose={onClose} onOpenSettings={onOpenSettings} onNavigate={onNavigate} />}
         {/* Quota / 429 Recovery Alert Banner â€” only on real engine quota signals */}
         {d && quota && (
           <div
@@ -328,7 +334,7 @@ export function DownloadSheet({
               {[
                 { k: t("shellExt.detailSource"), v: providerLabel(provider) },
                 { k: t("shellExt.detailAdded"), v: d.added },
-                { k: t("shellExt.detailSize"), v: `${fmtBytes(d.size)}` },
+                { k: t("shellExt.detailSize"), v: d.size > 0 ? fmtBytes(d.size) : t("common.unknownSize") },
                 { k: t("shellExt.detailDone"), v: `${fmtBytes(displayDone)} (${p}%)` },
                 { k: t("shellExt.detailStatus"), v: d.status, isStatus: true },
                 { k: t("shellExt.detailEta"), v: d.status === "downloading" ? d.eta : "â€”" },
@@ -349,7 +355,7 @@ export function DownloadSheet({
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {row.isStatus && archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : row.isStatus ? (
+                    {row.isStatus && archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : row.isStatus && innerArchiveOwner([d]) ? <InnerArchivesButton tasks={[d]} /> : row.isStatus ? (
                       <StatusBadge
                         status={d.status}
                         rawState={d.rawState}

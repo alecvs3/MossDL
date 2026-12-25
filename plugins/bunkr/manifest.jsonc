@@ -8,6 +8,7 @@
   },
   "display_name": "Bunkr",
   "hooks": {
+    "describe": "describe",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -24,6 +25,12 @@
   ],
   "id": "bunkr",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown",
+    "asks": [],
+    "note": "Its FAQ names no download limit and does not promise that there is none",
+    "source": "https://bunkr.cr/faq"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

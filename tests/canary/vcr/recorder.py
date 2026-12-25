@@ -97,7 +97,10 @@ def _contract_specs() -> dict[str, dict[str, Any]]:
             _inter("GET", "https://doodstream.com/pass_md5/abc/xyz", 200, "text/plain", "https://cdn.doodstream.com/dl/"),
         ]),
         "dropbox": _steps("https://www.dropbox.com/s/sample123/archive.zip", []),
-        "fileditch": _html("https://fileditchfiles.me/file.php?f=abc", '<a class="btn-main" href="https://cdn.fileditch.com/sample.zip">DL</a>'),
+        "fileditch": _steps("https://fileditchfiles.me/file.php?f=abc", [
+            _inter("GET", "https://fileditchfiles.me/file.php?f=abc", 200, "text/html; charset=utf-8", '<a class="btn-main" href="https://cdn.fileditch.com/sample.zip">DL</a>'),
+            _inter("GET", "https://cdn.fileditch.com/sample.zip", 200, "application/zip", "PK"),
+        ], match=["https://fileditchfiles.me/file.php?f=abc"]),
         "filemail": _json_spec("https://www.filemail.com/d/abc12345", "https://www.filemail.com/api/transfer/get",
                                {"transferid": "abc12345", "files": [{"fileid": "f1", "filename": "sample.zip", "filesize": 1024, "downloadurl": "https://dl.filemail.com/f1/sample.zip"}]}),
         "filester": _steps("https://filester.me/d/sample123", [_inter("POST", "https://filester.me/v2/api/public/download", 200, "application/json", {"server": "https://s1.filester.me", "file": "abc/sample.zip", "token": "t1"})]),
@@ -136,6 +139,32 @@ def _contract_specs() -> dict[str, dict[str, Any]]:
             _inter("POST", "https://g.api.mega.co.nz/cs", 200, "application/json", [{"s": 1024, "g": "https://gfs.mega.co.nz/dl/sample"}]),
             _inter("POST", "https://g.api.mega.co.nz/cs", 200, "application/json", [{"s": 1024, "g": "https://gfs.mega.co.nz/dl/sample"}]),
         ]),
+        "ddownload": _steps("https://ddownload.com/abc123def456/sample.rar", [
+            _inter("GET", "https://ddownload.com/abc123def456/sample.rar", 200, "text/html",
+                   """<form name="F1"><input type="hidden" name="rand" value="r1"><span id="countdownNum">30</span><div class="cf-turnstile" data-sitekey="0x4AAA"></div></form>"""),
+        ], outcome="needs_user"),
+        "filekeeper": _steps("https://filekeeper.net/abc123def456/sample.rar", [
+            _inter("GET", "https://filekeeper.net/abc123def456/sample.rar", 200, "text/html",
+                   """<p>File name</p><p>sample.rar</p><p>File size</p><p>1.0 MB</p><div id="download-countdown" data-countdown="0" data-code="abc123def456" data-has-captcha="false"></div>"""),
+            _inter("POST", "https://filekeeper.net/download", 302, "text/html", "", hdrs={"location": "https://edge01.fetchio.cc/f/sample"}),
+        ]),
+        "akirabox": _steps("https://akirabox.to/abc123DEF456/file", [
+            _inter("GET", "https://akirabox.to/abc123DEF456/file", 200, "text/html",
+                   """<script>self.__next_f.push([1,"7:[{\\"file\\":{\\"id\\":\\"abc123DEF456\\",\\"name\\":\\"sample\\",\\"extension\\":\\"rar\\",\\"size\\":1024,\\"password\\":false},\\"limits\\":{\\"waitSeconds\\":0,\\"captcha\\":true}}]"])</script>"""),
+        ], outcome="needs_user"),
+        "rapidgator": _steps("https://rapidgator.net/file/0123456789abcdef0123456789abcdef/sample.rar.html", [
+            _inter("GET", "https://rapidgator.net/file/0123456789abcdef0123456789abcdef/sample.rar.html", 200, "text/html",
+                   "<title>Download file sample.rar</title>File size: <strong>4.11 GB</strong>"),
+        ], outcome="needs_user"),
+        "nitroflare": _steps("https://nitroflare.com/view/ABC123DEF456789/sample.zip", [
+            _inter("GET", "https://nitroflare.com/api/v2/getFileInfo?files=ABC123DEF456789", 200, "text/html",
+                   """{"type":"success","result":{"files":{"ABC123DEF456789":{"status":"online","name":"sample.zip","size":"1024","premiumOnly":true}}}}"""),
+        ], outcome="provider_mapped_error"),
+        "megaup": _steps("https://megaup.net/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sample.rar", [
+            _inter("GET", "https://megaup.net/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sample.rar", 200, "text/html",
+                   """<title>sample.rar - MegaUp</title>sample.rar (1.00 GB)<a href='https://download.megaup.net/?url=t1'>DL</a>"""),
+            _inter("GET", "https://download.megaup.net/?url=t1", 403, "text/html", "<title>Just a moment...</title>"),
+        ], outcome="needs_user"),
         "mixdrop": _html("https://mixdrop.co/f/abc123", '<script>MDCore.wurl = "//s-mx.mixdrop.co/v/sample.mp4";</script>'),
         "modrinth": _json_spec("https://modrinth.com/mod/sodium", "https://api.modrinth.com/v2/project/sodium/version",
                                [{"id": "v1", "files": [{"primary": True, "filename": "sodium.jar", "size": 5120, "url": "https://cdn.modrinth.com/data/sodium.jar"}]}]),

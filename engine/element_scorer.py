@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .archive_joiner import MultiPartDetector
-from .dom_cleaner import CleanedElement, is_ad_domain
+from .dom_cleaner import CleanedElement, is_ad_domain, is_interactive_void_anchor
 from .file_classifier import classify_file
 from .shortlink_resolver import _DIRECT_FILE_EXTENSIONS, _KNOWN_STORAGE_HOSTS, is_cloudflare_utility_url
 from .title_scorer import RE_SITE_TAG
@@ -47,7 +47,11 @@ _SIZE_RE = re.compile(
     r"(?<![^\W_])\d+(?:[.,]\d+)?\s*(?:[kKmMgGtT]i?[bB]|bytes|[кКмМгГтТ]и?[бБ]|байт(?:а|ов)?)(?![^\W_])"
 )
 _VERSION_RE = re.compile(r"\bv?\d+\.\d+(?:\.\d+)*\b")
-_FILENAME_RE = re.compile(r"([a-zA-Z0-9_\-.]+\.(?:zip|rar|7z|tar|gz|iso|bin|exe|dmg|mp4|mkv|mp3|flac|apk|msi))(?=$|[\s\"'<>)\]])", re.I)
+_FILENAME_HINT_EXTS = (
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".bin", ".exe",
+    ".dmg", ".mp4", ".mkv", ".mp3", ".flac", ".apk", ".msi",
+)
+_FILENAME_RE = re.compile(r"(?:%[0-9a-fA-F]{2}|(?<![%a-zA-Z0-9_\-.]))([a-zA-Z0-9_\-.]+\.(?:zip|rar|7z|tar|gz|iso|bin|exe|dmg|mp4|mkv|mp3|flac|apk|msi))(?=$|[\s\"'<>)\]])", re.I)
 
 _KNOWN_SHORTLINK_DOMAINS = {
     "ouo.io", "ouo.press", "shrink-service.it", "adshnk.com", "ashnk.com", "linkvertise.com",
@@ -63,12 +67,21 @@ _KNOWN_SHORTLINK_DOMAINS = {
 }
 
 _HTML_PAGE_EXTS = (".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".shtml", ".xhtml")
+_CODE_FORGE_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
 _GIT_NON_DOWNLOAD_SEGMENTS = (
     "/issues", "/pull", "/pulls", "/commits", "/commit/", "/wiki", "/discussions",
     "/actions", "/security", "/graphs", "/network", "/stargazers", "/watchers",
     "/forks", "/blob/", "/tree/", "/compare/", "/projects", "/pulse",
 )
 _GIT_DOWNLOAD_SEGMENTS = ("/releases", "/archive/", "/raw/", "/download/", "/packages/")
+_HOSTER_NON_FILE_SEGMENTS = frozenset({
+    "login", "signin", "signup", "register", "logout", "auth",
+    "pricing", "premium", "plans", "upgrade", "billing", "checkout",
+    "about", "contact", "faq", "help", "support", "docs", "wiki",
+    "terms", "tos", "privacy", "dmca", "abuse", "copyright", "legal",
+    "blog", "news", "press", "careers", "status", "upload",
+    "account", "profile", "settings", "dashboard", "myfiles",
+})
 _REPO_DOC_STEMS = frozenset({"readme", "changelog", "license", "copying", "notice", "code_of_conduct", "contributing", "security"})
 _LOCALE_PATH_PREFIX_RE = re.compile(
     r"^/(fr|de|es|it|pt|ru|ja|jp|ko|zh|nl|pl|tr|vi|id|th|ar|sv|cs|ro|hu|el|uk|da|fi|no|he)(?:/|$)",
@@ -167,6 +180,13 @@ _STORAGE_BRAND_DOMAINS = {
     "filecrypt": "filecrypt.cc",
     "multiup": "multiup.io",
     "onedrive": "onedrive.live.com",
+    "rootz": "rootz.so",
+    "sendcm": "send.now",
+    "send.cm": "send.now",
+    "send.now": "send.now",
+    "ddownload": "ddownload.com",
+    "nitroflare": "nitroflare.com",
+    "megaup": "megaup.net",
 }
 
 
@@ -258,11 +278,18 @@ class MatrixElement:
     # Appended: canonical source URL, nested folder path, and media metadata for Explore unification.
     source_url: str | None = None
     group_path: list[str] = field(default_factory=list)
+    collection_subtype: str = ""
     duration: int | None = None
     track_number: int | None = None
     quality_badge: str | None = None
     media_options: dict[str, Any] | None = None
     item_id: str | None = None
+    # Appended: position on the page before ranking (-1 when unknown); the request search reads links in this order.
+    dom_order: int = -1
+    # Appended: other addresses of the same file, as {"host", "url"}; a download falls back to them when this one is dead.
+    mirrors: list[dict[str, Any]] = field(default_factory=list)
+    # What a free download from this row's host usually meets: {"quota": "none|slows|unknown|limited", "asks": [...] or None}.
+    host_terms: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -304,7 +331,11 @@ class MatrixElement:
             is_chrome=bool(data.get("is_chrome", False)),
             element_id=str(data.get("element_id") or ""),
             element_classes=list(data.get("element_classes") or []),
+            group_path=list(data.get("group_path") or []),
+            collection_subtype=str(data.get("collection_subtype") or ""),
             item_id=str(data["item_id"]) if data.get("item_id") is not None else None,
+            mirrors=list(data.get("mirrors") or []),
+            host_terms=data.get("host_terms"),
         )
 
 
@@ -335,11 +366,14 @@ def rust_dom_score(
     except Exception as exc:
         _record_dom_score_fallback(f"import_error:{exc}", source_url, len(elements), level="WARN")
         return None
+    from .explore_mirror_choice import host_quality
+    from . import explore_systems
     try:
         sess = rust_session()
         if not sess.available():
             _record_dom_score_fallback("core_unavailable", source_url, len(elements), level="DEBUG")
             return None
+        target_os, target_arch = explore_systems.this_computer()
         payload_elements = [el.to_dict() for el in elements]
         result, _gen = sess.request(
             "dom_score",
@@ -347,7 +381,10 @@ def rust_dom_score(
                 "elements": payload_elements,
                 "source_url": source_url or "",
                 "page_title": page_title or "",
+                "target_os": target_os,
+                "target_arch": target_arch,
                 "apply_structural_ranking": apply_structural_ranking,
+                "host_quality": host_quality(ElementScorer.extract_host(el.target_url) for el in elements if el.target_url),
             },
             timeout=timeout,
         )
@@ -454,6 +491,60 @@ class ElementScorer:
         return False
 
     @classmethod
+    def is_git_non_download_url(cls, url: str, host: str, method: str = "GET") -> bool:
+        """True for code-forge URLs pointing at repo pages, issues, trees, or blobs rather than downloads."""
+        if (host or "").lower() not in _CODE_FORGE_HOSTS:
+            return False
+        path_lower = (urllib.parse.urlsplit(url or "").path or "").lower()
+        return (
+            (method or "GET").upper() == "POST"
+            or any(seg in path_lower for seg in _GIT_NON_DOWNLOAD_SEGMENTS)
+            or (
+                not any(seg in path_lower for seg in _GIT_DOWNLOAD_SEGMENTS)
+                and len([p for p in path_lower.split("/") if p]) <= 2
+            )
+        )
+
+    @classmethod
+    def is_actionable_storage_url(
+        cls,
+        url: str,
+        host: str,
+        *,
+        method: str = "GET",
+        is_gate_form: bool = False,
+    ) -> bool:
+        """Single source of truth for whether a URL on a known hoster represents a real file/folder target.
+
+        Excludes bare homepages (`https://vikingfile.com/`), marketing/account routes (`/pricing`, `/tos`),
+        Google Forms, and non-download code-forge pages (`github.com/org/repo`, `/issues`, `/blob/...`).
+        Used identically by Python base scoring and Rust V7 feature extraction (`is_known_hoster`).
+        """
+        if is_gate_form or not cls.is_storage_host(host):
+            return False
+        host_low = (host or "").lower()
+        split = urllib.parse.urlsplit(url or "")
+        path_low = (split.path or "").lower()
+        query_low = (split.query or "").lower()
+        frag_low = (split.fragment or "").lower()
+        segments = [seg for seg in path_low.split("/") if seg]
+        if not segments and not query_low and not frag_low:
+            return False
+        if cls.is_git_non_download_url(url, host_low, method):
+            return False
+        if host_low == "docs.google.com" and "/forms/" in path_low:
+            return False
+        if "/blob/" in path_low:
+            return False
+        if segments and segments[0] in _HOSTER_NON_FILE_SEGMENTS:
+            has_ext = any(path_low.endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS) or any(
+                ext in query_low for ext in _DIRECT_FILE_EXTENSIONS
+            )
+            if not has_ext:
+                return False
+        return True
+
+    @classmethod
     def is_shortlink_host(cls, host: str) -> bool:
         if not host:
             return False
@@ -534,15 +625,7 @@ class ElementScorer:
         target_query_lower = (parsed_target.query if parsed_target else "").lower()
         query_has_direct_ext = any(ext in target_query_lower for ext in _DIRECT_FILE_EXTENSIONS)
         is_html_page_url = target_path_lower.endswith(_HTML_PAGE_EXTS) and not query_has_direct_ext
-        is_git_repo_host = host in ("github.com", "gitlab.com")
-        is_git_non_download = is_git_repo_host and (
-            elem.method.upper() == "POST"
-            or any(seg in target_path_lower for seg in _GIT_NON_DOWNLOAD_SEGMENTS)
-            or (
-                not any(seg in target_path_lower for seg in _GIT_DOWNLOAD_SEGMENTS)
-                and len([p for p in target_path_lower.split("/") if p]) <= 2
-            )
-        )
+        is_git_non_download = cls.is_git_non_download_url(elem.target_url, host, elem.method)
         is_google_form = host == "docs.google.com" and "/forms/" in target_path_lower
         is_direct_api_download = bool(re.search(r"/(?:api/v\d+/mods/\d+/files/\d+/download|files/\d+/download)(?:$|[/?#])", target_path_lower))
         form_keys_lower = {str(k).lower() for k in (elem.form_inputs or {}).keys()}
@@ -577,7 +660,16 @@ class ElementScorer:
         is_locale_switcher = bool(attrs.get("hreflang")) or is_cross_locale_same_host
         is_premium_upsell = bool(_PREMIUM_UPSELL_RE.search(elem.text or ""))
 
-        is_storage = (cls.is_storage_host(host) and not is_git_non_download and not is_google_form and not is_blob_viewer and not is_non_download_form) or bool(detected_brand_domain) or is_direct_api_download
+        is_storage = (
+            cls.is_actionable_storage_url(
+                elem.target_url,
+                host,
+                method=elem.method,
+                is_gate_form=is_non_download_form,
+            )
+            or bool(detected_brand_domain)
+            or is_direct_api_download
+        )
         is_direct_file = (not is_html_page_url) and (not form_echoes_source) and (
             any(target_path_lower.endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
             or any(target_fragment.lower().endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
@@ -715,12 +807,15 @@ class ElementScorer:
             size_hint = size_match.group(0)
 
         filename_match = _FILENAME_RE.search(combined_text)
-        if filename_match:
+        if filename_match and not filename_hint:
             filename_hint = filename_match.group(1)
 
         version_match = _VERSION_RE.search(combined_text)
+        has_filename_ctx = bool(filename_match) or (
+            bool(filename_hint) and filename_hint.lower().endswith(_FILENAME_HINT_EXTS)
+        )
 
-        if size_match or filename_match or version_match:
+        if size_match or has_filename_ctx or version_match:
             score += 15
 
         # Multi-part detection check
@@ -804,9 +899,14 @@ class ElementScorer:
                 and not elem.target_url
                 and (
                     elem.element_id
-                    or "onclick" in elem.attributes
-                    or str(elem.attributes.get("target", "")).strip().lower() == "_blank"
-                    or any(k in elem.attributes for k in ("data-host", "data-sealed-link", "aria-controls"))
+                    or is_interactive_void_anchor(
+                        text=elem.text,
+                        attrs=elem.attributes,
+                        element_id=elem.element_id,
+                        classes=elem.element_classes,
+                        dom_region=getattr(elem, "dom_region", ""),
+                        raw_href=str(elem.attributes.get("href", "") or ""),
+                    )
                 )
             )
             followable, unfollowable_reason = qualify_followable(
@@ -872,11 +972,22 @@ class ElementScorer:
                         context=dict(rust_result.get("star_dropped_context") or {}),
                         tier="engine",
                     )
-                return [
+                if rust_result.get("shadow_diff_context"):
+                    sd = dict(rust_result["shadow_diff_context"])
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:explore",
+                        message=f"[EXPLORE_SHADOW_DIFF] legacy={sd.get('legacy_top_text', '')[:30]}({sd.get('legacy_top_score')}) vs v2={sd.get('v2_top_text', '')[:30]}({sd.get('v2_top_score')})",
+                        context=sd,
+                        tier="engine",
+                    )
+                out = [
                     MatrixElement.from_dict(item)
                     for item in rust_result["elements"]
                     if isinstance(item, dict)
                 ]
+                cls._apply_post_rank_hygiene(out)
+                return out
 
         # 1. Deduplicate exact duplicate elements (target_url, method, text)
         unique_elements: list[CleanedElement] = []
@@ -908,6 +1019,11 @@ class ElementScorer:
         # transfer-core binary is unavailable).
         cls._apply_structural_ranking(unique_elements, results, source_url=source_url, page_title=page_title)
 
+        # 5. Sequential collection grouping (series, episodes, chapters, tracks)
+        # for non-multipart items that aren't already in a structured group_path.
+        from .explore_collections import apply_collection_grouping
+        apply_collection_grouping(results)
+
         # Sort descending: starred core payload first, then score, then part order.
         results.sort(
             key=lambda item: (
@@ -918,7 +1034,53 @@ class ElementScorer:
             ),
             reverse=True,
         )
+        cls._apply_post_rank_hygiene(results)
         return results
+
+    @staticmethod
+    def _apply_post_rank_hygiene(results: list[MatrixElement]) -> None:
+        """Demote explicitly labeled dead/deprecated links when a live download exists,
+        and keep all sibling parts of a winning multipart package visible together."""
+        dead_re = re.compile(
+            r"\b(?:dead\s+link|broken\s+link|link\s+(?:dead|broken|removed|expired)|deprecated|decommissioned|defunct)\b",
+            re.I,
+        )
+        has_live_high = any(
+            not it.is_chrome and it.score >= 70 and not dead_re.search(it.text or "")
+            for it in results
+        )
+        changed = False
+        if has_live_high:
+            for it in results:
+                if dead_re.search(it.text or ""):
+                    it.score = min(it.score, 25)
+                    it.category = "secondary"
+                    it.is_best = False
+                    changed = True
+
+        mp_leaders: dict[str, int] = {}
+        for it in results:
+            if it.is_multipart and it.multipart_base and not it.is_chrome and it.score >= 70:
+                key = it.multipart_base.lower()
+                mp_leaders[key] = max(mp_leaders.get(key, 0), it.score)
+        for it in results:
+            if it.is_multipart and it.multipart_base:
+                lead = mp_leaders.get(it.multipart_base.lower())
+                if lead is not None and it.is_best:
+                    if it.score < lead or it.category != "high_utility":
+                        it.score = max(it.score, lead)
+                        it.category = "high_utility"
+                        changed = True
+        if changed:
+            results.sort(
+                key=lambda item: (
+                    1 if item.is_best else 0,
+                    1 if item.payload_role == "core_payload" else 0,
+                    item.score,
+                    -(item.multipart_part or 0),
+                ),
+                reverse=True,
+            )
 
     @classmethod
     def _apply_structural_ranking(
@@ -931,11 +1093,24 @@ class ElementScorer:
     ) -> None:
         if not results:
             return
+        from .explore_mirror_choice import host_quality
         from .rust_orchestrator import rust_explore_rank
 
         payload_elems: list[dict[str, Any]] = []
         for raw, item in zip(raw_elements, results):
             is_gate_form = is_captcha_form_data(item.tag, item.method, item.form_data, item.text) or is_cloudflare_utility_url(item.target_url)
+            url_split = urllib.parse.urlsplit(item.target_url or "")
+            url_path_low = (url_split.path or "").lower()
+            url_frag_low = (url_split.fragment or "").lower()
+            url_query_low = (url_split.query or "").lower()
+            url_is_html = url_path_low.endswith(_HTML_PAGE_EXTS) and not any(
+                ext in url_query_low for ext in _DIRECT_FILE_EXTENSIONS
+            )
+            url_is_direct_file = (not is_gate_form) and (not url_is_html) and (
+                any(url_path_low.endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
+                or any(url_frag_low.endswith(ext) for ext in _DIRECT_FILE_EXTENSIONS)
+                or any(ext in url_query_low for ext in _DIRECT_FILE_EXTENSIONS)
+            )
             payload_elems.append({
                 "id": item.id,
                 "url": item.target_url,
@@ -947,11 +1122,13 @@ class ElementScorer:
                 "section_heading": getattr(raw, "section_heading", "") or "",
                 "spoiler_depth": int(getattr(raw, "spoiler_depth", 0) or 0),
                 "is_image": bool(getattr(raw, "is_image", False)),
-                "is_direct_file": (not is_gate_form) and any(
-                    (item.filename_hint or item.target_url).lower().endswith(ext)
-                    for ext in _DIRECT_FILE_EXTENSIONS
+                "is_direct_file": url_is_direct_file,
+                "is_known_hoster": cls.is_actionable_storage_url(
+                    item.target_url,
+                    item.host,
+                    method=item.method,
+                    is_gate_form=is_gate_form,
                 ),
-                "is_known_hoster": (not is_gate_form) and cls.is_storage_host(item.host),
                 "size_bytes": None,
                 "base_score": float(item.score),
                 "tag": item.tag,
@@ -965,20 +1142,21 @@ class ElementScorer:
             page_title=page_title or "",
             source_url=source_url or "",
             elements=payload_elems,
+            host_quality=host_quality(item.host for item in results),
         )
         if ranked is None:
             ranked = cls._python_structural_fallback(payload_elems, page_title=page_title or "")
 
         annotations = {ann["id"]: ann for ann in (ranked.get("element_annotations") or []) if isinstance(ann, dict)}
         page_has_real = bool(ranked.get("page_has_real_downloads"))
+        v2_auth = bool(ranked.get("v2_authoritative"))
         for item in results:
             ann = annotations.get(item.id)
             if not ann:
                 continue
-            # Mirror scores are group-level caps. Individual scores already
-            # include the native ranker's bounded control adjustment.
+            # Mirror scores are group-level caps unless V2 calibrated ranker is authoritative.
             score = int(ann.get("score", item.score))
-            if ann.get("gbdt_score") is not None and not ann.get("logical_group_id"):
+            if v2_auth or (ann.get("gbdt_score") is not None and not ann.get("logical_group_id")):
                 item.score = score
             else:
                 item.score = min(item.score, score)

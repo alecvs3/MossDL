@@ -105,10 +105,11 @@
     "titleSandbox": "ตัวช่วยตั้งค่า (แซนด์บ็อกซ์ใหม่)",
     "closeAria": "ปิดตัวช่วยตั้งค่า",
     "stepsAria": "ขั้นตอนการตั้งค่า",
+    "folderError": "ไม่สามารถใช้โฟลเดอร์นี้ได้ โปรดตรวจสอบว่าโฟลเดอร์มีอยู่และคุณบันทึกไฟล์ลงในโฟลเดอร์ได้ โฟลเดอร์ปัจจุบันของคุณไม่เปลี่ยนแปลง",
     "steps": {
       "protection": {
-        "label": "การป้องกัน",
-        "description": "เลือกวิธีที่ MossDL จัดการกับแคปต์ชาและโฆษณาที่ทำให้เข้าใจผิด"
+        "label": "ทั่วไป",
+        "description": "เลือกตำแหน่งที่บันทึกไฟล์ดาวน์โหลด และวิธีที่ MossDL จัดการกับแคปต์ชาและโฆษณาที่ทำให้เข้าใจผิด"
       },
       "solver": {
         "label": "เบราว์เซอร์พรางตัว",
@@ -208,6 +209,7 @@
       "failed": "ล้มเหลว"
     },
     "status": {
+      "needsYou": "ต้องการให้คุณดำเนินการ",
       "downloading": "กำลังดาวน์โหลด",
       "queued": "อยู่ในคิว",
       "paused": "หยุดชั่วคราว",
@@ -224,7 +226,9 @@
       "waitingPart1": "กำลังรอส่วนที่ 1",
       "gettingMetadata": "กำลังดึงเมทาดาทา",
       "pausedOnClose": "หยุดชั่วคราวเมื่อปิด MossDL กด ทำต่อ เพื่อดาวน์โหลดต่อ",
-      "partialMissing": "ไม่พบไฟล์บางส่วนบนดิสก์ กด ทำต่อ เพื่อเริ่มดาวน์โหลดใหม่"
+      "vpnOff": "{{vpn}} ปิดอยู่ เชื่อมต่ออีกครั้ง แล้วกด ทำต่อ",
+      "partialMissing": "ไม่พบไฟล์บางส่วนบนดิสก์ กด ทำต่อ เพื่อเริ่มดาวน์โหลดใหม่",
+      "repairing": "กำลังซ่อมแซม"
     },
     "actions": {
       "pause": "หยุดชั่วคราว",
@@ -430,7 +434,58 @@
       "queue_paused": "คิวหยุดชั่วคราว",
       "queue_window": "อยู่นอกช่วงเวลาที่กำหนด",
       "scheduled": "กำหนดเวลาไว้ภายหลัง",
+      "free_limit": "กำลังรอให้ขีดจำกัดฟรีสิ้นสุด",
       "host_cooldown": "ช่วงพักของโฮสต์"
+    },
+    "failure": {
+      "removed": {
+        "title": "ไม่มีไฟล์นี้แล้ว",
+        "help": "เว็บไซต์ลบหรือย้ายไฟล์นี้แล้ว โปรดหาลิงก์อื่น"
+      },
+      "login": {
+        "title": "ต้องเข้าสู่ระบบ",
+        "help": "เว็บไซต์นี้ต้องใช้บัญชี เพิ่มบัญชีในการตั้งค่าแล้วลองใหม่"
+      },
+      "denied": {
+        "title": "เว็บไซต์ปฏิเสธการเข้าถึง",
+        "help": "ไฟล์อาจเป็นส่วนตัวหรือถูกบล็อกในภูมิภาคของคุณ เปิดหน้านี้ในเบราว์เซอร์เพื่อตรวจสอบ"
+      },
+      "busy": {
+        "title": "ถึงขีดจำกัดการดาวน์โหลด",
+        "help": "เว็บไซต์กำลังจำกัดการดาวน์โหลด รอสักครู่แล้วลองใหม่"
+      },
+      "expired": {
+        "title": "ลิงก์หมดอายุ",
+        "help": "คัดลอกลิงก์ใหม่จากเว็บไซต์แล้วเพิ่มอีกครั้ง"
+      },
+      "network": {
+        "title": "เข้าถึงเว็บไซต์ไม่ได้",
+        "help": "ตรวจสอบการเชื่อมต่อแล้วลองใหม่ เว็บไซต์อาจล่มอยู่ก็ได้"
+      },
+      "disk": {
+        "title": "ดิสก์เต็ม",
+        "help": "เพิ่มพื้นที่ว่างแล้วลองใหม่"
+      },
+      "folder": {
+        "title": "บันทึกลงโฟลเดอร์ไม่ได้",
+        "help": "ปิดโปรแกรมที่ใช้ไฟล์นี้อยู่ หรือดาวน์โหลดไปยังโฟลเดอร์อื่น"
+      },
+      "content": {
+        "title": "ไฟล์เสียหายหรือไม่ถูกต้อง",
+        "help": "ไฟล์ที่ได้รับไม่ใช่ไฟล์ที่คาดไว้ ลองใหม่หรือหาลิงก์อื่น"
+      },
+      "unsupported": {
+        "title": "ไม่รองรับ",
+        "help": "ไฟล์มีการป้องกันการคัดลอกหรืออยู่ในรูปแบบที่ดาวน์โหลดไม่ได้"
+      },
+      "route": {
+        "title": "VPN หรือพร็อกซีไม่ทำงาน",
+        "help": "การดาวน์โหลดหยุดเพราะการเชื่อมต่อที่เลือกไม่ทำงาน ตรวจสอบแล้วลองใหม่"
+      },
+      "ffmpeg": {
+        "title": "ต้องใช้ FFmpeg",
+        "help": "ติดตั้ง FFmpeg ในการตั้งค่าสื่อแล้วลองใหม่"
+      }
     }
   },
   "tours": {
@@ -800,8 +855,6 @@
     "captchaAutoSolveSub": "ส่งโจทย์ใหม่ไปยังตัวแก้ทันทีโดยไม่ต้องรอคลิกที่แบนเนอร์",
     "captchaAutoOpenTurnstile": "เปิด Cloudflare Turnstile ในเบราว์เซอร์อัตโนมัติ",
     "captchaAutoOpenTurnstileSub": "เปิดตัวช่วยในเบราว์เซอร์เริ่มต้นโดยอัตโนมัติเมื่อพบโจทย์ Cloudflare",
-    "captchaShowAutoBanner": "แสดงแบนเนอร์ CAPTCHA อัตโนมัติ",
-    "captchaShowAutoBannerSub": "แสดงแบนเนอร์ค้างไว้ขณะ Clearcote กำลังแก้อัตโนมัติ",
     "sectionPendingChallenges": "โจทย์ที่รอดำเนินการ",
     "noPendingChallenges": "ไม่มีโจทย์ CAPTCHA ที่รอดำเนินการ",
     "captchaTransferFallback": "การถ่ายโอน",
@@ -840,9 +893,14 @@
     "accountStateHealthy": "ปกติ",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "ข้ามช่วงสปอนเซอร์",
+    "mediaSkipSponsorsSub": "ตัดช่วงที่มีสปอนเซอร์ออกจากวิดีโอ YouTube โดยใช้ข้อมูลชุมชนของ SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "ใช้ {{host}} แทน",
+    "moreHosts": "โฮสต์อื่นที่มีไฟล์นี้",
+    "useHostFailed": "เปลี่ยนไปใช้ {{host}} ไม่สำเร็จ",
     "aboutAccelerationLabel": "การเร่งความเร็ว:",
     "aboutAccelerationValue": "ตัวดึงช่วงไฟล์แบบแบ่ง 32 สตรีม",
     "aboutArchitectureDesc": "ขับเคลื่อนด้วยสถาปัตยกรรมสองชั้น: เชลล์เดสก์ท็อปเนทีฟ (Tauri v2 + React 19) ผสานกับเอนจินหลายสตรีมเขียนลงดิสก์โดยตรงความเร็วสูง (แบ็กเอนด์ Rust + Python)",
@@ -1159,7 +1217,15 @@
     "toolbarCopyUrl": "คัดลอก URL",
     "toolbarDedupe": "ลบรายการซ้ำ",
     "toolbarDedupeTitle": "นำรายการดาวน์โหลดที่ซ้ำกันออก",
-    "toolbarDedupeTitleCount": "นำรายการดาวน์โหลดที่ซ้ำกันออก (พบ {{count}})",
+    "dupAlready": "มีอยู่ในรายการดาวน์โหลดแล้ว: {{name}}",
+    "dupFinished": "ดาวน์โหลดแล้ว: {{name}}",
+    "dupRetrying": "กำลังลองอีกครั้ง: {{name}}",
+    "dupDownloadAgain": "ดาวน์โหลดอีกครั้ง",
+    "dupSameFile": "ชื่อและขนาดเดียวกับการดาวน์โหลดจาก {{host}}: {{name}}",
+    "dupUseAsBackup": "ใช้เป็นโฮสต์สำรอง",
+    "dupUseAsBackupFor": "ใช้เป็นโฮสต์สำรองสำหรับการดาวน์โหลดจาก {{host}}",
+    "dedupeBody": "พบรายการซ้ำ: {{number}} ระบบจะเก็บสำเนาที่คืบหน้ามากที่สุด ไฟล์ที่เสร็จแล้วจะยังอยู่ในดิสก์",
+    "dedupeNone": "ไม่พบการดาวน์โหลดซ้ำ",
     "toolbarDelete": "ลบ",
     "toolbarDeleteSelected": "ลบที่เลือก",
     "toolbarFolder": "โฟลเดอร์",
@@ -1216,6 +1282,15 @@
     "chartWaiting": "กำลังรอข้อมูลการถ่ายโอน…"
   },
   "exploreExt": {
+    "pageShow": "แสดงหน้าเว็บ",
+    "pageHint": "กดปุ่มดาวน์โหลดของเว็บไซต์เอง โฆษณายังถูกบล็อก และพิมพ์อะไรที่นี่ไม่ได้",
+    "pageOpening": "กำลังเปิดหน้าเว็บ…",
+    "pageChanged": "หน้าเว็บเปลี่ยนไปก่อนที่การคลิกของคุณจะไปถึง จึงไม่ได้ใช้การคลิกนั้น กดอีกครั้ง",
+    "pageAdvertClosed": "ปิดแท็บโฆษณาแล้ว หากไม่มีอะไรเกิดขึ้น ให้กดปุ่มอีกครั้ง",
+    "pageOwnBrowser": "มีเพียงเบราว์เซอร์ของคุณเองที่บันทึกไฟล์นี้ได้",
+    "pageNotLoaded": "โหลดหน้าเว็บไม่สำเร็จ",
+    "pageClosed": "หน้าเว็บถูกปิดแล้ว",
+    "pageAdded": "เพิ่มไปยังดาวน์โหลดแล้ว",
     "errorBoundaryTitle": "พบข้อผิดพลาดของแอปพลิเคชัน",
     "errorBoundaryMessage": "เกิดข้อผิดพลาดที่ไม่คาดคิดขัดขวางส่วนติดต่อผู้ใช้ ระบบได้บันทึกข้อผิดพลาดและรายละเอียดการวินิจฉัยลงในบันทึกการวินิจฉัยโดยอัตโนมัติแล้ว",
     "errorBoundaryReload": "โหลดแอปพลิเคชันใหม่",
@@ -1420,6 +1495,8 @@
     "exploreRemovedRows_other": "นำออก {{count}} แถวแล้ว",
     "exploreCouldNotOpen": "ไม่สามารถเปิดได้: {{error}}",
     "exploreTerminalNotice": "“{{label}}” เป็นรายการสุดท้ายแล้ว — {{reason}}",
+    "asksForDrive": "เว็บไซต์ขอสิทธิ์เข้าถึง Google Drive ของคุณก่อนส่งไฟล์นี้ MossDL จะไม่ทำขั้นตอนนี้แทนคุณ",
+    "asksForField": "เว็บไซต์ขอ “{{field}}” ก่อนส่งไฟล์นี้ โปรดเปิดหน้าเว็บในเบราว์เซอร์ของคุณ",
     "exploreNoFurtherLinks": "ไม่มีลิงก์เพิ่มเติมให้ติดตามแล้ว",
     "exploreActionsFor": "การดำเนินการสำหรับ {{label}}",
     "exploreClearedSites_one": "ล้างเว็บไซต์ก่อนหน้า {{count}} แห่งแล้ว",
@@ -1469,6 +1546,7 @@
     "exploreAddFilesToDownloads_other": "เพิ่ม {{count}} ไฟล์ลงในการดาวน์โหลด",
     "exploreAddPartsToDownloads_one": "เพิ่ม {{count}} ส่วนลงในการดาวน์โหลด",
     "exploreAddPartsToDownloads_other": "เพิ่ม {{count}} ส่วนลงในการดาวน์โหลด",
+    "exploreBestHidden": "ผลลัพธ์ที่ตรงที่สุดถูกซ่อนอยู่: {{name}}",
     "exploreMatchCount": "ตรงกัน {{found}} จาก {{total}}",
     "exploreSiteCount_one": "{{count}} เว็บไซต์",
     "exploreSiteCount_other": "{{count}} เว็บไซต์",
@@ -1518,9 +1596,34 @@
     "devLogContextJsonLabel": "บริบท JSON",
     "devLogCopyJson": "คัดลอก JSON",
     "devLogRawEventLabel": "เหตุการณ์ดิบ",
-    "devLogCopyRawEventJson": "คัดลอก JSON เหตุการณ์ดิบ"
+    "devLogCopyRawEventJson": "คัดลอก JSON เหตุการณ์ดิบ",
+    "requestChance": "มีโอกาส {{match}}% ที่จะเป็นไฟล์ที่คุณต้องการ",
+    "requestClear": "ล้างสิ่งที่คุณกำลังค้นหา",
+    "requestLabel": "คุณกำลังมองหาอะไร",
+    "requestPlaceholder": "คุณกำลังมองหาอะไร (ไม่บังคับ)",
+    "requestStop": "หยุด",
+    "requestSwitch": "อธิบายไฟล์ที่คุณต้องการ (ทดลองใช้)",
+    "requestSwitchFailed": "ไม่สามารถบันทึกการตั้งค่านี้ได้: {{error}}",
+    "requestTitle": "ตัวอย่าง: เวอร์ชันพกพาสำหรับ Windows จากนั้นการสำรวจจะตรวจสอบหน้าเว็บสองสามหน้าและให้คะแนนแต่ละไฟล์",
+    "why_chip_match": "ประเภทโปรเซสเซอร์ตรงกัน",
+    "why_chip_other": "ประเภทโปรเซสเซอร์ต่างกัน",
+    "why_excluded_word": "มีสิ่งที่คุณตัดออก",
+    "why_form_match": "ชนิดแพ็กเกจตรงกัน",
+    "why_form_other": "ชนิดแพ็กเกจต่างกัน",
+    "why_name_match": "ชื่อตรงกัน",
+    "why_newest_version": "เวอร์ชันล่าสุดในที่นี้",
+    "why_older_version": "เวอร์ชันเก่ากว่า",
+    "why_same_site": "อยู่ในเว็บไซต์เดียวกัน",
+    "why_system_match": "ระบบปฏิบัติการตรงกัน",
+    "why_system_other": "ระบบปฏิบัติการต่างกัน",
+    "why_test_version": "เวอร์ชันทดสอบ",
+    "why_version_match": "เวอร์ชันที่คุณต้องการ",
+    "why_version_other": "เวอร์ชันอื่น"
   },
   "routesExt": {
+    "clickPicture": "คลิกตำแหน่งในภาพตามที่เว็บไซต์ขอ",
+    "clickPictureAgain": "เว็บไซต์ไม่ยอมรับการคลิกนั้นและถามอีกครั้ง",
+    "clickPictureChanged": "ภาพเปลี่ยนไปก่อนที่การคลิกของคุณจะไปถึง จึงไม่ได้ใช้การคลิกนั้น นี่คือภาพใหม่",
     "otherWireGuard": "WireGuard อื่นๆ",
     "confLooksGood": "ใช้งานได้ · {{endpoint}}",
     "providerSetupPage": "หน้าตั้งค่า {{name}}",
@@ -1617,6 +1720,7 @@
     "inUseLower": "กำลังใช้งาน",
     "connectTo": "เชื่อมต่อกับ {{name}}",
     "disconnectTitle": "กลับไปใช้การเชื่อมต่อของคุณเอง",
+    "useDirect": "ใช้การเชื่อมต่อโดยตรง",
     "disconnect": "ตัดการเชื่อมต่อ",
     "nextBestTitle": "เอนจินจะเลือกการเชื่อมต่อที่ปกติถัดไป",
     "nextBest": "ดีที่สุดถัดไป",
@@ -1640,8 +1744,8 @@
     "autoSwitchOnQuotaHint": "ย้ายการดาวน์โหลดไปยังการเชื่อมต่ออื่นเมื่อถึงขีดจำกัดของโฮสต์",
     "autoSwitchOnQuotaHeaderTitle": "เมื่อถึงขีดจำกัดการดาวน์โหลดของโฮสต์ ให้ย้ายการดาวน์โหลดไปยังการเชื่อมต่ออื่น",
     "includeProxies": "รวมพร็อกซี",
-    "allowDirectFallback": "อนุญาตให้กลับไปใช้การเชื่อมต่อโดยตรง",
-    "allowDirectFallbackHint": "ปิดเพื่อซ่อน IP จริงของคุณไว้",
+    "allowDirectFallback": "ทำต่อเมื่อ VPN ปิดอยู่",
+    "allowDirectFallbackHint": "ปิด: การดาวน์โหลดจะรอ VPN",
     "proxyCountOne": "{{count}} พร็อกซี",
     "proxyCountOther": "{{count}} พร็อกซี",
     "checkManyNow": "ตรวจสอบ {{count}} รายการตอนนี้",
@@ -1817,8 +1921,8 @@
     "autoSwitchQuotaLabel": "สลับ VPN / พร็อกซีอัตโนมัติเมื่อถึงโควตาของโฮสต์",
     "autoSwitchQuotaDesc": "เช่น “ถึงขีดจำกัดรายวันแล้ว” “รอ 2 ชั่วโมง” และข้อความที่คล้ายกัน การดาวน์โหลดจะย้ายไปยังการเชื่อมต่อที่ปกติถัดไปและทำต่อ",
     "includeProxiesWhenSwitching": "รวมพร็อกซีเมื่อสลับเส้นทาง",
-    "allowDirectFallbackLabel": "อนุญาตให้กลับไปใช้การเชื่อมต่อโดยตรง",
-    "allowDirectFallbackDesc": "ปิดเพื่อซ่อน IP จริงของคุณ: การดาวน์โหลดจะรอ VPN หรือพร็อกซีแทนการใช้การเชื่อมต่อของคุณเอง",
+    "allowDirectFallbackLabel": "ทำต่อผ่านการเชื่อมต่อปกติของคุณเมื่อ VPN ปิดอยู่",
+    "allowDirectFallbackDesc": "ปิดเพื่อซ่อน IP จริงของคุณ: การดาวน์โหลดจะหยุดชั่วคราวจนกว่า VPN จะกลับมา และการสลับอัตโนมัติจะไม่เลือกการเชื่อมต่อโดยตรง",
     "newDownloads": "การดาวน์โหลดใหม่",
     "connectionForNewDownloads": "การเชื่อมต่อสำหรับการดาวน์โหลดใหม่",
     "connectionForNewDownloadsDesc": "สามารถตั้งค่าจากตำแหน่งหรือพร็อกซีใดก็ได้ด้วย “ใช้สำหรับการดาวน์โหลด”",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "รายการดาวน์โหลดของคุณเสียหาย MossDL กู้คืนทุกอย่างที่ยังอ่านได้และเก็บไฟล์ที่เสียหายไว้",
+    "vpnOffUsingDirect": "{{vpn}} ปิดอยู่ การดาวน์โหลดจึงใช้การเชื่อมต่อปกติของคุณ"
   }
 }

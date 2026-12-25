@@ -1,0 +1,42 @@
+{
+  "category": "file-host",
+  "schema_version": 1,
+  "roles": [
+    "resolver"
+  ],
+  "id": "megaup",
+  "version": "1.0.0",
+  "display_name": "MegaUp",
+  "hosts": [
+    "megaup.net"
+  ],
+  "match": {
+    "schemes": [
+      "https",
+      "http"
+    ],
+    "path_regex": "^/[0-9a-fA-F]{32}(?:/|$)"
+  },
+  "capabilities": {
+    "http": true,
+    "folders": false,
+    "refresh": true,
+    "ranges": true
+  },
+  "free_download": {
+    "quota": "unknown",
+    "asks": ["captcha", "wait"],
+    "note": "Its plan page does not say what free downloads get; a browser check and a few seconds for the first",
+    "source": "engine/providers/megaup.py"
+  },
+  "limits": {
+    "max_concurrent_items": 4,
+    "requests_per_second": 3
+  },
+  "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
+    "resolve": "resolve",
+    "refresh": "refresh"
+  }
+}

@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from . import DEFAULT_FACTORY_DIR, REPO_ROOT
+from . import DEFAULT_FACTORY_DIR
 from .store import DataFactoryStore, normalize_host
 
 _UA = "MossDL-DataFactory/1.0 (+https://github.com/alecvs3/MossDL)"
@@ -137,45 +137,12 @@ def promote_corpus_snapshots(
     store: DataFactoryStore,
     snapshots_dir: Path | None = None,
 ) -> dict[str, int]:
-    """Import MossDL's existing `benchmark/explore_corpus/snapshots/*.explore.json` into Bundle v2."""
-    sdir = snapshots_dir or (REPO_ROOT / "benchmark" / "explore_corpus" / "snapshots")
-    imported = 0
-    if not sdir.is_dir():
-        return {"imported": 0}
-    outcome_map = {
-        "direct_file": "direct_file_page",
-        "provider_handoff": "filehoster_ready",
-        "multipart_package": "multi_mirror_hub",
-        "captcha_gate": "captcha_challenge",
-        "login_gate": "login_paywall_gate",
-    }
-    for p in sorted(sdir.glob("*.explore.json")):
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        url = str(data.get("url") or "")
-        if not url:
-            continue
-        elems = list(data.get("elements") or [])
-        bid = store.save_bundle(
-            source_engine="corpus_snapshot_import",
-            url=url,
-            final_url=url,
-            candidates=elems[:200],
-            network={"status": 200, "tier_used": data.get("tier_used"), "gated": bool(data.get("gated"))},
-            extra_meta={"site_id": data.get("site_id"), "archetype": data.get("archetype"), "title": data.get("title")},
-        )
-        prior = outcome_map.get(str(data.get("expected_outcome") or ""), "direct_file_page")
-        store.upsert_label(
-            bundle_id=bid,
-            label_source="corpus_manifest_prior",
-            page_state=prior,
-            confidence=0.65,
-            reasoning=f"Imported from {p.name} (archetype={data.get('archetype')})",
-        )
-        imported += 1
-    return {"imported": imported}
+    """Keep legacy CLI compatibility without copying raw snapshots into the judge queue."""
+    from benchmark.explore_corpus.attempt_ledger import AttemptLedger, DEFAULT_LEDGER_PATH
+    from benchmark.explore_corpus.recorder import DEFAULT_SNAPSHOTS_DIR
+
+    ledger = AttemptLedger(store.root / DEFAULT_LEDGER_PATH.name)
+    return ledger.import_snapshots(snapshots_dir or DEFAULT_SNAPSHOTS_DIR)
 
 
 def promote_trace(store: DataFactoryStore, trace_dir: Path) -> dict[str, Any]:

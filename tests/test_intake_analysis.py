@@ -110,6 +110,22 @@ class TestAnalyzeLink(unittest.TestCase):
         self.assertEqual(result["kind"], "hoster")
         self.assertEqual(result["via_shortlink"], {"url": "https://ouo.io/abc", "hops": 2})
 
+    def test_ordinary_pages_of_listed_sites_are_pages_not_shortlinks(self):
+        from engine.shortlinks import is_catalogued, load_catalog, reads_like_page
+        catalog = load_catalog()
+        for url, page in (("https://ryuugames.com/", True), ("https://ryuugames.com/some-long-article-title/", True),
+                          ("https://ouo.io/", True), ("https://ouo.io/AbC123", False), ("https://bit.ly/3xYz", False),
+                          ("https://linkvertise.com/12345/my-long-file-name", False), ("https://ryuugames.com/?go=aHR0", False)):
+            with self.subTest(url):
+                self.assertTrue(is_catalogued(url, catalog))
+                self.assertEqual(reads_like_page(url, catalog), page)
+
+    def test_a_site_that_refuses_the_check_is_still_a_page(self):
+        def refused(url):
+            return {"ok": True, "status": 403, "final_url": url, "is_page": False, "content_type": "text/plain"}
+        self.assertEqual(analyze("https://site.example/downloads", probe=refused)["kind"], "page")
+        self.assertEqual(analyze("https://site.example/a.zip", probe=refused)["kind"], "file")
+
     def test_shortlink_failure_can_still_be_added(self):
         def unwrap(_url):
             raise TimeoutError("captcha wall")

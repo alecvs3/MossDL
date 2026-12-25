@@ -8,6 +8,7 @@
   },
   "display_name": "Whyp",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },

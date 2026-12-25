@@ -9,11 +9,13 @@ quietly going direct.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import contextvars
 import threading
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Awaitable, Callable, Iterator
 
 from .telemetry import telemetry_bus
 
@@ -24,6 +26,10 @@ KERNEL_ROUTED_KINDS = {"direct", "system_vpn", "wireguard"}
 
 class RouteUnavailable(RuntimeError):
     """The selected route cannot carry this request; sending it direct would leak."""
+
+
+class VpnOff(RouteUnavailable):
+    """The user wants traffic held while this VPN is off, and it is off (vpn_guard)."""
 
 
 def proxy_url_for(route_profile: dict | None) -> str | None:
@@ -74,19 +80,82 @@ def set_active_route(profile_id: str, proxy: str | None, error: str | None = Non
     )
 
 
+def blocked_route() -> str | None:
+    """The active route's id while requests on it are blocked, else None."""
+    with _active.lock:
+        return _active.profile_id if _active.error else None
+
+
 # A task's own route, bound for the rest of its asyncio task. asyncio.to_thread
 # copies context, so provider resolution run for the task inherits it: a host
 # that ties its download link to the resolving IP sees the same IP both times.
 _task_route: contextvars.ContextVar[tuple[str | None] | None] = contextvars.ContextVar("task_route", default=None)
+# Which route profile that is. Kept apart because a system VPN has no proxy to tell it by.
+_task_route_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("task_route_id", default=None)
+
+# Raises VpnOff for a route the user wants held (vpn_guard installs it).
+_vpn_gate: Callable[[str | None], None] | None = None
 
 
-def bind_task_route(proxy: str | None) -> None:
+def set_vpn_gate(gate: Callable[[str | None], None]) -> None:
+    global _vpn_gate
+    _vpn_gate = gate
+
+
+def clear_vpn_gate(gate: Callable[[str | None], None]) -> None:
+    """Remove this gate, unless a newer engine has put in its own."""
+    global _vpn_gate
+    if _vpn_gate == gate:
+        _vpn_gate = None
+
+
+def bind_task_route(proxy: str | None, profile_id: str | None = None) -> None:
     """Send this task's non-transfer requests (resolvers, preflights) on its route."""
     _task_route.set((proxy,))
+    if profile_id is not None:
+        _task_route_id.set(profile_id)
+
+
+@contextlib.contextmanager
+def task_route(route_profile: dict) -> Iterator[None]:
+    """Use a download's route for a while on a thread that other work shares."""
+    route = _task_route.set((proxy_url_for(route_profile),))
+    route_id = _task_route_id.set(route_profile["id"])
+    try:
+        yield
+    finally:
+        _task_route_id.reset(route_id)
+        _task_route.reset(route)
+
+
+def _current_route_id() -> str:
+    return _task_route_id.get() or _active.profile_id
+
+
+def request_check() -> Callable[[], Awaitable[bool]]:
+    """Whether a page opened on the current route may still send requests.
+
+    Browser callbacks run outside the caller's context, so the route is taken now. The
+    check reads the network adapters, which is not for the browser's event loop.
+    """
+    route_id = _current_route_id()
+
+    async def may_send() -> bool:
+        if _vpn_gate is None or route_id == "direct":
+            return True
+        try:
+            await asyncio.to_thread(_vpn_gate, route_id)
+            return True
+        except VpnOff:
+            return False
+
+    return may_send
 
 
 def active_proxy() -> str | None:
     """The bound task route, else the active route; raises when that is unusable."""
+    if _vpn_gate is not None:
+        _vpn_gate(_current_route_id())
     bound = _task_route.get()
     if bound is not None:
         return bound[0]
@@ -114,6 +183,56 @@ def _socks_handler(proxy: str) -> urllib.request.BaseHandler:
                            password=urllib.parse.unquote(parts.password) if parts.password else None)
 
 
+def same_site(first: str, second: str) -> bool:
+    """Whether one URL's host is the other's, or a subdomain of it (ignoring www)."""
+    a, b = ((urllib.parse.urlsplit(url).hostname or "").lower().removeprefix("www.") for url in (first, second))
+    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+
+
+def _origin(url: urllib.parse.SplitResult) -> str:
+    """Scheme, host and any unusual port: what a browser compares, without credentials."""
+    host = (url.hostname or "").encode("idna").decode() if not (url.hostname or "").isascii() else url.hostname
+    host = f"[{host}]" if ":" in host else host
+    port = "" if url.port in (None, {"http": 80, "https": 443}[url.scheme]) else f":{url.port}"
+    return f"{url.scheme}://{host}{port}"
+
+
+def source_referer(source: str, target: str) -> str:
+    """The referrer a browser sends by default when a link on `source` opens `target`.
+
+    The full address within one origin, only the origin to any other, and nothing from https to plain http.
+    """
+    try:
+        src, dst = urllib.parse.urlsplit(source or ""), urllib.parse.urlsplit(target or "")
+        if not {src.scheme, dst.scheme} <= {"http", "https"} or not src.hostname or not dst.hostname:
+            return ""
+        if src.scheme == "https" and dst.scheme == "http":
+            return ""
+        origin = _origin(src)
+        if origin != _origin(dst):
+            return origin + "/"
+    except ValueError:  # a malformed host or port has no origin
+        return ""
+    page = urllib.parse.urlunsplit(("", "", src.path or "/", src.query, ""))
+    return origin + urllib.parse.quote(page, safe="%/:?#[]@!$&'()*+,;=~")
+
+
+class _CredentialSafeRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib copies every header to the next host. Sign-in headers stay on their own site, and the
+    referrer is cut down for each new host as a browser does."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and not same_site(req.full_url, newurl):
+            for name in ("Authorization", "Cookie"):
+                redirected.remove_header(name)
+        if redirected is not None and (referer := redirected.get_header("Referer")):
+            redirected.remove_header("Referer")
+            if allowed := source_referer(referer, newurl):
+                redirected.add_header("Referer", allowed)
+        return redirected
+
+
 _opener_cache: dict[str | None, urllib.request.OpenerDirector] = {}
 _opener_lock = threading.Lock()
 
@@ -126,14 +245,19 @@ def opener(*handlers: urllib.request.BaseHandler, proxy: Any = ACTIVE) -> urllib
             cached = _opener_cache.get(url)
             if cached is not None:
                 return cached
+    if not any(isinstance(h, urllib.request.HTTPRedirectHandler) or
+               (isinstance(h, type) and issubclass(h, urllib.request.HTTPRedirectHandler)) for h in handlers):
+        route_handlers: tuple[Any, ...] = (*handlers, _CredentialSafeRedirects())
+    else:
+        route_handlers = handlers
     if not url:
         # An empty ProxyHandler also ignores HTTP(S)_PROXY from the environment:
         # the route the user picked is the only route.
-        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), *route_handlers)
     elif url.startswith("socks"):
-        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), _socks_handler(url), *handlers)
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), _socks_handler(url), *route_handlers)
     else:
-        built = urllib.request.build_opener(urllib.request.ProxyHandler({"http": url, "https": url}), *handlers)
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({"http": url, "https": url}), *route_handlers)
     if not handlers:
         with _opener_lock:
             _opener_cache[url] = built

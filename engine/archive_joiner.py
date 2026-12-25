@@ -278,6 +278,8 @@ class BinaryPartJoiner:
 
             completed = True
             if promote and temp_out.exists():
+                if os.path.lexists(out_file):
+                    raise FileExistsError(f"{out_file.name} already exists; move or rename it before joining")
                 os.replace(temp_out, out_file)
         finally:
             if temp_out.exists() and (promote or not completed):

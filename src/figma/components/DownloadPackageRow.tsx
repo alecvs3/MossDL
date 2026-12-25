@@ -1,4 +1,6 @@
 import { ArchivePasswordButton } from "./ArchivePasswordDialog";
+import { InnerArchivesButton } from "./InnerArchivesDialog";
+import { innerArchiveOwner } from "../innerArchives";
 import { archiveTarget } from "../archiveTargets";
 import React, { useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -20,12 +22,18 @@ import {
 import { ColumnCells, type ColumnLayout } from "../ui/ColumnHeader";
 import { Icon, ic } from "../icons";
 import { StatusBadge } from "../ui/StatusBadge";
+import { NeedsUserActions } from "./NeedsUserActions";
+import { OtherHosts } from "./OtherHosts";
+import { otherHosts, sharedHosts } from "../../lib/otherHosts";
+import { isWaitingForUser, stopReason } from "../../lib/stopReason";
 import { isFailedPart, isPausablePart, isResumablePart, isRunningPart } from "../packageActions";
 import { TypeChip } from "../ui/TypeChip";
 import { isSameDownloadData } from "./DownloadRow";
 
 interface DownloadPackageRowProps {
   packageName: string;
+  packageKind?: "archive" | "collection";
+  collectionSubtype?: import("../types").CollectionSubtype;
   tasks: DownloadWithHistory[];
   selectedIds: string[];
   focusedId: string | null;
@@ -60,6 +68,8 @@ interface DownloadPackageRowProps {
 function arePackageRowPropsEqual(prev: DownloadPackageRowProps, next: DownloadPackageRowProps): boolean {
   if (
     prev.packageName !== next.packageName ||
+    prev.packageKind !== next.packageKind ||
+    prev.collectionSubtype !== next.collectionSubtype ||
     prev.collapsed !== next.collapsed ||
     prev.showSpeeds !== next.showSpeeds ||
     prev.columns !== next.columns ||
@@ -81,6 +91,8 @@ function arePackageRowPropsEqual(prev: DownloadPackageRowProps, next: DownloadPa
 
 export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(({
   packageName,
+  packageKind,
+  collectionSubtype,
   tasks,
   selectedIds,
   focusedId,
@@ -113,10 +125,46 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
     else setLocalCollapsed((p) => !p);
   };
 
-  // Sort tasks by filename / part number
+  // Sort tasks by explicit part/track/episode number first, then natural filename order.
   const sortedTasks = useMemo(() => {
-    return [...tasks].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return [...tasks].sort((a, b) => {
+      const pa = typeof a.packagePartNumber === "number" ? a.packagePartNumber : null;
+      const pb = typeof b.packagePartNumber === "number" ? b.packagePartNumber : null;
+      if (pa !== null && pb !== null && pa !== pb) return pa - pb;
+      if (pa !== null && pb === null) return -1;
+      if (pa === null && pb !== null) return 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true });
+    });
   }, [tasks]);
+
+  const isCollection =
+    packageKind === "collection" ||
+    sortedTasks.some((t) => t.packageKind === "collection" || Boolean(t.packageKey?.startsWith("collection:")));
+  const effectiveSubtype =
+    collectionSubtype ||
+    sortedTasks.find((t) => t.collectionSubtype)?.collectionSubtype ||
+    (isCollection ? "collection" : undefined);
+
+  const packageIconCategory = useMemo(() => {
+    if (!isCollection) return "archives";
+    if (effectiveSubtype === "album") return "music";
+    if (effectiveSubtype === "series" || effectiveSubtype === "playlist") return "videos";
+    if (effectiveSubtype === "gallery") return "pictures";
+    const counts = new Map<string, number>();
+    for (const task of sortedTasks) {
+      const cat = (task.category || "").toLowerCase();
+      if (cat && cat !== "other") counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+    let best = "other";
+    let bestCount = 0;
+    for (const [cat, count] of counts.entries()) {
+      if (count > bestCount) {
+        best = cat;
+        bestCount = count;
+      }
+    }
+    return best;
+  }, [isCollection, effectiveSubtype, sortedTasks]);
 
   const totalParts = sortedTasks.length;
   const selectedInPackage = sortedTasks.filter((t) => selectedIds.includes(t.id));
@@ -190,8 +238,10 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
     t.rawState === "resolving"
   );
   const activeIndex = activeTask ? sortedTasks.indexOf(activeTask) + 1 : 0;
-  const statusDetail = anyNeedsUser
-    ? t("shellExt.pkgVerificationRequired")
+  // The part (or stopped extraction) that waits for the user names what it needs.
+  const needsUserPart = sortedTasks.find((t) => isWaitingForUser(t));
+  const statusDetail = anyNeedsUser && (needsUserPart || !activeTask)
+    ? (needsUserPart ?? sortedTasks.find((t) => t.status === "needs_user") ?? stoppedTask)?.detailedStatus || t("shellExt.pkgVerificationRequired")
     : activeTask
     ? t("shellExt.pkgDownloading", { index: activeIndex, total: totalParts })
     : resolvingTask
@@ -206,11 +256,11 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
     : stoppedTask
     ? stoppedTask.detailedStatus || t("shellExt.pkgExtractionFailed")
     : packageComplete
-    ? t("shellExt.pkgAllPartsCompleted")
+    ? (isCollection ? t("shellExt.pkgAllItemsCompleted", { defaultValue: "All Items Completed" }) : t("shellExt.pkgAllPartsCompleted"))
     : anyPaused
     ? t("shellExt.paused")
     : anyError
-    ? t("shellExt.pkgErrorInPart")
+    ? (isCollection ? t("shellExt.pkgErrorInItem", { defaultValue: "Error in Item" }) : t("shellExt.pkgErrorInPart"))
     : waitingPart?.detailedStatus || t("shellExt.pkgQueued");
   // A failed part stays visible on the collapsed header while its siblings run.
   const headerDetail = failedParts.length && !anyError ? t("shellExt.pkgHeaderWithFailed", { detail: statusDetail, count: failedParts.length }) : statusDetail;
@@ -220,7 +270,8 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
   // conveyed by the progress bar and speed column. Preferring the transfer meant
   // that once part 1 started downloading, every sibling's countdown became
   // invisible unless the package happened to be expanded.
-  const stageCarrier = packageStageCarrier(sortedTasks);
+  const stageCarrier = packageStageCarrier(sortedTasks)
+    ?? (anyPaused ? sortedTasks.find((t) => t.status === "paused" && stopReason(t)) ?? sortedTasks.find((t) => t.status === "paused") : undefined);
   const activeStage = stageCarrier?.stage;
   const activeStageDetail = stageCarrier?.stageDetail;
   const activeStageEnteredAt = stageCarrier?.stageEnteredAt;
@@ -229,7 +280,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
     <div className="dl-pkg">
       {/* ── Package Header Row ────────────────────────────────── */}
       <div
-        className={`dl-row dl-row-pkg group${isAllSelected ? " selected" : ""}${isPartiallySelected ? " partial-selected" : ""}${isPackageFocused ? " focused" : ""}${collapsed ? "" : " open"}`}
+        className={`dl-row dl-row-pkg group${isAllSelected ? " selected" : ""}${isPartiallySelected ? " partial-selected" : ""}${isPackageFocused ? " focused" : ""}${collapsed ? "" : " open"}${(anyNeedsUser || anyError) && sharedHosts(sortedTasks).length ? " host-stopped" : ""}`}
         role="row"
         aria-selected={isAllSelected}
         aria-expanded={!collapsed}
@@ -273,14 +324,18 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                 className={`download-select-trigger${isAllSelected || isPartiallySelected ? " selected" : ""}`}
                 aria-label={isAllSelected ? t("shellExt.deselectItem", { name: packageName }) : t("shellExt.selectItem", { name: packageName })}
                 onClick={handleMasterCheckboxClick}
-                title={isAllSelected ? t("shellExt.deselectAllParts") : t("shellExt.selectAllParts")}
+                title={
+                  isAllSelected
+                    ? (isCollection ? t("shellExt.deselectAllItems", { defaultValue: "Deselect all items" }) : t("shellExt.deselectAllParts"))
+                    : (isCollection ? t("shellExt.selectAllItems", { defaultValue: "Select all items" }) : t("shellExt.selectAllParts"))
+                }
               >
                 {isAllSelected ? (
                   <Icon d={ic.check} size={11} />
                 ) : isPartiallySelected ? (
                   <div style={{ width: "8px", height: "2px", background: "var(--accent-light)", borderRadius: "1px" }} />
                 ) : (
-                   <KindTile category="archives" size={20} />
+                   <KindTile category={packageIconCategory} size={20} />
                 )}
               </button>
             ),
@@ -295,13 +350,17 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                   onDoubleClick={(e) => e.stopPropagation()}
                   className="w-5 h-5 -ml-0.5 rounded flex items-center justify-center shrink-0 transition-colors hover:bg-[var(--surface-08)]"
                   style={{ color: "var(--ink-45)" }}
-                  title={collapsed ? t("shellExt.expandParts") : t("shellExt.collapseParts")}
+                  title={
+                    collapsed
+                      ? (isCollection ? t("shellExt.expandItems", { defaultValue: "Expand items" }) : t("shellExt.expandParts"))
+                      : (isCollection ? t("shellExt.collapseItems", { defaultValue: "Collapse items" }) : t("shellExt.collapseParts"))
+                  }
                   aria-label={collapsed ? t("shellExt.expandItem", { name: packageName }) : t("shellExt.collapseItem", { name: packageName })}
                   aria-expanded={!collapsed}
                 >
                   <Icon d={collapsed ? ic.chevronRight : ic.chevronDown} size={12} />
                 </button>
-                <span className="truncate font-semibold" style={{ fontSize: "12px", lineHeight: 1.25 }} title={t("shellExt.packageNamePartsTitle", { name: packageName, count: totalParts })}>
+                <span className="truncate font-semibold dl-name" style={{ fontSize: "12px", lineHeight: 1.25 }} title={isCollection ? `${packageName} (${totalParts} items)` : t("shellExt.packageNamePartsTitle", { name: packageName, count: totalParts })}>
                   {packageName}
                 </span>
                 <span
@@ -317,16 +376,23 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                     flexShrink: 0,
                   }}
                 >
-                  {t("shellExt.partsCountBadge", { count: totalParts })}
+                  {isCollection
+                    ? effectiveSubtype === "album"
+                      ? t("shellExt.tracksCountBadge", { count: totalParts, defaultValue: "{{count}} Tracks" })
+                      : effectiveSubtype === "series"
+                      ? t("shellExt.episodesCountBadge", { count: totalParts, defaultValue: "{{count}} Episodes" })
+                      : t("shellExt.itemsCountBadge", { count: totalParts, defaultValue: "{{count}} Items" })
+                    : t("shellExt.partsCountBadge", { count: totalParts })}
                 </span>
                 {selectedInPackage.length > 0 && (
                   <span style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
                     ({selectedInPackage.length}/{totalParts})
                   </span>
                 )}
+                <OtherHosts tasks={sortedTasks} />
               </div>
             ),
-            status: sortedTasks.some(task => archiveTarget(task)?.password) ? <ArchivePasswordButton tasks={sortedTasks} /> : (
+            status: sortedTasks.some(task => archiveTarget(task)?.password) ? <ArchivePasswordButton tasks={sortedTasks} /> : !pkgExtracting && innerArchiveOwner(sortedTasks) ? <InnerArchivesButton tasks={sortedTasks} /> : (
               <StatusBadge
                 status={overallStatus as any}
                 rawState={stageCarrier?.rawState ?? waitingPart?.rawState}
@@ -335,6 +401,8 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                 stage={activeStage}
                 stageDetail={activeStageDetail}
                 stageEnteredAt={activeStageEnteredAt}
+                error={(needsUserPart ?? (anyPaused ? stageCarrier : undefined))?.error}
+                pausedReason={anyPaused ? stageCarrier?.pausedReason : undefined}
               />
             ),
             type: <TypeChip type="ARCHIVE" />,
@@ -443,7 +511,7 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
             return (
               <div
                 key={d.id}
-                className={`dl-row-small group${isSelected ? " selected" : ""}${isFocused ? " focused" : ""}`}
+                className={`dl-row-small group${isSelected ? " selected" : ""}${isFocused ? " focused" : ""}${otherHosts(d).length ? " host-stopped" : ""}`}
                 role="row"
                 aria-selected={isSelected}
                 onClick={(e) => {
@@ -491,15 +559,16 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                     name: (
                       <div className="flex items-center gap-1.5 min-w-0" style={{ paddingLeft: "14px" }}>
                         <span
-                          className="truncate font-medium"
+                          className="truncate font-medium dl-name"
                           style={{ fontSize: "11px", lineHeight: 1.25, color: isSelected ? "var(--ink-90)" : "var(--ink-70)", fontFamily: "var(--font-mono)" }}
                           title={d.name}
                         >
                           {d.name}
                         </span>
+                        <OtherHosts tasks={[d]} />
                       </div>
                     ),
-                    status: archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : (
+                    status: archiveTarget(d)?.password ? <ArchivePasswordButton tasks={[d]} /> : innerArchiveOwner([d]) ? <InnerArchivesButton tasks={[d]} /> : (
                       <StatusBadge
                         status={d.status}
                         rawState={d.rawState}
@@ -539,7 +608,9 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                         className="flex items-center gap-1 justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        {d.status === "error" || d.status === "cancelled" ? (
+                        {isWaitingForUser(d) ? (
+                          <NeedsUserActions d={d} btn="w-5 h-5" iconSize={9} onRetry={() => onTaskAction?.(d, "restart")} />
+                        ) : d.status === "error" || d.status === "cancelled" ? (
                           <button
                             type="button"
                             onClick={() => onTaskAction?.(d, "restart")}

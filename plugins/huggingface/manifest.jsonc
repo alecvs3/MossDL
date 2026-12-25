@@ -9,6 +9,7 @@
   },
   "display_name": "Hugging Face",
   "hooks": {
+    "describe": "enumerate",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -19,6 +20,12 @@
   ],
   "id": "huggingface",
   "implementation": "python",
+  "free_download": {
+    "quota": "limited",
+    "asks": [],
+    "note": "3,000 file requests per address in 5 minutes, and a traffic allowance",
+    "source": "https://huggingface.co/docs/hub/rate-limits"
+  },
   "limits": {
     "max_concurrent_items": 4,
     "requests_per_second": 4

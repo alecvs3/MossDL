@@ -1,3 +1,4 @@
+import { setExploreDoor } from "./exploreDoor";
 import React, { lazy, Suspense, useCallback, useState, useEffect, useMemo, useRef } from "react";
 import type { SettingsTarget } from "./types";
 import { useTranslation } from "react-i18next";
@@ -7,6 +8,7 @@ import { hostOfUrl } from "./ui/SiteIcon";
 import { formatBytes } from "../lib/format";
 import { AddUrlWindow } from "./components/AddUrlWindow";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { LowStorageDialog, isLowStorageTask } from "./components/LowStorageDialog";
 import { Icon, ic } from "./icons";
 import { useHotkeys } from "./hooks/useHotkeys";
 import { useTrayCommands } from "./hooks/useTrayCommands";
@@ -25,6 +27,7 @@ import { NowPlayingBar } from "./components/NowPlayingBar";
 import { FigmaRouter } from "./components/FigmaRouter";
 import { desktopMenu } from "./components/desktopMenu";
 import { DeleteConfirmModal } from "./components/DeleteConfirmModal";
+import { ClickPictureDialog } from "./pages/captchas/ClickPicture";
 import { ActionMenu, OVERLAY_ID } from "./ui/ActionMenu";
 import { useFigmaShellState } from "./hooks/useFigmaShellState";
 import { isPausablePart } from "./packageActions";
@@ -37,6 +40,9 @@ const DevLogDrawer = lazy(() =>
 const TourOverlay = lazy(() =>
   import("./tours/TourOverlay").then((m) => ({ default: m.TourOverlay }))
 );
+import { asOneAction, setShowDownloads } from "./duplicateNotice";
+import { DuplicateCleanup, type DuplicateCleanupHandle } from "./components/DuplicateCleanup";
+import { collectPendingChallenges } from "./types";
 import type {
   Download,
   DownloadWithHistory,
@@ -134,6 +140,10 @@ export default function FigmaApp(props: FigmaAppProps) {
     if (target) setSettingsTarget({ ...target, nonce: Date.now() });
     onPageChange("settings");
   };
+  useEffect(() => {
+    setExploreDoor((url) => { setExploreUrl(url); setExploreUrlNonce((n) => n + 1); onPageChange("explore"); });
+    return () => setExploreDoor(null);
+  }, [onPageChange]);
   const [capturedIntake, setCapturedIntake] = useState<{ url: string; batchId: string } | null>(null);
   const autoOpenedBatchesRef = useRef<Set<string>>(new Set());
 
@@ -318,13 +328,15 @@ export default function FigmaApp(props: FigmaAppProps) {
           requestAddUrl();
           return;
         }
-        for (let i = 0; i < links.length; i += 1) {
-          try {
-            await onAddUrl?.(links[i], undefined, undefined, undefined, undefined, undefined, i === links.length - 1);
-          } catch (error) {
-            console.warn("[FigmaApp] clipboard add failed", error);
+        await asOneAction(async () => {
+          for (let i = 0; i < links.length; i += 1) {
+            try {
+              await onAddUrl?.(links[i], undefined, undefined, undefined, undefined, undefined, i === links.length - 1);
+            } catch (error) {
+              console.warn("[FigmaApp] clipboard add failed", error);
+            }
           }
-        }
+        });
       })
       // Without clipboard access the Add window is where a link gets pasted.
       .catch(() => requestAddUrl());
@@ -377,24 +389,14 @@ export default function FigmaApp(props: FigmaAppProps) {
     "dev-logs": () => handleToggleDevLogs(),
   });
 
-  /** Remove all-but-one duplicates from the engine download list. */
-  const handleDeduplicate = () => {
-    const seen = new Map<string, string>(); // key → first id kept
-    for (const d of downloads) {
-      const key = (d as { source_fingerprint?: string }).source_fingerprint || `${d.url}|${d.size}`;
-      if (seen.has(key)) {
-        onRemoveTask?.(d.id);
-      } else {
-        seen.set(key, d.id);
-      }
-    }
-  };
+  const cleanupRef = useRef<DuplicateCleanupHandle>(null);
+  useEffect(() => setShowDownloads((ids) => { onPageChange("downloads"); setSelectedDownloadIds(ids); }), [onPageChange]);
 
   const handleQueueAssets = async (assets: { name: string; url: string; size: number; type: string }[]) => {
     onPageChange("downloads");
-    for (const asset of assets) {
-      await onAddUrl?.(asset.url, undefined, undefined, undefined, asset.name, true);
-    }
+    await asOneAction(async () => {
+      for (const asset of assets) await onAddUrl?.(asset.url, undefined, undefined, undefined, asset.name, true);
+    });
   };
 
   const changeSetting = (tab: SettingsTab, key: string, value: string | boolean) => {
@@ -438,6 +440,31 @@ export default function FigmaApp(props: FigmaAppProps) {
     const selectedSet = new Set(selectedDownloadIds);
     return downloads.map((item) => ({ ...item, selected: selectedSet.has(item.id) }));
   }, [downloads, selectedDownloadIds]);
+
+  const [dismissedLowStorageIds, setDismissedLowStorageIds] = useState<Set<string>>(() => new Set());
+  const lowStorageTasks = useMemo(
+    () => downloads.filter(isLowStorageTask),
+    [downloads]
+  );
+  const visibleLowStorageTasks = useMemo(
+    () => lowStorageTasks.filter((t) => !dismissedLowStorageIds.has(t.id)),
+    [lowStorageTasks, dismissedLowStorageIds]
+  );
+  useEffect(() => {
+    if (dismissedLowStorageIds.size === 0) return;
+    const activeIds = new Set(lowStorageTasks.map((t) => t.id));
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of dismissedLowStorageIds) {
+      if (activeIds.has(id)) next.add(id);
+      else changed = true;
+    }
+    if (changed) setDismissedLowStorageIds(next);
+  }, [lowStorageTasks, dismissedLowStorageIds]);
+
+  // Only the ones that need the user; a check the engine is solving is not one of them.
+  const waitingCaptchas = useMemo(
+    () => collectPendingChallenges(props.captchaPending, downloads).length, [props.captchaPending, downloads]);
 
   // Derive whether a captcha solve is in progress — engine is source of truth
   const solvingCaptcha = useMemo(() => {
@@ -487,7 +514,7 @@ export default function FigmaApp(props: FigmaAppProps) {
             onClearCompleted={requestClearCompleted}
             onAddUrl={requestAddUrl}
             onOpenFolder={onOpenFolder}
-            onDeduplicate={handleDeduplicate}
+            onDeduplicate={() => cleanupRef.current?.ask()}
           />
         </div>
         <div className="flex flex-1 min-h-0 relative">
@@ -495,7 +522,7 @@ export default function FigmaApp(props: FigmaAppProps) {
             <Sidebar
               page={page}
               setPage={onPageChange}
-              captchaCount={(props.captchaPending ?? []).length}
+              captchaCount={waitingCaptchas}
               captureCount={(captureBatches ?? []).filter((b) => b.state === "pending" && !dismissedCaptureBatches.has(b.batch_id)).length}
             />
           </div>
@@ -636,6 +663,31 @@ export default function FigmaApp(props: FigmaAppProps) {
           onCancel={() => setDeletePrompt(null)}
         />
       )}
+      <ClickPictureDialog pending={props.captchaPending} onSolve={props.onCaptchaSolve} onSkip={props.onCaptchaSkip} />
+      <LowStorageDialog
+        tasks={visibleLowStorageTasks}
+        onKeepPaused={() => {
+          setDismissedLowStorageIds((prev) => {
+            const next = new Set(prev);
+            for (const task of visibleLowStorageTasks) next.add(task.id);
+            return next;
+          });
+        }}
+        onOpenFolder={onOpenFolder}
+        onRetry={(ids) => {
+          setDismissedLowStorageIds((prev) => {
+            const next = new Set(prev);
+            for (const id of ids) next.delete(id);
+            return next;
+          });
+          if (ids.length === 1) {
+            const task = downloads.find((d) => d.id === ids[0]);
+            if (task) onTaskAction?.(task, "resume");
+          } else if (ids.length > 1) {
+            onBulkAction?.("resume", ids);
+          }
+        }}
+      />
       <ConfirmDialog
         open={clearPrompt}
         title={finishedCount === 1 ? t("shellExt.clearFinishedTitleOne") : t("shellExt.clearFinishedTitleMany", { count: finishedCount })}
@@ -654,6 +706,7 @@ export default function FigmaApp(props: FigmaAppProps) {
           onClearCompleted?.();
         }}
       />
+      <DuplicateCleanup ref={cleanupRef} onDone={onRefreshEngine} />
       <AddUrlWindow
         open={addWindowOpen || !!capturedIntake}
         onClose={() => {
@@ -688,6 +741,7 @@ export default function FigmaApp(props: FigmaAppProps) {
           mediaSubtitles: props.settings.mediaSubtitles,
           mediaSubtitleLang: props.settings.mediaSubtitleLang,
           mediaEmbedMetadata: props.settings.mediaEmbedMetadata,
+          mediaSkipSponsors: props.settings.mediaSkipSponsors,
           mediaPlaylist: props.settings.mediaPlaylist,
           mediaFfmpegPath: props.settings.mediaFfmpegPath,
           mediaCookiesBrowser: props.settings.mediaCookiesBrowser,

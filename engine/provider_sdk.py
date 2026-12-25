@@ -16,6 +16,7 @@ _SECRET_PARTS = ("authorization", "cookie", "token", "secret", "password", "sign
 PROVIDER_OPERATIONS = {
     "resolve", "enumerate", "extract", "extract_links", "metadata", "authenticate",
     "refresh", "health", "helper",
+    "describe",  # names a link's file by reading a page or an API; see engine/lookup_only.py
 }
 PROVIDER_CAPABILITY_OPERATIONS = {
     "crawl": "enumerate", "decrypter": "extract_links", "media": "metadata",
@@ -83,7 +84,7 @@ def validate_operation_envelope(provider_id: str, operation: str, value: Any,
     if declared is not None and operation not in declared:
         raise ProviderContractError(f"provider operation is not declared: {operation}")
     _walk_forbidden_keys(value)
-    if operation in {"resolve", "enumerate", "extract", "extract_links", "refresh"}:
+    if operation in {"resolve", "enumerate", "extract", "extract_links", "refresh", "describe"}:
         if not isinstance(value, list):
             raise ProviderContractError(f"{operation} result must be a list")
         for item in value:
@@ -113,7 +114,7 @@ def replay_fixture(fixture: dict[str, Any], operation: str, params: dict[str, An
         raise ProviderContractError("fixture must be an object")
     _walk_forbidden_keys(params)
     validate_operation_envelope(provider_id, operation, {}, declared=declared) if operation not in {
-        "resolve", "enumerate", "extract", "extract_links", "refresh"
+        "resolve", "enumerate", "extract", "extract_links", "refresh", "describe"
     } else None
     cases = fixture.get("operations", fixture)
     entry = cases.get(operation) if isinstance(cases, dict) else None

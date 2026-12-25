@@ -8,6 +8,7 @@
   },
   "display_name": "Nova Storage",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },
@@ -16,6 +17,9 @@
   ],
   "id": "nova_storage",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

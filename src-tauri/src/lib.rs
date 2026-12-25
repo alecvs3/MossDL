@@ -1,5 +1,6 @@
 pub use mossdl_control_plane::{cnl, control_plane};
 use mossdl_control_plane::control_plane::events::EventEmitter;
+use mossdl_control_plane::control_plane::bulk::{bulk_handled_ids, merge_bulk};
 use mossdl_control_plane::control_plane::router::{RouteDecision, RustControlPlane};
 use mossdl_control_plane::control_plane::store::RustTaskStore;
 use mossdl_native_host as native_host;
@@ -7,12 +8,13 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{path::BaseDirectory, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
+mod browser_bridge;
 mod rpc_bridge;
 mod shell_open;
 mod tray;
@@ -228,6 +230,16 @@ fn spawn_python_idle_reaper(app: tauri::AppHandle) {
                 if control_plane_has_active_work(&cp) {
                     touch_last_python_rpc();
                     return;
+                }
+                // Work that is not in the database, such as installing a component.
+                let busy = state.current().map(|engine| engine.call("engine_background_work", &json!({}), "idle-check", None));
+                if let Some(Ok((_, reply))) = &busy {
+                    let work = &reply["result"]["work"];
+                    if work.as_array().is_some_and(|work| !work.is_empty()) {
+                        shell_log(&app_check, "DEBUG", "shell", "shell:engine", &format!("Engine kept awake: {work}"), None, None, None, None, None);
+                        touch_last_python_rpc();
+                        return;
+                    }
                 }
                 // Re-verify no RPC raced in while we inspected SQLite.
                 if ACTIVE_PYTHON_RPCS.load(Ordering::Acquire) > 0 || !state.is_running() {
@@ -474,6 +486,10 @@ fn resolve_plugin_dir(
 }
 
 fn start_engine(app: &tauri::AppHandle) -> Result<Arc<EngineProcess>, String> {
+    if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+        // No engine is alive here, so whatever it left active belongs to nobody.
+        cp.engine_stopped(false);
+    }
     let (data_dir, sandboxed) = active_data_dir(app)?;
     if cfg!(debug_assertions) && sandboxed {
         eprintln!("[Engine] Dev isolated data_dir: {}", data_dir.display());
@@ -722,7 +738,25 @@ fn newest_dev_source_mtime(root: &Path) -> Option<SystemTime> {
 
 const DEV_RELOAD_QUIESCE: std::time::Duration = std::time::Duration::from_millis(1500);
 
-fn dev_engine_reload_required(engine: &EngineProcess) -> bool {
+/// Waits while the engine has work that a reload would kill, and says so once per wait.
+fn dev_reload_must_wait(waiting_pid: &AtomicU32, pid: u32, work: Option<String>, log: impl Fn(&str)) -> bool {
+    match work {
+        Some(work) => {
+            if waiting_pid.swap(pid, Ordering::AcqRel) != pid {
+                log(&format!("Engine source changed; reload waits because {work}"));
+            }
+            true
+        }
+        None => {
+            if waiting_pid.swap(0, Ordering::AcqRel) == pid {
+                log("Engine work finished; reloading the changed source now");
+            }
+            false
+        }
+    }
+}
+
+fn dev_engine_reload_required(app: &tauri::AppHandle, engine: &EngineProcess) -> bool {
     if !cfg!(debug_assertions) && std::env::var("TRANSFER_DEV_RELOAD").ok().as_deref() != Some("1") {
         return false;
     }
@@ -758,7 +792,13 @@ fn dev_engine_reload_required(engine: &EngineProcess) -> bool {
         );
         return false;
     }
-    true
+    // Only now, with newer source on disk, is the database asked.
+    static WAITING_PID: AtomicU32 = AtomicU32::new(0);
+    let work = app.try_state::<Arc<RustControlPlane>>().and_then(|cp| cp.engine_work());
+    !dev_reload_must_wait(&WAITING_PID, engine.pid(), work, |message| {
+        eprintln!("[DEV_RELOAD] {message}");
+        shell_log(app, "INFO", "shell", "shell:engine", message, None, None, None, None, None);
+    })
 }
 
 #[tauri::command]
@@ -796,7 +836,9 @@ fn engine_request_sync(
     let mut params = params;
     if method == "clipboard_set_autostart" || method == "app_set_autostart" {
         if let Some(object) = params.as_object_mut() {
-            if !object.contains_key("command") {
+            // Only the shell decides what starts at sign-in, never the caller.
+            object.remove("command");
+            {
                 let appimage = std::env::var_os("APPIMAGE");
                 if let Some(executable) = shell_open::resolve_autostart_executable(
                     appimage.as_deref(),
@@ -830,6 +872,16 @@ fn engine_request_sync(
         }
     }
     let python_running = state.is_running();
+    let native_bulk = match app.try_state::<Arc<RustControlPlane>>() {
+        Some(cp) => cp.bulk_native(&method)?,
+        None => None,
+    };
+    if let Some(done) = &native_bulk {
+        if done["engine_needed"] == false {
+            return Ok(done.clone());
+        }
+        params["handled_ids"] = Value::Array(bulk_handled_ids(done));
+    }
     if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
         match cp.try_handle_native(&method, &params, python_running) {
             Ok(RouteDecision::Handled(val)) => {
@@ -890,7 +942,7 @@ fn engine_request_sync(
     }
     let (engine, _in_flight_guard, spawned_now) = state.get_or_spawn(
         || start_engine(&app),
-        dev_engine_reload_required,
+        |engine| dev_engine_reload_required(&app, engine),
     )?;
     if spawned_now || !is_noisy_poll_method(&method) {
         touch_last_python_rpc();
@@ -926,7 +978,11 @@ fn engine_request_sync(
                 Some(json!({ "method": method, "engine_pid": engine_pid, "uptime_s": engine_uptime_secs, "interaction_id": ix_id, "python_woke": spawned_now })),
                 Some(json!({ "type": "EngineTransportError", "message": err })),
             );
-            state.clear_if_dead(engine_pid);
+            state.clear_if_dead(engine_pid, || {
+                if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+                    cp.engine_stopped(true);
+                }
+            });
             return Err(err);
         }
     };
@@ -979,6 +1035,9 @@ fn engine_request_sync(
         );
     }
     let mut result_val = response.get("result").cloned().unwrap_or(Value::Null);
+    if let Some(done) = &native_bulk {
+        merge_bulk(&mut result_val, done);
+    }
     // Keep live Rust CNL status authoritative in `ui_snapshot.health.cnl` even when Python answers.
     if method == "ui_snapshot" {
         if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
@@ -1626,6 +1685,11 @@ async fn solve_multipart_captcha(
 }
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // Avoid WebKitGTK 2.52 / Mesa 26.2 libgallium DMABUF exit crashes and UI freezes (issue #17).
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     win_shell::suppress_critical_error_dialogs();
     win_shell::leave_install_dir();
     win_dwm::apply_dark_menu_theme(true);
@@ -1694,6 +1758,7 @@ pub fn run() {
                 }
             });
             let rt_handle = tauri::async_runtime::handle().inner().clone();
+            let bridge_data_dir = cp_data_dir.clone();
             let control_plane = Arc::new(RustControlPlane::new_with_runtime(
                 cp_data_dir,
                 emitter,
@@ -1705,7 +1770,8 @@ pub fn run() {
                 &resolve_workspace_root(app.handle()), "transfer-core", name) {
                 control_plane.set_transfer_core(path);
             }
-            let needs_eager_python = control_plane.needs_eager_python();
+            let watches_clipboard = control_plane.watches_clipboard();
+            let needs_eager_python = control_plane.needs_eager_python() || watches_clipboard;
             let initial_settings = control_plane
                 .try_handle_native("ui_settings_get", &json!({}), false)
                 .ok()
@@ -1741,10 +1807,46 @@ pub fn run() {
             let _ = GLOBAL_DEV_LOG.set(control_plane.dev_log());
             install_panic_hook();
             app.manage(control_plane);
+            let bridge_handle = app.handle().clone();
+            let bridge_forward: browser_bridge::ForwardFn = Arc::new(move |conn_id, hello, message, close| {
+                let state = bridge_handle.state::<EngineState>();
+                let req_id = format!("bridge-{conn_id}");
+                let mut params = json!({
+                    "connection_id": conn_id,
+                    "close": close,
+                });
+                if let Some(h) = hello {
+                    params["hello"] = h.clone();
+                }
+                if let Some(m) = message {
+                    params["message"] = m.clone();
+                }
+                if close && !state.is_running() {
+                    return Ok(json!({ "closed": true }));
+                }
+                engine_request_sync(
+                    state,
+                    bridge_handle.clone(),
+                    "browser_bridge_handle".into(),
+                    params,
+                    Some(req_id),
+                    None,
+                )
+            });
+            match browser_bridge::RustBrowserBridge::start(&bridge_data_dir, bridge_forward) {
+                Ok(bridge) => {
+                    eprintln!("[BrowserBridge] Rust bridge listening on 127.0.0.1:{}", bridge.port());
+                    app.manage(bridge);
+                }
+                Err(err) => {
+                    eprintln!("[BrowserBridge] Failed to start Rust bridge: {err}");
+                }
+            }
             spawn_python_idle_reaper(app.handle().clone());
             spawn_resource_monitor(app.handle().clone());
             if needs_eager_python {
-                eprintln!("[ControlPlane] Store not ready — spawning Python engine eagerly for bootstrap/migration");
+                let why = if watches_clipboard { "clipboard watcher is on" } else { "store needs bootstrap/migration" };
+                eprintln!("[ControlPlane] Spawning Python engine at launch: {why}");
                 let boot_handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let state = boot_handle.state::<EngineState>();
@@ -1835,7 +1937,21 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 match (active_data_dir(&handle), browser_host_path(&handle)) {
-                    (Ok((data_dir, sandboxed)), Ok(host)) => {
+                    (Ok((data_dir, sandboxed)), Ok(raw_host)) => {
+                        let appdir = std::env::var_os("APPDIR");
+                        let appimage = std::env::var_os("APPIMAGE");
+                        let host = match shell_open::stage_persistent_native_host(
+                            &raw_host,
+                            &data_dir,
+                            appdir.as_deref(),
+                            appimage.as_deref(),
+                        ) {
+                            Ok(p) => p,
+                            Err(err) => {
+                                eprintln!("[BrowserBridge] Failed to stage native host: {err}");
+                                return;
+                            }
+                        };
                         let root = default_registration_root(&data_dir);
                         if let Err(err) = native_host::install(&root, &host, &[], !sandboxed) {
                             eprintln!("[BrowserBridge] Auto-registration skipped/failed: {err}");
@@ -1911,8 +2027,15 @@ pub fn run() {
                     }
                     cp.dev_log().flush();
                 }
+                if let Some(bridge) = app_handle.try_state::<Arc<browser_bridge::RustBrowserBridge>>() {
+                    bridge.shutdown();
+                }
                 if let Some(state) = app_handle.try_state::<EngineState>() {
                     state.shutdown();
+                }
+                if let Some(cp) = app_handle.try_state::<Arc<RustControlPlane>>() {
+                    cp.clear_on_exit();
+                    cp.dev_log().flush();
                 }
             }
         });
@@ -1954,6 +2077,22 @@ mod tests {
         for active in ["queued", "running", "extracting", "verifying", "cleanup_pending"] {
             assert!(!is_idle_archive_state(active), "expected archive '{active}' to block Python auto-sleep");
         }
+    }
+
+    #[test]
+    fn dev_reload_waits_for_work_and_logs_once_per_wait() {
+        let (waiting, lines) = (AtomicU32::new(0), std::cell::RefCell::new(Vec::new()));
+        let wait = |pid, work: Option<&str>| {
+            dev_reload_must_wait(&waiting, pid, work.map(String::from), |line| lines.borrow_mut().push(line.to_string()))
+        };
+        assert!(!wait(7, None));
+        assert!(lines.borrow().is_empty());
+        assert!(wait(7, Some("download a is downloading")));
+        assert!(wait(7, Some("extraction b is running")));
+        assert_eq!(lines.borrow().len(), 1);
+        assert!(!wait(7, None));
+        assert!(wait(8, Some("download c is resolving")));
+        assert_eq!(lines.borrow().len(), 3);
     }
 
     #[test]

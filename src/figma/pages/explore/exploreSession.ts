@@ -59,6 +59,7 @@ function sanitizeCrawl(raw: unknown): CrawlRecord | null {
     id: rec.id,
     url: rec.url,
     ...(typeof rec.parentId === "string" && rec.parentId ? { parentId: rec.parentId } : {}),
+    ...(typeof rec.sourceUrl === "string" && rec.sourceUrl ? { sourceUrl: rec.sourceUrl } : {}),
     ...(response ? { response } : {}),
     ...(error ? { error } : {}),
     loading: false,

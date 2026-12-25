@@ -3,7 +3,7 @@
 Runs MossDL's REAL engine (`PluginManager` + `orchestrate_explore` with
 Static HTTP -> Clearcote/Patchright -> Camoufox + `HopSession` +
 `RecursiveShortlinkResolver`) across `live_convoluted.json` splits, records
-real HTML + DOM snapshots for GBDT hard-negative retraining, and auto-classifies
+minimized attempt observations for offline diagnostics, and auto-classifies
 every site into:
   - pass_direct / pass_plugin / pass_multipart (routes, not completed downloads)
   - bucket_a_ranking     (a plausible alternative exists, pending review)
@@ -28,7 +28,7 @@ from typing import Any
 from benchmark.explore_corpus.eval_corpus import DEFAULT_LIVE_CONVOLUTED_PATH
 from benchmark.explore_corpus.loader import CorpusEntry, load_corpus
 from benchmark.explore_corpus.plugin_gap import PluginGapAnalyzer, PluginIndexMatcher
-from benchmark.explore_corpus.recorder import SnapshotRecorder
+from benchmark.explore_corpus.attempt_ledger import AttemptLedger, DEFAULT_LEDGER_PATH
 from engine.button_follower import is_file_response
 from engine.explore_intent import creator_shop
 from engine.explore_orchestrator import orchestrate_explore
@@ -70,6 +70,7 @@ class LiveSiteOutcome:
     hop_trace: list[str] = field(default_factory=list)
     gate_host: str = ""
     gate_evidence: str = ""
+    attempt_id: str | None = None
 
 
 def _host_of(url: str) -> str:
@@ -131,11 +132,37 @@ def _is_valid_target_element(
 
 
 def _evaluate_one_site(
+    entry: CorpusEntry, *, recorder: AttemptLedger | None, **kwargs: Any,
+) -> LiveSiteOutcome:
+    """Persist every eligible attempt, including failures before extraction."""
+    if recorder is None or entry.split == "frozen_holdout":
+        return _evaluate_site(entry, **kwargs)
+    attempt_id = recorder.start(entry)
+    observed: list[dict[str, Any]] = []
+    try:
+        result = _evaluate_site(entry, observed=observed, **kwargs)
+    except BaseException as exc:
+        recorder.fail(attempt_id, "runner_error" if isinstance(exc, Exception) else "interrupted")
+        raise
+    result.attempt_id = attempt_id
+    if result.status == "runner_error":
+        recorder.fail(attempt_id, "runner_error")
+    else:
+        try:
+            recorder.finish(attempt_id, result, observed)
+        except Exception:
+            recorder.fail(attempt_id, "capture_error")
+            raise
+        result.snapshot_saved = True
+    return result
+
+
+def _evaluate_site(
     entry: CorpusEntry,
     *,
     plugins: Any,
     plugin_matcher: PluginIndexMatcher,
-    recorder: SnapshotRecorder | None,
+    observed: list[dict[str, Any]] | None = None,
     browser_solver: Any = None,
     use_browser: bool = True,
 ) -> LiveSiteOutcome:
@@ -164,14 +191,8 @@ def _evaluate_one_site(
     elements: list[dict[str, Any]] = list(res.get("elements") or [])
     non_chrome = [e for e in elements if not e.get("is_chrome")]
 
-    # Save offline snapshot for real-data GBDT training (never save frozen_holdout into train dir).
-    snap_saved = False
-    if recorder is not None and entry.split != "frozen_holdout" and elements:
-        try:
-            recorder.save_explore_result(entry, res)
-            snap_saved = True
-        except Exception:
-            snap_saved = False
+    if observed is not None:
+        observed.extend(elements)
 
     gate_host = ""
     gate_evidence = ""
@@ -183,7 +204,7 @@ def _evaluate_one_site(
             expected_terminal_host=entry.expected_terminal_host,
             status="bucket_d_gate", tier_used=tier_used, gated=True, gate_type=gate_type,
             total_elements=len(elements), elapsed_ms=elapsed,
-            detail=str(res.get("terminal_reason") or gate_type)[:160], snapshot_saved=snap_saved,
+            detail=str(res.get("terminal_reason") or gate_type)[:160],
         )
 
     if tier_used.startswith("plugin:") and elements:
@@ -200,7 +221,7 @@ def _evaluate_one_site(
             terminal_host=_host_of(str(elements[0].get("target_url") or entry.url)),
             matched_plugin=prov, plugin_succeeded=True, best_valid_rank=1,
             best_valid_url=str(elements[0].get("target_url") or ""),
-            elapsed_ms=elapsed, detail="tier0_plugin_direct", snapshot_saved=snap_saved,
+            elapsed_ms=elapsed, detail="tier0_plugin_direct",
         )
 
     if not non_chrome:
@@ -212,7 +233,7 @@ def _evaluate_one_site(
             expected_terminal_host=entry.expected_terminal_host,
             status="dead_upstream" if is_dead else "bucket_c_mechanics",
             tier_used=tier_used, total_elements=len(elements), elapsed_ms=elapsed,
-            detail=term_reason[:160] or "zero_non_chrome_elements", snapshot_saved=snap_saved,
+            detail=term_reason[:160] or "zero_non_chrome_elements",
         )
 
     # Identify top-1 and rank of first valid target in DOM.
@@ -240,7 +261,7 @@ def _evaluate_one_site(
             expected_terminal_host=entry.expected_terminal_host, status="bucket_c_mechanics",
             tier_used=tier_used, total_elements=len(elements), top1_url=top1_url,
             top1_score=top1_score, top1_host=top1_host, terminal_host=top1_host,
-            elapsed_ms=elapsed, detail="creator_shop_requires_selection", snapshot_saved=snap_saved,
+            elapsed_ms=elapsed, detail="creator_shop_requires_selection",
         )
     button = (top1.get("tag") == "button" and top1.get("followable")
               and top1.get("method", "GET").upper() == "GET" and not top1.get("is_shortlink"))
@@ -419,7 +440,7 @@ def _evaluate_one_site(
         top1_host=top1_host, resolved_url=resolved_url, terminal_host=terminal_host,
         matched_plugin=matched_plugin, plugin_succeeded=plugin_succeeded,
         best_valid_rank=best_valid_rank, best_valid_url=best_valid_url,
-        elapsed_ms=int((time.monotonic() - t0) * 1000), detail=detail, snapshot_saved=snap_saved,
+        elapsed_ms=int((time.monotonic() - t0) * 1000), detail=detail,
         hop_trace=hop_trace, gate_host=gate_host, gate_evidence=gate_evidence,
     )
 
@@ -430,6 +451,7 @@ def run_live_suite(
     corpus_path: Path = DEFAULT_LIVE_CONVOLUTED_PATH,
     use_browser: bool = True,
     record_snapshots: bool = True,
+    ledger_path: Path = DEFAULT_LEDGER_PATH,
     max_workers: int = 4,
     limit: int | None = None,
     site_ids: set[str] | None = None,
@@ -448,7 +470,9 @@ def run_live_suite(
 
     plugins = PluginRegistry()
     plugin_matcher = PluginIndexMatcher()
-    recorder = SnapshotRecorder() if record_snapshots else None
+    recorder = (AttemptLedger(ledger_path) if record_snapshots and any(
+        entry.split != "frozen_holdout" for entry in entries
+    ) else None)
 
     browser_solver = None
     if use_browser:
@@ -522,7 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Autonomous live Explore evaluation & 4-bucket triager.")
     parser.add_argument("--splits", nargs="+", default=["train", "val"], choices=["train", "val", "frozen_holdout"])
     parser.add_argument("--no-browser", action="store_true", help="Static HTTP only (skip Clearcote/Camoufox).")
-    parser.add_argument("--no-record", action="store_true", help="Do not save snapshots.")
+    parser.add_argument("--no-record", action="store_true", help="Disable attempt recording.")
+    parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_PATH, help="Local attempt SQLite path.")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--out", type=Path, default=None)
@@ -532,6 +557,7 @@ def main(argv: list[str] | None = None) -> int:
         splits=args.splits,
         use_browser=not args.no_browser,
         record_snapshots=not args.no_record,
+        ledger_path=args.ledger,
         max_workers=args.workers,
         limit=args.limit,
     )

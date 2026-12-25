@@ -11,14 +11,35 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_ARIA2_HOST: &str = "127.0.0.1";
 pub const DEFAULT_ARIA2_PORT: u16 = 6800;
 const MAX_HTTP_BYTES: usize = 256 * 1024;
+const MAX_CLIENTS: usize = 16;
+/// For the whole request, so a client that trickles bytes cannot keep its place.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+
+type SharedStore = Arc<Mutex<Option<RustTaskStore>>>;
+
+/// Holds one of the `MAX_CLIENTS` places until the client is done.
+struct ClientSlot(Arc<AtomicUsize>);
+
+impl ClientSlot {
+    fn take(active: &Arc<AtomicUsize>) -> Option<Self> {
+        let slot = Self(Arc::clone(active));
+        (active.fetch_add(1, Ordering::AcqRel) < MAX_CLIENTS).then_some(slot)
+    }
+}
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Clone)]
 pub struct Aria2Config {
@@ -107,22 +128,33 @@ impl Aria2Server {
         let handle = std::thread::Builder::new()
             .name("aria2-rpc-server".into())
             .spawn(move || {
-                let mut cached_store: Option<RustTaskStore> = None;
+                let store: SharedStore = Arc::default();
+                let active = Arc::new(AtomicUsize::new(0));
                 while !stop_clone.load(Ordering::Acquire) {
                     match listener.accept() {
-                        Ok((stream, peer)) => {
+                        Ok((mut stream, peer)) => {
                             if stop_clone.load(Ordering::Acquire) {
                                 break;
                             }
-                            let _ = handle_connection(
-                                stream,
-                                &peer.ip().to_string(),
-                                &db_path,
-                                &mut cached_store,
-                                &secret,
-                                allow_origin_all,
-                                &limiter,
-                            );
+                            let Some(slot) = ClientSlot::take(&active) else {
+                                eprintln!("[Aria2] refused a client: {MAX_CLIENTS} are already connected");
+                                let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+                                let _ = write_http(&mut stream, "503 Service Unavailable", "{}", allow_origin_all);
+                                continue;
+                            };
+                            let (db_path, store, secret, limiter) =
+                                (db_path.clone(), Arc::clone(&store), secret.clone(), Arc::clone(&limiter));
+                            let spawned = std::thread::Builder::new().name("aria2-rpc-client".into()).spawn(move || {
+                                let _slot = slot;
+                                let peer_ip = peer.ip().to_string();
+                                // An error here only means that the client went away.
+                                let _ = handle_connection(
+                                    stream, &peer_ip, &db_path, &store, &secret, allow_origin_all, &limiter,
+                                );
+                            });
+                            if let Err(error) = spawned {
+                                eprintln!("[Aria2] could not serve a client: {error}");
+                            }
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(_) => break,
@@ -180,23 +212,44 @@ impl Drop for Aria2Server {
     }
 }
 
+/// Whether a web page sent this. Pages cannot read our replies without CORS, but their
+/// wrong tokens would still lock out the real clients on this computer.
+fn sent_by_web_page(headers: &str) -> bool {
+    headers.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            let origin = value.trim().to_ascii_lowercase();
+            name.trim().eq_ignore_ascii_case("origin")
+                && (origin == "null" || origin.starts_with("http://") || origin.starts_with("https://"))
+        })
+    })
+}
+
+fn read_before(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> std::io::Result<usize> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    stream.set_read_timeout(Some(left))?;
+    stream.read(buf)
+}
+
 fn handle_connection(
     mut stream: TcpStream,
     peer_ip: &str,
     db_path: &PathBuf,
-    cached_store: &mut Option<RustTaskStore>,
+    shared_store: &SharedStore,
     secret: &str,
     allow_origin_all: bool,
     limiter: &AuthLimiter,
 ) -> std::io::Result<()> {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let deadline = Instant::now() + REQUEST_DEADLINE;
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
 
     let mut buf = vec![0u8; MAX_HTTP_BYTES];
     let mut total = 0usize;
     let header_end = loop {
-        let n = stream.read(&mut buf[total..])?;
+        let n = read_before(&mut stream, &mut buf[total..], deadline)?;
         if n == 0 {
             return Ok(());
         }
@@ -215,6 +268,10 @@ fn handle_connection(
     let verb = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
 
+    if !allow_origin_all && sent_by_web_page(&header_str) {
+        eprintln!("[Aria2] refused a web page: browser access is off");
+        return write_http(&mut stream, "403 Forbidden", r#"{"error":"browser access is off"}"#, false);
+    }
     if verb == "OPTIONS" {
         return write_http(&mut stream, "204 No Content", "", allow_origin_all);
     }
@@ -232,11 +289,11 @@ fn handle_connection(
             k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
         })
         .unwrap_or(0);
-    if header_end + content_len > MAX_HTTP_BYTES {
+    if header_end.saturating_add(content_len) > MAX_HTTP_BYTES {
         return write_http(&mut stream, "413 Payload Too Large", "{}", allow_origin_all);
     }
     while total < header_end + content_len {
-        let n = stream.read(&mut buf[total..header_end + content_len])?;
+        let n = read_before(&mut stream, &mut buf[total..header_end + content_len], deadline)?;
         if n == 0 {
             break;
         }
@@ -252,7 +309,8 @@ fn handle_connection(
         }
     };
 
-    let tasks = if let Some(ref store) = cached_store {
+    let mut cached_store = shared_store.lock().unwrap_or_else(|p| p.into_inner());
+    let tasks = if let Some(ref store) = *cached_store {
         store.list_tasks().unwrap_or_default()
     } else if let Ok(store) = RustTaskStore::open(db_path) {
         match store.list_tasks() {
@@ -265,6 +323,7 @@ fn handle_connection(
     } else {
         Vec::new()
     };
+    drop(cached_store);
 
     let (status_line, response_val) = match parsed {
         Value::Array(items) => {
@@ -349,6 +408,41 @@ mod tests {
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn slow_clients_and_web_pages_do_not_shut_out_real_clients() {
+        let tmp = std::env::temp_dir().join(format!("mossdl_aria2_slow_{}.sqlite3", std::process::id()));
+        let server = Aria2Server::new(tmp);
+        let secret = "super-secret-token-123456".to_string();
+        let config = Aria2Config { host: DEFAULT_ARIA2_HOST.into(), port: 0, secret: secret.clone(), allow_origin_all: false };
+        let port = server.start(config).unwrap()["port"].as_u64().unwrap() as u16;
+        let request = |headers: &str, token: &str| {
+            let body = format!(r#"{{"id":"1","method":"aria2.getVersion","params":["token:{token}"]}}"#);
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(stream, "POST /jsonrpc HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            reply
+        };
+
+        let _stalled: Vec<_> = (0..4)
+            .map(|_| {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                stream.write_all(b"POST /jsonrpc HTTP/1.1\r\n").unwrap();
+                stream
+            })
+            .collect();
+        for origin in ["https://example.com", "http://127.0.0.1:8080", "null"] {
+            for _ in 0..5 {
+                assert!(request(&format!("Origin: {origin}\r\n"), "wrong").contains("403 Forbidden"));
+            }
+        }
+        let started = Instant::now();
+        assert!(request("", &secret).contains("1.37.0"));
+        assert!(request("Origin: chrome-extension://abc\r\n", &secret).contains("1.37.0"));
+        assert!(started.elapsed() < Duration::from_secs(2), "waited for a stalled client");
+        server.stop();
     }
 
     #[test]

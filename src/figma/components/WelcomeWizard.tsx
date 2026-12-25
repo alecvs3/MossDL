@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { applyLanguage } from "../../i18n";
+import { DownloadFolderSetup } from "./DownloadFolderSetup";
 import { MediaSetup } from "./MediaSetup";
 import { LanguagePicker } from "./LanguagePicker";
 import {
@@ -97,6 +98,10 @@ export interface WelcomeWizardProps {
   currentAdblockLists?: boolean;
   currentAutoSolve?: boolean;
   onSaveAutoSolve?: (enabled: boolean) => Promise<void>;
+  downloadFolder?: string;
+  onPickDirectory?: () => Promise<string | null>;
+  /** Saves the main download folder; rejects when it could not be saved. */
+  onSaveDownloadFolder?: (folder: string) => Promise<void>;
   onSettingChange?: (tab: "appearance" | "network", key: string, value: string | boolean) => void;
   currentTheme?: string;
   currentLanguage?: string;
@@ -121,6 +126,9 @@ export function WelcomeWizard({
   currentAdblockLists = true,
   currentAutoSolve,
   onSaveAutoSolve,
+  downloadFolder = "",
+  onPickDirectory,
+  onSaveDownloadFolder,
   onSettingChange,
   currentTheme = "midnight",
   currentLanguage = "auto",
@@ -141,6 +149,8 @@ export function WelcomeWizard({
   const [autoSolve, setAutoSolve] = useState(currentAutoSolve ?? true);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [sandboxFolder, setSandboxFolder] = useState<string | null>(null);
   const [adblockLists, setAdblockLists] = useState(currentAdblockLists);
   const [clearcoteSelected, setClearcoteSelected] = useState(true);
   const [camoufoxSelected, setCamoufoxSelected] = useState(true);
@@ -191,6 +201,7 @@ export function WelcomeWizard({
   }, { skipCacheSync: sandboxMode });
 
   const anyInstalling = starting || batch.running;
+  const locked = saving || folderBusy;
   const checkingBrowsers = (!clearcote && !clearcoteError) || (!camoufox && !camoufoxError);
   const targets: Array<"clearcote" | "camoufox"> = [];
   if (clearcoteSelected && clearcote && !clearcote.installed) targets.push("clearcote");
@@ -219,7 +230,7 @@ export function WelcomeWizard({
   const current = steps[stepIndex];
 
   async function finish() {
-    if (saving) return;
+    if (locked) return;
     if (!sandboxMode && onSaveAutoSolve && currentAutoSolve !== autoSolve) {
       setSaving(true);
       setSaveError(false);
@@ -261,7 +272,7 @@ export function WelcomeWizard({
 
   return (
     <dialog ref={dialogRef} className="modal-panel setup-wizard" aria-modal="true" aria-labelledby="setup-title"
-      onCancel={(event) => { event.preventDefault(); if (!saving && !anyInstalling) void finish(); }}>
+      onCancel={(event) => { event.preventDefault(); if (!locked && !anyInstalling) void finish(); }}>
       <header className="setup-header">
         <span className="setup-icon" aria-hidden="true"><Icon d={current.icon} size={18} /></span>
         <div className="setup-title">
@@ -269,7 +280,7 @@ export function WelcomeWizard({
           <p>{current.description}</p>
         </div>
         <LanguagePicker variant="compact" value={selectedLanguage} onChange={selectLanguage} />
-        <button type="button" className="dlg-close" disabled={saving || anyInstalling} onClick={() => void finish()} aria-label={t("wizard.closeAria")}>
+        <button type="button" className="dlg-close" disabled={locked || anyInstalling} onClick={() => void finish()} aria-label={t("wizard.closeAria")}>
           <Icon d={ic.close} size={13} />
         </button>
       </header>
@@ -277,7 +288,7 @@ export function WelcomeWizard({
       <nav className="setup-steps" aria-label={t("wizard.stepsAria")}>
         {steps.map((item, index) => (
           <button key={item.id} type="button" aria-current={step === item.id ? "step" : undefined}
-            data-completed={index < stepIndex || undefined} disabled={saving || (anyInstalling && item.id !== "solver")}
+            data-completed={index < stepIndex || undefined} disabled={locked || (anyInstalling && item.id !== "solver")}
             onClick={() => setStep(item.id)}>
             <span>{index + 1}</span> {item.label}
           </button>
@@ -300,6 +311,11 @@ export function WelcomeWizard({
 
         {step === "protection" && (
           <>
+            {onPickDirectory && onSaveDownloadFolder && (
+              <DownloadFolderSetup folder={sandboxFolder ?? downloadFolder} busy={folderBusy} onBusyChange={setFolderBusy}
+                onPick={onPickDirectory}
+                onSave={sandboxMode ? async (folder) => setSandboxFolder(folder) : onSaveDownloadFolder} />
+            )}
             <section className="setup-card setup-option">
               <div>
                 <h3>{t("captchaSetup.title")}</h3>
@@ -486,7 +502,7 @@ export function WelcomeWizard({
               onClick={() => void finish()}>{t("wizard.footer.finish")}</button>
           </>
         ) : (
-          <button type="button" className="btn-accent ui-primary"
+          <button type="button" className="btn-accent ui-primary" disabled={folderBusy}
             onClick={() => setStep(steps[stepIndex + 1].id)}>
             {t("common.next")} <Icon d={ic.chevronRight} size={13} />
           </button>

@@ -8,6 +8,8 @@
   },
   "display_name": "Rootz",
   "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
   },
@@ -17,6 +19,11 @@
   ],
   "id": "rootz",
   "implementation": "python",
+  "free_download": {
+    "quota": "limited",
+    "note": "One new link every 2 minutes; only Premium has no waiting between downloads",
+    "source": "https://www.rootz.so/pricing and a live check on 2026-12-22"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

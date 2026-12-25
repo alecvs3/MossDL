@@ -69,7 +69,7 @@ STAGE_TRANSITIONS: dict[str, set[str]] = {
                             "archive_cleanup", "archive_failed", "archive_needs_user", "completed", "failed"},
     "unraring_pending": {"unraring_extracting", "archive_cleanup", "archive_failed", "archive_needs_user",
                          "completed", "failed"},
-    "unraring_extracting": {"verifying_integrity", "archive_cleanup", "archive_failed", "archive_needs_user",
+    "unraring_extracting": {"unraring_pending", "verifying_integrity", "archive_cleanup", "archive_failed", "archive_needs_user",
                             "completed", "failed"},
     "archive_cleanup": {"archive_failed", "completed", "failed"},
     # ``archive_cleanup`` belongs here for the same reason as the other archive

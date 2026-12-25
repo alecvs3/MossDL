@@ -11,10 +11,22 @@ export interface MultiPartInfo {
   ext: string;
 }
 
+export type PackageKind = "archive" | "collection";
+export type CollectionSubtype =
+  | "album"
+  | "playlist"
+  | "series"
+  | "gallery"
+  | "folder"
+  | "feed"
+  | "collection";
+
 export interface MultiPartPackage<T> {
   key: string;
   name: string;
   provider: string;
+  kind: PackageKind;
+  subtype?: CollectionSubtype;
   items: T[];
 }
 
@@ -141,18 +153,44 @@ export function getMultiPartFolder(rawNameOrUrl: string): string | null {
   return sanitizePackageFolderName(pkgName);
 }
 
+const COLLECTION_SUBTYPES = new Set<CollectionSubtype>([
+  "album",
+  "playlist",
+  "series",
+  "gallery",
+  "folder",
+  "feed",
+  "collection",
+]);
+
+function parseCollectionKeyMeta(rawKey: string): { subtype: CollectionSubtype; fallbackTitle: string } | null {
+  const key = rawKey.trim();
+  if (!key.toLowerCase().startsWith("collection:")) return null;
+  const body = key.slice("collection:".length);
+  const parts = body.split(":");
+  if (
+    parts.length >= 3 &&
+    COLLECTION_SUBTYPES.has(parts[0].toLowerCase() as CollectionSubtype) &&
+    /^[0-9a-f]{8}$/i.test(parts[1])
+  ) {
+    const subtype = parts[0].toLowerCase() as CollectionSubtype;
+    const slug = parts.slice(2).join(":");
+    return { subtype, fallbackTitle: slug.replace(/[-_]+/g, " ").trim() || "Collection" };
+  }
+  const sepIdx = body.indexOf("::");
+  if (sepIdx >= 0) {
+    const artist = body.slice(0, sepIdx).trim();
+    const album = body.slice(sepIdx + 2).trim();
+    if (artist && album) return { subtype: "album", fallbackTitle: `${artist} — ${album}` };
+    return { subtype: "album", fallbackTitle: album || artist || "Album" };
+  }
+  return { subtype: "collection", fallbackTitle: body.replace(/[._-]+/g, " ").trim() || "Collection" };
+}
+
 function packageKeyDisplayBase(rawKey: string, destinations: Array<string | undefined>): string {
-  let body = rawKey.trim();
-  if (body.startsWith("collection:")) {
-    body = body.slice("collection:".length);
-    const sepIdx = body.indexOf("::");
-    if (sepIdx >= 0) {
-      const artist = body.slice(0, sepIdx).trim();
-      const album = body.slice(sepIdx + 2).trim();
-      if (artist && album) return `${artist} — ${album}`;
-      body = album || artist;
-    }
-  } else {
+  const parsedCol = parseCollectionKeyMeta(rawKey);
+  let body = parsedCol ? parsedCol.fallbackTitle : rawKey.trim();
+  if (!parsedCol) {
     const colonIdx = body.indexOf(":");
     if (colonIdx > 0 && !/^[A-Za-z]:[/\\]/.test(body)) {
       body = body.slice(colonIdx + 1);
@@ -183,6 +221,9 @@ export function partitionMultiPartItems<T extends {
   provider?: string;
   destination?: string;
   packageKey?: string | null;
+  packageName?: string | null;
+  packageKind?: PackageKind | null;
+  collectionSubtype?: CollectionSubtype | null;
   packagePartNumber?: number | null;
 }>(
   items: T[],
@@ -195,6 +236,8 @@ export function partitionMultiPartItems<T extends {
     provider: string;
     baseName: string;
     explicitKey: boolean;
+    kind: PackageKind;
+    subtype?: CollectionSubtype;
     rawBases: Set<string>;
     items: T[];
   }>();
@@ -207,9 +250,27 @@ export function partitionMultiPartItems<T extends {
       const prov = detectProvider(item.url || "", item.provider);
       const pkgKey = `pkg::${explicitPkg}`;
       const existing = packageBuckets.get(pkgKey);
-      const baseName = existing?.baseName || (multi ? normalizePackageName(multi.base) : packageKeyDisplayBase(explicitPkg, [item.destination]));
-      const bucket = existing || { provider: prov, baseName, explicitKey: true, rawBases: new Set<string>(), items: [] };
-      if (multi) bucket.rawBases.add(multi.base.toLowerCase());
+      const colMeta = parseCollectionKeyMeta(explicitPkg);
+      const isCol = item.packageKind === "collection" || colMeta !== null;
+      const explicitName = (item.packageName || "").trim();
+      const baseName =
+        existing?.baseName ||
+        explicitName ||
+        (multi && !isCol ? normalizePackageName(multi.base) : packageKeyDisplayBase(explicitPkg, [item.destination]));
+      const subtype = existing?.subtype || item.collectionSubtype || colMeta?.subtype;
+      const bucket = existing || {
+        provider: prov,
+        baseName,
+        explicitKey: true,
+        kind: isCol ? "collection" : "archive",
+        subtype: isCol ? subtype || "collection" : undefined,
+        rawBases: new Set<string>(),
+        items: [],
+      };
+      if (explicitName && (!existing || existing.baseName === colMeta?.fallbackTitle)) {
+        bucket.baseName = explicitName;
+      }
+      if (multi && !isCol) bucket.rawBases.add(multi.base.toLowerCase());
       bucket.rawBases.add(baseName.toLowerCase());
       bucket.items.push(item);
       packageBuckets.set(pkgKey, bucket);
@@ -217,7 +278,14 @@ export function partitionMultiPartItems<T extends {
       const prov = detectProvider(item.url || "", item.provider);
       const pkgName = normalizePackageName(multi.base);
       const pkgKey = `${prov}::${pkgName.toLowerCase()}`;
-      const bucket = packageBuckets.get(pkgKey) || { provider: prov, baseName: pkgName, explicitKey: false, rawBases: new Set<string>(), items: [] };
+      const bucket = packageBuckets.get(pkgKey) || {
+        provider: prov,
+        baseName: pkgName,
+        explicitKey: false,
+        kind: "archive" as PackageKind,
+        rawBases: new Set<string>(),
+        items: [],
+      };
       bucket.rawBases.add(multi.base.toLowerCase());
       bucket.rawBases.add(pkgName.toLowerCase());
       bucket.items.push(item);
@@ -231,7 +299,10 @@ export function partitionMultiPartItems<T extends {
   const packageMeta: Array<{ pkg: MultiPartPackage<T>; rawBases: Set<string>; folderPaths: Set<string> }> = [];
   for (const [pkgKey, bucket] of packageBuckets.entries()) {
     if (bucket.items.length > 1) {
-      if (bucket.explicitKey) {
+      const persistedName = bucket.items.map((i) => (i.packageName || "").trim()).find(Boolean);
+      if (persistedName) {
+        bucket.baseName = persistedName;
+      } else if (bucket.explicitKey) {
         const refreshedBase = packageKeyDisplayBase(
           pkgKey.slice("pkg::".length),
           bucket.items.map((i) => i.destination)
@@ -239,7 +310,7 @@ export function partitionMultiPartItems<T extends {
         if (refreshedBase) bucket.baseName = refreshedBase;
       }
       const partNames = bucket.items.map((i) => i.name);
-      const cleanName = bucket.explicitKey && pkgKey.startsWith("pkg::collection:")
+      const cleanName = bucket.kind === "collection"
         ? bucket.baseName
         : bestPackageTitle(partNames, bucket.baseName);
       const orderedItems = bucket.items.some((i) => typeof i.packagePartNumber === "number")
@@ -249,6 +320,8 @@ export function partitionMultiPartItems<T extends {
         key: pkgKey,
         name: cleanName,
         provider: bucket.provider,
+        kind: bucket.kind,
+        subtype: bucket.subtype,
         items: orderedItems,
       };
       const expectedFolder = sanitizePackageFolderName(bucket.baseName).toLowerCase();
@@ -279,6 +352,8 @@ export function partitionMultiPartItems<T extends {
     const itemDest = (item.destination || "").replace(/[/\\]+$/, "").toLowerCase();
     const matched = packageMeta.find(({ pkg, rawBases, folderPaths }) => {
       if (itemDest && folderPaths.has(itemDest)) return true;
+      // Never fold unrelated standalone files into a collection by filename prefix alone.
+      if (pkg.kind === "collection") return false;
       if (pkg.provider !== prov) return false;
       for (const base of rawBases) {
         if (!base) continue;

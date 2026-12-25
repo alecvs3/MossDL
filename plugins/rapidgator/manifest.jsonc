@@ -1,0 +1,43 @@
+{
+  "category": "file-host",
+  "schema_version": 1,
+  "roles": [
+    "resolver"
+  ],
+  "id": "rapidgator",
+  "version": "1.1.0",
+  "display_name": "Rapidgator",
+  "hosts": [
+    "rapidgator.net",
+    "rg.to"
+  ],
+  "match": {
+    "schemes": [
+      "https",
+      "http"
+    ],
+    "path_regex": "^/file/"
+  },
+  "capabilities": {
+    "http": true,
+    "folders": false,
+    "refresh": true,
+    "ranges": false
+  },
+  "free_download": {
+    "quota": "limited",
+    "asks": ["captcha", "wait"],
+    "note": "Hourly and daily free limits, one file about every 2 hours; 2 minutes and Turnstile for each",
+    "source": "engine/providers/rapidgator.py"
+  },
+  "limits": {
+    "max_concurrent_items": 1,
+    "requests_per_second": 2,
+    "call_seconds": 260
+  },
+  "hooks": {
+    "enumerate": "enumerate",
+    "resolve": "resolve",
+    "refresh": "refresh"
+  }
+}

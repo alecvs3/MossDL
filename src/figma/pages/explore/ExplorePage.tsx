@@ -1,13 +1,15 @@
 // Explore: one place for everything that finds downloads — pages you explore,
 // links you paste, and what the browser extension captures — shown as one
 // sortable tree. Replaces the separate Grabber and Capture pages.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { CaptureBatch, CaptureCandidate, CaptureImportResult, ExploreAuthPayload, LinkGrabberEntry, MediaPlan, Task } from "../../../api";
+import type { CaptureBatch, CaptureCandidate, CaptureImportResult, ExploreAuthPayload, LinkGrabberEntry, LinkProbeOutcome, MediaPlan, Task } from "../../../api";
 import { ExploreVerification } from "./ExploreVerification";
+import { PageWindowDialog } from "./PageWindowDialog";
+import { pageResult, pageToShow, type PageToShow } from "./pageToShow";
 import { ExploreAuthPopover } from "./ExploreAuthPopover";
 import MediaCaptureOverlay, { isEligibleMediaCandidate } from "../../../components/MediaCaptureOverlay";
-import { extractLinks, openPath } from "../../../api";
+import { extractLinks, openPath, previewArchiveLinks, probeExploreLinks } from "../../../api";
 import { loadRecentUrls, rememberUrl } from "./recentUrls";
 import type { DownloadWithHistory } from "../../types";
 import { formatBytes } from "../../../lib/format";
@@ -21,15 +23,24 @@ import { toast, toastUndo } from "../../ui/Toasts";
 import { copyText } from "../../ui/copyText";
 import { buildTree, siteOf, walk, type ExploreNode } from "./exploreModel";
 import {
-  applySearch, buildRowOffsets, checkState, clearSearchOpen, computeRowWindow, facetCounts, filesUnder, filtering, followablesUnder, initialView, isDownloadable, isFollowableTarget, isOpen, openKey, selectedFiles, selectedFollowables, setChecked, summarize, visibleRows,
+  applySearch, bestTargetsUnder, buildRowOffsets, checkState, clearSearchOpen, computeRowWindow, facetCounts, filesUnder, filtering, followablesUnder, hiddenBest, initialView, isDownloadable, isFollowableTarget, isOpen, openKey, selectedFiles, selectedFollowables, setChecked, summarize, searchCounts, visibleRows,
   type CheckState, type SortKey, type ViewState,
 } from "./exploreView";
 import { exploreMenu, type MenuActions } from "./exploreMenus";
+import { exploreArchive, exploreArchiveName } from "./explorePreview";
+import { ArchivePreviewDialog, type PreviewRequest } from "../../components/ArchivePreviewDialog";
+import { clearedIds, liveFacets, viewForAddress, withoutCleared } from "./exploreClear";
 import { useExploreData } from "./useExploreData";
+import { useFileDetails } from "./useFileDetails";
+import { refusingWhy } from "./exploreRefusing";
+import { useRefusingHosts } from "./useRefusingHosts";
 import { ExploreRow } from "./ExploreRow";
+import { reasonText } from "./exploreAsks";
 import { ExploreFilters } from "./ExploreFilters";
 import { ExploreSearchBar } from "./ExploreSearchBar";
 import { useExploreKeys } from "./useExploreKeys";
+import { isFileName } from "../../../lib/fileKinds";
+import { MAX_REQUEST, useExploreRequest } from "./useExploreRequest";
 import { useFreshRows } from "./useFreshRows";
 import { useExploreDownload, type DownloadDeps } from "./useExploreDownload";
 import "./explore.css";
@@ -48,13 +59,11 @@ export interface ExplorePageProps extends DownloadDeps {
   onMediaImport?: (candidate: CaptureCandidate, url: string) => Promise<CaptureImportResult | Task>;
 }
 
-const DOWNLOADABLE_FILE_EXT = /\.(?:zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|dmg|exe|msi|apk|deb|rpm|appimage|bin|cab|mp4|mkv|webm|avi|mov|m4v|flv|wmv|ts|m3u8|mp3|flac|wav|ogg|m4a|aac|opus|png|jpe?g|gif|webp|avif|bmp|svg|ico|tiff?|pdf|epub|mobi|cbz|cbr|docx?|xlsx?|pptx?|csv|txt|rtf|torrent|jar|whl|nupkg|pak|vpk|wad|rom|nsp|xci|cia|nds|gba|chd|pkg|r\d{2}|z\d{2}|001)$/i;
-
 /** A direct file or file-host link rather than a web page: excludes .html/.php/.aspx/versioned slugs. */
 const looksLikeFile = (url: string) => {
   let path = "";
   try { path = new URL(url).pathname; } catch { return false; }
-  return DOWNLOADABLE_FILE_EXT.test(path) || detectProvider(url) !== "direct";
+  return isFileName(path) || detectProvider(url) !== "direct";
 };
 
 const EMPTY_SET = new Set<string>();
@@ -65,27 +74,40 @@ export function ExplorePage(props: ExplorePageProps) {
   const { t } = useTranslation();
   const { downloads, captureBatches, linkEntries, defaultSavePath } = props;
   const data = useExploreData();
+  const { details: fileDetails, lookUp } = useFileDetails();
   const columns = useColumnLayout(EXPLORE_COLUMNS_KEY, EXPLORE_COLUMNS);
   const [baseView, setView] = useState<ViewState>(initialView);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const [url, setUrl] = useState(props.initialUrl ?? "");
+  const wanted = useExploreRequest(props.isActive ?? true);
   const [useBrowser, setUseBrowser] = useState(false);
   const [auth, setAuth] = useState<ExploreAuthPayload>({ username: "", password: "", cookies: "", save_for_domain: false, use_saved: true });
   const [camoufoxInstalled, setCamoufoxInstalled] = useState<boolean>(() => Boolean(getCachedCamoufoxStatus()?.installed));
   const retryUrlRef = useRef<string | null>(null);
   const [showFilters, setShowFilters] = useState(true);
+  const [probeMap, setProbeMap] = useState<Record<string, LinkProbeOutcome>>({});
+  const [probingLinks, setProbingLinks] = useState(false);
+  const [previewing, setPreviewing] = useState<PreviewRequest | null>(null);
   const [mediaFor, setMediaFor] = useState<CaptureCandidate | null>(null);
+  const [shownPage, setShownPage] = useState<PageToShow | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[]; label: string } | null>(null);
   const urlRef = useRef<HTMLInputElement | null>(null);
   const queryRef = useRef<HTMLInputElement | null>(null);
 
-  const tree = useMemo(() => buildTree({
+  const fullTree = useMemo(() => buildTree({
     crawls: data.crawls, progress: data.progress, resolutions: data.resolutions, resolveErrors: data.resolveErrors, resolving: data.resolving,
-    terminalNodes: data.terminalNodes, batches: captureBatches, entries: linkEntries,
-  }), [data.crawls, data.progress, data.resolutions, data.resolveErrors, data.resolving, data.terminalNodes, captureBatches, linkEntries]);
+    terminalNodes: data.terminalNodes, fileDetails, batches: captureBatches, entries: linkEntries,
+  }), [data.crawls, data.progress, data.resolutions, data.resolveErrors, data.resolving, data.terminalNodes, fileDetails, captureBatches, linkEntries]);
+  useEffect(() => lookUp(fullTree, data.crawls), [lookUp, fullTree, data.crawls]);
+  const { size, groupBy, showLow, sort, open, removed } = baseView;
+  // Everything below works on what is not cleared; only exploring a page again looks behind it.
+  const tree = useMemo(() => withoutCleared(fullTree, removed), [fullTree, removed]);
+  const counts = useMemo(() => facetCounts(tree, { removed, showLow, groupBy }), [tree, removed, showLow, groupBy]);
+  const { kind, hosts } = useMemo(() => liveFacets({ kind: baseView.kind, hosts: baseView.hosts }, counts), [baseView.kind, baseView.hosts, counts]);
   const fresh = useFreshRows(tree);
+  const refusing = useRefusingHosts(tree, downloads, props.isActive ?? true);
   // "In Downloads" is the engine's task list, not a flag we keep ourselves.
   const queuedByUrl = useMemo(() => {
     const map = new Map<string, typeof downloads>();
@@ -108,7 +130,13 @@ export function ExplorePage(props: ExplorePageProps) {
     }
     return true;
   }, [queuedByUrl, importedCaptures]);
-  const queryLower = baseView.query.toLowerCase();
+  // The box shows each key at once; the tree is searched when React has time.
+  const query = useDeferredValue(baseView.query);
+  const unsearched = useMemo<ViewState>(
+    () => ({ kind, hosts, size, groupBy, showLow, sort, open, removed, query: "" }),
+    [kind, hosts, size, groupBy, showLow, sort, open, removed],
+  );
+  const queryLower = query.toLowerCase();
   const needsSelectedProbe = queryLower.includes("is:selected");
   const needsQueuedProbe = queryLower.includes("is:queued");
   const needsFreshProbe = queryLower.includes("is:new");
@@ -116,7 +144,8 @@ export function ExplorePage(props: ExplorePageProps) {
   const probeQueued = needsQueuedProbe ? queued : undefined;
   const probeFreshCount = needsFreshProbe ? fresh.count : 0;
   const view = useMemo(() => applySearch(tree, {
-    ...baseView,
+    ...unsearched,
+    query,
     probe: {
       queued: probeQueued,
       fresh: probeFreshCount ? (n) => fresh.isNew(n.id) : undefined,
@@ -124,9 +153,8 @@ export function ExplorePage(props: ExplorePageProps) {
     },
     // `fresh` is new on every render; its count is what changes the answer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [tree, baseView, probeQueued, probeSelected, probeFreshCount]);
+  }), [tree, unsearched, query, probeQueued, probeSelected, probeFreshCount]);
   const rows = useMemo(() => visibleRows(tree, view), [tree, view]);
-  const counts = useMemo(() => facetCounts(tree, view), [tree, view]);
   const selection = useMemo(() => selectedFiles(tree, selectedIds, view), [tree, selectedIds, view]);
   const followSelection = useMemo(() => selectedFollowables(tree, selectedIds, view), [tree, selectedIds, view]);
   const combinedSelection = useMemo(() => [...selection, ...followSelection], [selection, followSelection]);
@@ -262,7 +290,7 @@ export function ExplorePage(props: ExplorePageProps) {
   const remove = useCallback((picked: ExploreNode[]) => {
     // A site header stands for all of its pages.
     const nodes = picked.flatMap((n) => (n.type === "site" ? n.children : [n]));
-    const ids = new Set(nodes.map((n) => n.id));
+    const ids = new Set(clearedIds(nodes));
     const commit = () => discard(nodes);
     setView((v) => ({ ...v, removed: new Set([...v.removed, ...ids]) }));
     setSelectedIds((s) => setChecked(s, nodes, false, view));
@@ -298,7 +326,44 @@ export function ExplorePage(props: ExplorePageProps) {
     }
   }, [activeAuth, data]);
 
+  const showPage = (n: ExploreNode) => {
+    const page = pageToShow(n, data.crawls);
+    return page ? () => setShownPage(page) : undefined;
+  };
+  // The user pressed the site's own download button, so what it led to goes straight to Downloads.
+  const acceptPage = (page: PageToShow, found: { url: string; page: string }) => {
+    setShownPage(null);
+    let archiveOpts: import("../../types").ArchiveDownloadOptions = { pageUrl: found.page, referrer: found.page };
+    let displayName: string | undefined;
+    if (page.nodeId) {
+      data.acceptPageResult(page.nodeId, pageResult(found));
+      const matched: ExploreNode[] = [];
+      walk(tree, (n) => { if (n.id === page.nodeId) matched.push(n); });
+      const node = matched[0];
+      if (node && node.origin.kind === "matrix") {
+        const el = node.origin.element;
+        const crawlId = node.origin.crawlId;
+        const crawl = data.crawls.find((c) => c.id === crawlId);
+        const mirrors = (el.mirrors ?? []).flatMap((m) =>
+          m.url && m.url !== found.url ? [{ url: m.url, ...(m.host ? { host: m.host } : {}) }] : []
+        );
+        archiveOpts = {
+          ...archiveOpts,
+          ...(crawl?.response?.password_hints?.length ? { passwordHints: crawl.response.password_hints } : {}),
+          ...(mirrors.length ? { alternateUrls: mirrors } : {}),
+          ...(node.release && !node.hostName ? { releaseName: node.release } : {}),
+          ...(typeof node.size === "number" && node.size > 0 ? { size: node.size } : {}),
+        };
+        if (node.label && !node.linkText) displayName = node.label;
+      }
+    }
+    data.dismissBanner();
+    props.onAddUrl?.(found.url, undefined, undefined, undefined, displayName, undefined, undefined, archiveOpts);
+    toast(t("exploreExt.pageAdded"), { tone: "ok", action: props.onShowDownloads ? { label: t("routesExt.show"), run: props.onShowDownloads } : undefined });
+  };
+
   const actions: MenuActions = {
+    showPage,
     download: (nodes, opts) => void download(nodes, opts),
     follow: (n, headless) => void data.follow(n, headless, activeAuth),
     followMany: (nodes, headless) => void followMany(nodes, headless),
@@ -311,23 +376,18 @@ export function ExplorePage(props: ExplorePageProps) {
     filterHost: (host) => setView((v) => ({ ...v, hosts: v.hosts.includes(host) ? v.hosts : [...v.hosts, host] })),
     toggleOpen, openAll, remove,
     media: (n) => { if (n.origin.kind === "capture") setMediaFor(n.origin.candidate); },
+    preview: (parts) => setPreviewing({
+      name: exploreArchiveName(parts[0]),
+      load: () => previewArchiveLinks(parts.map((p) => {
+        const id = p.origin.kind === "matrix" ? p.origin.crawlId : undefined;
+        const crawl = id ? data.crawls.find((c) => c.id === id) : undefined;
+        return { url: p.url!, referrer: crawl?.response?.url || crawl?.url };
+      })),
+      download: () => void download(parts, { includeLinks: true }),
+    }),
   };
   const mediaEligible = (n: ExploreNode) =>
     Boolean(props.onMediaPlan && props.onMediaImport) && n.origin.kind === "capture" && isEligibleMediaCandidate(n.origin.candidate);
-
-  const bestTargetsFor = (n: ExploreNode): { files: ExploreNode[]; follows: ExploreNode[] } => {
-    let bestNode: ExploreNode | null = null;
-    walk([n], (child) => {
-      if (!bestNode && child !== n && child.best) bestNode = child;
-    });
-    const bestFiles = bestNode ? filesUnder(bestNode, view) : [];
-    if (bestFiles.length) return { files: bestFiles, follows: [] };
-    const fallbackFiles = filesUnder(n, view);
-    if (fallbackFiles.length) return { files: fallbackFiles, follows: [] };
-    const bestFollows = bestNode ? followablesUnder(bestNode, view) : [];
-    const allFollows = bestFollows.length ? bestFollows : followablesUnder(n, view);
-    return { files: [], follows: allFollows };
-  };
 
   const primary = (n: ExploreNode) => {
     if (isDownloadable(n)) {
@@ -335,9 +395,8 @@ export function ExplorePage(props: ExplorePageProps) {
     } else if (n.type === "site" || n.type === "source") {
       // "Download best match" downloads the starred package/mirror or best file
       // under this page rather than only toggling collapse.
-      const { files: bestFiles, follows: allFollows } = bestTargetsFor(n);
-      if (bestFiles.length) void download(bestFiles);
-      else if (allFollows.length) void download(allFollows, { includeLinks: true });
+      const targets = bestTargetsUnder(n, view);
+      if (targets.length) void download(targets, { includeLinks: true });
       else toggleOpen(n);
     } else if (n.followable) {
       void data.follow(n, false, activeAuth);
@@ -346,18 +405,17 @@ export function ExplorePage(props: ExplorePageProps) {
     } else if (n.type !== "group") {
       data.showBanner(t("exploreExt.exploreTerminalNotice", {
         label: n.label,
-        reason: n.terminalReason || t("exploreExt.exploreNoFurtherLinks"),
+        reason: n.terminalReason ? reasonText(n.terminalReason, t) : t("exploreExt.exploreNoFurtherLinks"),
       }));
     }
   };
   const showMenu = (n: ExploreNode, x: number, y: number) => {
     setFocusedId(n.id);
-    const best = (n.type === "source" || n.type === "site") ? bestTargetsFor(n) : null;
     setMenu({ x, y, label: t("exploreExt.exploreActionsFor", { label: n.label }), items: exploreMenu(n, {
       actions, open: isOpen(n, view), check: checkState(n, selectedIds, view),
       files: filesUnder(n, view), followables: followablesUnder(n, view),
-      selection, followSelection, bestTargets: best ? (best.files.length ? best.files : best.follows) : undefined,
-      queued, mediaEligible,
+      selection, followSelection, bestTargets: n.type === "source" || n.type === "site" ? bestTargetsUnder(n, view) : [],
+      queued, mediaEligible, archive: (nodes) => exploreArchive(nodes, tree),
     }) });
   };
 
@@ -366,13 +424,19 @@ export function ExplorePage(props: ExplorePageProps) {
   // Only the view changes: browser captures stay in the engine.
   const exploreUrl = (target: string) => {
     setRecent(rememberUrl(target));
-    const others = tree.filter((r) => r.url !== target && !view.removed.has(r.id));
-    const again = new Set(tree.filter((r) => r.url === target).map((r) => r.id));
-    setView((v) => ({ ...v, removed: new Set([...[...v.removed].filter((id) => !again.has(id)), ...others.map((r) => r.id)]) }));
+    const others = tree.filter((r) => r.url !== target);
+    const same = fullTree.filter((r) => r.url === target);
+    const again = new Set([...same.map((r) => r.id), ...clearedIds(same)]);
+    const hidden = new Set(clearedIds(others));
+    // Type and host filters were picked from the cleared sites' rows, so they go too.
+    const picked = { kind: baseView.kind, hosts: baseView.hosts, size: baseView.size, query: baseView.query };
+    setView((v) => ({
+      ...viewForAddress(v, tree, target), ...(others.length ? { kind: "all", hosts: [] } : {}),
+      removed: new Set([...[...v.removed].filter((id) => !again.has(id)), ...hidden]),
+    }));
     if (others.length) {
       // Only hide prior views (and drop ephemeral crawls after Undo expires); never delete
       // browser captures or LinkGrabber entries just because the user explored a new URL.
-      const hidden = new Set(others.map((r) => r.id));
       const sites = new Set(others.map((r) => (r.url ? siteOf(r.url) : r.id))).size;
       const crawlOnlyNodes = others
         .flatMap((r) => (r.type === "site" ? r.children : [r]))
@@ -380,11 +444,16 @@ export function ExplorePage(props: ExplorePageProps) {
       toastUndo(
         t("exploreExt.exploreClearedSites", { count: sites }),
         () => { if (crawlOnlyNodes.length) discard(crawlOnlyNodes); },
-        () => setView((v) => ({ ...v, removed: new Set([...v.removed].filter((id) => !hidden.has(id))) })),
+        () => setView((v) => ({
+          ...v, kind: v.kind === "all" ? picked.kind : v.kind, hosts: v.hosts.length ? v.hosts : picked.hosts,
+          size: v.size === "any" ? picked.size : v.size, query: v.query || picked.query,
+          removed: new Set([...v.removed].filter((id) => !hidden.has(id))),
+        })),
       );
     }
-    void data.explore(target, { headless: useBrowser, auth: activeAuth });
+    void data.explore(target, { headless: useBrowser, auth: activeAuth, request: (wanted.enabled && wanted.request.trim()) || undefined });
   };
+  const searching = data.crawls.filter((c) => c.loading && c.request);
   // The engine finds the links (scheme-less ones included); one looks like a
   // page to explore, several or a direct file go in as links.
   const submit = async () => {
@@ -431,10 +500,14 @@ export function ExplorePage(props: ExplorePageProps) {
     setAnchorId(first.node.id);
     document.querySelector<HTMLElement>(".xp-table")?.focus();
   };
-  const searchTotal = useMemo(
-    () => (baseView.query ? visibleRows(tree, { ...baseView, query: "", shown: undefined }).length : rows.length),
-    [tree, baseView, rows.length],
-  );
+  const matchCount = useMemo(() => (view.query.trim() ? searchCounts(tree, view) : null), [tree, view]);
+
+  const missed = useMemo(() => hiddenBest(tree, view), [tree, view]);
+  const showMissed = (n: ExploreNode) => {
+    setView((v) => ({ ...v, query: "", kind: "all", hosts: [], size: "any", open: clearSearchOpen(v.open) }));
+    setFocusedId(n.id);
+    setAnchorId(n.id);
+  };
 
   // Precompute static subtree metadata once per tree/filter change (NOT on selection changes)
   // so clicking/checking rows never walks subtrees or invalidates summary props on React.memo rows.
@@ -456,7 +529,7 @@ export function ExplorePage(props: ExplorePageProps) {
       const canDownloadFolder = n.type === "folder"
         ? (folderFiles.length > 0 || folderFollows.length > 0)
         : (n.type === "source" || n.type === "site")
-          ? (subFollows.length > 0 || followablesUnder(n, view).length > 0)
+          ? bestTargetsUnder(n, view).length > 0
           : false;
       const checkTargetIds = subFiles.length
         ? subFiles.map((f) => f.id)
@@ -494,8 +567,8 @@ export function ExplorePage(props: ExplorePageProps) {
     return map;
   }, [rows, selectedIds, staticRowMeta]);
 
-  const rowActionsRef = useRef({ toggleOpen, primary, showMenu, download: actions.download, rows, anchorId, selectedIds, view, staticRowMeta });
-  rowActionsRef.current = { toggleOpen, primary, showMenu, download: actions.download, rows, anchorId, selectedIds, view, staticRowMeta };
+  const rowActionsRef = useRef({ toggleOpen, primary, showMenu, showPage, download: actions.download, rows, anchorId, selectedIds, view, staticRowMeta });
+  rowActionsRef.current = { toggleOpen, primary, showMenu, showPage, download: actions.download, rows, anchorId, selectedIds, view, staticRowMeta };
 
   const handleToggleOpen = useCallback((n: ExploreNode) => { rowActionsRef.current.toggleOpen(n); }, []);
   const handleCheck = useCallback((n: ExploreNode, e: React.MouseEvent) => {
@@ -524,6 +597,7 @@ export function ExplorePage(props: ExplorePageProps) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     rowActionsRef.current.showMenu(n, r.left, r.bottom + 2);
   }, []);
+  const handleShowPage = useCallback((n: ExploreNode) => { rowActionsRef.current.showPage(n)?.(); }, []);
   const handleRowMouseDown = useCallback((n: ExploreNode, e: React.MouseEvent) => {
     if (e.button !== 0) return;
     const cur = rowActionsRef.current;
@@ -546,7 +620,6 @@ export function ExplorePage(props: ExplorePageProps) {
     rowActionsRef.current.showMenu(n, e.clientX, e.clientY);
   }, []);
 
-  const found = view.shown ? rows.filter((r) => view.shown!.has(r.node.id)).length : rows.length;
 
   const visibleFiles = rows.filter((r) => isDownloadable(r.node));
   const visibleTargets = filtering(view)
@@ -577,15 +650,73 @@ export function ExplorePage(props: ExplorePageProps) {
               <Icon d={ic.chevronDown} size={12} />
             </button>
           </label>
+          {wanted.enabled && (
+            <label className="xp-url xp-wanted" title={t("exploreExt.requestTitle")}>
+              <input value={wanted.request} onChange={(e) => wanted.setRequest(e.target.value)} maxLength={MAX_REQUEST}
+                placeholder={t("exploreExt.requestPlaceholder")} aria-label={t("exploreExt.requestLabel")} />
+              {wanted.request && (
+                <button type="button" className="xp-recent-btn" title={t("exploreExt.searchBarClearTitle")} aria-label={t("exploreExt.requestClear")}
+                  onClick={() => wanted.setRequest("")}>
+                  <Icon d={ic.close} size={11} />
+                </button>
+              )}
+            </label>
+          )}
           <label className="xp-browser" title={t("exploreExt.exploreUseBrowserTitle")}>
             <input type="checkbox" checked={useBrowser} onChange={(e) => setUseBrowser(e.target.checked)} /> {t("exploreExt.exploreUseBrowser")}
           </label>
           <ExploreAuthPopover value={auth} onChange={setAuth} />
+          {searching.length > 0 && (
+            <button type="button" className="ui-btn xp-stop" onClick={() => searching.forEach((c) => void data.stopSearch(c.id))}>{t("exploreExt.requestStop")}</button>
+          )}
           <button type="submit" className="btn-accent xp-go" disabled={!url.trim()}>{t("exploreExt.exploreButton")}</button>
         </form>
         <div className="xp-search">
-          <ExploreSearchBar query={view.query} canEnter={rows.length > 0} inputRef={queryRef}
+          <ExploreSearchBar query={baseView.query} canEnter={rows.length > 0} inputRef={queryRef}
             onChange={search} onExplore={exploreUrl} onEnterResults={enterResults} />
+          <button
+            type="button"
+            className={`xp-icon-btn${probingLinks ? " on" : ""}`}
+            disabled={probingLinks || rows.length === 0}
+            title="Check live status, file sizes, and trap .exe links in parallel"
+            aria-label="Check visible links"
+            onClick={() => {
+              const urls = Array.from(
+                new Set(
+                  rows
+                    .map((r) => r.node)
+                    .filter((n) => (n.type === "file" || n.type === "link") && n.url && /^https?:\/\//i.test(n.url))
+                    .map((n) => n.url as string),
+                ),
+              ).slice(0, 20);
+              if (!urls.length) return;
+              setProbingLinks(true);
+              void probeExploreLinks(urls)
+                .then((res) => {
+                  const next: Record<string, LinkProbeOutcome> = {};
+                  let alive = 0;
+                  let dead = 0;
+                  let traps = 0;
+                  for (const o of res.outcomes ?? []) {
+                    next[o.url] = o;
+                    if (o.is_trap_exe) traps += 1;
+                    else if (o.alive) alive += 1;
+                    else dead += 1;
+                  }
+                  setProbeMap((prev) => ({ ...prev, ...next }));
+                  toast(`Checked ${urls.length} links: ${alive} live, ${dead} dead${traps ? `, ${traps} trap` : ""}`, {
+                    tone: traps > 0 ? "danger" : "ok",
+                  });
+                })
+                .catch((error: unknown) => {
+                  void emitLog("WARNING", "ui:explore", "Parallel link probe failed", {}, error);
+                  toast(`Link check failed: ${String(error)}`, { tone: "danger" });
+                })
+                .finally(() => setProbingLinks(false));
+            }}
+          >
+            <Icon d={ic.check} size={14} />
+          </button>
           <button type="button" className={`xp-icon-btn${showFilters ? " on" : ""}`} aria-pressed={showFilters} title={t("exploreExt.exploreFiltersTitle")}
             aria-label={t("exploreExt.exploreShowFiltersAria")} onClick={() => setShowFilters((v) => !v)}>
             <Icon d={ic.sliders} size={14} />
@@ -621,9 +752,21 @@ export function ExplorePage(props: ExplorePageProps) {
                 : t("exploreExt.exploreInstallCamoufoxFallback")}
             </button>
           )}
+          {data.banner.gateType === "adblock_locked" && data.banner.retryFollow && (
+            <button type="button" className="ui-btn sm" onClick={() => void data.retryVerification()}>
+              Retry without ad blocking
+            </button>
+          )}
           {data.banner.verificationUrl && /^https?:\/\//i.test(data.banner.verificationUrl) && (
+            <>
+            {data.banner.gateType !== "login_gate" && (
+              <button type="button" className="ui-btn sm" onClick={() => setShownPage({
+                url: data.banner!.verificationUrl!, sourceUrl: data.banner!.retry?.sourceUrl, nodeId: data.banner!.retryFollow?.node.id,
+              })}>{t("exploreExt.pageShow")}</button>
+            )}
             <ExploreVerification key={data.banner.verificationUrl} url={data.banner.verificationUrl}
               gate={data.banner.gateType} open={actions.openExternal} retry={data.retryVerification} />
+            </>
           )}
           <button type="button" className="xp-banner-close" onClick={data.dismissBanner} aria-label={t("exploreExt.exploreDismissNoticeAria")}>
             <Icon d={ic.close} size={12} />
@@ -693,13 +836,16 @@ export function ExplorePage(props: ExplorePageProps) {
                 open={isOpen(n, view)}
                 focused={focusedId === n.id}
                 fresh={fresh.isNew(n.id)}
+                probe={n.url ? probeMap[n.url] : undefined}
                 summary={meta.summary}
                 canDownloadFolder={meta.canDownloadFolder}
                 queued={isDownloadable(n) && queued(n)}
+                refusing={refusingWhy(n, refusing)}
                 onToggleOpen={handleToggleOpen}
                 onCheck={handleCheck}
                 onPrimary={handlePrimary}
                 onMenu={handleMenu}
+                onShowPage={handleShowPage}
                 onRowMouseDown={handleRowMouseDown}
                 onRowDoubleClick={handleRowDoubleClick}
                 onRowContextMenu={handleRowContextMenu}
@@ -708,7 +854,9 @@ export function ExplorePage(props: ExplorePageProps) {
           })}
           {rowWindow && rowWindow.bottomPad > 0 && <div aria-hidden="true" style={{ height: rowWindow.bottomPad }} />}
         </TableScroll>
-        {showFilters && <ExploreFilters view={view} counts={counts} onChange={(patch) => setView((v) => ({ ...v, ...patch }))} />}
+        {showFilters && <ExploreFilters view={view} counts={counts} onChange={(patch) => setView((v) => ({ ...v, ...patch }))}
+          describe={wanted.enabled}
+          onDescribe={(on) => void wanted.toggle(on).catch((error: unknown) => toast(t("exploreExt.requestSwitchFailed", { error: String(error) }), { tone: "danger" }))} />}
       </div>
 
       <div className="xp-status" role="toolbar" aria-label={t("exploreExt.exploreSelectionToolbarAria")}>
@@ -735,8 +883,13 @@ export function ExplorePage(props: ExplorePageProps) {
         ) : (
           <>
             <span className="xp-status-text">
-              {view.query.trim() && `${t("exploreExt.exploreMatchCount", { found, total: searchTotal })} · `}
+              {matchCount && `${t("exploreExt.exploreMatchCount", matchCount)} · `}
               {t("exploreExt.exploreSiteCount", { count: new Set(tree.map((item) => (item.url ? siteOf(item.url) : item.id))).size })} · {t("exploreExt.exploreFileCount", { count: counts.kinds.all })}
+              {missed && (
+                <button type="button" className="xp-bar-btn" title={t("exploreExt.exploreClearSearchAndFilters")} onClick={() => showMissed(missed)}>
+                  <span className="xp-star" aria-hidden="true">★</span>{t("exploreExt.exploreBestHidden", { name: missed.label })}
+                </button>
+              )}
               {fresh.count > 0 && <span className="xp-new-count"> · {t("exploreExt.exploreNewCount", { count: fresh.count })}</span>}
             </span>
             <span className="grow" />
@@ -750,7 +903,10 @@ export function ExplorePage(props: ExplorePageProps) {
         )}
       </div>
 
+      {shownPage && <PageWindowDialog key={shownPage.url} page={shownPage} onFound={(found) => acceptPage(shownPage, found)}
+        onClose={() => setShownPage(null)} openExternal={actions.openExternal} />}
       {menu && <ActionMenu x={menu.x} y={menu.y} items={menu.items} label={menu.label} onClose={() => setMenu(null)} />}
+      {previewing && <ArchivePreviewDialog request={previewing} close={() => setPreviewing(null)} />}
       {props.onMediaPlan && props.onMediaImport && (
         <MediaCaptureOverlay
           candidate={mediaFor}

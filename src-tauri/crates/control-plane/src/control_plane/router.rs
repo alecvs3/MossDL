@@ -2,12 +2,20 @@
 
 use crate::cnl::server::{CnlBatch, CnlServer, DEFAULT_CNL_HOST, DEFAULT_CNL_PORT};
 use crate::control_plane::aria2_server::{Aria2Config, Aria2Server, DEFAULT_ARIA2_HOST, DEFAULT_ARIA2_PORT};
+use crate::control_plane::browser_status::{
+    adblock_status_from_dir, camoufox_status_native, clearcote_status_native,
+};
+#[cfg(test)]
+use crate::control_plane::browser_status::{
+    camoufox_status_from_dir, clearcote_status_from_dir, file_fingerprint,
+};
 use crate::control_plane::dev_log::DevLogSink;
 use crate::control_plane::disk_ledger::DiskLedger;
 use crate::control_plane::events::{ControlPlaneEventHub, EventEmitter};
 use crate::control_plane::livewire::{is_livewire_enabled, LiveWireHub};
 use crate::control_plane::lock::EngineInstanceLock;
 use crate::control_plane::missing;
+use crate::control_plane::settings_export;
 use crate::control_plane::snapshot;
 use crate::control_plane::store::{RustTaskStore, SchemaStatus};
 use crate::control_plane::tutorial_demo::{self, TutorialDemoServer};
@@ -26,7 +34,7 @@ pub struct RustControlPlane {
     data_dir: PathBuf,
     _instance_lock: Option<EngineInstanceLock>,
     store: RwLock<Option<Arc<RustTaskStore>>>,
-    direct: super::direct_transfer::RustDirectTransferHost,
+    pub(super) direct: super::direct_transfer::RustDirectTransferHost,
     cnl: CnlServer,
     aria2: Aria2Server,
     tutorial_demo: TutorialDemoServer,
@@ -34,6 +42,8 @@ pub struct RustControlPlane {
     dev_log: Arc<DevLogSink>,
     livewire: Option<Arc<LiveWireHub>>,
     disk_ledger: Arc<DiskLedger>,
+    /// Why the data cannot be used at all, in words for the person using MossDL.
+    startup_problem: Option<String>,
 }
 
 impl RustControlPlane {
@@ -65,72 +75,7 @@ impl RustControlPlane {
     ) -> Self {
         let dev_log = Arc::new(DevLogSink::new(&data_dir));
         let db_path = data_dir.join("downloads.sqlite3");
-        let (instance_lock, store) = match RustTaskStore::check_schema_status(&db_path) {
-            Ok(SchemaStatus::Ready { version }) => match EngineInstanceLock::acquire_in_dir(&data_dir) {
-                Ok(lock) => match RustTaskStore::open(&db_path) {
-                    Ok(st) => {
-                        match st.recover_on_startup() {
-                            Ok(rep) => {
-                                if rep.any_db_mutations() || rep.removed_partial_files > 0 || rep.cleaned_stray_temps > 0 {
-                                    let msg = format!(
-                                        "Startup recovery: cleared={}, paused={}, reset_missing={}, leases={}, removed_parts={}, stray_temps={}",
-                                        rep.cleared_tasks, rep.paused_interrupted, rep.reset_missing_partials,
-                                        rep.released_leases, rep.removed_partial_files, rep.cleaned_stray_temps
-                                    );
-                                    eprintln!("[ControlPlane] {msg}");
-                                    dev_log.record("INFO", "control_plane", "cp:recovery", &msg, None, None, None, Some(json!({
-                                        "cleared_tasks": rep.cleared_tasks,
-                                        "paused_interrupted": rep.paused_interrupted,
-                                        "reset_missing_partials": rep.reset_missing_partials,
-                                        "released_leases": rep.released_leases,
-                                        "removed_partial_files": rep.removed_partial_files,
-                                        "cleaned_stray_temps": rep.cleaned_stray_temps,
-                                    })), None);
-                                }
-                            }
-                            Err(err) => {
-                                eprintln!("[ControlPlane] Startup recovery warning: {err}");
-                                dev_log.record("WARN", "control_plane", "cp:recovery", &format!("Startup recovery warning: {err}"), None, None, None, None, None);
-                            }
-                        }
-                        let ready_msg = format!("Ready (schema v{version}, db={})", db_path.display());
-                        eprintln!("[ControlPlane] {ready_msg}");
-                        dev_log.record("INFO", "control_plane", "cp:startup", &ready_msg, None, None, None, Some(json!({ "schema_version": version })), None);
-                        (Some(lock), Some(st))
-                    }
-                    Err(err) => {
-                        eprintln!("[ControlPlane] SQLite open failed: {err}");
-                        dev_log.record("ERROR", "control_plane", "cp:startup", &format!("SQLite open failed: {err}"), None, None, None, None, None);
-                        (None, None)
-                    }
-                },
-                Err(err) => {
-                    eprintln!("[ControlPlane] Instance lock unavailable: {err}");
-                    dev_log.record("WARN", "control_plane", "cp:startup", &format!("Instance lock unavailable: {err}"), None, None, None, None, None);
-                    (None, None)
-                }
-            },
-            Ok(SchemaStatus::Missing) => {
-                eprintln!("[ControlPlane] DB missing — deferring bootstrap to Python");
-                dev_log.record("INFO", "control_plane", "cp:startup", "DB missing — deferring bootstrap to Python", None, None, None, None, None);
-                (None, None)
-            }
-            Ok(SchemaStatus::NeedsMigration { version }) => {
-                if let Ok(Some(bak)) = RustTaskStore::snapshot_before_migration(&db_path, version) {
-                    eprintln!("[ControlPlane] Saved pre-migration DB snapshot: {}", bak.display());
-                    dev_log.record("INFO", "control_plane", "cp:backup", "Saved pre-migration DB snapshot", None, None, None, Some(json!({ "from_version": version, "backup": bak.display().to_string() })), None);
-                }
-                let msg = format!("Schema v{version} needs migration — deferring to Python");
-                eprintln!("[ControlPlane] {msg}");
-                dev_log.record("INFO", "control_plane", "cp:startup", &msg, None, None, None, Some(json!({ "schema_version": version })), None);
-                (None, None)
-            }
-            Err(err) => {
-                eprintln!("[ControlPlane] Schema probe failed: {err} — deferring to Python");
-                dev_log.record("WARN", "control_plane", "cp:startup", &format!("Schema probe failed: {err} — deferring to Python"), None, None, None, None, None);
-                (None, None)
-            }
-        };
+        let (instance_lock, store, startup_problem) = super::startup::open_store(&data_dir, &db_path, &dev_log);
 
         let cnl = CnlServer::new_with_runtime(DEFAULT_CNL_HOST, cnl_port, on_cnl_batch, runtime_handle);
         let aria2 = Aria2Server::new(db_path.clone());
@@ -197,6 +142,7 @@ impl RustControlPlane {
         Self {
             data_dir,
             _instance_lock: instance_lock,
+            startup_problem,
             store: RwLock::new(store.map(Arc::new)),
             direct,
             cnl,
@@ -221,7 +167,55 @@ impl RustControlPlane {
     pub fn disk_ledger(&self) -> &DiskLedger { &self.disk_ledger }
     pub fn is_store_ready(&self) -> bool { self.store.read().map(|g| g.is_some()).unwrap_or(false) }
     pub fn owns_instance_lock(&self) -> bool { self._instance_lock.is_some() }
-    pub fn needs_eager_python(&self) -> bool { !self.is_store_ready() }
+    pub fn needs_eager_python(&self) -> bool { !self.is_store_ready() && self.startup_problem.is_none() }
+    /// The clipboard watcher runs in the engine, so the engine has to stay awake for it.
+    pub fn watches_clipboard(&self) -> bool {
+        cfg!(windows)
+            && matches!(self.store(), Ok(Some(store)) if store.flag("clipboard_watcher_enabled").unwrap_or(false))
+    }
+    pub(super) fn store(&self) -> Result<Option<Arc<RustTaskStore>>, String> {
+        Ok(self.store.read().map_err(|_| "store poisoned")?.clone())
+    }
+
+    /// What a restart of the running engine would interrupt. When that cannot be read, the answer says so.
+    pub fn engine_work(&self) -> Option<String> {
+        if !self.try_attach_store() {
+            return Some("the download database is not ready".into());
+        }
+        match self.store() {
+            Ok(Some(store)) => store.engine_work().unwrap_or_else(Some),
+            Ok(None) => Some("the download database is not ready".into()),
+            Err(err) => Some(err),
+        }
+    }
+
+    /// The engine process is gone. Pause what it was running; with `no_successor`, also fail its extractions.
+    pub fn engine_stopped(&self, no_successor: bool) {
+        let result = self.store().and_then(|store| match store {
+            Some(store) => Ok((
+                store.pause_engine_tasks()?,
+                if no_successor { store.fail_engine_archive_jobs()? } else { 0 },
+            )),
+            None => Ok((0, 0)),
+        });
+        let (level, message) = match result {
+            Ok((0, 0)) => return,
+            Ok((tasks, jobs)) => ("WARN", format!("Engine stopped: paused {tasks} download(s), failed {jobs} extraction(s)")),
+            Err(err) => ("ERROR", format!("Could not recover after the engine stopped: {err}")),
+        };
+        self.dev_log.record(level, "control_plane", "cp:recovery", &message, None, None, None, None, None);
+    }
+
+    /// "Clear completed when closing" for the native side, which is all there is while the engine sleeps.
+    pub fn clear_on_exit(&self) {
+        let cleared = self.store().and_then(|store| match store {
+            Some(store) if store.get_settings()?["general"]["clearOnExit"] == true => store.clear_completed_tasks(),
+            _ => Ok(Vec::new()),
+        });
+        if let Err(err) = cleared {
+            self.dev_log.record("ERROR", "control_plane", "cp:exit", &format!("Clear on exit failed: {err}"), None, None, None, None, None);
+        }
+    }
 
     /// Attach `RustTaskStore` after Python finishes creating/migrating schema v8.
     pub fn try_attach_store(&self) -> bool {
@@ -256,12 +250,7 @@ impl RustControlPlane {
         let _ = self.try_attach_store();
         let guard = self.store.read().map_err(|_| "store rwlock poisoned".to_string())?;
         if let Some(ref st) = *guard {
-            st.ingest_cnl_batch(
-                &batch.urls,
-                batch.package.as_deref(),
-                batch.source_url.as_deref(),
-                &batch.passwords,
-            )
+            st.ingest_cnl_batch(batch)
         } else {
             Err("control-plane store not ready for CNL batch ingestion".to_string())
         }
@@ -273,6 +262,12 @@ impl RustControlPlane {
         }
         if let Some(cnl_res) = self.try_handle_cnl(method, params, python_running) {
             return Ok(RouteDecision::Handled(cnl_res));
+        }
+        if let Some(problem) = &self.startup_problem {
+            // Every engine start would fail the same way, so say why instead of trying each time.
+            if !matches!(method, "log_event" | "logs_query" | "logs_clear" | "livewire_status" | "livewire_save_bundle") {
+                return Err(problem.clone());
+            }
         }
         match method {
             "aria2_status" => return Ok(RouteDecision::Handled(self.aria2.status())),
@@ -288,6 +283,24 @@ impl RustControlPlane {
             "livewire_status" | "livewire_save_bundle" | "log_event" | "logs_query" | "logs_clear" => {
                 if let Some(log_res) = self.try_handle_logs(method, params) {
                     return Ok(RouteDecision::Handled(log_res));
+                }
+            }
+            "check_destination_collision" => {
+                return Ok(RouteDecision::Handled(check_destination_collision_native(params)));
+            }
+            "history_list" | "history_clear" => {
+                let guard = self.store.read().map_err(|_| "store poisoned")?;
+                if let Some(store) = guard.as_ref() {
+                    if method == "history_list" {
+                        let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(2000) as usize;
+                        return Ok(RouteDecision::Handled(Value::Array(store.list_history(limit)?)));
+                    }
+                    let task_ids: Option<Vec<String>> = params
+                        .get("task_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect());
+                    let removed = store.clear_history(task_ids.as_deref())?;
+                    return Ok(RouteDecision::Handled(json!({ "removed": removed })));
                 }
             }
             _ => {}
@@ -320,6 +333,18 @@ impl RustControlPlane {
                     }
                 }
                 return Ok(decision);
+            }
+        }
+        if python_running && method == "list_events" {
+            // A plain read of the shared database; filtered reads still go to Python.
+            if let Some(after_id) = params.get("after_id").and_then(Value::as_i64) {
+                if params.get("task_id").is_none() && params.get("event_type").is_none() {
+                    let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+                    let guard = self.store.read().map_err(|_| "store poisoned")?;
+                    if let Some(store) = guard.as_ref() {
+                        return Ok(RouteDecision::Handled(Value::Array(store.list_events_since(after_id, limit)?)));
+                    }
+                }
             }
         }
         if python_running {
@@ -373,10 +398,12 @@ impl RustControlPlane {
             }
             "ack_event" | "event_acknowledge" => {
                 if let Some(eid) = params.get("id").or_else(|| params.get("event_id")).and_then(Value::as_i64) {
+                    store.acknowledge_events(&[eid])?;
                     return Ok(RouteDecision::Handled(json!({ "acknowledged": eid })));
                 }
                 if let Some(arr) = params.get("event_ids").and_then(Value::as_array) {
                     let ids: Vec<i64> = arr.iter().filter_map(Value::as_i64).collect();
+                    store.acknowledge_events(&ids)?;
                     return Ok(RouteDecision::Handled(json!({ "acknowledged": ids })));
                 }
                 Err("event id is required".into())
@@ -384,8 +411,47 @@ impl RustControlPlane {
             "get_settings" | "ui_settings_get" => Ok(RouteDecision::Handled(store.get_settings()?)),
             "update_settings" | "ui_settings_update" => {
                 let patch = params.get("settings").unwrap_or(params);
+                if patch_changes_route(patch) {
+                    // Only the engine can validate and activate a route. Storing the setting
+                    // here would show a proxy as on while downloads still went out directly.
+                    return Ok(RouteDecision::ForwardToPython { reason: "route_change_requires_python" });
+                }
                 let updated = store.update_settings(patch)?;
                 self.sync_cnl_from_patch(patch);
+                Ok(RouteDecision::Handled(updated))
+            }
+            "settings_export" => {
+                let current = store.get_settings()?;
+                let bundle = settings_export::export_settings(&current);
+                let text = settings_export::export_settings_text(&current)?;
+                Ok(RouteDecision::Handled(json!({ "bundle": bundle, "text": text })))
+            }
+            "settings_import_preview" => {
+                let raw = params.get("bundle").or_else(|| params.get("text")).unwrap_or(&Value::Null);
+                let (accepted, unknown) = settings_export::parse_import_bundle(raw)?;
+                let current = store.get_settings()?;
+                let diffs = settings_export::compute_settings_diff(&current, &accepted);
+                let unknown_sections: Vec<String> = unknown.into_iter().collect();
+                Ok(RouteDecision::Handled(json!({
+                    "diffs": settings_export::diffs_to_json(&diffs),
+                    "unknown_sections": unknown_sections,
+                })))
+            }
+            "settings_import_apply" => {
+                let raw = params.get("bundle").or_else(|| params.get("text")).unwrap_or(&Value::Null);
+                let (accepted, _unknown) = settings_export::parse_import_bundle(raw)?;
+                let current = store.get_settings()?;
+                let diffs = settings_export::compute_settings_diff(&current, &accepted);
+                let (merged_patch, applied_count) =
+                    settings_export::build_selected_patch(&diffs, params.get("selected"));
+                if patch_changes_route(&merged_patch) {
+                    return Ok(RouteDecision::ForwardToPython { reason: "route_change_requires_python" });
+                }
+                let mut updated = store.update_settings(&merged_patch)?;
+                self.sync_cnl_from_patch(&merged_patch);
+                if let Some(obj) = updated.as_object_mut() {
+                    obj.insert("applied_count".into(), json!(applied_count));
+                }
                 Ok(RouteDecision::Handled(updated))
             }
             "get_download_directory" => {
@@ -405,6 +471,14 @@ impl RustControlPlane {
                     }
                 }
                 Ok(RouteDecision::Handled(val))
+            }
+            "list_tasks" => Ok(RouteDecision::Handled(Value::Array(store.list_tasks()?))),
+            "clear_completed_tasks" => {
+                let ids = store.clear_completed_tasks()?;
+                Ok(RouteDecision::Handled(json!({
+                    "deleted": ids.len(),
+                    "affected_ids": ids,
+                })))
             }
             "list_queues" => Ok(RouteDecision::Handled(Value::Array(store.list_queues()?))),
             "list_archive_jobs" => Ok(RouteDecision::Handled(Value::Array(
@@ -461,14 +535,32 @@ impl RustControlPlane {
             }
             "set_task_options" => {
                 let obj = params.as_object();
-                let only_rename = obj.is_some_and(|m| {
-                    m.contains_key("display_name")
-                        && m.keys().all(|k| matches!(k.as_str(), "id" | "display_name" | "expected_revision"))
+                let supported = obj.is_some_and(|m| {
+                    m.contains_key("id")
+                        && m.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "id"
+                                    | "display_name"
+                                    | "priority"
+                                    | "queue_id"
+                                    | "queue_order"
+                                    | "scheduled_at"
+                                    | "category"
+                                    | "duplicate_strategy"
+                                    | "expected_revision"
+                            )
+                        })
                 });
-                if only_rename {
+                if let (true, Some(m)) = (supported, obj) {
                     let id = params.get("id").and_then(Value::as_str).ok_or("task id is required")?;
-                    let name = params.get("display_name").and_then(Value::as_str).ok_or("display_name is required")?;
-                    escalate_if_active(method, store.rename_idle_task(id, name))
+                    if m.contains_key("display_name") && store.get_task(id)?.is_some_and(|t| {
+                        t["state"] == "completed" && t["destination"].as_str().is_some_and(|d| Path::new(d).is_file())
+                    }) {
+                        // The engine also renames the file.
+                        return Ok(RouteDecision::ForwardToPython { reason: "renames_finished_file" });
+                    }
+                    escalate_if_active(method, store.update_idle_task_options(id, m))
                 } else {
                     Ok(RouteDecision::ForwardToPython { reason: "requires_python_engine" })
                 }
@@ -700,11 +792,11 @@ impl RustControlPlane {
             return Ok(RouteDecision::Handled(json!({ "affected_ids": [], "skipped": [{ "id": "", "reason": "no task id specified" }] })));
         };
 
-        let mut snapshots: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+        let mut snapshots: std::collections::HashMap<String, (Value, Vec<(PathBuf, bool)>)> = std::collections::HashMap::new();
         if delete_files {
             for id in &ids {
                 if let Ok(Some(task)) = store.get_task(id) {
-                    snapshots.insert(id.clone(), task);
+                    snapshots.insert(id.clone(), (task, store.task_files(id)?));
                 }
             }
         }
@@ -717,8 +809,8 @@ impl RustControlPlane {
                 if delete_files && !deleted_ids.is_empty() {
                     let mut paths_to_remove: Vec<PathBuf> = Vec::new();
                     for id in &deleted_ids {
-                        if let Some(task) = snapshots.get(id) {
-                            collect_task_disk_paths(task, download_root.as_deref(), &mut paths_to_remove);
+                        if let Some((task, records)) = snapshots.get(id) {
+                            collect_task_disk_paths(task, records, download_root.as_deref(), &mut paths_to_remove);
                         }
                     }
                     match win_fs::recycle_or_delete_paths(&paths_to_remove, to_recycle_bin) {
@@ -772,7 +864,13 @@ impl RustControlPlane {
     }
 }
 
-fn safe_join_rel(base: &Path, rel: &str) -> Option<PathBuf> {
+fn patch_changes_route(patch: &Value) -> bool {
+    [("network", "proxy"), ("network", "proxyAddr"), ("routes", "activeLocation"), ("routes", "routeType")]
+        .iter()
+        .any(|(section, key)| patch.get(section).and_then(|s| s.get(key)).is_some())
+}
+
+pub(crate) fn safe_join_rel(base: &Path, rel: &str) -> Option<PathBuf> {
     let rp = Path::new(rel.trim());
     if rp.as_os_str().is_empty() {
         return None;
@@ -843,32 +941,29 @@ fn collect_completed_task_paths(store: &RustTaskStore) -> Result<Vec<(String, Pa
     Ok(out)
 }
 
-fn collect_task_disk_paths(task: &Value, download_root: Option<&Path>, out: &mut Vec<PathBuf>) {
-    const SIDECARS: &[&str] = &[
-        ".part",
-        ".part.ranges.json",
-        ".part.ranges.json.tmp",
-        ".ranges.json",
-        ".ranges.json.tmp",
-        ".tmp",
-        ".partial",
-        ".aria2",
-        ".crdownload",
-    ];
+/// Partials of the task, plus finished files it created. An unfinished task without records
+/// may share its name with a file that belongs to the user or another task, so that file stays.
+fn collect_task_disk_paths(task: &Value, records: &[(PathBuf, bool)], download_root: Option<&Path>, out: &mut Vec<PathBuf>) {
+    let finals_by_name = records.is_empty() && task.get("state").and_then(Value::as_str) == Some("completed");
     let safe_join = safe_join_rel;
+    // Provider paths may name only a folder (or "."). Other files can live there, so
+    // directories are never deletion targets; this matches Python's file-only cleanup.
+    let is_deletable = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_dir());
     let push_with_sidecars = |target: PathBuf, out: &mut Vec<PathBuf>| {
         if let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) {
-            for suffix in SIDECARS {
+            for suffix in super::recovery::PARTIAL_SUFFIXES {
                 let sidecar = target.with_file_name(format!("{name}{suffix}"));
-                if std::fs::symlink_metadata(&sidecar).is_ok() {
+                if is_deletable(&sidecar) {
                     out.push(sidecar);
                 }
             }
         }
-        if std::fs::symlink_metadata(&target).is_ok() {
+        if finals_by_name && is_deletable(&target) {
             out.push(target);
         }
     };
+
+    out.extend(records.iter().filter(|(path, created)| *created && is_deletable(path)).map(|(path, _)| path.clone()));
 
     let dest_str = task.get("destination").and_then(Value::as_str).unwrap_or("").trim();
     if dest_str.is_empty() {
@@ -963,6 +1058,64 @@ fn add_task_requires_python(params: &Value) -> bool {
     false
 }
 
+fn check_destination_collision_native(params: &Value) -> Value {
+    let dest_str = params
+        .get("destination")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let filename = params
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if dest_str.is_empty() || filename.is_empty() {
+        return json!({
+            "exists": false,
+            "primary_exists": false,
+            "suggested_name": Value::Null,
+            "existing_items": [],
+        });
+    }
+    let dest = PathBuf::from(dest_str);
+    let target = dest.join(filename);
+    let primary_exists = target.exists();
+    let mut existing_items: Vec<Value> = Vec::new();
+    if let Some(items) = params.get("items").and_then(Value::as_array) {
+        for it in items.iter().filter_map(Value::as_str) {
+            if !it.is_empty() && dest.join(it).exists() {
+                existing_items.push(json!(it));
+            }
+        }
+    }
+    let exists = primary_exists || !existing_items.is_empty();
+    let mut suggested_name: Option<String> = None;
+    if exists {
+        let stem = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(filename);
+        let suffix = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|ext| format!(".{ext}"))
+            .unwrap_or_default();
+        for counter in 1..1000 {
+            let candidate_name = format!("{stem} ({counter}){suffix}");
+            if !dest.join(&candidate_name).exists() {
+                suggested_name = Some(candidate_name);
+                break;
+            }
+        }
+    }
+    json!({
+        "exists": exists,
+        "primary_exists": primary_exists,
+        "suggested_name": suggested_name,
+        "existing_items": existing_items,
+    })
+}
+
 fn native_api_info() -> Value {
     json!({
         "name": "transfer-manager", "version": "v1",
@@ -971,591 +1124,9 @@ fn native_api_info() -> Value {
     })
 }
 
-const ADBLOCK_FULL_LISTS: &[&str] = &[
-    "easylist",
-    "easyprivacy",
-    "ublock-filters",
-    "ublock-badware",
-    "peter-lowe",
-];
+
 
 /// Read `<data_dir>/adblock` list & cache metadata matching `AdBlocker.status()` in `engine/adblock.py`.
-fn adblock_status_from_dir(data_dir: &Path) -> Value {
-    let dir = data_dir.join("adblock");
-    let mut lists = Vec::with_capacity(ADBLOCK_FULL_LISTS.len());
-    let mut any_nonempty = false;
-    for name in ADBLOCK_FULL_LISTS {
-        let path = dir.join(format!("{name}.txt"));
-        let (bytes, updated_at) = match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => {
-                let len = meta.len();
-                if len > 0 {
-                    any_nonempty = true;
-                }
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs_f64());
-                (Some(len), mtime)
-            }
-            _ => (None, None),
-        };
-        lists.push(json!({
-            "name": name,
-            "bytes": bytes,
-            "updated_at": updated_at,
-        }));
-    }
-    let cache_bytes = std::fs::metadata(dir.join("engine.dat"))
-        .ok()
-        .filter(|m| m.is_file())
-        .map(|m| m.len());
-    json!({
-        "lists": lists,
-        "builtin_only": !any_nonempty,
-        "cache_bytes": cache_bytes,
-    })
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                let drive = std::env::var_os("HOMEDRIVE")?;
-                let path = std::env::var_os("HOMEPATH")?;
-                let mut joined = PathBuf::from(drive);
-                joined.push(path);
-                Some(joined)
-            })
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
-    }
-}
-
-fn fresh_sandbox_root() -> Option<PathBuf> {
-    std::env::var("MOSSDL_FRESH_SANDBOX_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-}
-
-fn default_solver_root() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| user_home_dir().map(|h| h.join("AppData").join("Local")))?;
-        Some(base.join("TransferManager").join("solvers"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Some(
-            user_home_dir()?
-                .join("Library")
-                .join("Application Support")
-                .join("ai.transfer.manager")
-                .join("solvers"),
-        )
-    }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| user_home_dir().map(|h| h.join(".local").join("share")))?;
-        Some(base.join("ai.transfer.manager").join("solvers"))
-    }
-}
-
-fn file_fingerprint(path: &Path) -> Option<(String, u64, u128)> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let mtime_ns = meta
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    Some((path.to_string_lossy().into_owned(), meta.len(), mtime_ns))
-}
-
-fn dir_size_mb(dir: &Path) -> Option<f64> {
-    let mut total: u64 = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(cur) = stack.pop() {
-        let entries = std::fs::read_dir(&cur).ok()?;
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_file() {
-                total = total.saturating_add(meta.len());
-            } else if meta.is_dir() {
-                stack.push(entry.path());
-            }
-        }
-    }
-    Some(total as f64 / (1024.0 * 1024.0))
-}
-
-fn round1(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
-}
-
-fn find_in_path(bin_name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(bin_name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        if !bin_name.to_ascii_lowercase().ends_with(".exe") {
-            let exe = dir.join(format!("{bin_name}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|m| (m.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-fn is_dotted_quad_version(s: &str) -> bool {
-    let mut count = 0;
-    for part in s.split('.') {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        count += 1;
-    }
-    count == 4
-}
-
-fn detect_chromium_version_fast(exe: &Path) -> Option<String> {
-    let parent = exe.parent()?;
-    for entry in std::fs::read_dir(parent).ok()?.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("manifest") {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if is_dotted_quad_version(stem) {
-                    return Some(stem.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn detect_camoufox_version_fast(exe: &Path) -> Option<String> {
-    let version_file = exe.parent()?.join("version.json");
-    let raw = std::fs::read_to_string(version_file).ok()?;
-    let data: Value = serde_json::from_str(&raw).ok()?;
-    let ver = data.get("version").and_then(Value::as_str).map(str::trim).unwrap_or("");
-    let rel = data.get("release").and_then(Value::as_str).map(str::trim).unwrap_or("");
-    if !ver.is_empty() && !rel.is_empty() {
-        Some(format!("{ver}-{rel}"))
-    } else if !ver.is_empty() {
-        Some(ver.to_string())
-    } else {
-        None
-    }
-}
-
-fn sorted_child_dirs(dir: &Path, reverse: bool) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    if reverse {
-        dirs.reverse();
-    }
-    dirs
-}
-
-fn find_clearcote_executable(cdir: Option<&Path>, allow_system_fallback: bool) -> Option<PathBuf> {
-    if let Some(dir) = cdir {
-        #[cfg(windows)]
-        let names: &[&str] = &["chrome.exe", "clearcote.exe"];
-        #[cfg(target_os = "macos")]
-        let names: &[&str] = &["clearcote", "chrome"];
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        let names: &[&str] = &["chrome", "clearcote", "chrome-wrapper"];
-
-        for name in names {
-            let exe = dir.join(name);
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            for root in std::iter::once(dir.to_path_buf()).chain(sorted_child_dirs(dir, false)) {
-                for app in sorted_child_dirs(&root, false) {
-                    if app.extension().and_then(|e| e.to_str()) == Some("app") {
-                        let macos_dir = app.join("Contents").join("MacOS");
-                        if let Ok(entries) = std::fs::read_dir(macos_dir) {
-                            let mut bins: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-                            bins.sort();
-                            for bin in bins {
-                                if is_executable_file(&bin) {
-                                    return Some(bin);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let sub_names: &[&str] = if cfg!(windows) {
-            &["chrome.exe", "clearcote.exe"]
-        } else {
-            &["chrome", "clearcote"]
-        };
-        for child in sorted_child_dirs(dir, false) {
-            for name in sub_names {
-                let p = child.join(name);
-                if is_executable_file(&p) {
-                    return Some(p);
-                }
-            }
-        }
-    }
-
-    if !allow_system_fallback {
-        return None;
-    }
-
-    let path_bins: &[&str] = if cfg!(windows) {
-        &["clearcote", "clearcote.exe", "chrome.exe"]
-    } else {
-        &["clearcote"]
-    };
-    for bin_name in path_bins {
-        if let Some(found) = find_in_path(bin_name) {
-            if bin_name.starts_with("clearcote")
-                || found.to_string_lossy().to_ascii_lowercase().contains("clearcote")
-            {
-                return Some(found);
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    let candidates: Vec<PathBuf> = {
-        let mut c = Vec::new();
-        if let Some(la) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from) {
-            c.push(la.join("Clearcote").join("chrome.exe"));
-            c.push(la.join("Programs").join("Clearcote").join("chrome.exe"));
-        }
-        if let Some(pf) = std::env::var_os("PROGRAMFILES").filter(|v| !v.is_empty()).map(PathBuf::from) {
-            c.push(pf.join("Clearcote").join("chrome.exe"));
-        }
-        if let Some(pf86) = std::env::var_os("PROGRAMFILES(X86)").filter(|v| !v.is_empty()).map(PathBuf::from) {
-            c.push(pf86.join("Clearcote").join("chrome.exe"));
-        }
-        if let Some(home) = user_home_dir() {
-            c.push(home.join(".clearcote").join("chrome.exe"));
-        }
-        c
-    };
-    #[cfg(target_os = "macos")]
-    let candidates: Vec<PathBuf> = {
-        let mut c = vec![
-            PathBuf::from("/Applications/Clearcote.app/Contents/MacOS/Clearcote"),
-            PathBuf::from("/Applications/Clearcote.app/Contents/MacOS/Chromium"),
-        ];
-        if let Some(home) = user_home_dir() {
-            c.push(home.join("Applications/Clearcote.app/Contents/MacOS/Clearcote"));
-            c.push(home.join(".clearcote/chrome"));
-        }
-        c
-    };
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let candidates: Vec<PathBuf> = {
-        let mut c = Vec::new();
-        if let Some(home) = user_home_dir() {
-            c.push(home.join(".clearcote/chrome"));
-            c.push(home.join(".local/share/clearcote/chrome"));
-        }
-        c.push(PathBuf::from("/opt/clearcote/chrome"));
-        c
-    };
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-fn clearcote_status_from_dir(cdir: Option<&Path>, allow_system_fallback: bool) -> Value {
-    let not_installed = || {
-        json!({
-            "installed": false,
-            "executable": Value::Null,
-            "version": Value::Null,
-            "size_mb": 0.0,
-            "can_run": false,
-        })
-    };
-    let Some(exe) = find_clearcote_executable(cdir, allow_system_fallback) else {
-        return not_installed();
-    };
-    let Some(fp) = file_fingerprint(&exe) else {
-        return not_installed();
-    };
-    if let Some(parent) = exe.parent() {
-        let manifest_path = parent.join(".mossdl-clearcote.json");
-        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-            if let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&raw) {
-                let path_ok = data.get("exe_path").and_then(Value::as_str) == Some(fp.0.as_str());
-                let size_ok = data.get("exe_size").and_then(Value::as_u64) == Some(fp.1);
-                let mtime_ok = data.get("exe_mtime_ns").and_then(Value::as_u64) == Some(fp.2 as u64);
-                let size_mb = data.get("size_mb").and_then(Value::as_f64);
-                let verification = data
-                    .get("verification")
-                    .and_then(Value::as_str)
-                    .unwrap_or("discovered");
-                if path_ok
-                    && size_ok
-                    && mtime_ok
-                    && size_mb.is_some()
-                    && matches!(verification, "discovered" | "verified" | "failed")
-                {
-                    return json!({
-                        "installed": verification != "failed",
-                        "verification": verification,
-                        "executable": fp.0,
-                        "version": data.get("version").cloned().unwrap_or(Value::Null),
-                        "size_mb": round1(size_mb.unwrap()),
-                        "can_run": verification != "failed",
-                    });
-                }
-            }
-        }
-    }
-    let total_size = exe.parent().and_then(dir_size_mb).unwrap_or(446.5);
-    let version = detect_chromium_version_fast(&exe).unwrap_or_else(|| "149.0.7827.114".to_string());
-    json!({
-        "installed": true,
-        "verification": "discovered",
-        "executable": fp.0,
-        "version": version,
-        "size_mb": round1(total_size),
-        "can_run": true,
-    })
-}
-
-fn clearcote_status_native() -> Value {
-    let sandbox = fresh_sandbox_root();
-    let allow_system = sandbox.is_none();
-    let cdir = if let Some(sb) = sandbox {
-        Some(sb.join("clearcote"))
-    } else if let Some(env_dir) = std::env::var_os("CLEARCOTE_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-    {
-        Some(env_dir)
-    } else {
-        default_solver_root().map(|r| r.join("clearcote"))
-    };
-    clearcote_status_from_dir(cdir.as_deref(), allow_system)
-}
-
-fn find_camoufox_in_dir(dir: &Path) -> Option<PathBuf> {
-    #[cfg(windows)]
-    let exe_name = "camoufox.exe";
-    #[cfg(target_os = "macos")]
-    let exe_name = "camoufox";
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let exe_name = "camoufox-bin";
-
-    #[cfg(target_os = "macos")]
-    {
-        let app_direct = dir.join("Camoufox.app/Contents/MacOS/camoufox");
-        if app_direct.is_file() {
-            return Some(app_direct);
-        }
-        for child in sorted_child_dirs(dir, true) {
-            let app_nested = child.join("Camoufox.app/Contents/MacOS/camoufox");
-            if app_nested.is_file() {
-                return Some(app_nested);
-            }
-        }
-    }
-
-    let direct = dir.join(exe_name);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    for child in sorted_child_dirs(dir, true) {
-        let nested = child.join(exe_name);
-        if nested.is_file() {
-            return Some(nested);
-        }
-    }
-    None
-}
-
-fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) -> Option<PathBuf> {
-    if let Some(dir) = cdir {
-        if let Some(found) = find_camoufox_in_dir(dir) {
-            return Some(found);
-        }
-    }
-    if !allow_system_fallback {
-        return None;
-    }
-
-    #[cfg(windows)]
-    let exe_name = "camoufox.exe";
-    #[cfg(target_os = "macos")]
-    let exe_name = "camoufox";
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let exe_name = "camoufox-bin";
-
-    let mut cache_roots: Vec<PathBuf> = Vec::new();
-    #[cfg(windows)]
-    if let Some(la) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from) {
-        cache_roots.push(la.join("camoufox").join("camoufox").join("Cache"));
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = user_home_dir() {
-        cache_roots.push(home.join("Library").join("Caches").join("camoufox"));
-    }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    if let Some(cache) = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| user_home_dir().map(|h| h.join(".cache")))
-    {
-        cache_roots.push(cache.join("camoufox"));
-    }
-
-    for root in cache_roots {
-        if !root.exists() {
-            continue;
-        }
-        if let Some(found) = find_camoufox_in_dir(&root) {
-            return Some(found);
-        }
-        // Also check browsers/*/*/<exe_name> (newest mtime first).
-        let browsers_dir = root.join("browsers");
-        if browsers_dir.is_dir() {
-            let mut matches: Vec<(u128, PathBuf)> = Vec::new();
-            for d1 in sorted_child_dirs(&browsers_dir, true) {
-                for d2 in sorted_child_dirs(&d1, true) {
-                    let candidate = d2.join(exe_name);
-                    if let Some((_, _, mtime)) = file_fingerprint(&candidate) {
-                        matches.push((mtime, candidate));
-                    }
-                }
-            }
-            matches.sort_by(|a, b| b.0.cmp(&a.0));
-            if let Some((_, best)) = matches.into_iter().next() {
-                return Some(best);
-            }
-        }
-    }
-
-    for bin_name in [exe_name, "camoufox"] {
-        if let Some(found) = find_in_path(bin_name) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn camoufox_status_from_dir(cdir: Option<&Path>, allow_system_fallback: bool) -> Value {
-    let not_installed = || {
-        json!({
-            "installed": false,
-            "executable": Value::Null,
-            "version": Value::Null,
-            "size_mb": 0.0,
-            "can_run": false,
-        })
-    };
-    let Some(exe) = find_camoufox_executable(cdir, allow_system_fallback) else {
-        return not_installed();
-    };
-    let Some(fp) = file_fingerprint(&exe) else {
-        return not_installed();
-    };
-    if let Some(parent) = exe.parent() {
-        let manifest_path = parent.join(".mossdl-camoufox.json");
-        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-            if let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&raw) {
-                let path_ok = data.get("exe_path").and_then(Value::as_str) == Some(fp.0.as_str());
-                let size_ok = data.get("exe_size").and_then(Value::as_u64) == Some(fp.1);
-                let mtime_ok = data.get("exe_mtime_ns").and_then(Value::as_u64) == Some(fp.2 as u64);
-                let size_mb = data.get("size_mb").and_then(Value::as_f64);
-                if path_ok && size_ok && mtime_ok && size_mb.is_some() {
-                    return json!({
-                        "installed": true,
-                        "executable": fp.0,
-                        "version": data.get("version").cloned().unwrap_or(Value::Null),
-                        "size_mb": round1(size_mb.unwrap()),
-                        "can_run": data.get("can_run").and_then(Value::as_bool).unwrap_or(true),
-                    });
-                }
-            }
-        }
-    }
-    let total_size = exe.parent().and_then(dir_size_mb).unwrap_or(380.0);
-    let version = detect_camoufox_version_fast(&exe).unwrap_or_else(|| "unknown".to_string());
-    json!({
-        "installed": true,
-        "executable": fp.0,
-        "version": version,
-        "size_mb": round1(total_size),
-        "can_run": true,
-    })
-}
-
-fn camoufox_status_native() -> Value {
-    let sandbox = fresh_sandbox_root();
-    let allow_system = sandbox.is_none();
-    let cdir = if let Some(sb) = sandbox {
-        Some(sb.join("camoufox"))
-    } else if let Some(env_dir) = std::env::var_os("CAMOUFOX_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-    {
-        Some(env_dir)
-    } else {
-        default_solver_root().map(|r| r.join("camoufox"))
-    };
-    camoufox_status_from_dir(cdir.as_deref(), allow_system)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1572,26 +1143,11 @@ mod tests {
     }
 
     fn seed_v8_db(dir: &Path) {
-        let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+        let db_path = dir.join("downloads.sqlite3");
+        drop(RustTaskStore::open_or_bootstrap(&db_path).expect("bootstrap v8 schema"));
+        let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
-            "PRAGMA user_version = 8;\
-             CREATE TABLE settings(key TEXT PRIMARY KEY, value_json TEXT, updated_at REAL);\
-             CREATE TABLE queues(id TEXT PRIMARY KEY, name TEXT, enabled INTEGER, paused INTEGER, max_active INTEGER, start_hour INTEGER, end_hour INTEGER, created_at REAL, updated_at REAL);\
-             CREATE TABLE tasks(id TEXT PRIMARY KEY, source_url TEXT, display_name TEXT, destination TEXT, state TEXT, queue_id TEXT, priority INTEGER, queue_order INTEGER, revision INTEGER, created_at REAL, updated_at REAL, request_headers_json TEXT, alternates_json TEXT, user_challenge_json TEXT, selection_json TEXT, integrity_json TEXT, stage_detail_json TEXT, stage_history_json TEXT, resolved_json TEXT, browser_context_json TEXT);\
-             CREATE TABLE link_grabber(id TEXT PRIMARY KEY, url TEXT, normalized_url TEXT, source TEXT, source_context TEXT, state TEXT, provider_id TEXT, title TEXT, error TEXT, selected INTEGER, created_at REAL, updated_at REAL);\
-             CREATE TABLE provider_accounts(id TEXT PRIMARY KEY, provider_id TEXT, enabled INTEGER, config_json TEXT, health_json TEXT, scope_json TEXT);\
-             CREATE TABLE route_profiles(id TEXT PRIMARY KEY, config_json TEXT);\
-             CREATE TABLE bandwidth_profiles(id TEXT PRIMARY KEY, scope TEXT, name TEXT, enabled INTEGER, windows_json TEXT);\
-             CREATE TABLE notification_sinks(id TEXT PRIMARY KEY, enabled INTEGER, event_types_json TEXT, endpoint TEXT);\
-             CREATE TABLE plugin_health(plugin_id TEXT PRIMARY KEY, enabled INTEGER, quarantined INTEGER);\
-             CREATE TABLE provider_health_snapshots(provider_id TEXT PRIMARY KEY, failure_categories_json TEXT, quarantined INTEGER);\
-             CREATE TABLE archive_jobs(id TEXT PRIMARY KEY, task_id TEXT, state TEXT, updated_at REAL);\
-             CREATE TABLE capture_batches(batch_id TEXT PRIMARY KEY, request_id TEXT, protocol_version TEXT, extension_origin TEXT, page_origin TEXT, page_url TEXT, session_ref TEXT, candidates_json TEXT, state TEXT, acknowledged INTEGER, imported_task_ids_json TEXT, created_at REAL, updated_at REAL);\
-             CREATE TABLE event_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT, task_id TEXT, payload_json TEXT, dedupe_key TEXT, created_at REAL, published_at REAL);\
-             CREATE TABLE download_history(task_id TEXT PRIMARY KEY, finished_at REAL NOT NULL, record_json TEXT NOT NULL);\
-             CREATE TABLE captcha_challenges(id TEXT PRIMARY KEY, task_id TEXT);\
-             CREATE TABLE resolution_cache(source_url TEXT PRIMARY KEY);\
-             INSERT INTO tasks(id,source_url,display_name,destination,state,queue_id,priority,queue_order,revision,created_at,updated_at) VALUES ('idle-1','https://example.com/a.zip','a.zip','/tmp/a.zip','paused','default',0,0,1,1.0,1.0),('active-1','https://example.com/b.zip','b.zip','/tmp/b.zip','downloading','default',0,1,1,1.0,1.0);",
+            "INSERT INTO tasks(id,source_url,display_name,destination,state,queue_id,priority,queue_order,revision,created_at,updated_at) VALUES ('idle-1','https://example.com/a.zip','a.zip','/tmp/a.zip','paused','default',0,0,1,1.0,1.0),('active-1','https://example.com/b.zip','b.zip','/tmp/b.zip','downloading','default',0,1,1,1.0,1.0);",
         ).unwrap();
     }
 
@@ -1616,10 +1172,36 @@ mod tests {
     }
 
     #[test]
+    fn events_are_read_natively_while_python_runs_without_leaking_secrets() {
+        let dir = temp_dir("events_running");
+        seed_v8_db(&dir);
+        let cp = make_cp(dir.clone());
+        let db = rusqlite::Connection::open(dir.join("downloads.sqlite3")).unwrap();
+        let payload = json!({"url":"https://h.test/f?sig=1#x","auth":{"api_token":"t","signed_url":"u"},"state":"queued","n":[1]});
+        db.execute("INSERT INTO event_outbox(event_type,task_id,payload_json,created_at) VALUES('T','a',?1,1.0)", [payload.to_string()]).unwrap();
+        let id = db.last_insert_rowid();
+        let RouteDecision::Handled(events) = cp.try_handle_native("list_events", &json!({"after_id":id - 1,"limit":5}), true).unwrap() else { panic!("expected a native read") };
+        assert_eq!(events[0], json!({
+            "id": id, "event_id": id.to_string(), "event_type": "T", "task_id": "a", "resource_id": "a",
+            "payload": {"url":"https://h.test/f","auth":{"api_token":"[redacted]","signed_url":"[redacted]"},"state":"queued","n":[1]},
+            "dedupe_key": null, "created_at": 1.0, "published_at": null,
+        }));
+        for filtered in [json!({"after_id":0,"task_id":"a"}), json!({"limit":5})] {
+            assert_eq!(cp.try_handle_native("list_events", &filtered, true).unwrap(), RouteDecision::ForwardToPython { reason: "python_running" });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn escalates_scraper_and_active_task_mutations_to_python() {
         let dir = temp_dir("escalate");
         seed_v8_db(&dir);
         let cp = make_cp(dir.clone());
+        // Mark active-1 as downloading *after* startup recovery (which pauses interrupted tasks).
+        Connection::open(dir.join("downloads.sqlite3"))
+            .unwrap()
+            .execute("UPDATE tasks SET state = 'downloading' WHERE id = 'active-1'", [])
+            .unwrap();
         assert_eq!(cp.try_handle_native("add_url", &json!({"url":"https://x.com"}), false).unwrap(), RouteDecision::ForwardToPython { reason: "requires_python_engine" });
         assert_eq!(cp.try_handle_native("explore_fetch", &json!({}), false).unwrap(), RouteDecision::ForwardToPython { reason: "requires_python_engine" });
         assert_eq!(cp.try_handle_native("pause_task", &json!({"id":"active-1"}), false).unwrap(), RouteDecision::ForwardToPython { reason: "active_task_mutation" });
@@ -1652,13 +1234,17 @@ mod tests {
 
         let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
         conn.execute(
-            "UPDATE tasks SET destination = ?1 WHERE id = 'idle-1'",
+            "UPDATE tasks SET state = 'completed', destination = ?1 WHERE id = 'idle-1'",
             [dl_dir.to_string_lossy().as_ref()],
         )
         .unwrap();
         drop(conn);
 
         let cp = make_cp(dir.clone());
+        Connection::open(dir.join("downloads.sqlite3"))
+            .unwrap()
+            .execute("UPDATE tasks SET state = 'downloading' WHERE id = 'active-1'", [])
+            .unwrap();
         let dir_res = cp.try_handle_native("get_download_directory", &json!({}), false).unwrap();
         match dir_res {
             RouteDecision::Handled(v) => {
@@ -1687,6 +1273,102 @@ mod tests {
         }
         assert!(!artifact.exists());
         assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn delete_with_resolved(label: &str, resolved: Value) -> (PathBuf, PathBuf) {
+        let dir = temp_dir(label);
+        seed_v8_db(&dir);
+        let root = dir.join("downloads");
+        std::fs::create_dir_all(root.join("Album")).unwrap();
+        std::fs::write(root.join("unrelated.txt"), b"keep").unwrap();
+        std::fs::write(root.join("Album").join("mine.bin"), b"task").unwrap();
+        std::fs::write(root.join("Album").join("other.bin"), b"keep").unwrap();
+        Connection::open(dir.join("downloads.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET state = 'completed', destination = ?1, resolved_json = ?2 WHERE id = 'idle-1'",
+                [root.to_string_lossy().as_ref(), resolved.to_string().as_str()],
+            )
+            .unwrap();
+        make_cp(dir.clone())
+            .try_handle_native("delete_task", &json!({"id":"idle-1","delete_files":true,"recycle":false}), false)
+            .unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn delete_never_removes_the_download_root() {
+        for rel in [".", "./", "Album/."] {
+            let (dir, root) = delete_with_resolved("delete_root", json!([{"relative_path": rel, "display_name": "mine.bin"}]));
+            assert!(root.join("unrelated.txt").exists(), "relative_path {rel:?} removed the download root");
+            assert!(root.join("Album").join("other.bin").exists(), "relative_path {rel:?} removed a sibling file");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn route_changes_always_reach_the_engine() {
+        let dir = temp_dir("route_patch");
+        seed_v8_db(&dir);
+        let cp = make_cp(dir.clone());
+        for patch in [
+            json!({"network": {"proxy": true}}),
+            json!({"network": {"proxyAddr": "127.0.0.1:8080"}}),
+            json!({"routes": {"activeLocation": "direct"}}),
+            json!({"routes": {"routeType": "SOCKS5"}}),
+        ] {
+            assert_eq!(
+                cp.try_handle_native("ui_settings_update", &json!({"settings": patch}), false).unwrap(),
+                RouteDecision::ForwardToPython { reason: "route_change_requires_python" }
+            );
+        }
+        let RouteDecision::Handled(settings) = cp.try_handle_native("get_settings", &json!({}), false).unwrap() else { panic!("settings are native") };
+        assert_eq!(settings["network"]["proxy"], false, "an unapplied proxy must not look saved");
+        assert!(matches!(cp.try_handle_native("ui_settings_update", &json!({"settings": {"network": {"connectionsPerFile": 4}}}), false).unwrap(), RouteDecision::Handled(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_only_removes_finished_files_the_task_created() {
+        // (state, recorded as created) -> the file named like the task survives
+        for (state, record, survives) in [
+            ("paused", None, true),
+            ("completed", Some(false), true),
+            ("completed", Some(true), false),
+            ("completed", None, false),
+        ] {
+            let dir = temp_dir("delete_owned");
+            seed_v8_db(&dir);
+            let root = dir.join("downloads");
+            std::fs::create_dir_all(&root).unwrap();
+            for name in ["a.zip", "a.zip.part", "a.zip.crdownload"] {
+                std::fs::write(root.join(name), b"x").unwrap();
+            }
+            let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+            conn.execute("UPDATE tasks SET state = ?1, destination = ?2 WHERE id = 'idle-1'", [state, root.to_string_lossy().as_ref()]).unwrap();
+            if let Some(created) = record {
+                conn.execute(
+                    "INSERT INTO task_files(task_id, path, created) VALUES ('idle-1', ?1, ?2)",
+                    rusqlite::params![root.join("a.zip").to_string_lossy().as_ref(), created],
+                ).unwrap();
+            }
+            drop(conn);
+            make_cp(dir.clone())
+                .try_handle_native("delete_task", &json!({"id":"idle-1","delete_files":true,"recycle":false}), false)
+                .unwrap();
+            assert_eq!(root.join("a.zip").exists(), survives, "{state} {record:?}");
+            assert!(!root.join("a.zip.part").exists(), "{state} {record:?}");
+            assert!(root.join("a.zip.crdownload").exists(), "a browser's partial was removed");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn delete_with_folder_only_path_keeps_other_files_in_that_folder() {
+        let (dir, root) = delete_with_resolved("delete_folder", json!([{"relative_path": "Album", "display_name": "mine.bin"}]));
+        assert!(!root.join("Album").join("mine.bin").exists());
+        assert!(root.join("Album").join("other.bin").exists(), "a sibling file was removed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1812,11 +1494,11 @@ mod tests {
             other => panic!("expected Handled, got {other:?}"),
         }
 
-        // Still escalates when Python is running.
-        assert_eq!(
+        // history_list stays native even when Python is running; browser_sessions_list still escalates.
+        assert!(matches!(
             cp.try_handle_native("history_list", &json!({}), true).unwrap(),
-            RouteDecision::ForwardToPython { reason: "python_running" }
-        );
+            RouteDecision::Handled(Value::Array(arr)) if arr.len() == 2
+        ));
         assert_eq!(
             cp.try_handle_native("browser_sessions_list", &json!({}), true).unwrap(),
             RouteDecision::ForwardToPython { reason: "python_running" }
@@ -1956,6 +1638,108 @@ mod tests {
             cp.try_handle_native("camoufox_status", &json!({ "sandbox_dir": "/tmp/mossdl-fresh-1" }), false).unwrap(),
             RouteDecision::ForwardToPython { reason: "sandbox_attach_requires_python" }
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_queue_history_collision_and_options_work_without_waking_python() {
+        let dir = temp_dir("native_wave2");
+        seed_v8_db(&dir);
+        let dl_dir = dir.join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        std::fs::write(dl_dir.join("movie.mp4"), b"abc").unwrap();
+
+        let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks(id,source_url,display_name,destination,state,queue_id,priority,queue_order,revision,created_at,updated_at)
+             VALUES ('done-1','https://example.com/c.bin','c.bin','/tmp','completed','default',0,2,1,1.0,1.0);
+             INSERT INTO download_history(task_id,finished_at,record_json)
+             VALUES ('done-1',1700000000.0,'{\"id\":\"done-1\",\"state\":\"completed\"}'),
+                    ('done-2',1700000001.0,'{\"id\":\"done-2\",\"state\":\"completed\"}');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let cp = make_cp(dir.clone());
+
+        // 1. check_destination_collision works natively even when python_running=true.
+        match cp
+            .try_handle_native(
+                "check_destination_collision",
+                &json!({ "destination": dl_dir.to_string_lossy(), "filename": "movie.mp4" }),
+                true,
+            )
+            .unwrap()
+        {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["exists"], json!(true));
+                assert_eq!(v["primary_exists"], json!(true));
+                assert_eq!(v["suggested_name"], json!("movie (1).mp4"));
+            }
+            other => panic!("expected Handled collision check, got {other:?}"),
+        }
+
+        // 2. history_list and history_clear work natively even when python_running=true.
+        match cp.try_handle_native("history_list", &json!({ "limit": 10 }), true).unwrap() {
+            RouteDecision::Handled(v) => assert_eq!(v.as_array().unwrap().len(), 2),
+            other => panic!("expected Handled history_list, got {other:?}"),
+        }
+        match cp
+            .try_handle_native("history_clear", &json!({ "task_ids": ["done-1"] }), true)
+            .unwrap()
+        {
+            RouteDecision::Handled(v) => assert_eq!(v["removed"], json!(1)),
+            other => panic!("expected Handled history_clear, got {other:?}"),
+        }
+        match cp.try_handle_native("history_clear", &json!({}), true).unwrap() {
+            RouteDecision::Handled(v) => assert_eq!(v["removed"], json!(1)),
+            other => panic!("expected Handled full history_clear, got {other:?}"),
+        }
+
+        // 3. list_tasks & clear_completed_tasks work natively without Python.
+        match cp.try_handle_native("list_tasks", &json!({}), false).unwrap() {
+            RouteDecision::Handled(v) => assert_eq!(v.as_array().unwrap().len(), 3),
+            other => panic!("expected Handled list_tasks, got {other:?}"),
+        }
+        match cp.try_handle_native("clear_completed_tasks", &json!({}), false).unwrap() {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["deleted"], json!(1));
+                assert_eq!(v["affected_ids"], json!(["done-1"]));
+            }
+            other => panic!("expected Handled clear_completed_tasks, got {other:?}"),
+        }
+
+        // 4. Multi-field set_task_options works natively on idle tasks and rejects invalid values.
+        match cp
+            .try_handle_native(
+                "set_task_options",
+                &json!({
+                    "id": "idle-1",
+                    "priority": 5,
+                    "category": "video",
+                    "duplicate_strategy": "rename",
+                    "expected_revision": 1
+                }),
+                false,
+            )
+            .unwrap()
+        {
+            RouteDecision::Handled(v) => {
+                assert_eq!(v["priority"], json!(5));
+                assert_eq!(v["category"], json!("video"));
+                assert_eq!(v["duplicate_strategy"], json!("rename"));
+                assert_eq!(v["revision"], json!(2));
+            }
+            other => panic!("expected Handled set_task_options, got {other:?}"),
+        }
+        assert!(cp
+            .try_handle_native(
+                "set_task_options",
+                &json!({ "id": "idle-1", "duplicate_strategy": "bogus" }),
+                false,
+            )
+            .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

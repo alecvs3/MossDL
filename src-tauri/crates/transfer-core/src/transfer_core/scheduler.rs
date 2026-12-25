@@ -204,6 +204,9 @@ impl RangeScheduler {
         if owner.closed.load(Ordering::Acquire) || owner.abandoned.load(Ordering::Acquire) {
             return None;
         }
+        // Hold the owner's boundary: a thief shortening it now would hand out
+        // bytes this extension takes back.
+        let _owner_guard = ReservedGuard::lock(&owner.reserved);
         let target_start = owner.end.load(Ordering::Acquire).checked_add(1)?;
         for (i, next) in slots.iter().enumerate() {
             if i == index
@@ -359,6 +362,8 @@ impl RangeScheduler {
             if !slot.abandoned.load(Ordering::Acquire) || slot.remaining() == 0 {
                 continue;
             }
+            // No split may see this slot between "not abandoned" and "closed".
+            let _guard = ReservedGuard::lock(&slot.reserved);
             // Winning this exchange makes us the only adopter of these bytes.
             if slot
                 .abandoned
@@ -568,6 +573,28 @@ mod tests {
         assert!(second.is_absorbed());
         assert_eq!(second.reserve(MB, 1024), 0);
         assert_eq!(scheduler.remaining(second.index), 0);
+    }
+
+    #[test]
+    fn absorbing_and_splitting_never_give_the_same_bytes_to_two_workers() {
+        for _ in 0..3_000 {
+            let scheduler = Arc::new(RangeScheduler::new(&[], MB));
+            let owner = scheduler.add_slot(0, 16 * MB - 1);
+            scheduler.add_slot(16 * MB, 20 * MB - 1);
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let thief = std::thread::spawn({
+                let (scheduler, start) = (scheduler.clone(), start.clone());
+                move || {
+                    start.wait();
+                    scheduler.try_priced_split(MB as f64, MB as f64, 0.0)
+                }
+            });
+            start.wait();
+            scheduler.absorb_next(owner.index);
+            if let Some((stolen, _, _)) = thief.join().unwrap() {
+                assert!(owner.end.load(Ordering::Acquire) < stolen, "the owner still covers stolen bytes");
+            }
+        }
     }
 
     #[test]

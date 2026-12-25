@@ -1,3 +1,4 @@
+import { failureCode } from "../lib/failureReason.ts";
 import { extractionFolders } from "../lib/extractionFolders.ts";
 import type { LinkGrabberEntry, Task, TaskState, UiSettings } from "../api";
 import type { DownloadStatus, DownloadWithHistory } from "./FigmaApp";
@@ -6,6 +7,7 @@ import { isActiveStage, isStoppedTransfer, stageProgressBytes } from "./types.ts
 import { bestTitle, extractUrlCandidates } from "../lib/titleScorer.ts";
 import { formatBytes, formatDuration, formatShortTime } from "../lib/format.ts";
 import { tr } from "../lib/i18nBridge.ts";
+import { isSolving, needsUserLabel, SOLVER_STAGES } from "../lib/stopReason.ts";
 
 const mb = (bytes?: number | null) => (bytes && bytes > 0 ? bytes / (1024 * 1024) : 0);
 
@@ -61,6 +63,9 @@ function progressSuffix(stage: string | null | undefined, detail: Record<string,
 const SOLVER_STEP_LABELS: Record<string, string> = {
   solver_retry: "retrying with verified session",
   solver_queued: "waiting for a solver",
+  code_needed: "type the code on the Captchas page",
+  click_needed: "click the place the site asks for",
+  answer_checking: "checking your answer",
   browser_wait: "waiting for browser startup",
   browser_start: "starting browser",
   browser_reuse: "reusing browser",
@@ -101,6 +106,7 @@ function stageDetailLabel(stage: string, detail: Record<string, unknown> | undef
     return detail?.parts === 1 ? tr("downloads.status.queued", "Queued for extraction") : tr("downloads.status.waiting", "Waiting for archive parts");
   }
   if (stage === "unraring_extracting") {
+    if (detail?.repairing) return `${tr("downloads.status.repairing", "Repairing")}${progressSuffix(stage, detail)}`;
     // An extraction reports bytes written so far, not a ratio (see stageProgressBytes).
     const written = detail?.operation === "extract" && typeof detail.progress_bytes === "number" ? detail.progress_bytes : 0;
     const extracting = tr("downloads.status.extracting", "Extracting");
@@ -174,11 +180,32 @@ function slotLabel(reason: unknown): string {
   }
 }
 
+function taskCollectionMeta(task: Task): {
+  packageKind: "archive" | "collection" | null;
+  packageName: string | null;
+  collectionSubtype: import("./types").CollectionSubtype | null;
+} {
+  const bc = (task.browser_context || {}) as Record<string, unknown>;
+  const rawKind = typeof bc.package_kind === "string" ? bc.package_kind.toLowerCase() : "";
+  const isCol = rawKind === "collection" || Boolean(task.package_key?.startsWith("collection:"));
+  const packageKind = isCol ? "collection" : (rawKind === "archive" ? "archive" : null);
+  const packageName = typeof bc.package_name === "string" && bc.package_name.trim() ? bc.package_name.trim() : null;
+  const rawSub = typeof bc.collection_subtype === "string" ? bc.collection_subtype.toLowerCase() : "";
+  const validSubs = new Set(["album", "playlist", "series", "gallery", "folder", "feed", "collection"]);
+  const collectionSubtype = validSubs.has(rawSub)
+    ? (rawSub as import("./types").CollectionSubtype)
+    : (isCol ? "collection" : null);
+  return { packageKind, packageName, collectionSubtype };
+}
+
 export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], extractedDirectory?: string): DownloadWithHistory {
   const state = task.state;
   const status = STATE_STATUS[state] ?? "queued";
-  const stopped = isStoppedTransfer({ status, stage: task.stage ?? undefined, stageDetail: task.stage_detail ?? undefined });
-  if (stopped && isActiveStage(task.stage)) {
+  const stopped = isStoppedTransfer({ status, stage: task.stage ?? undefined, stageDetail: task.stage_detail ?? undefined, user_action: task.user_action, user_challenge: task.user_challenge });
+  // A stopped task keeps the last stage it reached. Only a stopped extraction still
+  // describes it; any other stage would make it look busy (or already finished).
+  const staleStage = isActiveStage(task.stage) || ((status === "needs_user" || status === "paused") && (task.stage === "completed" || task.stage === "failed"));
+  if (stopped && staleStage) {
     task = { ...task, stage: null, stage_detail: {}, stage_entered_at: null };
   }
 
@@ -186,7 +213,10 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], ext
     ? solverProgress(task.user_challenge.solver_stage, task.user_challenge.solver_engine) : undefined;
   const phase = state === "downloading" ? task.stage_detail?.transfer_phase : undefined;
   const waiting = phase === "waiting_slot" || (!phase && state === "downloading" && task.user_challenge?.waiting_storage_slot);
-  const stageDerived = activeSolver || (waiting
+  // Until the solver reports its first step, the stage is still the one before the CAPTCHA.
+  const solverStarting = isSolving({ status, stage: task.stage ?? undefined, user_action: task.user_action, user_challenge: task.user_challenge })
+    && !SOLVER_STAGES.includes(task.stage ?? "") && task.stage !== "direct_link_acquired";
+  const stageDerived = activeSolver || (solverStarting ? stageDetailLabel("captcha_solving", undefined) : waiting
     ? slotLabel(task.stage_detail?.wait_reason)
     : phase === "connecting" ? tr("downloads.status.connectingTransfer", "Connecting")
     : stageDetailedStatus(task, state));
@@ -202,15 +232,14 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], ext
   else if (state === "verifying") detailedStatus = tr("downloads.status.verifying", "Verifying");
   else if (state === "postprocessing") detailedStatus = tr("downloads.status.extracting", "Extracting");
   else if (state === "needs_user") {
-    detailedStatus = task.user_action === "quota"
-      ? tr("downloads.status.quotaReached", "Quota Reached")
-      : task.user_challenge?.solver_error
-        ? tr("downloads.status.failed", "CAPTCHA Solver Failed")
-        : (task.user_action === "captcha" || task.user_action === "turnstile" || task.user_challenge) ? tr("downloads.status.captcha", "CAPTCHA") : tr("downloads.status.waiting", "Needs User");
+    detailedStatus = needsUserLabel(task);
   } else if (state === "retrying") detailedStatus = tr("common.retry", "Retrying");
   else if (state === "paused") detailedStatus = tr("downloads.status.paused", "Paused");
   else if (state === "completed") detailedStatus = tr("downloads.status.completed", "Completed");
-  else if (state === "failed") detailedStatus = tr("downloads.status.failed", "Failed");
+  else if (state === "failed") {
+    const code = failureCode(state, task.stage_detail);
+    detailedStatus = code ? tr(`errors.failure.${code}.title`, "Failed") : tr("downloads.status.failed", "Failed");
+  }
   else if (state === "canceled") detailedStatus = tr("downloads.status.cancelled", "Cancelled");
 
   return {
@@ -250,6 +279,7 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], ext
     user_action: task.user_action,
     user_challenge: task.user_challenge,
     packageKey: task.package_key ?? null,
+    ...taskCollectionMeta(task),
     packagePartNumber: task.package_part_number ?? null,
     packagePartCount: task.package_part_count ?? null,
     selectedItemIds: task.selected_item_ids ?? null,
@@ -284,6 +314,10 @@ export function tasksToFigmaHistory(tasks: Task[], legacy = new Map<string, stri
         category: task.category ?? null,
         extractedDirectory: folders.get(task.id),
         savedTo: folders.get(task.id) || task.folder_path || task.destination || "—",
+        destination: task.folder_path || task.destination || undefined,
+        packageKey: task.package_key ?? null,
+        ...taskCollectionMeta(task),
+        packagePartNumber: task.package_part_number ?? null,
         url: task.source_url,
         provider: task.provider,
       };

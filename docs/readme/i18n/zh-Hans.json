@@ -100,8 +100,8 @@
       "可以。应用会保存进度。如果服务器支持断点续传，网络中断或重启后可继续下载。"
     ],
     [
-      "MossDownloader、MossDL 和 MDL 是同一个项目吗？",
-      "是的。MossDownloader 是全名，MossDL 是简写，MDL 是缩写。"
+      "MossDL 和 MossDownloader 是同一个项目吗？",
+      "是的。MossDL 是 MossDownloader 的简称，官方网站是 mossdownloader.com。"
     ]
   ],
   "data": "桌面应用无需注册账号，也不会发送使用统计或崩溃报告。日志保存在本机，敏感凭据保存在系统凭据库中。更新过滤列表、获取网站图标、检查更新或使用可选的验证码服务时，应用可能会向外部服务发送请求。",

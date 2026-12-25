@@ -8,6 +8,7 @@
   },
   "display_name": "Dropbox",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },
@@ -17,6 +18,12 @@
   ],
   "id": "dropbox",
   "implementation": "python",
+  "free_download": {
+    "quota": "limited",
+    "asks": [],
+    "note": "20 GB a day for all links of a free account; the link is then switched off for a while",
+    "source": "https://help.dropbox.com/share/banned-links"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

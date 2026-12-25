@@ -28,6 +28,13 @@ class WaitOperation:
 
 
 operation: contextvars.ContextVar[WaitOperation | None] = contextvars.ContextVar('provider_wait', default=None)
+_external_sink: Callable[[str, dict], None] | None = None
+
+
+def set_external_sink(sink: Callable[[str, dict], None] | None) -> None:
+    """Install a cross-process sink (used by plugin_worker.py to stream waits over stderr)."""
+    global _external_sink
+    _external_sink = sink
 
 
 @contextmanager
@@ -64,3 +71,5 @@ def publish(state: str, context: dict) -> None:
         )
         current.notify({**context, 'task_id': current.task_id, 'generation': current.generation,
                         'wait_state': state, 'countdown_captured_at': time.time()})
+    elif _external_sink is not None:
+        _external_sink(state, dict(context))

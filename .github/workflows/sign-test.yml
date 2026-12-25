@@ -125,7 +125,8 @@ jobs:
           foreach ($f in $files) {
             $s = Get-AuthenticodeSignature $f.FullName
             Write-Host ("{0}: {1} ({2})" -f $f.FullName, $s.Status, $s.SignerCertificate.Subject)
-            if (-not $s.SignerCertificate) {
+            # The test certificate is not trusted here, but the file must match its signature.
+            if (-not $s.SignerCertificate -or $s.Status -eq "HashMismatch") {
               throw "$($f.FullName) is not signed: $($s.Status)"
             }
           }

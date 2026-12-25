@@ -21,6 +21,8 @@ import {
 import { Icon, ic, ProviderPresentationContext } from "../icons";
 import { EXTENSION_STORES } from "../extensionLinks";
 import { Toggle, SettingRow, SectionLabel } from "../ui/SettingsControls";
+import { DownloadFolderField } from "./settings/DownloadFolderField";
+import { ProxySettings } from "./settings/ProxySettings";
 import { toast } from "../ui/Toasts";
 import { AdblockSettings } from "./AdblockSettings";
 import { UpdateSettings } from "./UpdateSettings";
@@ -612,35 +614,7 @@ export function SettingsPage({
             )}
             <SectionLabel title={t("settings.sections.storage")} />
             <SettingRow settingId="Default save location" label={t("settingsExt.defaultSaveLocation")} sub={t("settingsExt.defaultSaveLocationSub")}>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  className="win-input"
-                  value={settings.savePath}
-                  onChange={(e) => set("savePath", e.target.value)}
-                  style={{ width: "220px" }}
-                />
-                <button
-                  type="button"
-                  title={t("settingsExt.chooseDefaultSaveFolder")}
-                  aria-label={t("settingsExt.chooseDefaultSaveFolder")}
-                  className="w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--surface-12)] hover:text-[var(--ink-90)]"
-                  onClick={() => {
-                    const pick = onPickDirectory?.();
-                    if (pick)
-                      void pick.then((path) => {
-                        if (path) set("savePath", path);
-                      });
-                  }}
-                  style={{
-                    background: "var(--surface-08)",
-                    color: "var(--ink-50)",
-                    border: "1px solid var(--line-09)",
-                  }}
-                >
-                  <Icon d={ic.folder} size={12} />
-                </button>
-              </div>
+              <DownloadFolderField folder={settings.savePath} onPick={onPickDirectory} onSave={(path) => set("savePath", path)} />
             </SettingRow>
             <SettingRow settingId="Clear history on exit" label={t("settingsExt.clearHistoryOnExit")} sub={t("settingsExt.clearHistoryOnExitSub")}>
               <Toggle on={settings.clearOnExit} onToggle={() => tog("clearOnExit")} />
@@ -690,6 +664,57 @@ export function SettingsPage({
                 on={settings.autoExtractArchives ?? true}
                 onToggle={() => set("autoExtractArchives", !(settings.autoExtractArchives ?? true))}
               />
+            </SettingRow>
+            <SettingRow
+              settingId="Extract destination"
+              label="Extract to separate folder"
+              sub="Leave blank to extract next to the download; pick another drive to avoid same-drive I/O contention"
+            >
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  className="win-input"
+                  placeholder="Same as download folder"
+                  value={settings.extractPath ?? ""}
+                  onChange={(e) => set("extractPath", e.target.value)}
+                  style={{ width: "220px" }}
+                />
+                <button
+                  type="button"
+                  title="Choose extract folder"
+                  aria-label="Choose extract folder"
+                  className="w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--surface-12)] hover:text-[var(--ink-90)]"
+                  onClick={() => {
+                    const pick = onPickDirectory?.();
+                    if (pick)
+                      void pick.then((path) => {
+                        if (path) set("extractPath", path);
+                      });
+                  }}
+                  style={{
+                    background: "var(--surface-08)",
+                    color: "var(--ink-50)",
+                    border: "1px solid var(--line-09)",
+                  }}
+                >
+                  <Icon d={ic.folder} size={12} />
+                </button>
+              </div>
+            </SettingRow>
+            <SettingRow
+              settingId="Direct unpack policy"
+              label="Unpack while downloading"
+              sub="Auto enables direct unpack on separate drives or SSDs and skips network shares and single HDDs"
+            >
+              <select
+                className="win-select"
+                value={settings.directUnpackMode ?? "auto"}
+                onChange={(e) => set("directUnpackMode", e.target.value as "auto" | "always" | "never")}
+              >
+                <option value="auto">Auto (drive-aware)</option>
+                <option value="always">Always</option>
+                <option value="never">Never</option>
+              </select>
             </SettingRow>
             <SettingRow
               settingId="Keep multi-part archives in their own folder"
@@ -761,21 +786,7 @@ export function SettingsPage({
               </SettingRow>
             )}
             <SectionLabel title={t("settingsExt.sectionProxy")} />
-            <SettingRow settingId="Use proxy server" label={t("settingsExt.useProxyServer")} sub={t("settingsExt.useProxyServerSub")}>
-              <Toggle on={settings.proxy} onToggle={() => tog("proxy")} />
-            </SettingRow>
-            {settings.proxy && (
-              <SettingRow settingId="Proxy address" label={t("settingsExt.proxyAddress")} sub={t("settingsExt.proxyAddressSub")} indent>
-                <input
-                  type="text"
-                  className="win-input"
-                  value={settings.proxyAddr}
-                  onChange={(e) => set("proxyAddr", e.target.value)}
-                  placeholder="127.0.0.1:8080"
-                  style={{ width: "175px" }}
-                />
-              </SettingRow>
-            )}
+            <ProxySettings on={settings.proxy} address={settings.proxyAddr} onChange={set} />
             <SectionLabel title={t("routes.title")} />
             <SettingRow settingId="Connections per file" label={t("settingsExt.connectionsPerFile")} sub={t("settingsExt.connectionsPerFileSub")}>
               <select
@@ -1251,16 +1262,6 @@ export function SettingsPage({
                 <Toggle
                   on={settings.captchaAutoOpenManual ?? false}
                   onToggle={() => set("captchaAutoOpenManual", !(settings.captchaAutoOpenManual ?? false))}
-                />
-              </SettingRow>
-              <SettingRow
-                settingId="Show automatic CAPTCHA banner"
-                label={t("settingsExt.captchaShowAutoBanner")}
-                sub={t("settingsExt.captchaShowAutoBannerSub")}
-              >
-                <Toggle
-                  on={settings.captchaShowAutoBanner ?? true}
-                  onToggle={() => set("captchaShowAutoBanner", !(settings.captchaShowAutoBanner ?? true))}
                 />
               </SettingRow>
             </div>

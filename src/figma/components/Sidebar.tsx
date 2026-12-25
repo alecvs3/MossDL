@@ -2,6 +2,7 @@ import React, { useState, useRef, useLayoutEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { Page } from "../types";
 import { Icon, ic } from "../icons";
+import { preloadPage } from "./FigmaRouter";
 
 export const Sidebar = React.memo(function Sidebar({
   page,
@@ -98,6 +99,8 @@ export const Sidebar = React.memo(function Sidebar({
               key={item.id}
               data-tour={`nav-${item.id}`}
               onClick={() => setPage(item.id)}
+              onPointerEnter={() => preloadPage(item.id)}
+              onFocus={() => preloadPage(item.id)}
               className={`nav-item ${active ? "active" : ""} ${isCaptchaItem ? "nav-item-captcha" : ""} ${showBadge ? "has-pending" : ""} relative flex flex-col items-center py-3 rounded-md w-full`}
               style={{ gap: showLabels ? "6px" : "0" }}
               title={item.label}

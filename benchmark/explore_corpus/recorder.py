@@ -11,6 +11,7 @@ import json
 import re
 import time
 import urllib.parse
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -144,10 +145,10 @@ class SnapshotRecorder:
         return meta_path
 
     def save_explore_result(self, entry: Any, result: dict[str, Any]) -> Path:
-        """Persist a real live `orchestrate_explore` result for offline GBDT training."""
+        """Legacy trusted local fixtures only. Live collection uses AttemptLedger."""
         self.root_dir.mkdir(parents=True, exist_ok=True)
         stem = _safe_stem(str(getattr(entry, "id", "site")))
-        path = self.root_dir / f"{stem}.explore.json"
+        path = self.root_dir / f"{stem}.{uuid.uuid4().hex}.explore.json"
         payload = {
             "site_id": str(getattr(entry, "id", "")),
             "split": str(getattr(entry, "split", "")),

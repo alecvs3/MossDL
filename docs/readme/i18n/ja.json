@@ -100,8 +100,8 @@
       "はい。進捗は保存されるため、サーバーが対応していれば回線の切断や再起動の後も続きから取得できます。"
     ],
     [
-      "MossDownloader、MossDL、MDL は同じものですか？",
-      "はい。正式名称は MossDownloader、短い名前は MossDL、略称は MDL です。"
+      "MossDL と MossDownloader は同じものですか？",
+      "はい。MossDL は MossDownloader の略称で、公式サイトは mossdownloader.com です。"
     ]
   ],
   "data": "デスクトップアプリにアカウントは不要で、利用統計やクラッシュ報告は送信しません。ログは端末内に、認証情報は OS の資格情報ストアに保存します。フィルターやサイトアイコンの取得、更新確認、任意の CAPTCHA サービスの利用時には外部と通信します。",

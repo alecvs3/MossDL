@@ -96,6 +96,7 @@
     "titleSandbox": "セットアップウィザード（新規サンドボックス）",
     "closeAria": "セットアップウィザードを閉じる",
     "stepsAria": "セットアップ手順",
+    "folderError": "このフォルダーは使用できませんでした。フォルダーが存在し、ファイルを保存できることを確認してください。現在のフォルダーは変更されていません。",
     "steps": {
       "solver": {
         "label": "ステルスブラウザー",
@@ -110,8 +111,8 @@
         "description": "ブラウザーをMossDLに接続します。"
       },
       "protection": {
-        "label": "保護",
-        "description": "MossDL での CAPTCHA と誤解を招く広告の扱いを選択します。"
+        "label": "一般",
+        "description": "ダウンロードの保存先と、MossDL での CAPTCHA と誤解を招く広告の扱いを選択します。"
       },
       "media": {
         "label": "Optional tools",
@@ -199,6 +200,7 @@
       "failed": "失敗"
     },
     "status": {
+      "needsYou": "手動対応が必要",
       "downloading": "ダウンロード中",
       "queued": "キュー待機中",
       "paused": "一時停止",
@@ -215,7 +217,9 @@
       "waitingPart1": "パート1を待機中",
       "gettingMetadata": "メタデータを取得中",
       "pausedOnClose": "MossDL終了時に一時停止されました。続行するには「再開」を押してください",
-      "partialMissing": "未完了ファイルがディスクに見つかりません。やり直すには「再開」を押してください"
+      "vpnOff": "{{vpn}} がオフです。接続し直してから「再開」を押してください",
+      "partialMissing": "未完了ファイルがディスクに見つかりません。やり直すには「再開」を押してください",
+      "repairing": "修復中"
     },
     "actions": {
       "pause": "一時停止",
@@ -421,7 +425,58 @@
       "queue_paused": "キュー一時停止中",
       "queue_window": "スケジュール時間外",
       "scheduled": "後で開始予定",
+      "free_limit": "無料制限の解除を待っています",
       "host_cooldown": "ホストのクールダウン中"
+    },
+    "failure": {
+      "removed": {
+        "title": "ファイルが見つかりません",
+        "help": "サイト側でファイルが削除または移動されました。別のリンクを探してください。"
+      },
+      "login": {
+        "title": "サインインが必要です",
+        "help": "このサイトにはアカウントが必要です。設定で追加してから再試行してください。"
+      },
+      "denied": {
+        "title": "アクセスを拒否されました",
+        "help": "非公開か、お住まいの地域で制限されている可能性があります。ブラウザーでページを開いて確認してください。"
+      },
+      "busy": {
+        "title": "ダウンロード制限に達しました",
+        "help": "サイトがダウンロードを制限しています。しばらく待ってから再試行してください。"
+      },
+      "expired": {
+        "title": "リンクの有効期限切れ",
+        "help": "サイトで新しいリンクをコピーして、もう一度追加してください。"
+      },
+      "network": {
+        "title": "サイトに接続できません",
+        "help": "接続を確認して再試行してください。サイトが停止している可能性もあります。"
+      },
+      "disk": {
+        "title": "ディスクの空きがありません",
+        "help": "空き容量を増やしてから再試行してください。"
+      },
+      "folder": {
+        "title": "フォルダーに保存できません",
+        "help": "ファイルを使用中のプログラムを閉じるか、別のフォルダーにダウンロードしてください。"
+      },
+      "content": {
+        "title": "破損または別のファイル",
+        "help": "想定したファイルではありませんでした。再試行するか、別のリンクを探してください。"
+      },
+      "unsupported": {
+        "title": "非対応",
+        "help": "コピー防止されているか、ダウンロードできない形式のファイルです。"
+      },
+      "route": {
+        "title": "VPN またはプロキシが動作していません",
+        "help": "選択した接続が動作していないため停止しました。接続を確認してから再試行してください。"
+      },
+      "ffmpeg": {
+        "title": "FFmpeg が必要です",
+        "help": "メディア設定で FFmpeg をインストールしてから再試行してください。"
+      }
     }
   },
   "settingsExt": {
@@ -697,8 +752,6 @@
     "captchaAutoSolveSub": "バナーのクリックを待たずに新しいチャレンジを即座にソルバーへ送ります",
     "captchaAutoOpenTurnstile": "Cloudflare Turnstile をブラウザーで自動起動",
     "captchaAutoOpenTurnstileSub": "Cloudflare チャレンジ発生時に既定のブラウザーでヘルパーを自動起動します",
-    "captchaShowAutoBanner": "自動 CAPTCHA バナーを表示",
-    "captchaShowAutoBannerSub": "Clearcote による自動解決中もバナーを表示したままにします",
     "sectionPendingChallenges": "保留中のチャレンジ",
     "noPendingChallenges": "保留中の CAPTCHA チャレンジはありません。",
     "captchaTransferFallback": "転送",
@@ -737,9 +790,14 @@
     "accountStateHealthy": "正常",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "スポンサー区間をスキップ",
+    "mediaSkipSponsorsSub": "SponsorBlock のコミュニティデータを使って YouTube 動画のスポンサー部分を切り取ります"
   },
   "shellExt": {
+    "useHostInstead": "代わりに {{host}} を使用",
+    "moreHosts": "このファイルがある他のホスト",
+    "useHostFailed": "{{host}} に切り替えられませんでした。",
     "aboutAccelerationLabel": "高速化:",
     "aboutAccelerationValue": "32 ストリーム分割レンジフェッチャー",
     "aboutArchitectureDesc": "2 層アーキテクチャを採用: ネイティブデスクトップシェル（Tauri v2 + React 19）とディスク直結のマルチストリーム高速エンジン（Rust + Python バックエンド）。",
@@ -1056,7 +1114,15 @@
     "toolbarCopyUrl": "URL をコピー",
     "toolbarDedupe": "重複除外",
     "toolbarDedupeTitle": "重複したダウンロードを除外",
-    "toolbarDedupeTitleCount": "重複したダウンロードを除外（{{count}}件検出）",
+    "dupAlready": "すでにダウンロードにあります: {{name}}",
+    "dupFinished": "ダウンロード済み: {{name}}",
+    "dupRetrying": "再試行中: {{name}}",
+    "dupDownloadAgain": "もう一度ダウンロード",
+    "dupSameFile": "{{host}} からのダウンロードと同じ名前とサイズ: {{name}}",
+    "dupUseAsBackup": "予備のホストとして使用",
+    "dupUseAsBackupFor": "{{host}} のダウンロードの予備ホストとして使用",
+    "dedupeBody": "重複: {{number}} 件。最も進んでいるものを残します。完了したファイルはディスクに残ります。",
+    "dedupeNone": "重複するダウンロードはありません",
     "toolbarDelete": "削除",
     "toolbarDeleteSelected": "選択項目を削除",
     "toolbarFolder": "フォルダー",
@@ -1113,6 +1179,15 @@
     "chartWaiting": "転送データを待機中…"
   },
   "exploreExt": {
+    "pageShow": "ページを表示",
+    "pageHint": "サイト自体のダウンロードボタンを押してください。広告はブロックされたままで、ここでは文字を入力できません。",
+    "pageOpening": "ページを開いています…",
+    "pageChanged": "クリックが届く前にページが変わったため、使用されませんでした。もう一度押してください。",
+    "pageAdvertClosed": "広告タブを閉じました。何も起きなかった場合は、もう一度ボタンを押してください。",
+    "pageOwnBrowser": "このファイルを保存できるのは、お使いのブラウザーだけです。",
+    "pageNotLoaded": "ページを読み込めませんでした。",
+    "pageClosed": "ページは閉じられました。",
+    "pageAdded": "ダウンロードに追加しました",
     "errorBoundaryTitle": "アプリケーションエラーが発生しました",
     "errorBoundaryMessage": "予期しないエラーによりユーザーインターフェースが中断されました。エラーと診断の詳細は診断ログに自動記録されました。",
     "errorBoundaryReload": "アプリを再読み込み",
@@ -1317,6 +1392,8 @@
     "exploreRemovedRows_other": "{{count}}行を除外しました",
     "exploreCouldNotOpen": "開けませんでした: {{error}}",
     "exploreTerminalNotice": "「{{label}}」は最終項目です — {{reason}}",
+    "asksForDrive": "このファイルを送る前に、サイトが Google ドライブへのアクセスを求めています。MossDL が代わりに許可することはありません。",
+    "asksForField": "このファイルを送る前に、サイトが「{{field}}」を求めています。ブラウザーでページを開いてください。",
     "exploreNoFurtherLinks": "これ以上たどるリンクはありません。",
     "exploreActionsFor": "{{label}} の操作",
     "exploreClearedSites_one": "以前の {{count}} サイトをクリアしました",
@@ -1366,6 +1443,7 @@
     "exploreAddFilesToDownloads_other": "{{count}}ファイルをダウンロードに追加",
     "exploreAddPartsToDownloads_one": "{{count}}パートをダウンロードに追加",
     "exploreAddPartsToDownloads_other": "{{count}}パートをダウンロードに追加",
+    "exploreBestHidden": "最適な結果が非表示です: {{name}}",
     "exploreMatchCount": "{{total}}件中 {{found}}件一致",
     "exploreSiteCount_one": "{{count}}サイト",
     "exploreSiteCount_other": "{{count}}サイト",
@@ -1415,9 +1493,34 @@
     "devLogContextJsonLabel": "コンテキスト JSON",
     "devLogCopyJson": "JSON をコピー",
     "devLogRawEventLabel": "生イベント",
-    "devLogCopyRawEventJson": "生イベント JSON をコピー"
+    "devLogCopyRawEventJson": "生イベント JSON をコピー",
+    "requestChance": "お探しのファイルである可能性 {{match}}%",
+    "requestClear": "探している内容を消去",
+    "requestLabel": "何をお探しですか？",
+    "requestPlaceholder": "何をお探しですか？（任意）",
+    "requestStop": "停止",
+    "requestSwitch": "欲しいファイルを説明する（試験機能）",
+    "requestSwitchFailed": "この設定を保存できませんでした: {{error}}",
+    "requestTitle": "例: Windows 向けのポータブル版。「探索」がいくつかのページを確認し、各ファイルを評価します。",
+    "why_chip_match": "プロセッサの種類が一致",
+    "why_chip_other": "プロセッサの種類が異なる",
+    "why_excluded_word": "除外した内容が含まれている",
+    "why_form_match": "パッケージ形式が一致",
+    "why_form_other": "パッケージ形式が異なる",
+    "why_name_match": "名前が一致",
+    "why_newest_version": "ここで最新のバージョン",
+    "why_older_version": "古いバージョン",
+    "why_same_site": "同じサイト内",
+    "why_system_match": "OS が一致",
+    "why_system_other": "OS が異なる",
+    "why_test_version": "テスト版",
+    "why_version_match": "指定のバージョン",
+    "why_version_other": "異なるバージョン"
   },
   "routesExt": {
+    "clickPicture": "サイトが指定する画像内の場所をクリックしてください。",
+    "clickPictureAgain": "サイトがそのクリックを受け付けず、もう一度求めています。",
+    "clickPictureChanged": "クリックが届く前に画像が変わったため、使用されませんでした。こちらが新しい画像です。",
     "otherWireGuard": "その他の WireGuard",
     "confLooksGood": "設定 OK · {{endpoint}}",
     "providerSetupPage": "{{name}} セットアップページ",
@@ -1514,6 +1617,7 @@
     "inUseLower": "使用中",
     "connectTo": "{{name}} に接続",
     "disconnectTitle": "通常のインターネット接続に戻す",
+    "useDirect": "直接接続を使う",
     "disconnect": "切断",
     "nextBestTitle": "エンジンが次の正常な接続を自動選択します",
     "nextBest": "次の最適候補",
@@ -1537,8 +1641,8 @@
     "autoSwitchOnQuotaHint": "ホストの上限に達したら別の接続へダウンロードを移します",
     "autoSwitchOnQuotaHeaderTitle": "ホストのダウンロード上限に達したら、別の接続へ切り替えます",
     "includeProxies": "プロキシを含める",
-    "allowDirectFallback": "直接接続へのフォールバックを許可",
-    "allowDirectFallbackHint": "オフにすると実際の IP を隠したまま維持します",
+    "allowDirectFallback": "VPN がオフでも続行",
+    "allowDirectFallbackHint": "オフ: ダウンロードは VPN を待ちます",
     "proxyCountOne": "{{count}} プロキシ",
     "proxyCountOther": "{{count}} プロキシ",
     "checkManyNow": "{{count}}件を今すぐ確認",
@@ -1714,8 +1818,8 @@
     "autoSwitchQuotaLabel": "ホストのクォータ上限時に VPN / プロキシを自動切り替え",
     "autoSwitchQuotaDesc": "「1日の上限に達しました」「2時間お待ちください」などの場合、次の正常な接続へ移動してダウンロードを再開します。",
     "includeProxiesWhenSwitching": "切り替え時にプロキシを含める",
-    "allowDirectFallbackLabel": "直接接続へのフォールバックを許可",
-    "allowDirectFallbackDesc": "実際の IP を隠したままにするにはオフにしてください。通常の接続を使わず VPN またはプロキシを待機します。",
+    "allowDirectFallbackLabel": "VPN がオフのときは通常の接続で続行",
+    "allowDirectFallbackDesc": "オフにすると実際の IP を隠したままにします。VPN が戻るまでダウンロードは一時停止し、自動切り替えで直接接続が選ばれることはありません。",
     "newDownloads": "新しいダウンロード",
     "connectionForNewDownloads": "新しいダウンロードの接続",
     "connectionForNewDownloadsDesc": "各ロケーションやプロキシの「ダウンロードに使用」からも設定できます。",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "ダウンロードリストが破損していました。MossDL は読み取れるデータをすべて復元し、破損したファイルも保管しました。",
+    "vpnOffUsingDirect": "{{vpn}} がオフのため、ダウンロードは通常の接続を使用します"
   }
 }

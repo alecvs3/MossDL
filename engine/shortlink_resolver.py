@@ -14,50 +14,59 @@ from html.parser import HTMLParser
 from typing import Any, Callable
 
 from .captcha import CaptchaChallenge, CaptchaManager, CaptchaType
-from .shortlinks import _TargetParser, _is_resource_candidate, _safe_url
+from .shortlinks import _TargetParser, _is_resource_candidate, _safe_url, is_catalogued, load_catalog
 from .flaresolverr_client import FlareSolverrClient
 from .bypass_vip import BypassVipClient
 from .shortlink_rules import DeepParamDecoder, SpecializedRuleRegistry
 from .telemetry import telemetry_bus
+from .continue_form import continue_form, download_form, scripted_target
+from .form_answer import answers_with_choices, checked_form
+from .way_on import ways_on
 from .explore_session import HopSession, match_dedicated_plugin
 from . import route_http
 
 
 
-def is_safe_external_url(url: str) -> bool:
-    return _safe_url(url, url) is not None and not _is_resource_candidate(url, url)
+def is_safe_external_url(url: str, source_url: str = "") -> bool:
+    return _safe_url(url, source_url) is not None and not _is_resource_candidate(url, source_url or url)
 
 
 logger = logging.getLogger(__name__)
 
-_KNOWN_STORAGE_HOSTS = {
+# File hosts without a plugin. Their page addresses can end in the file's own name
+# (".../sample.zip"), so providers/generic.py checks for a page before downloading one.
+FILE_PAGE_HOSTS = frozenset({
+    "1cloudfile.com", "bowfile.com", "dailyuploads.net", "drop.download", "file-upload.net", "file-upload.org",
+    "fileboom.me", "filekeeper.net", "hexupload.net", "katfile.com", "keep2share.cc", "mods.to", "modscloud.net",
+    "qiwi.gg", "sendgb.com", "turbobit.net", "up-4ever.net", "uploadfiles.eu", "uploadhaven.com", "uploadrar.com",
+    "userscloud.com",
+})
+_KNOWN_STORAGE_HOSTS = FILE_PAGE_HOSTS | {
     "mediafire.com", "gofile.io", "mega.nz", "pixeldrain.com", "1fichier.com",
-    "rapidgator.net", "fileboom.me", "keep2share.cc", "transfer.it",
+    "rapidgator.net", "transfer.it",
     "drive.google.com", "dropbox.com", "github.com", "gitlab.com",
     "vikingfile.com", "vik1ngfile.site", "cyberdrop.me", "cyberdrop.to",
     "cyberfile.me", "filester.me", "iceyfile.com", "koofr.eu", "koofr.net", "k00.fr", "krakenfiles.com",
-    "fileditch.com", "fileditchfiles.me", "theditch.st", "imglike.com", "imagepond.net",
+    "fileditch.com", "fileditchfiles.me", "fileditchfiles.st", "fileditchvids.st", "itsfileditchfiles.st",
+    "theditch.st", "imglike.com", "imagepond.net",
     "imgbb.com", "ibb.co", "catbox.moe", "litter.catbox.moe", "files.catbox.moe", "fatbox.moe",
     "upload.ee", "bunkr.cr", "bunkr.site", "bunkr.ph", "bunkr.is", "bunkr.black", "bunkr.media", "bunkr.red",
     "anontransfer.com", "pcloud.com", "pcloud.link", "pc.cd", "e.pc.cd", "u.pc.cd",
     "1drv.ms", "onedrive.live.com", "box.com", "app.box.com", "postimg.cc", "postimg.org", "postimages.org",
     "imgbox.com", "imagebam.com", "imx.to", "imagevenue.com", "pixhost.to", "pixhost.cc", "pixhost.org",
     "imgur.com",
-    "streamable.com", "sendvid.com", "whyp.it", "buzzheavier.com",
+    "streamable.com", "sendvid.com", "whyp.it", "buzzheavier.com", "bzzhr.to",
     "pillowcase.su", "pillowcase.zip", "pillows.su", "mixdrop.co", "mixdrop.to", "mixdrop.sx",
     "doodstream.com", "dood.so", "dood.to", "streamtape.com", "streamtape.to", "voe.sx",
-    "fuckingfast.co", "datanodes.to", "filekeeper.net", "filecrypt.cc", "filecrypt.co",
+    "fuckingfast.co", "datanodes.to", "filecrypt.cc", "filecrypt.co",
     "multiup.io", "multiup.org", "webmshare.com", "send.now", "giphy.com", "clyp.it", "bandcamp.com", "vipr.im",
     "wetransfer.com", "we.tl", "cloud.mail.ru", "disk.yandex.com", "disk.yandex.ru", "disk.yandex.com.tr", "yadi.sk",
     "rootz.so", "gupload.xyz", "gupload.to", "archive.org", "nova.storage", "flickr.com", "vsco.co",
     "odysee.com", "rumble.com", "dailymotion.com", "dai.ly",
-    "sharemods.com", "modsbase.com", "modsfire.com", "modsfile.com", "mods.to", "modscloud.net",
-    "uploadhaven.com", "megaup.net", "send.cm",
-    "bowfile.com", "qiwi.gg", "simfileshare.net", "simfil.es", "modrinth.com",
-    "docs.google.com", "uploadfiles.eu", "workupload.com", "filebin.net", "sendgb.com",
-    "ddownload.com", "katfile.com", "turbobit.net", "nitroflare.com", "hexupload.net",
-    "userscloud.com", "uploadrar.com", "drop.download", "dailyuploads.net", "up-4ever.net",
-    "file-upload.org", "file-upload.net", "smods.ru", "1cloudfile.com", "pixeldrain.net",
+    "sharemods.com", "modsbase.com", "modsfire.com", "modsfile.com",
+    "megaup.net", "send.cm", "simfileshare.net", "simfil.es", "modrinth.com",
+    "docs.google.com", "workupload.com", "filebin.net",
+    "ddownload.com", "nitroflare.com", "nitro.download", "smods.ru", "pixeldrain.net",
 }
 # Social/community platforms: valid terminal targets when a shortlink explicitly redirects
 # to a post/video, but never a generic file-storage hoster (so "Follow us on TikTok" links
@@ -104,6 +113,10 @@ class HopResult:
     status: str = "resolved"
     error: str | None = None
     plugin_provider: str | None = None
+
+
+class _PageOpened(Exception):
+    """A passed check left an ordinary page to read."""
 
 
 class _FormExtractor(HTMLParser):
@@ -233,6 +246,7 @@ class RecursiveShortlinkResolver:
         self.http_fetcher: Callable[..., tuple[int, str, dict[str, str], str]] | None = None  # Hook for mocks
         self.rules = SpecializedRuleRegistry(user_agent=self.user_agent, request_timeout=self.request_timeout)
         self.param_decoder = DeepParamDecoder()
+        self._shortlink_catalog: dict[str, Any] | None = None
 
     async def resolve(
         self,
@@ -270,10 +284,12 @@ class RecursiveShortlinkResolver:
         plugins: Any = None,
         session: HopSession | None = None,
         allow_captcha: bool = True,
+        source_url: str = "",
     ) -> tuple[str, list[HopResult]]:
         """
         Recursively resolves start_url until final direct or file host URL is reached.
         Supports initial GET or POST (e.g. safelink form submission) requests.
+        `source_url` is the page start_url was found on, sent as the first referrer.
         Returns (final_url, list_of_hop_results).
         """
         current_url = start_url.strip()
@@ -343,9 +359,12 @@ class RecursiveShortlinkResolver:
             )
             return current_url, []
 
+        # The fields to send on the next hop: the clicked form's, then those of a form its answer leads to.
+        posting: dict[str, str] | None = (form_data or {}) if method.upper() == "POST" else None
         visited_urls: set[str] = set()
-        last_page_url: str | None = None
+        last_page_url: str | None = source_url or None
         last_content_type = ""
+        behind_check = False
         hops_limit = max_hops or self.max_hops
         telemetry_bus.record(
             level="INFO",
@@ -355,8 +374,8 @@ class RecursiveShortlinkResolver:
         )
 
         for hop_index in range(1, hops_limit + 1):
-            hop_method = method.upper() if (hop_index == 1 and method.upper() == "POST") else "GET"
-            hop_form_data = form_data if (hop_index == 1 and hop_method == "POST") else None
+            hop_method = "POST" if posting is not None else "GET"
+            hop_form_data, posting = posting, None
 
             if hop_index > 1 and _check_plugin_handoff(current_url, hop_index) is not None:
                 break
@@ -404,20 +423,45 @@ class RecursiveShortlinkResolver:
             else:
                 visited_urls.add(normalized_key)
 
-            # Check if initial hop is a POST action (e.g. safelink form submission)
-            if hop_index == 1 and method.upper() == "POST" and form_data:
+            # A form step: the one the user clicked, or the next one its answer asked for
+            if hop_form_data:
                 try:
                     # _fetch already inherits the resolver's session.
-                    overrides = {"session": session} if session is not None else {}
-                    fetch_res = await self._fetch(current_url, method="POST", post_data=form_data, **overrides)
+                    overrides: dict[str, Any] = {"session": session} if session is not None else {}
+                    if last_page_url:
+                        overrides["referer"] = last_page_url
+                    fetch_res = await self._fetch(current_url, method="POST", post_data=hop_form_data, **overrides)
                     status_code, content_type, headers, body, final_url = fetch_res
                     if status_code >= 400:
                         raise ValueError(f"The mirror form returned HTTP {status_code}. Open the source page to continue.")
                     location = next((v for k, v in headers.items() if k.lower() == "location"), None)
                     dest = (urllib.parse.urljoin(current_url, location) if location and 300 <= status_code < 400
                             else self._extract_post_response_target(body, current_url))
+                    page_url = final_url or current_url
+                    if not dest and self._detect_captcha(body, page_url, task_id):
+                        hops.append(HopResult(hop_index, current_url, page_url, "captcha_failed", captcha_encountered=True,
+                                              status="aborted", error="The next page asks for a verification. Open the source page to continue."))
+                        if progress_callback:
+                            progress_callback(hops[-1])
+                        break
+                    step = None if dest else continue_form(body, page_url)
+                    if step:
+                        reader = _FormExtractor()
+                        reader.feed(body)
+                        if reader.countdown_delay:
+                            await asyncio.sleep(reader.countdown_delay)
+                        hops.append(HopResult(hop_index, current_url, step[0], "form_step", delay_seconds=float(reader.countdown_delay)))
+                        telemetry_bus.record(level="INFO", subsystem="provider:shortlink", tier="engine",
+                                             message="[FORM_STEP] the answer holds the next continue form",
+                                             context={"hop": hop_index, "url": step[0], "fields": sorted(step[1]),
+                                                      "wait_seconds": reader.countdown_delay})
+                        if progress_callback:
+                            progress_callback(hops[-1])
+                        last_page_url = page_url
+                        current_url, posting = step
+                        continue
                     next_url = dest or (final_url if final_url != current_url else None)
-                    if next_url and is_safe_external_url(next_url):
+                    if next_url and is_safe_external_url(next_url, current_url):
                         hop = HopResult(
                             hop_number=hop_index,
                             input_url=current_url,
@@ -449,7 +493,8 @@ class RecursiveShortlinkResolver:
                 break
 
             # 1. Tier 0: Deep Parameter & Encoding Decoder (Offline < 1ms)
-            unpacked = self.param_decoder.decode(current_url) or self._extract_embedded_param_url(current_url)
+            from .outgoing_links import outgoing_target
+            unpacked = outgoing_target(current_url) or self.param_decoder.decode(current_url) or self._extract_embedded_param_url(current_url)
             if unpacked and unpacked != current_url and is_safe_external_url(unpacked):
                 hop = HopResult(
                     hop_number=hop_index,
@@ -562,7 +607,7 @@ class RecursiveShortlinkResolver:
                     progress_callback(hop)
                 current_url = start_url
                 break
-            if next_url and next_url != current_url and is_safe_external_url(next_url):
+            if next_url and next_url != current_url and is_safe_external_url(next_url, current_url):
                 parsed_next = urllib.parse.urlsplit(next_url)
                 if ("drive.google.com" in (parsed_next.hostname or "")) and ("tab=" in parsed_next.query or parsed_next.path in {"", "/"}):
                     break
@@ -583,6 +628,21 @@ class RecursiveShortlinkResolver:
             _ct_low = content_type.lower()
             if _ct_low and "text/html" not in _ct_low and "text/plain" not in _ct_low and "xhtml" not in _ct_low:
                 # Direct media file reached
+                break
+
+            # Sent back to the front page or to where the link was: nothing there belongs to this link.
+            from .outgoing_links import led_back
+            if source_url and (reason := led_back(start_url, current_url, source_url)):
+                telemetry_bus.record(level="INFO", subsystem="provider:shortlink", tier="engine",
+                                     message="[SHORTLINK_LED_BACK] " + reason, context={"start_url": start_url, "url": current_url, "hop": hop_index})
+                hops.append(HopResult(hop_index, current_url, current_url, "led_back", status="aborted", error=reason))
+                if progress_callback:
+                    progress_callback(hops[-1])
+                break
+
+            # A file host's own page: its buttons, wait and check are for a browser (page_visit).
+            if download_form(body, current_url):
+                self._file_host_page(hops, hop_index, current_url, progress_callback)
                 break
 
             # 3. Strategy: Check for Anti-Bot CAPTCHA Challenge in HTML
@@ -614,9 +674,25 @@ class RecursiveShortlinkResolver:
                         continue
                 try:
                     solution = await self.captcha_manager.request_solution(captcha_challenge)
+                    opened = self._page_behind_check(body, current_url, solution)
+                    if opened:
+                        if verifier := getattr(self.captcha_manager, "verifier", None):
+                            verifier.accept(captcha_challenge.id, "the page behind the check opened")
+                        hops.append(HopResult(hop_index, current_url, opened[0], "captcha_solved", captcha_encountered=True))
+                        if progress_callback:
+                            progress_callback(hops[-1])
+                        current_url, body = opened
+                        last_page_url, behind_check = current_url, True
+                        if active_session is not None:
+                            active_session.mark_visited(current_url)
+                        else:
+                            visited_urls.add(HopSession.visit_key(current_url, "GET", None))
+                        if self._is_terminal_target(current_url) or _check_plugin_handoff(current_url, hop_index) is not None:
+                            break
+                        raise _PageOpened
                     token = solution.get("token") or solution.get("text") or ""
                     # Submit token back to page/form
-                    next_url = await self._submit_captcha_token(current_url, body, token)
+                    next_url = await self._submit_captcha_token(current_url, body, token, active_session)
                     # The page moving on is the site's acceptance; staying put is a rejection.
                     verifier = getattr(self.captcha_manager, "verifier", None)
                     if verifier is not None:
@@ -636,6 +712,16 @@ class RecursiveShortlinkResolver:
                         progress_callback(hop)
                     current_url = next_url
                     continue
+                except _PageOpened:
+                    if download_form(body, current_url):
+                        self._file_host_page(hops, hop_index, current_url, progress_callback)
+                        break
+                    if self._detect_captcha(body, current_url, task_id):
+                        # It has a check of its own, which only its buttons lead up to.
+                        hops.append(HopResult(hop_index, current_url, current_url, "page_needs_press"))
+                        if progress_callback:
+                            progress_callback(hops[-1])
+                        break
                 except Exception as cap_err:
                     hop = HopResult(
                         hop_number=hop_index,
@@ -705,13 +791,18 @@ class RecursiveShortlinkResolver:
                 urllib.parse.urljoin(current_url, v) for v in target_parser.values if is_safe_external_url(urllib.parse.urljoin(current_url, v))
             ]
 
-            next_candidate = self._choose_best_target(candidate_links, current_url)
+            next_candidate = self._choose_best_target(ways_on(body, current_url, candidate_links, _KNOWN_STORAGE_HOSTS), current_url)
+            scripted = None if next_candidate else scripted_target(body)
+            if scripted and is_safe_external_url(scripted):
+                next_candidate = scripted
+            if method.upper() == "POST" and answers_with_choices(body, current_url, next_candidate):
+                break
             if next_candidate and next_candidate != current_url:
                 hop = HopResult(
                     hop_number=hop_index,
                     input_url=current_url,
                     output_url=next_candidate,
-                    strategy="meta_refresh" if delay > 0 else "html_extract",
+                    strategy="scripted_redirect" if scripted else "meta_refresh" if delay > 0 else "html_extract",
                     delay_seconds=float(delay),
                 )
                 hops.append(hop)
@@ -719,6 +810,12 @@ class RecursiveShortlinkResolver:
                     progress_callback(hop)
                 current_url = next_candidate
                 continue
+
+            if behind_check and not _is_ad_interstitial_url(current_url):
+                hops.append(HopResult(hop_index, current_url, current_url, "page_needs_press"))
+                if progress_callback:
+                    progress_callback(hops[-1])
+                break
 
             # No further intermediate links found in HTML; guard ad/HTML landing pages honestly.
             if current_url != start_url and _is_ad_interstitial_url(current_url):
@@ -764,10 +861,28 @@ class RecursiveShortlinkResolver:
         return current_url, hops
 
 
+    @staticmethod
+    def _file_host_page(hops: list[HopResult], hop_index: int, url: str,
+                        progress_callback: Callable[[HopResult], None] | None) -> None:
+        telemetry_bus.record(level="INFO", subsystem="provider:shortlink", tier="engine",
+                             message="[SHORTLINK_FILE_HOST_PAGE] the page has a download form to press through",
+                             context={"hop": hop_index, "url": url})
+        hops.append(HopResult(hop_index, url, url, "page_needs_press"))
+        if progress_callback:
+            progress_callback(hops[-1])
+
     def _extract_embedded_param_url(self, url: str) -> str | None:
         """Extracts nested target URLs inside query string parameters or base64 tokens."""
         parsed = urllib.parse.urlparse(url)
         params = urllib.parse.parse_qs(parsed.query)
+
+        # A shortener's quick link writes its destination out in full: ouo.io/qs/<id>?s=https://...
+        openly = params.get("s", [""])[0]
+        if openly.startswith(("http://", "https://")):
+            if self._shortlink_catalog is None:
+                self._shortlink_catalog = load_catalog()
+            if is_catalogued(url, self._shortlink_catalog):
+                return openly
 
         for key in ("url", "dest", "destination", "target", "redirect", "r", "u", "link", "go", "to", "v"):
             if key in params:
@@ -787,12 +902,9 @@ class RecursiveShortlinkResolver:
     def _detect_captcha(self, html_text: str, page_url: str, task_id: str | None) -> CaptchaChallenge | None:
         """Inspects HTML for Turnstile, reCAPTCHA, or hCaptcha widgets."""
         # Cloudflare Turnstile / Bot Challenge Page
-        if (
-            "cf-turnstile" in html_text
-            or "challenges.cloudflare.com" in html_text
-            or "Just a moment..." in html_text
-            or "cf-browser-verification" in html_text
-        ):
+        # A widget or a full-page check, not a mere mention of Cloudflare's address such as a dns-prefetch hint.
+        from .page_state_detector import CLOUDFLARE_CHALLENGE, TURNSTILE_WIDGET
+        if TURNSTILE_WIDGET.search(html_text) or CLOUDFLARE_CHALLENGE.search(html_text):
             m = re.search(r'data-sitekey=["\']([^"\']+)["\']', html_text)
             site_key = m.group(1) if m else "cloudflare_managed"
             return CaptchaChallenge(
@@ -826,10 +938,25 @@ class RecursiveShortlinkResolver:
 
         return None
 
-    async def _submit_captcha_token(self, page_url: str, html_text: str, token: str) -> str:
+    @staticmethod
+    def _page_behind_check(check_html: str, check_url: str, solution: dict[str, Any]) -> tuple[str, str] | None:
+        """The page the solving browser reached, when a full-page check gave way to an ordinary page.
+
+        Judged by content: the address usually stays the same."""
+        from .media_hydrator import get_cached_solved_html
+        from .page_state_detector import CLOUDFLARE_CHALLENGE
+        if not CLOUDFLARE_CHALLENGE.search(check_html) or not solution.get("page_url"):
+            return None  # a widget inside a page wants its answer submitted
+        page = get_cached_solved_html(check_url) or ""
+        if not page or CLOUDFLARE_CHALLENGE.search(page):
+            return None
+        from .button_follower import _strip_cf_challenge_params
+        return _strip_cf_challenge_params(str(solution["page_url"])), page
+
+    async def _submit_captcha_token(self, page_url: str, html_text: str, token: str, session: HopSession | None = None) -> str:
         """Posts completed CAPTCHA token to form action on page."""
         form_parser = _FormExtractor()
-        form_parser.feed(html_text)
+        form_parser.feed(checked_form(html_text))
 
         if form_parser.forms:
             form = form_parser.forms[0]
@@ -844,7 +971,8 @@ class RecursiveShortlinkResolver:
             req = urllib.request.Request(
                 action,
                 data=encoded,
-                headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": self.user_agent, "Referer": page_url},
+                headers={"User-Agent": self.user_agent, "Referer": page_url, **(session.headers_for(action, referer=page_url) if session else {}),
+                         "Content-Type": "application/x-www-form-urlencoded"},
             )
             with route_http.urlopen(req, timeout=self.request_timeout) as resp:
                 from .challenge_classifier import observe_received_response
@@ -852,6 +980,8 @@ class RecursiveShortlinkResolver:
                     source="shortlink.token_post", status=getattr(resp, "status", 200),
                     headers=dict(resp.headers), final_url=resp.geturl() or action,
                 )
+                if session is not None:
+                    session.record_response(resp.geturl() or action, resp.headers)
                 return resp.geturl()
 
         return page_url
@@ -910,8 +1040,36 @@ class RecursiveShortlinkResolver:
             return True
         query = parsed.query.lower()
         if any(ext in query for ext in _DIRECT_FILE_EXTENSIONS):
-            return True
+            from .outgoing_links import outgoing_target
+            if outgoing_target(url):
+                return False
+            return self._wrapped_file_host_link(url) is None
         return False
+
+    def _wrapped_file_host_link(self, url: str) -> str | None:
+        """File-host link carried by a known shortlink whose query only looks like a file.
+
+        Link wrappers often repeat the release title (``&s=Game.rar``). Ordinary downloads may also
+        carry return, login or proxy addresses, so only a catalogued shortlink host that points to a
+        known file host on another site is unwrapped.
+        """
+        if self._shortlink_catalog is None:
+            self._shortlink_catalog = load_catalog()
+        if not is_catalogued(url, self._shortlink_catalog):
+            return None
+        target = self.param_decoder.decode(url)
+        target_host = (urllib.parse.urlsplit(target).hostname or "").lower() if target else ""
+        own_host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        reason = ("no_embedded_link" if not target_host else "same_host" if target_host == own_host
+                  else "" if _host_matches_any(target_host, _KNOWN_STORAGE_HOSTS) else "unknown_file_host")
+        telemetry_bus.record(
+            level="INFO",
+            subsystem="provider:shortlink",
+            message="[SHORTLINK_QUERY_FILENAME] " + (f"kept as a file: {reason}" if reason else "unwrapping the embedded link"),
+            context={"url": url, "embedded_host": target_host, "reason": reason or "known_file_host"},
+            tier="engine",
+        )
+        return None if reason else target
 
     async def _fetch(self, url: str, method: str = "GET", post_data: dict[str, str] | None = None,
                      referer: str | None = None, session: HopSession | None = None) -> tuple[int, str, dict[str, str], str, str]:
@@ -934,8 +1092,8 @@ class RecursiveShortlinkResolver:
                 cached_clearance = http_client.clearance_cache.get_clearance(url)
                 effective_ua = (cached_clearance.user_agent if cached_clearance and cached_clearance.user_agent else self.user_agent)
                 headers = {"User-Agent": effective_ua}
-                if referer:
-                    headers["Referer"] = referer
+                if referer and (allowed := route_http.source_referer(referer, url)):
+                    headers["Referer"] = allowed
             if method.upper() == "POST" and post_data is not None:
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
                 parsed = urllib.parse.urlsplit(url)

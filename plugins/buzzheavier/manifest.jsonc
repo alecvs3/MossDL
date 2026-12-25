@@ -8,6 +8,7 @@
   },
   "display_name": "BuzzHeavier",
   "hooks": {
+    "describe": "describe",
     "refresh": "refresh",
     "resolve": "resolve"
   },
@@ -16,6 +17,12 @@
   ],
   "id": "buzzheavier",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown",
+    "asks": ["captcha"],
+    "note": "No statement found. A Cloudflare check was met on 2026-12-24",
+    "source": "live check noted in progress.md"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

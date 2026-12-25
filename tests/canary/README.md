@@ -1,12 +1,12 @@
 # MossDL Sentinel — Layer 3 Live Parallel Canary & HAR Flight Recorder
 
-Layer 3 (`tests/canary/`) verifies live plugin compatibility against real hosts while capping every download probe to **<64 KiB** (`Range: bytes=0-65535` + `Range: bytes=32768-65535`), recording scrubbed HAR 1.2 wire traces, auto-diffing failures against Layer 1 VCR cassettes (`tests/canary/vcr/cassettes/`), and generating an `87/87` (`100%` `plugins/plugins_index.json` coverage) Plugin Health Scorecard.
+Layer 3 (`tests/canary/`) verifies live plugin compatibility against real hosts while capping every download probe to **<64 KiB** (`Range: bytes=0-65535` + `Range: bytes=32768-65535`), recording scrubbed HAR 1.2 wire traces, auto-diffing failures against Layer 1 VCR cassettes (`tests/canary/vcr/cassettes/`), and generating an `91/91` (`100%` `plugins/plugins_index.json` coverage) Plugin Health Scorecard.
 
 ---
 
 ## 1. 3-Bucket Anchor Strategy (`tests/canary/manifest.json`)
 
-Every plugin in `plugins/plugins_index.json` (`>= 86`, currently `87/87`) is mapped to one of three anchor buckets:
+Every plugin in `plugins/plugins_index.json` (`>= 86`, currently `91/91`) is mapped to one of three anchor buckets:
 
 1. **`permanent_public`** — Immutable public-domain, OSS, or official sample anchors (e.g. `archive_org`, `huggingface`, `modrinth`, `sourceforge`, `generic`, `media`, `page`, `shortlink`, `discourse`, `wordpress_media`, social/media hosts).
 2. **`keep_alive`** — Publicly hosted small test files or stable community/parity mirrors kept alive via periodic canary checks (`mediafire`, `mega`, `gofile`, `pixeldrain`, `transfer.it`, `koofr`, `pcloud`, image hosts, etc.).

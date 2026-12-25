@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from html.parser import HTMLParser
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from typing import Any
 
 from .element_scorer import ElementScorer
+from .explore_login import login_evidence
 from .telemetry import telemetry_bus
 
 # These intermediary services require user interaction even when the
@@ -208,6 +209,58 @@ TURNSTILE_WIDGET = re.compile(
     r"""<(?:div|span|section|form|input)\b[^>]*\bclass\s*=\s*["'][^"']*\bcf-turnstile\b"""
     r"""|<iframe\b[^>]*challenges\.cloudflare\.com|\bturnstile\.render\s*\(""", re.I,
 )
+_FORM = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.I | re.S)
+_SEARCH_FORM = re.compile(
+    r"""\brole\s*=\s*["']?search\b|\baction\s*=\s*["'][^"']*\bsearch\b""", re.I)
+_SEARCH_INPUT = re.compile(r"""<input\b[^>]*\btype\s*=\s*["']?search\b""", re.I)
+_NON_GATE_FORM_HINT = re.compile(
+    r"""\b(?:comment|reply|respond|newsletter|subscribe|contact|feedback|footer|sidebar|search)\b""",
+    re.I,
+)
+_CHROME_CONTAINER_RE = re.compile(
+    r"<(?:footer|aside|nav)\b[^>]*>[\s\S]*?</(?:footer|aside|nav)>",
+    re.I,
+)
+_SUBSTANTIAL_CONTENT_RE = re.compile(
+    r"<a\b[^>]*\bhref\s*=\s*[\"']https?://",
+    re.I,
+)
+
+
+def without_search_forms(html: str) -> str:
+    """Drop non-blocking embedded widget forms (search, comment, newsletter, footer/aside CAPTCHAs).
+
+    H11 (Crawlee Apache-2.0): Embedded CAPTCHA/Turnstile widgets guarding a search bar,
+    comment box, or footer newsletter on a real content page are not full-page access gates.
+    Full-page interstitials (minimal body or top-level challenge form) are preserved intact.
+    """
+    if not html:
+        return html
+    low = html.lower()
+    if "captcha" not in low and "cf-turnstile" not in low and "awswaf" not in low:
+        return html
+    has_rich_links = len(_SUBSTANTIAL_CONTENT_RE.findall(html[:40000])) >= 4
+
+    def keep(match: re.Match[str]) -> str:
+        attrs, body = match[1], match[2]
+        has_widget = bool(re.search(r"cf-turnstile|h-captcha|g-recaptcha|challenges\.cloudflare\.com", body, re.I))
+        if not has_widget:
+            return match[0]
+        if _SEARCH_FORM.search(attrs) or _SEARCH_INPUT.search(body):
+            return ""
+        if has_rich_links and (_NON_GATE_FORM_HINT.search(attrs) or _NON_GATE_FORM_HINT.search(body[:300])):
+            return ""
+        return match[0]
+
+    cleaned = _FORM.sub(keep, html)
+    if has_rich_links:
+        cleaned = _CHROME_CONTAINER_RE.sub(
+            lambda m: "" if re.search(r"cf-turnstile|h-captcha|g-recaptcha", m[0], re.I) else m[0],
+            cleaned,
+        )
+    return cleaned
+
+
 CLOUDFLARE_CHALLENGE = re.compile(
     r"just a moment\.\.\.|cf-browser-verification|attention required!\s*\|\s*cloudflare"
     r"|\bcf_chl_opt\b|/cdn-cgi/challenge-platform/[^\s\"']*/orchestrate/", re.I,
@@ -227,78 +280,21 @@ _WAF_BODY_RULES: list[tuple[str, str | None, re.Pattern[str]]] = [
     ("fastly_checkpoint", "fastly", re.compile(r"\bfastly-error\b", re.I)),
     ("monetized_ad_gate", "linkvertise", re.compile(r"free access with ads|watch ads and complete captcha|continue with ads|linkvertise\.com/assets|discover interesting articles.*linkvertise", re.I | re.S)),
     ("pow_gate", "pow_gate", re.compile(r"\banubis\b|anubis_challenge|\bgoaway\b|making sure you['’]?re not a bot|proof of work", re.I)),
-    ("captcha_gate", None, re.compile(r"are you a robot|confirm you['’]?re not a robot|verify you are human|prove your humanity|hcaptcha\.com/1/api\.js|g-recaptcha|cutcaptcha|arkoselabs\.com|funcaptcha", re.I)),
+    ("captcha_gate", None, re.compile(r"are you a robot|confirm you['’]?re not a robot|verify you are human|prove your humanity|hcaptcha\.com/1/api\.js|g-recaptcha|(?:class|id|name)=[\"'][^\"'<>]*\bcutcaptcha|cutcaptcha\.net|arkoselabs\.com|funcaptcha", re.I)),
     ("reddit_block", "reddit", re.compile(r"whoa there, pardner|you've been blocked by network security|please wait a few minutes before you try again", re.I)),
     ("js_challenge_form", None, re.compile(r"document\.forms\[0\].{0,200}(?:onsubmit|submit\()", re.I | re.S)),
 ]
 
 _CAPTCHA_BODY_RE = re.compile(
     r"hcaptcha\.com/1/api\.js|g-recaptcha|arkoselabs\.com|funcaptcha|"
-    r"verify you are human|are you a robot|confirm you['’]?re not a robot|prove your humanity|cutcaptcha|"
+    r"verify you are human|are you a robot|confirm you['’]?re not a robot|prove your humanity|(?:class|id|name)=[\"'][^\"'<>]*\bcutcaptcha|cutcaptcha\.net|"
     r"px-captcha|geo\.captcha-delivery\.com|aws-waf-captcha",
     re.I,
 )
-_LOGIN_BODY_RE = re.compile(r"log in to continue|sign in to continue|you must be logged in|account authentication is required", re.I)
-_LOGIN_CONTEXT = re.compile(r"\b(?:sign[ -]?in|log[ -]?in|two.factor|verify your identity|enter (?:your )?code)\b", re.I)
-
-
-_LOGIN_EXCLUDED = {"nav", "footer", "template", "dialog", "aside", "script", "style", "noscript"}
-
-
-class _LoginEvidence(HTMLParser):
-    """Only inspect form structure and labels. Never retain input values."""
-
-    def __init__(self):
-        super().__init__()
-        self.fields = set()
-        self.heading = False
-        self.context = False
-        self.required = False
-        self.excluded = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in _LOGIN_EXCLUDED:
-            self.excluded += 1
-        if not self.excluded:
-            if tag in {"title", "h1", "h2"}:
-                self.heading = True
-            elif tag == "input":
-                data = {key: (val or "").lower() for key, val in attrs if key != "value"}
-                if "disabled" not in data and "hidden" not in data and data.get("type") != "hidden":
-                    self.fields.update(data.get("autocomplete", "").split())
-                    self.fields.add(data.get("type", ""))
-
-    def handle_endtag(self, tag):
-        if tag in _LOGIN_EXCLUDED:
-            self.excluded = max(0, self.excluded - 1)
-        if tag in {"title", "h1", "h2"}:
-            self.heading = False
-
-    def handle_data(self, data):
-        if self.excluded:
-            return
-        if _LOGIN_BODY_RE.search(data):
-            self.required = True
-        if self.heading and _LOGIN_CONTEXT.search(data):
-            self.context = True
 
 
 def login_required(html: str, url: str = "", title: str = "") -> bool:
-    if not _LOGIN_BODY_RE.search(html[:40000]) and not re.search(r"<input\b", html, re.I):
-        return False
-    evidence = _LoginEvidence()
-    try:
-        evidence.feed(html)
-        evidence.close()
-    except AssertionError:  # HTMLParser can reject malformed declarations.
-        return False
-    if evidence.required:
-        return True
-    fields = evidence.fields
-    if "new-password" in fields and "current-password" not in fields:
-        return False
-    context = evidence.context or _LOGIN_CONTEXT.search(title) or _LOGIN_CONTEXT.search(urlsplit(url).path)
-    return bool(context and fields.intersection({"password", "current-password", "username", "email", "one-time-code"}))
+    return bool(login_evidence(html, url, title))
 
 
 _SPA_SHELL_RE = re.compile(r'(<div\s+id=["\'](?:root|app|__next|__nuxt|js-[a-z0-9_-]+)["\'][^>]*>\s*</div>|data-vue-|data-reactroot|<shreddit-app|window\.__INITIAL_STATE__)', re.I)
@@ -308,6 +304,74 @@ _META_REFRESH_RE = re.compile(
     r'content=["\']?\s*(\d+)(?:\s*;\s*url=([^"\'>]+))?[^>]*?http-equiv=["\']?refresh["\']?)',
     re.I,
 )
+_JS_STRING = r""""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"""
+# A script that is one document.write of string literals, and so always writes them.
+_PLAIN_WRITE_RE = re.compile(
+    rf"\s*(?:<!--\s*)?document\.write(?:ln)?\s*\(\s*((?:{_JS_STRING})(?:\s*\+\s*(?:{_JS_STRING}))*)\s*\)"
+    r"\s*;?\s*(?:(?://\s*)?-->)?\s*"
+)
+
+
+class _LiveMetaParser(HTMLParser):
+    """Collect the <meta> tags a browser with scripts on would act on."""
+
+    # Text to such a browser, so a tag spelled inside one of these is not a tag.
+    CDATA_CONTENT_ELEMENTS = ("script", "style", "noscript", "textarea", "title", "iframe", "noembed", "noframes", "xmp")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[str] = []
+        self._templates = 0
+        self._script: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "template":
+            self._templates += 1
+        elif tag == "meta" and not self._templates:
+            self.tags.append(self.get_starttag_text() or "")
+        elif tag == "script" and not self._templates:
+            values = dict(attrs)
+            kind = (values.get("type") or "").strip().lower()
+            if "src" not in values and (not kind or kind.endswith(("javascript", "ecmascript"))):
+                self._script = []
+
+    def handle_data(self, data: str) -> None:
+        if self._script is not None:
+            self._script.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "template":
+            self._templates = max(0, self._templates - 1)
+        elif tag == "script" and self._script is not None:
+            written = _PLAIN_WRITE_RE.fullmatch("".join(self._script))
+            self._script = None
+            if written:
+                text = "".join(part[1:-1] for part in re.findall(_JS_STRING, written[1]))
+                self.tags.append(live_meta_tags(re.sub(r"\\(.)", r"\1", text)))
+
+
+def live_meta_tags(html: str) -> str:
+    """The page's working <meta> tags, for meta refresh searches.
+
+    A refresh spelled in a script, comment, <noscript> or <template> does nothing.
+    """
+    if "refresh" not in html.lower():
+        return ""
+    parser = _LiveMetaParser()
+    try:
+        parser.feed(html)
+    except AssertionError as exc:  # HTMLParser rejects some malformed declarations
+        telemetry_bus.record(
+            level="WARN",
+            subsystem="engine:explore",
+            message="[META_PARSE_FAILED] searching the raw page for a meta refresh instead",
+            context={"error": str(exc)},
+            tier="engine",
+        )
+        return html
+    return "\n".join(parser.tags)
+
+
 _JS_UNLOCK_RE = re.compile(r'\b(?:setTimeout|setInterval)\s*\((?:.{0,350}?)(?:location(?:\.href|\.replace|\.assign)?\s*[=(]|\.disabled\s*=\s*false|removeAttribute\s*\(\s*["\']disabled["\']|download)', re.I | re.S)
 _JS_TIMER_MS_RE = re.compile(r'\bsetTimeout\s*\(.{0,350}?,\s*(\d{3,6})\s*\)', re.I | re.S)
 _COUNTDOWN_DATA_RE = re.compile(r'\b(?:data-wait|data-seconds|data-countdown)\s*=\s*["\']?(\d{1,3})', re.I)
@@ -369,7 +433,7 @@ def detect_bot_and_waf(
     waf_vendor: str | None = None
     hdrs = {k.lower(): str(v) for k, v in (headers or {}).items()}
     server = hdrs.get("server", "").lower()
-    sample = (html or "")[:40000]
+    sample = without_search_forms((html or "")[:40000])
 
     def _vendor(name: str | None) -> None:
         nonlocal waf_vendor
@@ -400,8 +464,13 @@ def detect_bot_and_waf(
         _vendor("akamai")
 
     if sample:
+        has_rich_links = len(_SUBSTANTIAL_CONTENT_RE.findall(sample)) >= 4
         for sig_name, vendor, pattern in _WAF_BODY_RULES:
             if pattern.search(sample):
+                # H11: AWS WAF body string inside a rich content page (without x-amzn-waf-action
+                # header or block HTTP status) is an embedded script reference, not a full-page gate.
+                if sig_name == "aws_waf" and "aws_waf_header" not in signals and status not in _BLOCK_STATUSES and has_rich_links:
+                    continue
                 _add(signals, sig_name)
                 _vendor(vendor)
 
@@ -454,7 +523,7 @@ def detect_waiting_page(html: str, cleaner: Any = None) -> tuple[list[str], int 
                 pass
 
     if sample:
-        m_meta = _META_REFRESH_RE.search(sample)
+        m_meta = _META_REFRESH_RE.search(live_meta_tags(sample))
         if m_meta:
             secs = m_meta.group(1) or m_meta.group(3)
             if (m_meta.group(2) or m_meta.group(4)) or (secs and int(secs) > 0):
@@ -486,9 +555,10 @@ def analyze_page_state(
     """Run full WAF/bot/waiting/CAPTCHA/login analysis and emit structured telemetry."""
     bot_signals, waf_vendor = detect_bot_and_waf(status, headers, html, cleaner=cleaner)
     waiting_signals, wait_seconds_hint = detect_waiting_page(html, cleaner=cleaner)
-    sample = (html or "")[:40000]
+    sample = without_search_forms((html or "")[:40000])
     captcha_detected = "captcha_gate" in bot_signals or bool(_CAPTCHA_BODY_RE.search(sample) or TURNSTILE_WIDGET.search(sample))
-    login_detected = login_required(html or "")
+    login_reason = login_evidence(html or "")
+    login_detected = bool(login_reason)
     report = PageGateReport(
         bot_signals=bot_signals,
         waiting_signals=waiting_signals,
@@ -511,6 +581,7 @@ def analyze_page_state(
                 "waiting_signals": waiting_signals,
                 "captcha_detected": captcha_detected,
                 "login_detected": login_detected,
+                "login_evidence": login_reason,
                 "wait_seconds_hint": wait_seconds_hint,
                 "requires_browser": report.requires_browser,
                 "requires_manual": report.requires_manual,

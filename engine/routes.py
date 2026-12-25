@@ -3,6 +3,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 from dataclasses import asdict
 from typing import Any, Callable
@@ -16,6 +17,7 @@ from .models import RouteHealth, RouteProfile
 from .telemetry import telemetry_bus
 from .fallback import route_error_is_switchable
 from . import route_http
+from .wg_tunnels import TunnelSupervisor
 
 
 SUPPORTED_KINDS = {"direct", "http_proxy", "socks5", "system_vpn", "docker_socks5", "wireguard"}
@@ -30,12 +32,34 @@ VPN_INTERFACE_PATTERN = re.compile(
 )
 
 
+_GENERIC_TOKENS = {
+    "vpn", "tunnel", "tap", "tun", "wireguard", "wintun", "wg", "adapter",
+    "network", "connection", "client", "profile", "route", "sec", "safe",
+    "fast", "default", "custom", "sys", "system"
+}
+
+
+def matching_adapters(profile: RouteProfile, adapters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The connected VPN adapters that belong to this route."""
+    connected = [a for a in adapters if a.get("status") == "Up"]
+    specific = [t for t in re.split(r"[-_ ]+", profile.id.lower()) if len(t) >= 3 and t not in _GENERIC_TOKENS]
+    if not specific:
+        if profile.kind != "wireguard":
+            return connected if profile.id in {"system_vpn", "vpn"} else []
+        specific = ["wireguard", "wintun"]
+    return [a for a in connected
+            if any(t in f"{a.get('name', '')} {a.get('description', '')}".lower() for t in specific)]
+
+
 class RouteManager:
     """Provider-neutral route profiles; Docker lifecycle stays user-owned."""
 
     def __init__(self, store):
         self.store = store
         self._health_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._health_locks: dict[str, threading.Lock] = {}
+        self._evpn_lock = threading.Lock()
+        self._evpn_status: tuple[float, dict[str, Any]] = (0.0, {})
         # Set by the service: starts a core tunnel for a profile, returns its SOCKS address.
         self.tunnel_address: Callable[[dict[str, Any]], str] | None = None
         # Set by the service: resolves credential_ref secrets for proxy auth healthchecks.
@@ -96,7 +120,34 @@ class RouteManager:
         self._health_cache.pop(profile_id, None)
         return {"deleted": profile_id}
 
+    def lost_system_vpns(self, profile_ids: set[str]) -> set[str]:
+        """Which of these routes rely on a VPN app that is not connected now.
+
+        That includes WireGuard routes the WireGuard app runs; the core runs the others."""
+        watched = [self.validate(row) for row in self.profiles() if row["id"] in profile_ids
+                   and (row.get("kind") == "system_vpn"
+                        or row.get("kind") == "wireguard" and not TunnelSupervisor.uses_core(row))]
+        if not watched:
+            return set()
+        adapters = detect_system_vpn_adapters(force_refresh=True)
+        return {profile.id for profile in watched if not matching_adapters(profile, adapters)}
+
+    def _expressvpn_status(self, fresh: bool) -> dict[str, Any]:
+        """One ExpressVPN lookup answers for every saved region checked within a few seconds."""
+        from .vpn_providers import expressvpn
+        with self._evpn_lock:
+            read_at, status = self._evpn_status
+            if fresh or time.monotonic() - read_at >= 5.0 or not status:
+                status = expressvpn.status(include_regions=False, brief=True)
+                self._evpn_status = (time.monotonic(), status)
+            return status
+
     def health(self, profile_id: str, force: bool = False, *, evpn_status: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Check a route. Requests for the same route at the same time share one check."""
+        with self._health_locks.setdefault(profile_id, threading.Lock()):
+            return self._check_health(profile_id, force, evpn_status)
+
+    def _check_health(self, profile_id: str, force: bool, evpn_status: dict[str, Any] | None) -> dict[str, Any]:
         value = next((item for item in self.profiles() if item["id"] == profile_id), None)
         if value is None:
             raise KeyError("route profile not found")
@@ -139,33 +190,7 @@ class RouteManager:
 
         if profile.kind in {"system_vpn", "wireguard"}:
             adapters = detect_system_vpn_adapters(force_refresh=force)
-            up_adapters = [a for a in adapters if a.get("status") == "Up"]
-
-            GENERIC_TOKENS = {
-                "vpn", "tunnel", "tap", "tun", "wireguard", "wintun", "wg", "adapter",
-                "network", "connection", "client", "profile", "route", "sec", "safe",
-                "fast", "default", "custom", "sys", "system"
-            }
-            raw_tokens = [k for k in re.split(r"[-_ ]+", profile.id.lower()) if len(k) >= 3]
-            specific_tokens = [k for k in raw_tokens if k not in GENERIC_TOKENS]
-
-            if specific_tokens:
-                # Must match at least one provider/profile-specific token
-                matching = [
-                    a for a in up_adapters
-                    if any(t in a.get("name", "").lower() or t in a.get("description", "").lower() for t in specific_tokens)
-                ]
-            elif profile.kind == "wireguard":
-                # Pure WireGuard profile without provider token (e.g. id "wireguard")
-                matching = [
-                    a for a in up_adapters
-                    if any(t in a.get("name", "").lower() or t in a.get("description", "").lower() for t in ("wireguard", "wintun"))
-                ]
-            elif profile.id in {"system_vpn", "vpn"}:
-                # Pure generic VPN profile
-                matching = up_adapters
-            else:
-                matching = []
+            matching = matching_adapters(profile, adapters)
 
             if not matching:
                 err_msg = (
@@ -191,8 +216,7 @@ class RouteManager:
             if "expressvpn" in profile.id.lower():
                 try:
                     import re as _re
-                    from .vpn_providers import expressvpn as _evpn
-                    evpn_st = evpn_status if evpn_status is not None else _evpn.status(include_regions=False)
+                    evpn_st = evpn_status if evpn_status is not None else self._expressvpn_status(force)
                     if evpn_st.get("installed") and not evpn_st.get("connected"):
                         res = RouteHealth(profile.id, False, now, error="ExpressVPN is disconnected. Connect in MossDL or the ExpressVPN app.").to_dict()
                         self._health_cache[profile_id] = (now, res)
@@ -270,6 +294,13 @@ class RouteManager:
             res = RouteHealth(profile.id, False, now, error=str(exc)).to_dict()
             self._health_cache[profile_id] = (now, res)
             return res
+
+    @staticmethod
+    def would_leak(health: dict[str, Any]) -> bool:
+        """True when a check shows that requests on this VPN would leave from the home connection."""
+        error = str(health.get("error") or "")
+        return not health.get("healthy") and any(
+            text in error for text in ("split-tunnel leak", "adapter is disconnected", "is not active on Windows"))
 
     def record_attempt(self, task_id: str, profile_id: str, outcome: str, reason: str | None = None) -> dict[str, Any]:
         self.store.record_route_attempt(task_id, profile_id, outcome, reason)
@@ -494,8 +525,14 @@ def detect_system_vpn_adapters(force_refresh: bool = False) -> list[dict[str, An
                     status = "unknown"
                     if os.path.exists(oper_file):
                         with open(oper_file, "r") as f:
-                            status = "Up" if f.read().strip().lower() == "up" else "Down"
-                    if status == "Up" and VPN_INTERFACE_PATTERN.search(iface):
+                            # Tunnels report "unknown" while they are up.
+                            status = "Up" if f.read().strip().lower() in {"up", "unknown"} else "Down"
+                    type_file = os.path.join(sys_class_net, iface, "type")
+                    tunnel = False
+                    if os.path.exists(type_file):
+                        with open(type_file, "r") as f:
+                            tunnel = f.read().strip() == "65534"  # tun0, wg0, whatever the name
+                    if status == "Up" and (tunnel or VPN_INTERFACE_PATTERN.search(iface)):
                         adapters.append({
                             "name": iface,
                             "description": f"Linux Virtual Interface ({iface})",

@@ -100,8 +100,8 @@
       "Oui. La progression est enregistrée pour reprendre après une coupure ou un redémarrage si le serveur le permet."
     ],
     [
-      "MossDownloader, MossDL et MDL désignent-ils le même projet ?",
-      "Oui. MossDownloader est le nom complet, MossDL le nom court et MDL l’abréviation."
+      "MossDL et MossDownloader désignent-ils le même projet ?",
+      "Oui. MossDL est l’abréviation de MossDownloader, et mossdownloader.com est le site officiel."
     ]
   ],
   "data": "L’application ne nécessite aucun compte et n’envoie ni statistiques d’utilisation ni rapports de plantage. Les journaux restent sur votre appareil et les secrets sont conservés dans le trousseau du système. Les listes de filtres, les icônes, la recherche de mises à jour et les services CAPTCHA facultatifs peuvent générer des requêtes externes.",

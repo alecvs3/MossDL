@@ -163,9 +163,9 @@ class TestPluginGapAnalyzer(unittest.TestCase):
         self.assertTrue(matched_sp)
         self.assertEqual(pid_sp, "onedrive")
 
-        matched_rg, pid_rg = matcher.match("rapidgator.net")
-        self.assertFalse(matched_rg)
-        self.assertIsNone(pid_rg)
+        matched_none, pid_none = matcher.match("katfile.com")
+        self.assertFalse(matched_none)
+        self.assertIsNone(pid_none)
 
     def test_gap_ranking_and_markdown_json_output(self) -> None:
         class _StubManager:
@@ -176,20 +176,20 @@ class TestPluginGapAnalyzer(unittest.TestCase):
 
         analyzer = PluginGapAnalyzer(plugin_manager=_StubManager())
         eval_results = [
-            {"site_id": "s1", "domain": "hub1.test", "terminal_host": "rapidgator.net", "terminal_url": "https://rapidgator.net/f/1", "outcome": "stopped_interstitial", "resolution_succeeded": False},
-            {"site_id": "s2", "domain": "hub2.test", "terminal_host": "rapidgator.net", "terminal_url": "https://rapidgator.net/f/2", "outcome": "stopped_interstitial", "resolution_succeeded": False},
-            {"site_id": "s3", "domain": "hub3.test", "terminal_host": "rapidgator.net", "terminal_url": "https://rapidgator.net/f/3", "outcome": "stopped_interstitial", "resolution_succeeded": False},
-            {"site_id": "s4", "domain": "hub4.test", "terminal_host": "nitroflare.com", "terminal_url": "https://nitroflare.com/v/4", "outcome": "captcha_gate", "resolution_succeeded": False},
+            {"site_id": "s1", "domain": "hub1.test", "terminal_host": "katfile.com", "terminal_url": "https://katfile.com/f/1", "outcome": "stopped_interstitial", "resolution_succeeded": False},
+            {"site_id": "s2", "domain": "hub2.test", "terminal_host": "katfile.com", "terminal_url": "https://katfile.com/f/2", "outcome": "stopped_interstitial", "resolution_succeeded": False},
+            {"site_id": "s3", "domain": "hub3.test", "terminal_host": "katfile.com", "terminal_url": "https://katfile.com/f/3", "outcome": "stopped_interstitial", "resolution_succeeded": False},
+            {"site_id": "s4", "domain": "hub4.test", "terminal_host": "turbobit.net", "terminal_url": "https://turbobit.net/v/4", "outcome": "captcha_gate", "resolution_succeeded": False},
             {"site_id": "s5", "domain": "hub5.test", "terminal_host": "mega.nz", "terminal_url": "https://mega.nz/file/5", "outcome": "provider_handoff", "resolution_succeeded": True},
             {"site_id": "s6", "domain": "hub6.test", "terminal_host": "gofile.io", "terminal_url": "https://gofile.io/d/6", "outcome": "hop_error:TimeoutError", "resolution_succeeded": False, "error": "timeout"},
             {"site_id": "s7", "domain": "hub7.test", "terminal_host": "customhost.example", "terminal_url": "https://customhost.example/d/7", "outcome": "provider_handoff", "resolution_succeeded": True},
         ]
         report = analyzer.analyze(eval_results)
         self.assertEqual(report["summary"]["unique_missing_hosts"], 2)
-        self.assertEqual(report["missing_hosts"][0]["host"], "rapidgator.net")
+        self.assertEqual(report["missing_hosts"][0]["host"], "katfile.com")
         self.assertEqual(report["missing_hosts"][0]["count"], 3)
         self.assertEqual(report["missing_hosts"][0]["suggested_priority"], "P1")
-        self.assertEqual(report["missing_hosts"][1]["host"], "nitroflare.com")
+        self.assertEqual(report["missing_hosts"][1]["host"], "turbobit.net")
 
         self.assertEqual(len(report["broken_supported_hosts"]), 1)
         self.assertEqual(report["broken_supported_hosts"][0]["plugin_id"], "gofile")
@@ -203,7 +203,7 @@ class TestPluginGapAnalyzer(unittest.TestCase):
         self.assertEqual(as_json["summary"]["with_terminal_host"], 7)
 
         md = PluginGapAnalyzer.to_markdown(report)
-        self.assertIn("`rapidgator.net`", md)
+        self.assertIn("`katfile.com`", md)
         self.assertIn("`gofile`", md)
         self.assertIn("Missing Terminal Hosts", md)
 

@@ -1610,6 +1610,9 @@ html.window-glass .dl-find[data-active] {
 }
 .dl-row-small:hover { background: rgba(255,255,255,0.044); border-color: rgba(255,255,255,0.08); }
 .dl-row-large { height: 60px; }
+/* Its host stopped it and other hosts have the file: everything but the reason and the offer steps back a little. */
+.host-stopped > .download-cell:not([data-col="name"], [data-col="status"], [data-col="actions"]),
+.host-stopped .dl-name { opacity: 0.6; }
 /* Multi-part package: a header row over its compact part rows. Classes rather than
    inline colours, so hover, selection and the daylight theme apply to it as well. */
 .dl-pkg { display: flex; flex-direction: column; margin-bottom: 3px; }

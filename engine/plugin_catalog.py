@@ -9,6 +9,7 @@ from typing import Any
 
 from .provider_sdk import PROVIDER_OPERATIONS, declared_operations
 
+FREE_QUOTAS = ("none", "slows", "unknown", "limited")  # best first
 PLUGIN_INDEX_FILENAME = "plugins_index.json"
 PLUGIN_INDEX_VERSION = 1
 
@@ -77,12 +78,27 @@ def loads_jsonc(text: str) -> dict[str, Any]:
 PLUGIN_CATEGORIES = frozenset({"cloud", "file-host", "video", "images", "audio", "social", "any-site"})
 
 
+def _validate_free_download(terms: Any) -> None:
+    """What a free, signed-out download from the host meets: `quota`, what it `asks` for, a `note` and the `source`.
+
+    quota "slows" never refuses but gets slower after an amount; "limited" refuses for a while. Without `asks`, that is
+    not known; [] means nothing is asked. Every known quota names its source.
+    """
+    if not isinstance(terms, dict) or set(terms) - {"quota", "asks", "note", "source"} or terms.get("quota") not in FREE_QUOTAS:
+        raise ManifestError(f"free_download needs a quota ({', '.join(FREE_QUOTAS)}) and may have asks, note and source")
+    asks = terms.get("asks", [])
+    if not isinstance(asks, list) or not all(ask in ("captcha", "wait") for ask in asks):
+        raise ManifestError("free_download.asks must list captcha or wait")
+    if not all(isinstance(terms.get(key, ""), str) for key in ("note", "source")) or (terms["quota"] != "unknown" and not terms.get("source")):
+        raise ManifestError("free_download needs a source for a known quota")
+
+
 def validate_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     required = {"schema_version", "id", "version", "hosts", "match", "capabilities", "limits"}
     missing = required - set(manifest)
     if missing:
         raise ManifestError(f"manifest missing required fields: {', '.join(sorted(missing))}")
-    optional = {"roles", "permissions", "digest", "display_name", "icon", "protocol_version", "implementation", "recipe", "hooks", "operations", "fixtures", "catalog", "category"}
+    optional = {"roles", "permissions", "digest", "display_name", "icon", "protocol_version", "implementation", "recipe", "hooks", "operations", "fixtures", "catalog", "category", "free_download"}
     unknown = set(manifest) - required - optional
     if unknown:
         raise ManifestError(f"unknown manifest fields: {', '.join(sorted(unknown))}")
@@ -100,6 +116,8 @@ def validate_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
         raise ManifestError("recipe implementation requires a recipe file")
     if "category" in manifest and manifest["category"] not in PLUGIN_CATEGORIES:
         raise ManifestError(f"category must be one of: {', '.join(sorted(PLUGIN_CATEGORIES))}")
+    if "free_download" in manifest:
+        _validate_free_download(manifest["free_download"])
     if "icon" in manifest and (not isinstance(manifest["icon"], str) or len(manifest["icon"]) > 2048):
         raise ManifestError("icon must be a short string when provided")
     if manifest.get("implementation", "python") == "python" and not manifest.get("hooks"):

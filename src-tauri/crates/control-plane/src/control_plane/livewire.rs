@@ -9,13 +9,12 @@ use crate::control_plane::dev_log::{now_utc_iso_and_ms, redact_value, DevLogSink
 use crate::control_plane::dev_log_redact::read_engine_jsonl_tail;
 use base64::Engine as _;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, Notify};
@@ -63,7 +62,7 @@ impl LiveWireHub {
             .map_err(|e| format!("livewire local_addr failed: {e}"))?
             .port();
 
-        let token = generate_session_token(dev_log.session_id(), port);
+        let token = random_token()?;
         let logs_dir = dev_log.data_dir().join("logs");
         let bundles_dir = logs_dir.join("bundles");
         let _ = fs::create_dir_all(&bundles_dir);
@@ -359,20 +358,11 @@ fn prune_old_bundles(bundles_dir: &Path) {
     }
 }
 
-fn generate_session_token(session_id: &str, port: u16) -> String {
-    let mut hasher = Sha256::new();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let stack_addr = &nanos as *const u128 as usize;
-    hasher.update(session_id.as_bytes());
-    hasher.update(port.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(stack_addr.to_le_bytes());
-    let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+/// 32 bytes from the operating system, for tokens that guard a local port.
+pub fn random_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("the system has no random numbers: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn parse_query(raw_path: &str) -> (&str, HashMap<String, String>) {
@@ -528,7 +518,7 @@ mod tests {
     fn livewire_hub_auth_ring_and_bundle_roundtrip() {
         let dir = std::env::temp_dir().join(format!(
             "mossdl-livewire-test-{}",
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         let sink = Arc::new(DevLogSink::new(&dir));
         let hub = LiveWireHub::start(Arc::clone(&sink)).expect("start hub");

@@ -68,3 +68,7 @@ benchmark/results/
 # MossDL Sentinel Layer 3 live wire traces and scorecards (keep manifest.json and vcr cassettes tracked)
 tests/canary/traces/*.har.json
 tests/canary/scorecard.json
+
+# Local Explore captures and detailed run reports
+/benchmark/explore_corpus/snapshots/
+/benchmark/explore_corpus/reports/

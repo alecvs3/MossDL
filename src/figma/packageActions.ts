@@ -1,14 +1,20 @@
 // Which parts a pause, resume or retry acts on. The package header, the
 // right-click menu and the selection bar all use these, so they agree.
 import { isActiveStage, isArchiveDrivenStage, type Download } from "./types.ts";
+import { isWaitingForUser, needsUserKind } from "../lib/stopReason.ts";
 
-type Part = Pick<Download, "status" | "rawState" | "stage" | "stageDetail">;
+type Part = Pick<Download, "status" | "rawState" | "stage" | "stageDetail" | "user_action" | "user_challenge">;
+
+/** Stopped until the user acts. Pausing it would only overwrite the engine's reason; a CAPTCHA can still be paused. */
+function isStoppedForUser(t: Pick<Part, "status" | "stage" | "user_action" | "user_challenge">): boolean {
+  return isWaitingForUser(t) && needsUserKind(t) !== "captcha";
+}
 
 const DONE_OR_STOPPED = new Set(["completed", "error", "cancelled", "paused"]);
 
 /** A part pause applies to: streaming, resolving, in a hoster timer or CAPTCHA, or queued to start. */
 export function isPausablePart(t: Part): boolean {
-  if (DONE_OR_STOPPED.has(t.status)) return false;
+  if (DONE_OR_STOPPED.has(t.status) || isStoppedForUser(t)) return false;
   // Extraction and verification run after the transfer; pausing them is not offered.
   return !isArchiveDrivenStage(t) && t.rawState !== "postprocessing" && t.rawState !== "verifying";
 }
@@ -27,6 +33,6 @@ export function isFailedPart(t: Pick<Download, "status">): boolean {
   return t.status === "error" || t.status === "cancelled";
 }
 
-export function isResumablePart(t: Pick<Download, "status">): boolean {
-  return t.status === "paused" || t.status === "queued";
+export function isResumablePart(t: Pick<Part, "status" | "stage" | "user_action" | "user_challenge">): boolean {
+  return t.status === "paused" || t.status === "queued" || isStoppedForUser(t);
 }

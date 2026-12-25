@@ -105,10 +105,11 @@
     "titleSandbox": "Panduan Penyiapan (Sandbox Bersih)",
     "closeAria": "Tutup panduan penyiapan",
     "stepsAria": "Langkah penyiapan",
+    "folderError": "Folder itu tidak dapat digunakan. Pastikan folder tersebut ada dan Anda dapat menyimpan berkas di dalamnya. Folder Anda saat ini tidak berubah.",
     "steps": {
       "protection": {
-        "label": "Perlindungan",
-        "description": "Pilih cara MossDL menangani CAPTCHA dan iklan yang menyesatkan."
+        "label": "Umum",
+        "description": "Pilih tempat unduhan disimpan dan cara MossDL menangani CAPTCHA dan iklan yang menyesatkan."
       },
       "solver": {
         "label": "Browser Siluman",
@@ -208,6 +209,7 @@
       "failed": "Gagal"
     },
     "status": {
+      "needsYou": "Memerlukan Anda",
       "downloading": "Mengunduh",
       "queued": "Dalam antrean",
       "paused": "Dijeda",
@@ -224,7 +226,9 @@
       "waitingPart1": "Menunggu Bagian 1",
       "gettingMetadata": "Mengambil metadata",
       "pausedOnClose": "Dijeda saat MossDL ditutup; tekan Lanjutkan untuk meneruskan",
-      "partialMissing": "File parsial tidak ditemukan di disk; tekan Lanjutkan untuk mengulang"
+      "vpnOff": "{{vpn}} mati. Sambungkan lagi, lalu tekan Lanjutkan",
+      "partialMissing": "File parsial tidak ditemukan di disk; tekan Lanjutkan untuk mengulang",
+      "repairing": "Memperbaiki"
     },
     "actions": {
       "pause": "Jeda",
@@ -430,7 +434,58 @@
       "queue_paused": "Antrean dijeda",
       "queue_window": "Di luar jadwal",
       "scheduled": "Dijadwalkan nanti",
+      "free_limit": "Menunggu batas gratis berakhir",
       "host_cooldown": "Jeda tunggu host"
+    },
+    "failure": {
+      "removed": {
+        "title": "File sudah tidak ada",
+        "help": "Situs telah menghapus atau memindahkan file ini. Cari tautan lain."
+      },
+      "login": {
+        "title": "Perlu masuk",
+        "help": "Situs ini memerlukan akun. Tambahkan di Pengaturan, lalu coba lagi."
+      },
+      "denied": {
+        "title": "Situs menolak akses",
+        "help": "File mungkin bersifat pribadi atau diblokir di wilayah Anda. Buka halamannya di browser untuk memeriksa."
+      },
+      "busy": {
+        "title": "Batas unduhan tercapai",
+        "help": "Situs membatasi unduhan. Tunggu sebentar, lalu coba lagi."
+      },
+      "expired": {
+        "title": "Tautan kedaluwarsa",
+        "help": "Salin tautan baru dari situs dan tambahkan lagi."
+      },
+      "network": {
+        "title": "Situs tidak dapat dijangkau",
+        "help": "Periksa koneksi Anda, lalu coba lagi. Situs mungkin juga sedang mati."
+      },
+      "disk": {
+        "title": "Disk penuh",
+        "help": "Kosongkan ruang, lalu coba lagi."
+      },
+      "folder": {
+        "title": "Tidak dapat menyimpan ke folder",
+        "help": "Tutup program yang memakai file ini atau unduh ke folder lain."
+      },
+      "content": {
+        "title": "File rusak atau salah",
+        "help": "File yang diterima bukan yang diharapkan. Coba lagi atau cari tautan lain."
+      },
+      "unsupported": {
+        "title": "Tidak didukung",
+        "help": "File dilindungi dari penyalinan atau formatnya tidak dapat diunduh."
+      },
+      "route": {
+        "title": "VPN atau proksi tidak berfungsi",
+        "help": "Unduhan berhenti karena koneksi yang dipilih tidak berfungsi. Periksa, lalu coba lagi."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg diperlukan",
+        "help": "Pasang FFmpeg di pengaturan Media, lalu coba lagi."
+      }
     }
   },
   "tours": {
@@ -600,8 +655,6 @@
     "captchaPositionalSub": "Nonaktif secara bawaan — eksperimental",
     "captchaRecaptcha": "reCAPTCHA v2 / v3",
     "captchaRecaptchaSub": "Tangani tantangan Google reCAPTCHA",
-    "captchaShowAutoBanner": "Tampilkan spanduk CAPTCHA otomatis",
-    "captchaShowAutoBannerSub": "Pertahankan spanduk tetap terlihat saat Clearcote menyelesaikan secara otomatis",
     "captchaSkipError": "Tidak dapat melewati CAPTCHA",
     "captchaSolutionAria": "Solusi untuk {{provider}}",
     "captchaSolveError": "Tidak dapat menyelesaikan CAPTCHA",
@@ -840,9 +893,14 @@
     "useProxyServerSub": "Arahkan unduhan melalui proksi",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Lewati segmen sponsor",
+    "mediaSkipSponsorsSub": "Memotong bagian bersponsor dari video YouTube dengan data komunitas SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "Gunakan {{host}} saja",
+    "moreHosts": "Host lain yang memiliki berkas ini",
+    "useHostFailed": "Tidak dapat beralih ke {{host}}.",
     "aboutAccelerationLabel": "Akselerasi:",
     "aboutAccelerationValue": "Pengambil rentang tersegmentasi 32-aliran",
     "aboutArchitectureDesc": "Didukung arsitektur dua tingkat: shell desktop asli (Tauri v2 + React 19) yang dipasangkan dengan mesin multi-aliran langsung-ke-disk yang dipercepat (backend Rust + Python).",
@@ -1159,7 +1217,15 @@
     "toolbarCopyUrl": "Salin URL",
     "toolbarDedupe": "Hapus Duplikat",
     "toolbarDedupeTitle": "Hapus unduhan duplikat",
-    "toolbarDedupeTitleCount": "Hapus unduhan duplikat ({{count}} ditemukan)",
+    "dupAlready": "Sudah ada di Unduhan: {{name}}",
+    "dupFinished": "Sudah diunduh: {{name}}",
+    "dupRetrying": "Mencoba lagi: {{name}}",
+    "dupDownloadAgain": "Unduh lagi",
+    "dupSameFile": "Nama dan ukuran sama dengan unduhan dari {{host}}: {{name}}",
+    "dupUseAsBackup": "Gunakan sebagai host cadangan",
+    "dupUseAsBackupFor": "Gunakan sebagai host cadangan untuk unduhan {{host}}",
+    "dedupeBody": "Duplikat ditemukan: {{number}}. Salinan dengan progres terjauh dipertahankan. Berkas yang selesai tetap ada di disk.",
+    "dedupeNone": "Tidak ada unduhan duplikat",
     "toolbarDelete": "Hapus",
     "toolbarDeleteSelected": "Hapus Terpilih",
     "toolbarFolder": "Folder",
@@ -1216,6 +1282,15 @@
     "chartWaiting": "Menunggu data transfer…"
   },
   "exploreExt": {
+    "pageShow": "Tampilkan halaman",
+    "pageHint": "Tekan tombol unduh milik situs itu sendiri. Iklan tetap diblokir, dan tidak ada yang bisa diketik di sini.",
+    "pageOpening": "Membuka halaman…",
+    "pageChanged": "Halaman berubah sebelum klik Anda sampai, jadi klik itu tidak digunakan. Tekan lagi.",
+    "pageAdvertClosed": "Tab iklan ditutup. Jika tidak terjadi apa-apa, tekan tombolnya lagi.",
+    "pageOwnBrowser": "Hanya browser Anda sendiri yang dapat menyimpan file ini.",
+    "pageNotLoaded": "Halaman tidak dapat dimuat.",
+    "pageClosed": "Halaman ditutup.",
+    "pageAdded": "Ditambahkan ke Unduhan",
     "activityCaptchas": "Captcha",
     "activityCaptchasSolved": "{{solved}}/{{total}} selesai",
     "activityError": "Galat",
@@ -1376,8 +1451,11 @@
     "exploreLegendMenu": "menu",
     "exploreLegendSelectAll": "pilih semua",
     "exploreLinksGridAria": "Tautan yang dijelajahi",
+    "exploreBestHidden": "Hasil terbaik tersembunyi: {{name}}",
     "exploreMatchCount": "{{found}} dari {{total}} cocok",
     "exploreNewCount": "{{count}} baru",
+    "asksForDrive": "Situs meminta akses ke Google Drive Anda sebelum mengirim file ini. MossDL tidak melakukannya untuk Anda.",
+    "asksForField": "Situs meminta “{{field}}” sebelum mengirim file ini. Buka halaman di browser Anda.",
     "exploreNoFurtherLinks": "tidak ada tautan lagi untuk diikuti.",
     "exploreNoLinkFound": "Tidak ada tautan ditemukan dalam teks tersebut",
     "exploreNoMatchFilters": "Tidak ada yang cocok dengan filter ini.",
@@ -1466,6 +1544,14 @@
     "mediaRecommended": "Disarankan",
     "mediaRecommendedLower": "disarankan",
     "mediaSourceFallback": "Media sumber",
+    "requestChance": "{{match}}% kemungkinan ini file yang Anda minta",
+    "requestClear": "Bersihkan yang Anda cari",
+    "requestLabel": "Apa yang Anda cari?",
+    "requestPlaceholder": "Apa yang Anda cari? (opsional)",
+    "requestStop": "Hentikan",
+    "requestSwitch": "Jelaskan file yang Anda inginkan (uji coba)",
+    "requestSwitchFailed": "Tidak dapat menyimpan pengaturan ini: {{error}}",
+    "requestTitle": "Contoh: versi portabel untuk Windows. Jelajahi lalu memeriksa beberapa halaman dan menilai setiap file.",
     "rowAddToDownloads": "Tambahkan ke Unduhan",
     "rowBestMatch": "Kecocokan terbaik",
     "rowCollapse": "Ciutkan",
@@ -1518,9 +1604,26 @@
     "verifySiteStepCapture": "Saat halaman tujuan terbuka, kirim ke MossDL dengan Capture atau tempel tautannya ke Jelajahi.",
     "verifySiteStepHelp": "Coba lagi halaman awal jika situs mengingat progres Anda.",
     "verifySiteStepInstruction": "Selesaikan langkah yang diminta situs di browser Anda.",
-    "verifyTrustCapture": "Jika Anda memercayai situs ini, gunakan “Bagikan login situs ini” milik MossDL Capture di situs unduhan. Ini memberi MossDL akses ke sesi situs tersebut. Lalu coba lagi halaman ini."
+    "verifyTrustCapture": "Jika Anda memercayai situs ini, gunakan “Bagikan login situs ini” milik MossDL Capture di situs unduhan. Ini memberi MossDL akses ke sesi situs tersebut. Lalu coba lagi halaman ini.",
+    "why_chip_match": "Jenis prosesor sesuai",
+    "why_chip_other": "Jenis prosesor berbeda",
+    "why_excluded_word": "Berisi sesuatu yang Anda kecualikan",
+    "why_form_match": "Jenis paket sesuai",
+    "why_form_other": "Jenis paket berbeda",
+    "why_name_match": "Nama cocok",
+    "why_newest_version": "Versi terbaru di sini",
+    "why_older_version": "Versi lebih lama",
+    "why_same_site": "Di situs yang sama",
+    "why_system_match": "Sistem sesuai",
+    "why_system_other": "Sistem berbeda",
+    "why_test_version": "Versi uji",
+    "why_version_match": "Versi yang Anda minta",
+    "why_version_other": "Versi berbeda"
   },
   "routesExt": {
+    "clickPicture": "Klik tempat pada gambar yang diminta situs.",
+    "clickPictureAgain": "Situs tidak menerima klik itu dan bertanya lagi.",
+    "clickPictureChanged": "Gambar berubah sebelum klik Anda sampai, jadi klik itu tidak digunakan. Ini gambar yang baru.",
     "aSiteFallback": "Sebuah situs",
     "accessTokenHelp": "Buat Token Akses Manual di dasbor Nord Account Anda. MossDL otomatis mengambil kunci privat NordLynx Anda dan semua kota dengan beban terendah.",
     "accountId": "ID Akun",
@@ -1542,10 +1645,10 @@
     "address": "alamat",
     "addresses": "alamat",
     "allProvidersCount": "Semua penyedia · {{count}}",
-    "allowDirectFallback": "Izinkan kembali ke Langsung",
-    "allowDirectFallbackDesc": "Matikan agar IP asli Anda tetap tersembunyi: unduhan menunggu VPN atau proksi alih-alih menggunakan koneksi Anda sendiri.",
-    "allowDirectFallbackHint": "Nonaktif menjaga IP asli Anda tetap tersembunyi",
-    "allowDirectFallbackLabel": "Izinkan kembali ke Langsung",
+    "allowDirectFallback": "Lanjutkan jika VPN mati",
+    "allowDirectFallbackDesc": "Nonaktifkan agar IP asli Anda tetap tersembunyi: unduhan dijeda sampai VPN kembali, dan peralihan otomatis tidak pernah memilih Langsung.",
+    "allowDirectFallbackHint": "Nonaktif: unduhan menunggu VPN",
+    "allowDirectFallbackLabel": "Lanjutkan lewat koneksi biasa Anda saat VPN mati",
     "answer": "Jawaban",
     "anyProvider": "Penyedia mana pun",
     "apiKeyPlaceholder": "Kunci API",
@@ -1644,6 +1747,7 @@
     "disableAll": "Nonaktifkan semua",
     "disconnect": "Putuskan",
     "disconnectTitle": "Kembali ke koneksi Anda sendiri",
+    "useDirect": "Gunakan Langsung",
     "dismiss": "Tutup",
     "down": "Mati",
     "download": "Unduh",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Daftar unduhan Anda rusak. MossDL memulihkan semua yang masih bisa dibaca dan menyimpan file yang rusak.",
+    "vpnOffUsingDirect": "{{vpn}} mati, jadi unduhan memakai koneksi biasa Anda"
   }
 }

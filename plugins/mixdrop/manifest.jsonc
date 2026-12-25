@@ -8,6 +8,7 @@
   },
   "display_name": "Mixdrop",
   "hooks": {
+    "describe": "describe",
     "refresh": "refresh",
     "resolve": "resolve"
   },

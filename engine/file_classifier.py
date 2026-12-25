@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, asdict
-from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
-from urllib.parse import urlsplit
+
+from . import file_types as types
 
 
 FileCategory = str
@@ -18,42 +17,11 @@ DEFAULT_CATEGORIES = (
     "ebooks", "disk_images", "fonts", "models_3d", "torrents", "checksums",
 )
 
-_MIME_PREFIXES: tuple[tuple[str, FileCategory], ...] = (
-    ("video/", "video"),
-    ("audio/", "audio"),
-    ("image/", "pictures"),
-    ("font/", "fonts"),
-    ("model/", "models_3d"),
-    ("text/", "documents"),
-)
-
-# One line per category; the first category to list an extension owns it.
-_EXTENSION_LISTS: tuple[tuple[FileCategory, str], ...] = (
-    ("music", "mp3 flac wav ogg m4a aac alac opus ape wma aiff aif dsf dff mka wv mid midi amr ac3 dts"),
-    # .ts is MPEG transport stream here: a download manager sees far more video
-    # segments than TypeScript sources.
-    ("video", "mp4 mkv webm avi mov wmv m4v mpeg mpg ts m2ts mts vob 3gp flv f4v ogv rm rmvb divx asf m3u8 mpd"),
-    ("pictures", "jpg jpeg png gif webp bmp tiff tif svg heic heif avif jxl ico psd raw cr2 cr3 nef arw dng orf rw2 xcf"),
-    ("ebooks", "epub mobi azw azw3 fb2 djvu cbz cbr cb7"),
-    ("documents", "pdf doc docx odt rtf txt md xls xlsx ods csv ppt pptx odp pages numbers key tex"),
-    ("disk_images", "iso img cue nrg mdf mds vhd vhdx vmdk qcow2 wim esd"),
-    ("archives", "zip 7z rar tar gz bz2 xz zst lz lz4 lzma tgz tbz2 txz cab arj lzh ace"),
-    ("applications", "exe msi msix appx appimage dmg pkg deb rpm apk xapk apks ipa jar flatpak snap"),
-    ("code_data", "py js tsx jsx rs go java c cpp h cs json yaml yml xml sql toml ini cfg db sqlite"),
-    ("subtitles", "srt vtt ass ssa sub idx sup lrc ttml"),
-    ("fonts", "ttf otf woff woff2 eot"),
-    ("models_3d", "obj fbx glb gltf stl blend 3mf dae usdz ply"),
-    ("torrents", "torrent"),
-    ("checksums", "sfv md5 sha1 sha256 sha512 sha256sum sha512sum sig asc gpg minisig sum sums nfo par2"),
-)
-
-_EXTENSIONS: dict[str, FileCategory] = {}
-for _category, _names in _EXTENSION_LISTS:
-    for _name in _names.split():
-        _EXTENSIONS.setdefault(f".{_name}", _category)
-
-# Split archive volumes: .r00, .z01, .001 (also .7z.001 and .zip.002).
-_SPLIT_VOLUME = re.compile(r"^\.(?:r\d{2}|z\d{2}|\d{3})$")
+_MEDIA_MAJORS = frozenset({"video", "audio", "image", "font", "model"})
+# Pairs (by MIME, by name) where the name says more: an .m4r ringtone is sent as
+# video/mp4, and Apache's own table calls .ass subtitles audio/aac.
+_NAME_IS_FINER = frozenset({("audio", "music"), ("music", "audio"), ("video", "music"),
+                            ("music", "subtitles"), ("video", "subtitles")})
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,60 +36,71 @@ class FileClassification:
         return asdict(self)
 
 
-def _extension(value: str | None) -> str | None:
-    if not value:
-        return None
-    if "://" in value:
-        parts = urlsplit(value)
-        path_name = PureWindowsPath(parts.path).name or PurePosixPath(parts.path).name
-        suffix = PurePosixPath(path_name).suffix.lower()
-        if suffix:
-            return suffix
-        frag = (parts.fragment or "").strip()
-        if frag and "." in frag:
-            frag_name = PureWindowsPath(frag).name or PurePosixPath(frag).name
-            frag_suffix = PurePosixPath(frag_name).suffix.lower()
-            if frag_suffix:
-                return frag_suffix
-        return None
-    name = PureWindowsPath(value).name or PurePosixPath(value).name
-    suffix = PurePosixPath(name).suffix.lower()
-    return suffix or None
-
-
 def classify_file(*, mime: str | None = None, filename: str | None = None,
                   source_url: str | None = None, provider_hint: str | None = None,
-                  overrides: dict[str, str] | None = None) -> FileClassification:
+                  overrides: dict[str, str] | None = None, link_hints: bool = False) -> FileClassification:
     """Classify without network access or provider-specific code.
 
-    MIME wins, followed by the resolved filename, source URL filename, then
-    provider hints.  Overrides are keyed by lowercase extension and are only
-    applied at the extension stages so MIME remains authoritative.
-    """
-    normalized_mime = (mime or "").split(";", 1)[0].strip().lower() or None
-    for prefix, category in _MIME_PREFIXES:
-        if normalized_mime and normalized_mime.startswith(prefix):
-            return FileClassification(category, "mime", 1.0, _extension(filename or source_url), normalized_mime)
-    if normalized_mime == "application/pdf":
-        return FileClassification("documents", "mime", 1.0, _extension(filename or source_url), normalized_mime)
-    if normalized_mime in {"application/zip", "application/x-7z-compressed", "application/x-rar-compressed", "application/gzip"}:
-        return FileClassification("archives", "mime", 1.0, _extension(filename or source_url), normalized_mime)
+    A well-known media type (video/mp4, image/png) beats a name of another kind. Any other
+    MIME type is only used when no name is recognised, because servers send
+    text/plain, application/zip and octet-stream for all sorts of files. A page
+    type on a file name means the link leads to a page, not to the file.
 
+    ``overrides`` are keyed by lowercase extension. ``link_hints`` also reads
+    names from a link's query and earlier path parts; use it to describe a link,
+    not to decide that its address is a file.
+    """
+    normalized_mime = types.base_mime(mime) or None
+    useful_mime = normalized_mime if normalized_mime not in types.GENERIC_MIMES else None
     mapping = {str(key).lower(): str(value) for key, value in (overrides or {}).items()}
-    for candidate, source in ((filename, "resolved_extension"), (source_url, "source_extension")):
-        extension = _extension(candidate)
-        if extension and extension in mapping and mapping[extension] in DEFAULT_CATEGORIES:
-            return FileClassification(mapping[extension], source, 0.9 if source.startswith("resolved") else 0.8, extension, normalized_mime)
-        if extension and extension in _EXTENSIONS:
-            return FileClassification(_EXTENSIONS[extension], source, 0.9 if source.startswith("resolved") else 0.8, extension, normalized_mime)
-        if extension and _SPLIT_VOLUME.match(extension):
-            return FileClassification("archives", source, 0.8 if source.startswith("resolved") else 0.7, extension, normalized_mime)
+
+    names: list[tuple[str, str, float]] = []
+    if filename and "://" in filename:
+        names += [(name, "resolved_extension", 0.9) for name in types.url_names(filename)]
+    elif filename:
+        names.append((types.clean_name(filename), "resolved_extension", 0.9))
+    if source_url:
+        plain = types.url_names(source_url)
+        names += [(name, "source_extension", 0.8) for name in plain]
+        if link_hints:
+            names += [(name, "link_hint", 0.6) for name in types.url_names(source_url, hints=True)
+                      if name not in plain]
+
+    found: tuple[str, str, float] | None = None
+    suffix = next((types.extension(name) for name, _, _ in names if types.extension(name)), None)
+    for name, source, confidence in names:
+        extension = types.extension(name)
+        override = mapping.get(extension or "")
+        category = override if override in DEFAULT_CATEGORIES else types.name_category(name)
+        if not category:
+            continue
+        if (source == "resolved_extension" and override is None and useful_mime is None
+                and types.is_domain_like(name)
+                and extension not in [types.extension(n) for n in types.url_names(source_url or "")]):
+            continue
+        found, suffix = (category, source, confidence), extension
+        break
+
+    def result(category: str, source: str, confidence: float) -> FileClassification:
+        return FileClassification(category, source, confidence, suffix, normalized_mime)
+
+    if useful_mime in types.PAGE_MIMES:
+        return result("other", "page_mime", 0.6) if found else result("documents", "mime", 1.0)
+    from_mime = types.mime_category(useful_mime) if useful_mime else None
+    if found:
+        major = (useful_mime or "").split("/", 1)[0]
+        if (major in _MEDIA_MAJORS and useful_mime in types.MIME_EXTENSIONS
+                and from_mime != found[0] and (from_mime, found[0]) not in _NAME_IS_FINER):
+            return result(from_mime, "mime", 1.0)
+        return result(*found)
+    if from_mime:
+        return result(from_mime, "mime", 1.0)
     hint = (provider_hint or "").lower()
     if any(token in hint for token in ("music", "song", "album")):
-        return FileClassification("music", "provider_hint", 0.5, _extension(filename or source_url), normalized_mime)
+        return result("music", "provider_hint", 0.5)
     if any(token in hint for token in ("video", "movie", "film")):
-        return FileClassification("video", "provider_hint", 0.5, _extension(filename or source_url), normalized_mime)
-    return FileClassification("other", "fallback", 0.0, _extension(filename or source_url), normalized_mime)
+        return result("video", "provider_hint", 0.5)
+    return result("other", "fallback", 0.0)
 
 
 def category_for_item(item: Any, overrides: dict[str, str] | None = None) -> FileClassification:

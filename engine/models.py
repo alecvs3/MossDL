@@ -103,6 +103,7 @@ class DownloadTask:
             if str(key).lower() in {
                 "capture_source", "session_ref", "account_ref", "page_url",
                 "diagnostic_resolution_only",
+                "package_kind", "package_name", "collection_subtype",
             }
         }
         value["resolved"] = []

@@ -105,10 +105,11 @@
     "titleSandbox": "راهنمای راه‌اندازی (محیط ایزوله تازه)",
     "closeAria": "بستن راهنمای راه‌اندازی",
     "stepsAria": "مراحل راه‌اندازی",
+    "folderError": "استفاده از این پوشه ممکن نشد. بررسی کنید که پوشه وجود داشته باشد و بتوانید در آن فایل ذخیره کنید. پوشه فعلی شما تغییری نکرده است.",
     "steps": {
       "protection": {
-        "label": "حفاظت",
-        "description": "انتخاب کنید MossDL چگونه با کپچاها و تبلیغات گمراه‌کننده برخورد کند."
+        "label": "عمومی",
+        "description": "انتخاب کنید دانلودها کجا ذخیره شوند و MossDL چگونه با کپچاها و تبلیغات گمراه‌کننده برخورد کند."
       },
       "solver": {
         "label": "مرورگرهای مخفی",
@@ -208,6 +209,7 @@
       "failed": "ناموفق"
     },
     "status": {
+      "needsYou": "نیازمند شما",
       "downloading": "در حال دانلود",
       "queued": "در صف",
       "paused": "متوقف‌شده",
@@ -224,7 +226,9 @@
       "waitingPart1": "در انتظار بخش 1",
       "gettingMetadata": "در حال دریافت فراداده",
       "pausedOnClose": "هنگام بسته شدن MossDL متوقف شد؛ برای ادامه، روی ادامه کلیک کنید",
-      "partialMissing": "فایل ناقص در دیسک یافت نشد؛ برای شروع مجدد روی ادامه کلیک کنید"
+      "vpnOff": "{{vpn}} خاموش است. دوباره آن را وصل کنید، سپس روی ادامه کلیک کنید",
+      "partialMissing": "فایل ناقص در دیسک یافت نشد؛ برای شروع مجدد روی ادامه کلیک کنید",
+      "repairing": "در حال تعمیر"
     },
     "actions": {
       "pause": "توقف",
@@ -430,7 +434,58 @@
       "queue_paused": "صف متوقف است",
       "queue_window": "خارج از بازه زمان‌بندی‌شده",
       "scheduled": "زمان‌بندی‌شده برای بعد",
+      "free_limit": "در انتظار پایان محدودیت رایگان",
       "host_cooldown": "وقفه انتظار میزبان"
+    },
+    "failure": {
+      "removed": {
+        "title": "فایل دیگر وجود ندارد",
+        "help": "سایت این فایل را حذف یا جابه‌جا کرده است. پیوند دیگری پیدا کنید."
+      },
+      "login": {
+        "title": "ورود به حساب لازم است",
+        "help": "این سایت به حساب کاربری نیاز دارد. آن را در تنظیمات اضافه کنید و دوباره تلاش کنید."
+      },
+      "denied": {
+        "title": "سایت اجازهٔ دسترسی نداد",
+        "help": "شاید فایل خصوصی یا در منطقهٔ شما مسدود باشد. برای بررسی، صفحه را در مرورگر باز کنید."
+      },
+      "busy": {
+        "title": "به سقف دانلود رسیدید",
+        "help": "سایت دانلودها را محدود کرده است. کمی صبر کنید و دوباره تلاش کنید."
+      },
+      "expired": {
+        "title": "پیوند منقضی شده است",
+        "help": "پیوند تازه‌ای از سایت کپی و دوباره اضافه کنید."
+      },
+      "network": {
+        "title": "دسترسی به سایت ممکن نیست",
+        "help": "اتصال خود را بررسی و دوباره تلاش کنید. شاید سایت هم از کار افتاده باشد."
+      },
+      "disk": {
+        "title": "دیسک پر است",
+        "help": "کمی فضا آزاد کنید و دوباره تلاش کنید."
+      },
+      "folder": {
+        "title": "ذخیره در پوشه ممکن نیست",
+        "help": "برنامه‌هایی را که از فایل استفاده می‌کنند ببندید یا در پوشهٔ دیگری دانلود کنید."
+      },
+      "content": {
+        "title": "فایل خراب یا نادرست",
+        "help": "فایل دریافتی همان فایل مورد انتظار نیست. دوباره تلاش کنید یا پیوند دیگری پیدا کنید."
+      },
+      "unsupported": {
+        "title": "پشتیبانی نمی‌شود",
+        "help": "فایل در برابر کپی محافظت شده یا قالب آن قابل دانلود نیست."
+      },
+      "route": {
+        "title": "VPN یا پروکسی کار نمی‌کند",
+        "help": "دانلود متوقف شد چون اتصال انتخاب‌شده کار نمی‌کند. آن را بررسی و دوباره تلاش کنید."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg لازم است",
+        "help": "FFmpeg را در تنظیمات رسانه نصب کنید و دوباره تلاش کنید."
+      }
     }
   },
   "tours": {
@@ -800,8 +855,6 @@
     "captchaAutoSolveSub": "ارسال مستقیم چالش‌های جدید به حل‌کننده به‌جای انتظار برای کلیک روی نوار اعلان",
     "captchaAutoOpenTurnstile": "باز کردن خودکار Cloudflare Turnstile در مرورگر",
     "captchaAutoOpenTurnstileSub": "اجرای خودکار صفحه کمکی در مرورگر پیش‌فرض هنگام مواجهه با چالش Cloudflare",
-    "captchaShowAutoBanner": "نمایش نوار اعلان خودکار CAPTCHA",
-    "captchaShowAutoBannerSub": "نمایان نگه داشتن نوار اعلان هنگام حل خودکار توسط Clearcote",
     "sectionPendingChallenges": "چالش‌های در انتظار",
     "noPendingChallenges": "هیچ چالش CAPTCHA در انتظاری وجود ندارد.",
     "captchaTransferFallback": "انتقال",
@@ -840,9 +893,14 @@
     "accountStateHealthy": "سالم",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "رد شدن از بخش‌های تبلیغاتی",
+    "mediaSkipSponsorsSub": "بخش‌های حمایت‌شده را با داده‌های جامعهٔ SponsorBlock از ویدیوهای YouTube حذف می‌کند"
   },
   "shellExt": {
+    "useHostInstead": "استفاده از {{host}} به‌جای آن",
+    "moreHosts": "میزبان‌های دیگر این فایل",
+    "useHostFailed": "تغییر به {{host}} ممکن نشد.",
     "aboutAccelerationLabel": "شتاب‌دهی:",
     "aboutAccelerationValue": "دریافت‌کننده بازه‌ای قطعه‌بندی‌شده ۳۲ جریانه",
     "aboutArchitectureDesc": "مبتنی بر معماری دولایه: پوسته دسکتاپ بومی (Tauri v2 + React 19) متصل به موتور چندجریانه پرسرعت با نوشتن مستقیم روی دیسک (بک‌اند Rust + Python).",
@@ -1159,7 +1217,15 @@
     "toolbarCopyUrl": "کپی URL",
     "toolbarDedupe": "حذف تکراری‌ها",
     "toolbarDedupeTitle": "حذف دانلودهای تکراری",
-    "toolbarDedupeTitleCount": "حذف دانلودهای تکراری ({{count}} مورد یافت شد)",
+    "dupAlready": "از قبل در دانلودها هست: {{name}}",
+    "dupFinished": "قبلاً دانلود شده: {{name}}",
+    "dupRetrying": "تلاش دوباره: {{name}}",
+    "dupDownloadAgain": "دانلود دوباره",
+    "dupSameFile": "نام و حجم یکسان با دانلودی از {{host}}: {{name}}",
+    "dupUseAsBackup": "استفاده به‌عنوان میزبان پشتیبان",
+    "dupUseAsBackupFor": "استفاده به‌عنوان میزبان پشتیبان برای دانلود {{host}}",
+    "dedupeBody": "موارد تکراری: {{number}}. نسخه‌ای که جلوتر است می‌ماند. فایل‌های کامل‌شده روی دیسک می‌مانند.",
+    "dedupeNone": "دانلود تکراری پیدا نشد",
     "toolbarDelete": "حذف",
     "toolbarDeleteSelected": "حذف انتخاب‌شده‌ها",
     "toolbarFolder": "پوشه",
@@ -1216,6 +1282,15 @@
     "chartWaiting": "در انتظار داده‌های انتقال…"
   },
   "exploreExt": {
+    "pageShow": "نمایش صفحه",
+    "pageHint": "دکمهٔ دانلود خود سایت را بزنید. تبلیغات مسدود می‌مانند و اینجا نمی‌توان چیزی نوشت.",
+    "pageOpening": "در حال باز کردن صفحه…",
+    "pageChanged": "صفحه پیش از رسیدن کلیک شما تغییر کرد، بنابراین از آن استفاده نشد. دوباره بزنید.",
+    "pageAdvertClosed": "یک زبانهٔ تبلیغاتی بسته شد. اگر اتفاقی نیفتاد، دکمه را دوباره بزنید.",
+    "pageOwnBrowser": "فقط مرورگر خودتان می‌تواند این فایل را ذخیره کند.",
+    "pageNotLoaded": "صفحه بارگذاری نشد.",
+    "pageClosed": "صفحه بسته شد.",
+    "pageAdded": "به دانلودها افزوده شد",
     "errorBoundaryTitle": "خطای برنامه رخ داد",
     "errorBoundaryMessage": "یک خطای غیرمنتظره رابط کاربری را متوقف کرد. خطا و جزئیات عیب‌یابی به‌طور خودکار در گزارش عیب‌یابی ثبت شدند.",
     "errorBoundaryReload": "بارگذاری مجدد برنامه",
@@ -1420,6 +1495,8 @@
     "exploreRemovedRows_other": "{{count}} ردیف حذف شد",
     "exploreCouldNotOpen": "باز کردن ممکن نشد: {{error}}",
     "exploreTerminalNotice": "«{{label}}» آخرین مورد است — {{reason}}",
+    "asksForDrive": "سایت پیش از ارسال این فایل، دسترسی به Google Drive شما را می‌خواهد. MossDL این کار را به‌جای شما انجام نمی‌دهد.",
+    "asksForField": "سایت پیش از ارسال این فایل «{{field}}» را می‌خواهد. صفحه را در مرورگر خود باز کنید.",
     "exploreNoFurtherLinks": "پیوند دیگری برای دنبال کردن وجود ندارد.",
     "exploreActionsFor": "عملیات برای {{label}}",
     "exploreClearedSites_one": "{{count}} سایت قبلی پاک شد",
@@ -1469,6 +1546,7 @@
     "exploreAddFilesToDownloads_other": "افزودن {{count}} فایل به دانلودها",
     "exploreAddPartsToDownloads_one": "افزودن {{count}} بخش به دانلودها",
     "exploreAddPartsToDownloads_other": "افزودن {{count}} بخش به دانلودها",
+    "exploreBestHidden": "بهترین نتیجه پنهان است: {{name}}",
     "exploreMatchCount": "{{found}} از {{total}} مورد مطابقت دارد",
     "exploreSiteCount_one": "{{count}} سایت",
     "exploreSiteCount_other": "{{count}} سایت",
@@ -1518,9 +1596,34 @@
     "devLogContextJsonLabel": "زمینه JSON",
     "devLogCopyJson": "کپی JSON",
     "devLogRawEventLabel": "رویداد خام",
-    "devLogCopyRawEventJson": "کپی JSON رویداد خام"
+    "devLogCopyRawEventJson": "کپی JSON رویداد خام",
+    "requestChance": "{{match}}٪ احتمال اینکه همان فایلی باشد که خواسته‌اید",
+    "requestClear": "پاک کردن آنچه دنبالش هستید",
+    "requestLabel": "دنبال چه چیزی هستید؟",
+    "requestPlaceholder": "دنبال چه چیزی هستید؟ (اختیاری)",
+    "requestStop": "توقف",
+    "requestSwitch": "فایل موردنظرتان را توصیف کنید (آزمایشی)",
+    "requestSwitchFailed": "ذخیره این تنظیم ممکن نشد: {{error}}",
+    "requestTitle": "نمونه: نسخه پرتابل برای Windows. سپس «کاوش» چند صفحه را بررسی می‌کند و به هر فایل امتیاز می‌دهد.",
+    "why_chip_match": "نوع پردازنده مناسب است",
+    "why_chip_other": "نوع پردازنده متفاوت است",
+    "why_excluded_word": "شامل چیزی است که کنار گذاشته‌اید",
+    "why_form_match": "نوع بسته مناسب است",
+    "why_form_other": "نوع بسته متفاوت است",
+    "why_name_match": "نام مطابقت دارد",
+    "why_newest_version": "جدیدترین نسخه در اینجا",
+    "why_older_version": "نسخه قدیمی‌تر",
+    "why_same_site": "در همان سایت",
+    "why_system_match": "سیستم‌عامل مناسب است",
+    "why_system_other": "سیستم‌عامل متفاوت است",
+    "why_test_version": "نسخه آزمایشی",
+    "why_version_match": "نسخه‌ای که خواسته‌اید",
+    "why_version_other": "نسخه متفاوت"
   },
   "routesExt": {
+    "clickPicture": "روی جایی از تصویر که سایت می‌خواهد کلیک کنید.",
+    "clickPictureAgain": "سایت آن کلیک را نپذیرفت و دوباره می‌پرسد.",
+    "clickPictureChanged": "تصویر پیش از رسیدن کلیک شما تغییر کرد، بنابراین از آن استفاده نشد. این تصویر جدید است.",
     "otherWireGuard": "WireGuard دیگر",
     "confLooksGood": "معتبر است · {{endpoint}}",
     "providerSetupPage": "صفحه راه‌اندازی {{name}}",
@@ -1617,6 +1720,7 @@
     "inUseLower": "در حال استفاده",
     "connectTo": "اتصال به {{name}}",
     "disconnectTitle": "بازگشت به اتصال خودتان",
+    "useDirect": "استفاده از مستقیم",
     "disconnect": "قطع اتصال",
     "nextBestTitle": "موتور اتصال سالم بعدی را انتخاب می‌کند",
     "nextBest": "بهترین بعدی",
@@ -1640,8 +1744,8 @@
     "autoSwitchOnQuotaHint": "انتقال دانلود به اتصال دیگر هنگام رسیدن به محدودیت میزبان",
     "autoSwitchOnQuotaHeaderTitle": "هنگام رسیدن به محدودیت دانلود میزبان، دانلود را به اتصال دیگری منتقل کن",
     "includeProxies": "شامل پروکسی‌ها",
-    "allowDirectFallback": "اجازه بازگشت به مستقیم",
-    "allowDirectFallbackHint": "خاموش بودن، IP واقعی شما را پنهان نگه می‌دارد",
+    "allowDirectFallback": "ادامه در صورت خاموش بودن VPN",
+    "allowDirectFallbackHint": "خاموش: دانلودها منتظر VPN می‌مانند",
     "proxyCountOne": "{{count}} پروکسی",
     "proxyCountOther": "{{count}} پروکسی",
     "checkManyNow": "بررسی {{count}} مورد اکنون",
@@ -1817,8 +1921,8 @@
     "autoSwitchQuotaLabel": "تغییر خودکار VPN / پروکسی هنگام پایان سهمیه میزبان",
     "autoSwitchQuotaDesc": "«محدودیت روزانه تکمیل شد»، «۲ ساعت صبر کنید» و موارد مشابه. دانلود به اتصال سالم بعدی منتقل می‌شود و ادامه می‌یابد.",
     "includeProxiesWhenSwitching": "شامل کردن پروکسی‌ها هنگام تغییر مسیر",
-    "allowDirectFallbackLabel": "اجازه بازگشت به مستقیم",
-    "allowDirectFallbackDesc": "برای پنهان نگه داشتن IP واقعی خود خاموش کنید: دانلودها به‌جای استفاده از اتصال خودتان منتظر VPN یا پروکسی می‌مانند.",
+    "allowDirectFallbackLabel": "ادامه با اتصال معمولی شما وقتی VPN خاموش است",
+    "allowDirectFallbackDesc": "برای پنهان ماندن IP واقعی خاموش کنید: دانلودها تا بازگشت VPN متوقف می‌شوند و تعویض خودکار هرگز اتصال مستقیم را انتخاب نمی‌کند.",
     "newDownloads": "دانلودهای جدید",
     "connectionForNewDownloads": "اتصال برای دانلودهای جدید",
     "connectionForNewDownloadsDesc": "همچنین از هر موقعیت یا پروکسی با گزینه «استفاده برای دانلودها» قابل تنظیم است.",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "فهرست دانلودهای شما آسیب دیده بود. MossDL هر چه را که هنوز خواندنی بود بازیابی کرد و فایل آسیب‌دیده را نگه داشت.",
+    "vpnOffUsingDirect": "{{vpn}} خاموش است، بنابراین دانلودها از اتصال معمولی شما استفاده می‌کنند"
   }
 }

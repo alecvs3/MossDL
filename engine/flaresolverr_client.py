@@ -9,6 +9,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from . import route_http
+
 logger = logging.getLogger(__name__)
 
 
@@ -121,6 +123,14 @@ class FlareSolverrClient:
         """
         Submits request.get or request.post through FlareSolverr to bypass Turnstile / Cloudflare challenges.
         """
+        # It browses from its own machine, so it would show the site the real address.
+        try:
+            refused = "runs outside the selected route" if route_http.active_proxy() else ""
+        except route_http.RouteUnavailable as exc:
+            refused = str(exc)
+        if refused:
+            logger.warning("[FLARESOLVERR_ROUTE_REFUSED] %s", refused)
+            return FlareResolution(url=url, status="error", message=f"FlareSolverr {refused}")
         cmd = "request.post" if method.upper() == "POST" else "request.get"
         payload: dict[str, Any] = {
             "cmd": cmd,

@@ -257,7 +257,7 @@ class AdvancedBackendTests(unittest.TestCase):
         resolver.http_fetcher = mock_captcha_fetch
 
         # Mock submit postback
-        async def mock_submit(url, html, token):
+        async def mock_submit(url, html, token, session=None):
             return "https://gofile.io/d/final123"
 
         resolver._submit_captcha_token = mock_submit

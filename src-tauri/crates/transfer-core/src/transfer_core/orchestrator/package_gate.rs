@@ -6,6 +6,8 @@
 //! * `siblings`: later parts wait behind part 1 until it is proven or any part
 //!   is streaming, then are released one per stagger interval, at most three
 //!   resolving at once.
+//!   A held part becomes the leader itself when no earlier part can lead
+//!   (missing, failed, canceled or paused), unless two parts already failed.
 //! * `payload` (DataNodes): a resolved part waits until every live sibling owns a
 //!   direct link, unless one is already streaming; bounded by a timeout.
 
@@ -14,10 +16,13 @@ use serde_json::{json, Value};
 
 const STREAMING: &[&str] = &["downloading", "verifying", "postprocessing", "completed"];
 const RESOLVING: &[&str] = &["resolving", "preflight", "needs_user"];
+const ACTIVE_LANES: &[&str] = &["resolving", "preflight", "needs_user", "queued", "retrying"];
 const PLAN_READY: &[&str] = &["preflight", "downloading", "verifying", "postprocessing", "completed"];
 const ABANDONED: &[&str] = &["failed", "canceled", "paused"];
 const DEFERRED: &[&str] = &["pending_probe", "queued", "needs_user", "retrying"];
 const MAX_RESOLVE_LANES: usize = 3;
+/// Leaders that may fail before the rest wait for the user: each can cost a CAPTCHA.
+const MAX_FAILED_LEADERS: usize = 2;
 
 #[derive(Debug, Clone, Deserialize)]
 struct Member {
@@ -49,16 +54,29 @@ fn siblings(params: &Value) -> Result<Value, String> {
 
     let mut others: Vec<&Member> = members.iter().filter(|m| m.part > part1.part).collect();
     others.sort_by_key(|m| m.part);
-    let max_lanes = MAX_RESOLVE_LANES.min(members.len());
-    let active = members.iter().filter(|m| is(&m.state, RESOLVING)).count();
+    let settled = params.get("leader_settled").and_then(Value::as_bool).unwrap_or(false);
+    let failed = members.iter().filter(|m| m.state == "failed").count();
+    let lane_cap = params
+        .get("max_lanes")
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, MAX_RESOLVE_LANES))
+        .unwrap_or(MAX_RESOLVE_LANES);
+    let max_lanes = lane_cap.min(members.len());
+    let in_flight = members.iter().filter(|m| is(&m.state, RESOLVING)).count();
+    let active = members.iter().filter(|m| is(&m.state, ACTIVE_LANES)).count();
     let released = part1_proven || members.iter().any(|m| is(&m.state, STREAMING));
 
     let mut hold: Vec<String> = Vec::new();
     let mut release: Option<String> = None;
     if !released {
         hold = others.iter().filter(|m| m.state == "queued").map(|m| m.id.clone()).collect();
+        if part1.state == "pending_probe" && settled && in_flight == 0 && failed < MAX_FAILED_LEADERS {
+            release = Some(part1.id.clone());
+        }
     } else if active < max_lanes && since_last >= stagger {
-        release = others.iter().find(|m| m.state == "pending_probe").map(|m| m.id.clone());
+        let mut waiting: Vec<&Member> = members.iter().filter(|m| m.state == "pending_probe").collect();
+        waiting.sort_by_key(|m| m.part);
+        release = waiting.first().map(|m| m.id.clone());
     }
     hold.sort();
     Ok(json!({

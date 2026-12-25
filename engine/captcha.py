@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Callable
-from . import route_http
+from . import route_http, server_down
 
 logger = logging.getLogger(__name__)
 
@@ -622,8 +622,11 @@ class AutomatedBrowserSolver(CaptchaSolver):
                 "turnstile_token": result.get("turnstile_token"),
                 "cf_clearance": cookies.get("cf_clearance"),
                 "cookies": cookies,
+                # Cloudflare accepts the clearance only from the browser it was issued to.
+                "user_agent": result.get("user_agent"),
                 "engine": result.get("engine"),
                 "title": result.get("title"),
+                "page_url": result.get("url"),
             }
             # Propagate direct download URL if captured via response interception or DOM
             if result.get("direct_url"):
@@ -631,6 +634,7 @@ class AutomatedBrowserSolver(CaptchaSolver):
                 solution["direct_link"] = result["direct_url"]
                 solution["link"] = result["direct_url"]
             return solution
+        server_down.raise_if_down(result)
         return None
 
 
@@ -932,6 +936,7 @@ class CaptchaManager:
         # so the service can map coordinator phases onto task lifecycle stages.
         self._coordinator_callback: Any = None
         self._manual_required_callback: Any = None
+        self._tries_again: Any = None
 
     def _complete_future(self, fut: Any, value: Any = None, exc: BaseException | None = None) -> None:
         """Thread-safe future completion (set_result/set_exception may be called
@@ -957,9 +962,12 @@ class CaptchaManager:
         """Register a listener for durable CAPTCHA coordinator state changes."""
         self._coordinator_callback = cb
 
-    def set_manual_required_callback(self, cb: Any) -> None:
-        """Register a listener called once the automated cascade hands a challenge to the user."""
-        self._manual_required_callback = cb
+    def set_manual_required_callback(self, cb: Any, tries_again: Any = None) -> None:
+        """Register a listener called once the automated cascade ends without an answer.
+
+        `tries_again(challenge)` says beforehand whether that listener starts another automatic attempt.
+        """
+        self._manual_required_callback, self._tries_again = cb, tries_again
 
     def _register_default_solvers(self) -> None:
         from .darknet_solver import DarknetYoloSolver
@@ -1072,12 +1080,60 @@ class CaptchaManager:
         with self._lock:
             return time.time() < self._host_skips.get(provider_id, 0)
 
+    def _stop_if_closed(self, challenge: CaptchaChallenge) -> None:
+        """A pause or skip ends the whole cascade: no next solver, no manual prompt."""
+        if challenge_lifecycle.state_of(challenge) in {challenge_lifecycle.CANCELLED, challenge_lifecycle.SKIPPED}:
+            future = self._futures.get(challenge.id)
+            if future is not None and future.done() and not future.cancelled():
+                future.exception()  # nobody waits for it any more; mark it as seen
+            raise challenge_lifecycle.ChallengeStopped(challenge.error or "The CAPTCHA is no longer needed")
+
+    def _automation_enabled(self) -> bool:
+        # Standalone manager instances are also used by resolver integrations
+        # and tests without a persisted UI settings store. Preserve their
+        # existing solver cascade; persisted application instances honor the
+        # UI master switch.
+        return self.store is None or bool(self.store.get_setting("captcha_ui_preferences", {}).get("captchaMaster", False))
+
+    def plan(self, challenge: CaptchaChallenge, *, force_automated: bool = False, log: bool = True) -> Any:
+        """Which solvers would try this challenge now, given the user's settings."""
+        from .challenge_routing import route
+        preferences = self.store.get_setting("captcha_ui_preferences", {}) if self.store else {}
+        enabled_by_type = {
+            CaptchaType.HCAPTCHA: bool(preferences.get("captchaHcaptcha", True)),
+            CaptchaType.RECAPTCHA_V2: bool(preferences.get("captchaRecaptcha", True)),
+            CaptchaType.RECAPTCHA_V3: bool(preferences.get("captchaRecaptcha", True)),
+            CaptchaType.POSITIONAL_CLICK: bool(preferences.get("captchaPositional", False)),
+        }
+        # Explore can ask a person even where the user turned automatic solving off.
+        enabled = (force_automated or self._automation_enabled()) and not (challenge.params or {}).get("person_only")
+        return route(challenge, self.solvers, automation_enabled=enabled,
+                     type_enabled=enabled_by_type.get(challenge.captcha_type, True), log=log)
+
+    def browser_ready(self) -> bool:
+        """Whether a browser that can solve is installed."""
+        return any(solver.solver_id == "automated_browser" and solver.enabled and solver.health().healthy
+                   for solver in self.solvers)
+
+    def require_manual(self, challenge: CaptchaChallenge, reason: str) -> None:
+        """No solver is left: from here on the challenge waits for the user."""
+        with self._lock:
+            if challenge_lifecycle.state_of(challenge) != challenge_lifecycle.MANUAL and \
+                    not challenge_lifecycle.advance(challenge, challenge_lifecycle.MANUAL, reason):
+                return
+            challenge.status = CaptchaStatus.PENDING
+            challenge.params = {**(challenge.params or {}), "coordinator_state": "manual_required", "manual_reason": reason}
+            self._persist_challenge(challenge)
+            if self._active_ui_challenge_id == challenge.id:
+                self._prompt_user(challenge)
+
     async def request_solution(self, challenge: CaptchaChallenge, *, force_automated: bool = False) -> dict[str, Any]:
         """
         Main asynchronous entrypoint. Evaluates solver cascade:
         Local OCR -> 3rd-party Cloud API -> Browser Loopback -> Interactive Desktop UI.
         """
         with self._lock:
+            self._stop_if_closed(challenge)
             if self.host_skipped(challenge.provider_id):
                 challenge.status = CaptchaStatus.SKIPPED
                 challenge.error = f"Host {challenge.provider_id} CAPTCHAs currently skipped by user"
@@ -1092,26 +1148,8 @@ class CaptchaManager:
             self._persist_challenge(challenge)
 
         challenge_lifecycle.advance(challenge, challenge_lifecycle.ROUTING, "solver cascade started")
-        # Keep the engine-visible cascade phase separate from the generic
-        # challenge status.  The task/package coordinator uses this field to
-        # decide whether the user should see a single manual fallback action.
-        challenge.params = {**(challenge.params or {}), "coordinator_state": "clearcote_pending"}
-        self._persist_challenge(challenge)
-
-        # 1. Cascade evaluation through registered solvers
-        preferences = self.store.get_setting("captcha_ui_preferences", {}) if self.store else {}
-        # Standalone manager instances are also used by resolver integrations
-        # and tests without a persisted UI settings store. Preserve their
-        # existing solver cascade; persisted application instances honor the
-        # UI master switch.
-        master_enabled = force_automated or self.store is None or bool(preferences.get("captchaMaster", False))
-        enabled_by_type = {
-            CaptchaType.HCAPTCHA: bool(preferences.get("captchaHcaptcha", True)),
-            CaptchaType.RECAPTCHA_V2: bool(preferences.get("captchaRecaptcha", True)),
-            CaptchaType.RECAPTCHA_V3: bool(preferences.get("captchaRecaptcha", True)),
-            CaptchaType.POSITIONAL_CLICK: bool(preferences.get("captchaPositional", False)),
-        }
         from .telemetry import telemetry_bus
+        master_enabled = force_automated or self._automation_enabled()
         telemetry_bus.record(
             level="INFO",
             subsystem="engine:captcha",
@@ -1119,13 +1157,18 @@ class CaptchaManager:
             context={"challenge_id": challenge.id, "task_id": challenge.task_id, "type": str(challenge.captcha_type), "provider": challenge.provider_id, "master_enabled": master_enabled},
             tier="engine",
         )
-        from .challenge_routing import route
-        plan = route(challenge, self.solvers, automation_enabled=master_enabled,
-                     type_enabled=enabled_by_type.get(challenge.captcha_type, True))
+        plan = self.plan(challenge, force_automated=force_automated)
+        # Keep the engine-visible cascade phase separate from the generic
+        # challenge status.  The task/package coordinator uses this field to
+        # decide whether the user should see a single manual fallback action.
+        if plan.automated:
+            challenge.params = {**(challenge.params or {}), "coordinator_state": "clearcote_pending"}
+        self._persist_challenge(challenge)
         # OCR and other unapproved solvers propose in shadow: measured, never submitted.
         for solver in plan.shadow:
             await self._shadow_attempt(solver, challenge)
         for solver in plan.automated:
+            self._stop_if_closed(challenge)
             telemetry_bus.record(
                 level="INFO",
                 subsystem="engine:captcha",
@@ -1163,6 +1206,8 @@ class CaptchaManager:
                                      message=f"[CAPTCHA_SOLVER_INVALID] '{solver.name}' returned an unusable answer for {challenge.id}",
                                      context={"challenge_id": challenge.id, "task_id": challenge.task_id, "solver": solver.solver_id, "error": challenge.error},
                                      tier="engine")
+            except server_down.SiteNotAnswering:
+                raise  # no other solver, and no person, can answer for a server that is down
             except Exception as exc:
                 telemetry_bus.record(
                     level="WARN",
@@ -1174,27 +1219,35 @@ class CaptchaManager:
                 logger.warning("Solver [%s] failed on [%s]: %s", solver.name, challenge.id, exc)
 
         # 2. Interactive UI solver fallback
+        self._stop_if_closed(challenge)
         challenge.status = CaptchaStatus.PENDING
         # Reserve a fresh, explicit manual window.  The automatic attempt may
         # have consumed most of the original challenge lifetime.
-        challenge.expires_at = time.time() + max(float(challenge.timeout_seconds or 90.0), 180.0)
+        challenge.expires_at = time.time() + float(
+            challenge.params.get("answer_seconds") or max(float(challenge.timeout_seconds or 90.0), 180.0))
         challenge.error = None
-        challenge.params = {
-            **(challenge.params or {}),
-            "coordinator_state": "manual_required",
-            "manual_reason": "Automatic verification did not finish",
-        }
-        challenge_lifecycle.advance(challenge, challenge_lifecycle.MANUAL,
-                                    "no automatic solver answered" if plan.automated else "no automatic solver can answer this")
+        tries_again = self._tries_again is not None and self._tries_again(challenge)
+        if tries_again:  # the engine presses "Solve CAPTCHA" itself (callback below); not the user's turn yet
+            challenge.params = {**(challenge.params or {}), "coordinator_state": "clearcote_pending"}
+            challenge_lifecycle.advance(challenge, challenge_lifecycle.SOLVING, "automatic solving goes on")
+        else:
+            challenge.params = {
+                **(challenge.params or {}),
+                "coordinator_state": "manual_required",
+                "manual_reason": "Automatic verification did not finish",
+            }
+            challenge_lifecycle.advance(challenge, challenge_lifecycle.MANUAL,
+                                        "no automatic solver answered" if plan.automated else "no automatic solver can answer this")
         self._persist_challenge(challenge)
         loopback_url = self.loopback_solver.get_url(challenge.id) if self.loopback_solver.can_solve(challenge) else None
-        telemetry_bus.record(
-            level="WARN",
-            subsystem="engine:captcha",
-            message=f"[CAPTCHA_WAITING_USER] Solver cascade suspended; waiting for interactive user response (loopback: {'yes' if loopback_url else 'none'})",
-            context={"challenge_id": challenge.id, "task_id": challenge.task_id, "loopback": bool(loopback_url)},
-            tier="engine",
-        )
+        if not tries_again:
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:captcha",
+                message=f"[CAPTCHA_WAITING_USER] Solver cascade suspended; waiting for interactive user response (loopback: {'yes' if loopback_url else 'none'})",
+                context={"challenge_id": challenge.id, "task_id": challenge.task_id, "loopback": bool(loopback_url)},
+                tier="engine",
+            )
         if self._manual_required_callback is not None:
             try:
                 self._manual_required_callback(challenge)
@@ -1275,7 +1328,9 @@ class CaptchaManager:
         configured_seconds = int(preferences.get("captchaAutoSkipSecs", 0) or 0)
         auto_skip_deadline = (
             time.monotonic() + float(configured_seconds)
+            # A question to a user who is waiting for it shows its own countdown, which must be true.
             if bool(preferences.get("captchaAutoSkip", False)) and configured_seconds > 0
+            and not (challenge.params or {}).get("answer_seconds")
             else None
         )
 
@@ -1324,31 +1379,35 @@ class CaptchaManager:
             active = self._challenges.get(next_id)
             if active:
                 logger.info("Promoted CAPTCHA [%s] to active UI prompt", next_id)
-                loopback = self.loopback_solver.get_url(active.id) if self.loopback_solver.can_solve(active) else None
-                self._emit_event("CaptchaCreated", active.task_id, {
-                    "challenge": active.to_dict(),
+                if (active.params or {}).get("coordinator_state") != "clearcote_pending":
+                    self._prompt_user(active)  # otherwise a solver is about to run; require_manual prompts if it fails
+
+    def _prompt_user(self, active: CaptchaChallenge) -> None:
+        loopback = self.loopback_solver.get_url(active.id) if self.loopback_solver.can_solve(active) else None
+        self._emit_event("CaptchaCreated", active.task_id, {
+            "challenge": active.to_dict(),
+            "loopback_url": loopback,
+        })
+        try:
+            from .telemetry import telemetry_bus
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:captcha",
+                message=(
+                    f"[CAPTCHA_PROMPT] Ready for solving: {active.captcha_type} for {active.provider_id}. "
+                    + (f"Browser loopback URL: {loopback}" if loopback else "Solve in Captchas tab")
+                ),
+                context={
+                    "task_id": active.task_id,
+                    "challenge_id": active.id,
                     "loopback_url": loopback,
-                })
-                try:
-                    from .telemetry import telemetry_bus
-                    telemetry_bus.record(
-                        level="WARN",
-                        subsystem="engine:captcha",
-                        message=(
-                            f"[CAPTCHA_PROMPT] Ready for solving: {active.captcha_type} for {active.provider_id}. "
-                            + (f"Browser loopback URL: {loopback}" if loopback else "Solve in Captchas tab")
-                        ),
-                        context={
-                            "task_id": active.task_id,
-                            "challenge_id": active.id,
-                            "loopback_url": loopback,
-                            "provider": active.provider_id,
-                            "captcha_type": str(active.captcha_type),
-                        },
-                        tier="engine",
-                    )
-                except Exception:
-                    pass
+                    "provider": active.provider_id,
+                    "captcha_type": str(active.captcha_type),
+                },
+                tier="engine",
+            )
+        except Exception:
+            pass
 
     def _advance_ui_queue(self, completed_id: str) -> None:
         """Release current dialog and promote next in queue."""
@@ -1454,17 +1513,17 @@ class CaptchaManager:
             return True
 
     def cancel_challenges_for_task(self, task_id: str) -> None:
-        """Cancel and dismiss all pending or active challenges for a canceled/deleted task."""
+        """Cancel and dismiss all pending or active challenges for a paused, canceled or deleted task."""
         with self._lock:
             for cid, ch in list(self._challenges.items()):
                 if ch.task_id == task_id and ch.status in (CaptchaStatus.PENDING, CaptchaStatus.SOLVING, CaptchaStatus.VERIFYING):
-                    challenge_lifecycle.advance(ch, challenge_lifecycle.CANCELLED, "task canceled or deleted")
+                    challenge_lifecycle.advance(ch, challenge_lifecycle.CANCELLED, "the download was stopped")
                     ch.status = CaptchaStatus.SKIPPED
-                    ch.error = "Task canceled or deleted"
+                    ch.error = "The download was stopped"
                     ch.resolved_at = time.time()
                     self._persist_challenge(ch)
                     fut = self._futures.get(cid)
-                    self._complete_future(fut, exc=asyncio.CancelledError("Task canceled or deleted"))
+                    self._complete_future(fut, exc=asyncio.CancelledError("The download was stopped"))
                     sync_ev = self._sync_events.get(cid)
                     if sync_ev:
                         sync_ev.set()
@@ -1577,7 +1636,8 @@ class CaptchaManager:
             })
             if self._coordinator_callback is not None:
                 try:
-                    self._coordinator_callback(challenge.task_id, coordinator_state, dict(challenge.params or {}))
+                    self._coordinator_callback(challenge.task_id, coordinator_state,
+                                               {**(challenge.params or {}), "challenge_id": challenge.id})
                 except Exception as exc:
                     logger.error("Coordinator stage callback failed: %s", exc)
 

@@ -82,7 +82,8 @@ def _type_value(challenge: Any) -> str:
     return str(getattr(kind, "value", kind))
 
 
-def route(challenge: Any, solvers: Iterable[Any], *, automation_enabled: bool, type_enabled: bool) -> RoutePlan:
+def route(challenge: Any, solvers: Iterable[Any], *, automation_enabled: bool, type_enabled: bool,
+          log: bool = True) -> RoutePlan:
     """Decide, for every solver, whether it may try this challenge and why."""
     plan = RoutePlan(challenge_id=challenge.id)
     ctype = _type_value(challenge)
@@ -116,6 +117,8 @@ def route(challenge: Any, solvers: Iterable[Any], *, automation_enabled: bool, t
         disposition = {ELIGIBLE: "try", SHADOW_ONLY: "shadow", MANUAL: "manual"}.get(reason, "rejected")
         {"try": plan.automated, "shadow": plan.shadow, "manual": plan.manual}.get(disposition, []).append(solver)
         plan.decisions.append(RouteDecision(solver.solver_id, disposition, reason, detail))
+    if not log:
+        return plan  # only asked what would happen; the attempt itself logs it
     telemetry_bus.record(
         level="INFO", subsystem="engine:captcha",
         message=f"[CAPTCHA_ROUTE] {ctype} {challenge.id}: {len(plan.automated)} to try, "

@@ -237,7 +237,8 @@ class ChaosProxy:
                         outer.non_health_count += 1
                 if outer.inject_509 and not is_health:
                     self.send_response(509, "Bandwidth Limit Exceeded")
-                    self.send_header("X-MEGA-Time-Left", str(outer.retry_after))
+                    if outer.retry_after and outer.retry_after > 0:
+                        self.send_header("X-MEGA-Time-Left", str(outer.retry_after))
                     self.send_header("Content-Length", "0")
                     self.send_header("Connection", "close")
                     self.end_headers()

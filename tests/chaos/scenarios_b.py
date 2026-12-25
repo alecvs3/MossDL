@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from engine import service as service_mod
+from engine import task_runner as task_runner_mod
 from engine.browser_solver import _is_challenge_interstitial_title, hide_ads
 from engine.errors import NeedsCaptcha
 from engine.models import ResolvedItem
@@ -122,7 +123,7 @@ def run_active_delete_cleanup(test: unittest.TestCase) -> None:
             )]
             entered = threading.Event()
             release = threading.Event()
-            orig_verify = service_mod.verify_file
+            orig_verify = task_runner_mod.verify_file
 
             def _blocked_verify(path, **kw):
                 if Path(path).name == "small.bin":
@@ -130,6 +131,7 @@ def run_active_delete_cleanup(test: unittest.TestCase) -> None:
                     release.wait(timeout=5.0)
                 return orig_verify(path, **kw)
 
+            task_runner_mod.verify_file = _blocked_verify  # type: ignore[assignment]
             service_mod.verify_file = _blocked_verify  # type: ignore[assignment]
             try:
                 tid = service.dispatch("add_task", {"url": f"{hoster.base_url}/del/small.bin", "destination": str(dest_dir)})["id"]
@@ -142,6 +144,7 @@ def run_active_delete_cleanup(test: unittest.TestCase) -> None:
                 await_future_settled(fut, timeout=10.0)
                 assert_zero_orphans(dest_dir)
             finally:
+                task_runner_mod.verify_file = orig_verify  # type: ignore[assignment]
                 service_mod.verify_file = orig_verify  # type: ignore[assignment]
 
         # 5C: Delete mid-FFmpeg mux (using deterministic ffmpeg_shim file path)

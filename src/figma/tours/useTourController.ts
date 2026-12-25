@@ -203,7 +203,7 @@ export function useTourController({
           onPageChangeRef.current("downloads");
           for (const url of urls) {
             if (epoch !== demoEpochRef.current) break;
-            const task = await addTask(url, dest, undefined, undefined, undefined, false);
+            const task = await addTask(url, dest, undefined, undefined, undefined, false, { addAnyway: true });
             if (epoch !== demoEpochRef.current) {
               if (task?.id) {
                 void deleteTasks([task.id], true).catch((err) =>
@@ -245,7 +245,7 @@ export function useTourController({
         if (action === "download-demo-video") {
           if (!session.video_url) throw new Error("Demo video URL unavailable");
           onPageChangeRef.current("downloads");
-          const task = await addTask(session.video_url, session.demo_dir || "", undefined, undefined, undefined, false);
+          const task = await addTask(session.video_url, session.demo_dir || "", undefined, undefined, undefined, false, { addAnyway: true });
           if (epoch !== demoEpochRef.current) {
             if (task?.id) {
               void deleteTasks([task.id], true).catch((err) =>

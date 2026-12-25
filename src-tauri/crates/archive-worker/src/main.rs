@@ -13,6 +13,7 @@ use archive_worker::extract::{
     extract_rar, extract_sevenz, extract_single_compressed, extract_tar, extract_zip,
 };
 use archive_worker::formats::{format_for, list_entries, list_entries_for_format, ArchiveFormat};
+use archive_worker::par2;
 use archive_worker::rar_external;
 use archive_worker::rarchive_backend;
 use archive_worker::staging::{
@@ -179,6 +180,14 @@ fn archive_operation_with_output(
     let path = Path::new(&params.path);
     if !path.is_file() {
         return Err("archive path is not a regular file".into());
+    }
+    if method == "repair" {
+        // Before format detection: the damage may be in the header.
+        let job_id = params.job_id.clone().unwrap_or_else(|| "repair".into());
+        let report = par2::repair(path, &cancel, |total| {
+            rpc_out.map(|out| ProgressReporter::new(out, job_id, total, 0))
+        })?;
+        return serde_json::to_value(report).map_err(|e| e.to_string());
     }
     let format = format_for(path)?;
     match method {

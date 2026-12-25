@@ -662,10 +662,15 @@ def install_telemetry_hooks(bus: EngineTelemetryBus = telemetry_bus) -> None:
 
     def _global_excepthook(exc_type, exc_val, exc_tb):
         import traceback
+        if issubclass(exc_type, KeyboardInterrupt):
+            bus.record(level="INFO", subsystem="engine:teardown", message="Stopped by keyboard interrupt")
+            if original_excepthook:
+                original_excepthook(exc_type, exc_val, exc_tb)
+            return
         bus.record(
             level="FATAL",
             subsystem="engine:uncaught",
-            message=f"Uncaught exception: {exc_val}",
+            message=f"Uncaught exception: {str(exc_val) or exc_type.__name__}",
             error={
                 "type": getattr(exc_type, "__name__", "Exception"),
                 "message": str(exc_val),

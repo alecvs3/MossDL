@@ -120,7 +120,8 @@ def install_app() -> dict[str, Any]:
     raise RuntimeError("Automatic install is unavailable on this system; use the direct download link.")
 
 
-def status(*, include_regions: bool = True) -> dict[str, Any]:
+def status(*, include_regions: bool = True, brief: bool = False) -> dict[str, Any]:
+    """`brief` skips the two lookups a health check does not use; each one starts the CLI again."""
     exe = find_cli()
     install_url = INSTALL_URLS.get(sys.platform, "https://www.expressvpn.com/latest")
     install_info = _auto_install_info()
@@ -158,10 +159,11 @@ def status(*, include_regions: bool = True) -> dict[str, Any]:
         pub_ip = ""
         regions: list[str] = []
         if parsed["logged_in"]:
-            _, s_out, _ = _run(["get", "smart"], timeout=6.0)
-            smart = s_out.strip()
-            _, v_out, _ = _run(["get", "vpnip"], timeout=6.0)
-            vpn_ip = "" if v_out.strip().lower() == "unknown" else v_out.strip()
+            if not brief:
+                _, s_out, _ = _run(["get", "smart"], timeout=6.0)
+                smart = s_out.strip()
+                _, v_out, _ = _run(["get", "vpnip"], timeout=6.0)
+                vpn_ip = "" if v_out.strip().lower() == "unknown" else v_out.strip()
             _, p_out, _ = _run(["get", "pubip"], timeout=6.0)
             pub_ip = "" if p_out.strip().lower() == "unknown" else p_out.strip()
             if include_regions:

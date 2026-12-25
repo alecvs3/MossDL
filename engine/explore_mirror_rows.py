@@ -9,6 +9,9 @@ from urllib.parse import parse_qs, urldefrag, urljoin, urlsplit
 
 from .element_scorer import MatrixElement
 from .explore_session import is_locker_navigation
+from .explore_format_links import format_link_label, star_best_format
+from .explore_mirror_links import group_mirror_links, opens_one_file
+from .explore_other_product import hold_back_help, is_other_program_article, is_site_file, marks_main_content, prefer_own_hosted_files
 from .explore_intent import creator_post, creator_shop, free_download_button, post_attachment, release_child
 from .dom_cleaner import CleanedElement
 
@@ -50,6 +53,7 @@ _PLATFORM_INSTALLER_RE = re.compile(
     r"\b(?:windows|linux|macos|android)\b.*\b(?:installer|portable|setup|package|zip|exe|msi|apk|appimage|dmg)\b",
     re.I,
 )
+_SIZE_LABEL = re.compile(r"[\[(]?\s*\d+(?:[.,]\d+)?\s*[KMGT]i?B\s*[\])]?", re.I)
 _INTERSTITIAL_URL_HINT = re.compile(r"/(?:download|mirror|go|out|redirect|purchase|link|dl|get)/", re.I)
 _INTERSTITIAL_ACTION = re.compile(
     r"^(?:continue|proceed|click\s+here|go\s+to\s+site|visit\s+link|open\s+link|get\s+link)$",
@@ -125,13 +129,24 @@ def rank_download_controls(
     src_host = (src_parsed.hostname or "").lower().removeprefix("www.") if src_parsed else ""
     src_locale = _LOCALE_SEG_RE.match((src_parsed.path or "").lower()) if src_parsed else None
     src_clean = urldefrag(source_url)[0].rstrip("/") if source_url else ""
+    has_main = marks_main_content(raw)
     promoted = False
+    formats: list[MatrixElement] = []
     for item in elements:
+        if is_site_file(item.target_url, source_url, page_title):
+            item.score, item.category, item.is_best = min(15, item.score), "secondary", False
+            continue
         free_button = (item.dom_region == "aside" and not item.target_url
                        and free_download_button(item.tag, item.text, item.element_classes or []))
+        label = re.sub(r"\s+", " ", item.text or "").strip()
+        # "1.04 GB" as the whole label. A film's name beside it made the scorer call its landing page the film itself.
+        is_size_link = item.tag == "a" and not item.is_chrome and bool(_SIZE_LABEL.fullmatch(label)) and opens_one_file(item.target_url)
+        if is_size_link and item.unfollowable_reason == "Direct media file" and "." not in urlsplit(item.target_url).path:
+            item.followable, item.unfollowable_reason = True, None
+        if is_size_link and not item.size_hint:
+            item.size_hint = label.strip("[]() ")
         if (item.is_chrome and not free_button) or not item.followable:
             continue
-        label = re.sub(r"\s+", " ", item.text or "").strip()
         tgt_parsed = urlsplit(item.target_url) if item.target_url else None
         tgt_clean = urldefrag(item.target_url)[0].rstrip("/") if item.target_url else ""
         is_self_get = bool(src_clean and tgt_clean == src_clean and item.method.upper() != "POST")
@@ -190,9 +205,16 @@ def rank_download_controls(
             item.is_chrome = False
             item.payload_role = "other"
         is_explicit_control = declared_step or bool(_DOWNLOAD_CONTROL.fullmatch(label))
+        format_label = (format_link_label(label, str(el_attrs.get("title") or ""), item.target_url, source_url)
+                        if el and (in_content or heading) else "")
+        if format_label and not re.search(r"[^\W\d_]", label):
+            item.text = " ".join(format_label.split())
         is_dispatch_link = bool(el) and bool(_DISPATCH_ENDPOINT_RE.search(item.target_url or ""))
         is_gate_brand_control = in_content and bool(_GATE_BRAND_LABEL_RE.search(label)) and len(label) <= 120
-        is_platform_installer = bool(el) and bool(_PLATFORM_INSTALLER_RE.search(label)) and len(label) <= 100
+        # "PicView 5.3 Win/Mac/Linux + Portable" in a side list is a related article, not this page's installer.
+        is_platform_installer = (bool(el) and bool(_PLATFORM_INSTALLER_RE.search(label)) and len(label) <= 100
+                                 and not (has_main and not in_content and item.file_kind == "other"
+                                          and is_other_program_article(label, page_title)))
         is_interstitial_control = bool(
             _INTERSTITIAL_ACTION.fullmatch(label)
             and (
@@ -219,12 +241,13 @@ def rank_download_controls(
         if (
             free_button or free_post or is_release or attachment
             or (el and is_explicit_control)
-            or is_dispatch_link
+            or is_dispatch_link or format_label
             or is_gate_brand_control
             or is_platform_installer
             or is_interstitial_control
             or is_download_post_form
             or is_article_shortlink
+            or is_size_link
         ):
             # A form bound to a particular file is stronger evidence than a
             # related article sharing words with the page title.
@@ -232,6 +255,8 @@ def rank_download_controls(
             base = 95 if (file_bound or declared_step or attachment) else (82 if is_download_post_form else 80)
             item.score = max(base, item.score)
             item.category = "high_utility"
+            if format_label:
+                formats.append(item)
             if el and el.section_heading.lower().startswith("via "):
                 item.group_path = [el.section_heading]
             promoted = True
@@ -242,6 +267,10 @@ def rank_download_controls(
             item.score = min(100, item.score + 12)
             item.category = "high_utility"
             promoted = True
+    promoted = bool(prefer_own_hosted_files(elements, page_title, source_url)) or promoted
+    hold_back_help(elements)
+    star_best_format(formats, elements)
+    group_mirror_links(raw, elements, evidence, source_url)
     if promoted:
         for item in elements:
             if item.payload_role == "page_media" or item.file_kind == "pictures":

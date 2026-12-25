@@ -1,4 +1,4 @@
-use super::{resolve_route, RouteCheck, DirectProbeMeta, RouteDecision, RustDirectTransferHost, RustTaskStore};
+use super::{may_go_direct, resolve_route, RouteCheck, DirectProbeMeta, RouteDecision, RustDirectTransferHost, RustTaskStore};
 use crate::control_plane::plugin_matcher::{PluginIndexMatcher, UrlMatchOutcome};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::OnceLock, time::Duration};
@@ -91,10 +91,11 @@ impl RustDirectTransferHost {
         if !candidate(url) {
             return fallback("provider_or_non_file");
         }
-        let route = match resolve_route(store, &store.get_settings()?, p["route_profile_id"].as_str())? {
+        let route = match resolve_route(store, &store.get_settings()?, p["route_profile_id"].as_str(), self.vpn())? {
             RouteCheck::Ready(r) => r,
             RouteCheck::Fallback(reason) => return fallback(reason),
             RouteCheck::Blocked(err) => return Err(err),
+            RouteCheck::Held { reason, detail } => return Err(self.held(None, reason, &detail)),
         };
         if p["duplicate_strategy"]
             .as_str()
@@ -120,7 +121,10 @@ impl RustDirectTransferHost {
         }) {
             return fallback("advanced_task_options");
         }
-        self.verify_system_vpn_egress(&route)?;
+        // When the normal connection is allowed, the start does this check and logs the outcome.
+        if !may_go_direct(&store.get_settings()?) {
+            self.verify_system_vpn_egress(&route)?;
+        }
         let mut probe_params = json!({"url": url});
         if let Some(proxy) = route.proxy_url.as_deref() {
             probe_params["proxy"] = json!(proxy);
@@ -170,12 +174,13 @@ impl RustDirectTransferHost {
         if !dir.is_absolute() {
             return fallback("direct_destination_or_policy");
         }
-        match resolve_route(store, &store.get_settings()?, p["route_profile_id"].as_str())? {
+        match resolve_route(store, &store.get_settings()?, p["route_profile_id"].as_str(), self.vpn())? {
             RouteCheck::Ready(after)
                 if after.profile_id == route.profile_id && after.proxy_url == route.proxy_url => {}
             RouteCheck::Ready(_) => return fallback("route_changed_during_probe"),
             RouteCheck::Fallback(reason) => return fallback(reason),
             RouteCheck::Blocked(err) => return Err(err),
+            RouteCheck::Held { reason, detail } => return Err(self.held(None, reason, &detail)),
         }
         let path = dir.join(&meta.filename);
         if path.symlink_metadata().is_ok()

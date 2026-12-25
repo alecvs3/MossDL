@@ -251,6 +251,22 @@ def _extract_embedded_http_status(text: str) -> int | None:
     return None
 
 
+_DISK_SPACE_MARKERS = (
+    "no space", "not enough free space", "not enough space",
+    "disk full", "insufficient storage", "os error 112",
+    "os error 28", "enospc",
+)
+
+
+def is_disk_space_error(error: BaseException | str) -> bool:
+    """Return True when an error represents exhausted storage on the target drive."""
+    if isinstance(error, OSError):
+        if getattr(error, "errno", None) == 28 or getattr(error, "winerror", None) == 112:
+            return True
+    text = str(error).lower()
+    return any(marker in text for marker in _DISK_SPACE_MARKERS)
+
+
 def _classify_failure_text(error: BaseException | str, status_code: int | None = None) -> FailureClass:
     text = str(error).lower()
     status = status_code
@@ -279,7 +295,7 @@ def _classify_failure_text(error: BaseException | str, status_code: int | None =
         "size mismatch", "response length mismatch",
     )):
         return FailureClass.INVALID_CONTENT
-    if any(x in text for x in ("no space", "destination", "permission denied", "filename")):
+    if is_disk_space_error(error) or any(x in text for x in ("destination", "permission denied", "filename")):
         return FailureClass.DESTINATION
     if status is not None and int(status) >= 500:
         return FailureClass.TRANSIENT_NETWORK
@@ -287,6 +303,8 @@ def _classify_failure_text(error: BaseException | str, status_code: int | None =
         "timed out", "timeout", "connection reset", "temporarily", "network",
         "error reading a body", "broken pipe", "reset by peer", "incomplete read",
         "unexpected eof", "connection aborted", "exited unexpectedly",
+        "stopped before answering", "transfer-core stopped",
+        "retryable:body_read_error", "retryable:size_mismatch",
         "returned no direct link",
         "error sending request", "connection error", "forcibly closed",
         "connection closed", "connection refused", "os error 10054",
@@ -296,6 +314,16 @@ def _classify_failure_text(error: BaseException | str, status_code: int | None =
     if any(x in text for x in ("provider rejected", "private", "forbidden")):
         return FailureClass.PROVIDER_REJECTED
     return FailureClass.UNKNOWN
+
+
+_SITE_DOWN = {521, 522, 523}  # Cloudflare answered; the site behind it did not
+_SITE_DOWN_PAUSE = 15.0
+
+
+def attempts_for(status: int | None, most: int, saved_bytes: int) -> int:
+    """A file address that refuses us (401, 403, 410) before sending anything gets one fresh try. Once bytes have arrived the
+    address was good and has run out, which the usual number of tries is for."""
+    return 1 if status in {401, 403, 410} and saved_bytes <= 0 else max(1, int(most))
 
 
 def decide_retry(error: BaseException | str, attempt: int, policy: RetryPolicy | None = None,
@@ -310,15 +338,19 @@ def decide_retry(error: BaseException | str, attempt: int, policy: RetryPolicy |
     # Rate-limited responses (HTTP 429) are transient host backpressure, not
     # fatal file defects: allow a generous bounded retry budget instead of
     # permanently failing the task after 3-4 attempts.
+    status = status_code or failure_http_status(error)
     effective_max_attempts = (
         max(20, int(policy.max_attempts))
-        if failure == FailureClass.RATE_LIMITED
+        if failure == FailureClass.RATE_LIMITED and status != 403
         else max(1, int(policy.max_attempts))
     )
     if attempt >= effective_max_attempts or failure not in retryable:
         return RetryDecision(failure, False, reason="failure is terminal or retry budget is exhausted")
+    base = policy.base_delay_seconds
+    if base > 0 and (status_code or failure_http_status(error)) in _SITE_DOWN:
+        base = max(base, _SITE_DOWN_PAUSE)
     delay = float(retry_after) if retry_after is not None else min(
-        policy.max_delay_seconds, policy.base_delay_seconds * (2 ** max(0, min(attempt, 8))))
+        policy.max_delay_seconds, base * (2 ** max(0, min(attempt, 8))))
     if retry_after is None and delay > 0 and policy.jitter_ratio:
         delay *= 1.0 + random.uniform(-policy.jitter_ratio, policy.jitter_ratio)
     delay = min(policy.max_delay_seconds, max(0.0, delay))

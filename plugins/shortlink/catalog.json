@@ -1792,14 +1792,6 @@
       "status": "inventory"
     },
     {
-      "host": "ddownload.com",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "dear-lottery.org",
       "sources": [
         "basd"
@@ -4943,14 +4935,6 @@
       "status": "inventory"
     },
     {
-      "host": "megaup.net",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "megaupto.com",
       "sources": [
         "basd"
@@ -6186,14 +6170,6 @@
       "host": "rahwana.xyz",
       "sources": [
         "fastforward-rules"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
-      "host": "rapidgator.net",
-      "sources": [
-        "basd"
       ],
       "definitions": [],
       "status": "inventory"

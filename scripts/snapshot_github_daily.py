@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from seo_analytics import CLOUDFLARE_ACCOUNT_ID, D1_DATABASE, DEFAULT_OUTPUT_DIR, WEBSITE_DIR  # noqa: E402
+from seo_analytics.clock import reporting_now  # noqa: E402
 from seo_analytics.github import collect_github  # noqa: E402
 from seo_analytics.firefox import fetch_firefox_amo  # noqa: E402
 from seo_analytics.snapshots import compute_github_deltas  # noqa: E402
@@ -38,7 +39,7 @@ def build_snapshot_row(
     day: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Build normalized github_daily_snapshots and github_referrers_daily rows."""
-    day_str = day or datetime.now(timezone.utc).date().isoformat()
+    day_str = day or reporting_now().date().isoformat()
     dos = gh.get("downloads_by_os") or {}
     views_14d = gh.get("views_14d") or {}
     clones_14d = gh.get("clones_14d") or {}
@@ -76,10 +77,82 @@ def build_snapshot_row(
     return snap, refs
 
 
+def build_extended_rows(
+    gh: dict[str, Any],
+    *,
+    day: str | None = None,
+) -> dict[str, Any]:
+    """Build extended GitHub analytics rows for paths, daily traffic, assets, and repo health."""
+    day_str = day or reporting_now().date().isoformat()
+    dos = gh.get("downloads_by_os") or {}
+
+    paths: list[dict[str, Any]] = []
+    for p in gh.get("paths") or []:
+        path = str(p.get("path", "") or "").strip()
+        if not path:
+            continue
+        paths.append(
+            {
+                "day": day_str,
+                "path": path,
+                "views": int(p.get("count", 0) or 0),
+                "uniques": int(p.get("uniques", 0) or 0),
+            }
+        )
+
+    daily_traffic: list[dict[str, Any]] = []
+    for row in gh.get("daily_traffic") or []:
+        t_day = str(row.get("day", "") or "").strip()
+        if not t_day:
+            continue
+        daily_traffic.append(
+            {
+                "day": t_day,
+                "views": int(row.get("views", 0) or 0),
+                "unique_views": int(row.get("unique_views", 0) or 0),
+                "clones": int(row.get("clones", 0) or 0),
+                "unique_clones": int(row.get("unique_clones", 0) or 0),
+            }
+        )
+
+    release_assets: list[dict[str, Any]] = []
+    for asset in gh.get("release_assets") or []:
+        tag = str(asset.get("tag", "") or "").strip()
+        name = str(asset.get("asset_name", "") or "").strip()
+        if not name:
+            continue
+        release_assets.append(
+            {
+                "day": day_str,
+                "tag": tag,
+                "asset_name": name,
+                "kind": str(asset.get("kind", "other") or "other"),
+                "downloads": int(asset.get("downloads", 0) or 0),
+            }
+        )
+
+    health = {
+        "day": day_str,
+        "watchers": int(gh.get("watchers", 0) or 0),
+        "open_issues": int(gh.get("open_issues", 0) or 0),
+        "other_assets": int(dos.get("other", 0) or 0),
+        "updater_checks": int(gh.get("updater_checks", 0) or 0),
+    }
+
+    return {
+        "paths": paths,
+        "daily_traffic": daily_traffic,
+        "release_assets": release_assets,
+        "health": health,
+    }
+
+
 def upsert_history_jsonl(
     snapshot: dict[str, Any],
     referrers: list[dict[str, Any]],
     history_path: Path = DEFAULT_HISTORY_PATH,
+    *,
+    extended: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Upsert today's snapshot row by day into local history.jsonl atomically."""
     history_path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,6 +170,15 @@ def upsert_history_jsonl(
                 continue
 
     record = {**snapshot, "referrers": referrers}
+    if extended:
+        record.update(
+            {
+                "paths": extended.get("paths") or [],
+                "daily_traffic": extended.get("daily_traffic") or [],
+                "release_assets": extended.get("release_assets") or [],
+                "health": extended.get("health") or {},
+            }
+        )
     by_day[str(snapshot["day"])] = record
     ordered = [by_day[k] for k in sorted(by_day)]
 
@@ -218,40 +300,125 @@ def write_snapshot_to_d1(
     return "wrangler"
 
 
+def write_extended_to_d1(
+    extended: dict[str, Any],
+    *,
+    api_token: str | None = None,
+    website_dir: Path = WEBSITE_DIR,
+) -> bool:
+    """Best-effort persistence for migration 0005 extended GitHub tables."""
+    token = (api_token if api_token is not None else os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
+    paths = extended.get("paths") or []
+    daily_traffic = extended.get("daily_traffic") or []
+    release_assets = extended.get("release_assets") or []
+    health = extended.get("health") or {}
+
+    try:
+        if token:
+            for p in paths:
+                _d1_rest_execute(
+                    "INSERT OR REPLACE INTO github_paths_daily (day, path, views, uniques) VALUES (?, ?, ?, ?)",
+                    [p["day"], p["path"], p["views"], p["uniques"]],
+                    token,
+                )
+            for row in daily_traffic:
+                _d1_rest_execute(
+                    "INSERT OR REPLACE INTO github_traffic_daily (day, views, unique_views, clones, unique_clones) VALUES (?, ?, ?, ?, ?)",
+                    [row["day"], row["views"], row["unique_views"], row["clones"], row["unique_clones"]],
+                    token,
+                )
+            for asset in release_assets:
+                _d1_rest_execute(
+                    "INSERT OR REPLACE INTO github_release_assets_daily (day, tag, asset_name, kind, downloads) VALUES (?, ?, ?, ?, ?)",
+                    [asset["day"], asset["tag"], asset["asset_name"], asset["kind"], asset["downloads"]],
+                    token,
+                )
+            if health.get("day"):
+                _d1_rest_execute(
+                    "INSERT OR REPLACE INTO github_repo_health_daily (day, watchers, open_issues, other_assets, updater_checks) VALUES (?, ?, ?, ?, ?)",
+                    [health["day"], health["watchers"], health["open_issues"], health["other_assets"], health["updater_checks"]],
+                    token,
+                )
+            return True
+
+        statements: list[str] = []
+        for p in paths:
+            statements.append(
+                "INSERT OR REPLACE INTO github_paths_daily (day, path, views, uniques) "
+                f"VALUES ({_sql_quote(p['day'])}, {_sql_quote(p['path'])}, {int(p['views'])}, {int(p['uniques'])});"
+            )
+        for row in daily_traffic:
+            statements.append(
+                "INSERT OR REPLACE INTO github_traffic_daily (day, views, unique_views, clones, unique_clones) "
+                f"VALUES ({_sql_quote(row['day'])}, {int(row['views'])}, {int(row['unique_views'])}, "
+                f"{int(row['clones'])}, {int(row['unique_clones'])});"
+            )
+        for asset in release_assets:
+            statements.append(
+                "INSERT OR REPLACE INTO github_release_assets_daily (day, tag, asset_name, kind, downloads) "
+                f"VALUES ({_sql_quote(asset['day'])}, {_sql_quote(asset['tag'])}, {_sql_quote(asset['asset_name'])}, "
+                f"{_sql_quote(asset['kind'])}, {int(asset['downloads'])});"
+            )
+        if health.get("day"):
+            statements.append(
+                "INSERT OR REPLACE INTO github_repo_health_daily (day, watchers, open_issues, other_assets, updater_checks) "
+                f"VALUES ({_sql_quote(health['day'])}, {int(health['watchers'])}, {int(health['open_issues'])}, "
+                f"{int(health['other_assets'])}, {int(health['updater_checks'])});"
+            )
+        if statements:
+            _d1_wrangler_execute("\n".join(statements), website_dir=website_dir)
+        return True
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+        print(
+            f"Warning: Extended GitHub D1 tables skipped ({exc}). Apply website/migrations/0005_github_extended_metrics.sql if not migrated yet.",
+            file=sys.stderr,
+        )
+        return False
+
+
 def run_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Archive daily GitHub & Firefox AMO stats to history.jsonl and Cloudflare D1.")
     parser.add_argument("--local-only", action="store_true", help="Skip Cloudflare D1 write; only update history.jsonl")
     parser.add_argument("--history-path", type=Path, default=DEFAULT_HISTORY_PATH, help="Local JSONL history file path")
+    parser.add_argument("--completed-day", action="store_true", help="Attribute midnight sample to the previous Edmonton day")
     args = parser.parse_args(argv)
+    day = reporting_now().date() - timedelta(days=int(args.completed_day))
 
     gh = collect_github()
     if not gh.get("available"):
         print(f"Warning: GitHub API unavailable ({gh.get('error', 'unknown error')})", file=sys.stderr)
         return 1
     ext = {"firefox_amo": fetch_firefox_amo()}
-    snapshot, referrers = build_snapshot_row(gh, ext)
-    history = upsert_history_jsonl(snapshot, referrers, history_path=args.history_path)
+    snapshot, referrers = build_snapshot_row(gh, ext, day=day.isoformat())
+    extended = build_extended_rows(gh, day=snapshot["day"])
+    history = upsert_history_jsonl(snapshot, referrers, history_path=args.history_path, extended=extended)
     deltas = compute_github_deltas(history)
     latest_delta = deltas[-1] if deltas else {}
 
     print(
         f"Snapshot {snapshot['day']}: stars={snapshot['stars']} (+{latest_delta.get('new_stars', 0)}), "
         f"win={snapshot['win_installers']} (+{latest_delta.get('new_win_dls', 0)}), "
-        f"views_14d={snapshot['views_14d']}, amo_dau={snapshot['amo_daily_users']}, referrers={len(referrers)}"
+        f"views_14d={snapshot['views_14d']}, amo_dau={snapshot['amo_daily_users']}, "
+        f"referrers={len(referrers)}, paths={len(extended['paths'])}, "
+        f"assets={len(extended['release_assets'])}, updater_checks={extended['health']['updater_checks']}"
     )
     print(f"Updated local history: {args.history_path} ({len(history)} days)")
 
     if not args.local_only:
         via = write_snapshot_to_d1(snapshot, referrers)
-        print(f"Persisted snapshot & {len(referrers)} referrers to Cloudflare D1 via {via}.")
+        ext_ok = write_extended_to_d1(extended)
+        ext_note = " + extended tables" if ext_ok else " (extended tables skipped)"
+        print(f"Persisted snapshot & {len(referrers)} referrers{ext_note} to Cloudflare D1 via {via}.")
     return 0
 
 
 __all__ = [
+    "build_extended_rows",
     "build_snapshot_row",
     "compute_github_deltas",
     "run_cli",
     "upsert_history_jsonl",
+    "write_extended_to_d1",
     "write_snapshot_to_d1",
 ]
 

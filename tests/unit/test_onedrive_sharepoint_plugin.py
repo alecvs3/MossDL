@@ -62,7 +62,7 @@ class OneDriveSharePointPluginTests(unittest.TestCase):
         plugin_dir = pathlib.Path(__file__).resolve().parents[2] / "plugins" / "onedrive"
         manifest = load_manifest(plugin_dir)
         self.assertTrue(manifest["capabilities"]["folders"])
-        self.assertEqual(set(manifest["hooks"].keys()), {"enumerate", "resolve", "refresh"})
+        self.assertEqual(set(manifest["hooks"].keys()), {"describe", "enumerate", "resolve", "refresh"})
         for url in (
             "https://1drv.ms/u/s!AbCdEf",
             "https://onedrive.live.com/?id=123&cid=456",

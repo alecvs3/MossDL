@@ -1,0 +1,23 @@
+[package]
+name = "mossdl-stealth-cdp"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+adblock.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-tungstenite = "0.26"
+url.workspace = true
+
+[[bin]]
+name = "bench-stealth-cdp"
+path = "src/bin/bench_stealth_cdp.rs"
+
+[[bin]]
+name = "stealth-cdp-render"
+path = "src/bin/stealth_cdp_render.rs"

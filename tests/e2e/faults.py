@@ -53,18 +53,27 @@ class RangeFaultPolicy:
     served: int = 0
     injected: int = 0
     windows: list[tuple[float, float]] = field(default_factory=list)
+    early_retries: list[dict[str, Any]] = field(default_factory=list)
+    ranges_by_file: dict[str, int] = field(default_factory=dict)
+    _refused: dict[tuple[str, int], float] = field(default_factory=dict, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def next_range_response(self) -> tuple[int, float] | None:
+    def next_range_response(self, path: str, start: int) -> tuple[int, float] | None:
         """Return ``(status, retry_after)`` when this range request must fail."""
         with self._lock:
+            now = time.monotonic()
+            self.ranges_by_file[path] = self.ranges_by_file.get(path, 0) + 1
+            refused = self._refused.pop((path, start), None)
+            if refused is not None and now - refused < self.retry_after * 0.95:
+                self.early_retries.append({"path": path, "start": start, "waited": round(now - refused, 3)})
             self.served += 1
             if self.faults <= 0 or self.served <= self.after_requests:
                 return None
             if self.injected >= self.faults:
                 return None
             self.injected += 1
-            self.windows.append((time.monotonic(), self.retry_after))
+            self.windows.append((now, self.retry_after))
+            self._refused[(path, start)] = now
             return self.status, self.retry_after
 
     def summary(self) -> dict[str, Any]:
@@ -72,6 +81,8 @@ class RangeFaultPolicy:
             return {
                 "range_requests_served": self.served,
                 "faults_injected": self.injected,
+                "early_retries": list(self.early_retries),
+                "ranges_by_file": dict(self.ranges_by_file),
                 "status": self.status,
                 "retry_after": self.retry_after,
             }
@@ -174,7 +185,7 @@ class ProgressWatcher(threading.Thread):
         self.resources = resources
         self.host = host
         self.interval = interval
-        self._stop = threading.Event()
+        self._stopping = threading.Event()
         self.samples: list[dict[str, Any]] = []
         self.part_deletions: list[dict[str, Any]] = []
         self.publish_races: list[dict[str, Any]] = []
@@ -190,7 +201,7 @@ class ProgressWatcher(threading.Thread):
         return int(getattr(window, "in_flight", 0) or 0)
 
     def run(self) -> None:  # noqa: D102 - thread body
-        while not self._stop.is_set():
+        while not self._stopping.is_set():
             self._tick()
             time.sleep(self.interval)
         self._tick()
@@ -232,18 +243,8 @@ class ProgressWatcher(threading.Thread):
         })
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stopping.set()
         self.join(timeout=5.0)
-
-    def permits_released_during(self, start: float, duration: float) -> bool:
-        """True when the transfer held no host/segment permit inside a window."""
-        end = start + duration
-        return any(
-            start <= sample["at"] <= end
-            and sample["host_in_flight"] == 0
-            and sample["segment_permits_available"] >= self.initial_segment_permits
-            for sample in self.samples
-        )
 
     def summary(self) -> dict[str, Any]:
         return {

@@ -107,10 +107,11 @@
     "titleSandbox": "אשף ההגדרה (ארגז חול נקי)",
     "closeAria": "סגור את אשף ההגדרה",
     "stepsAria": "שלבי ההגדרה",
+    "folderError": "לא ניתן להשתמש בתיקייה הזו. בדוק שהיא קיימת ושאפשר לשמור בה קבצים. התיקייה הנוכחית שלך לא השתנתה.",
     "steps": {
       "protection": {
-        "label": "הגנה",
-        "description": "בחר כיצד MossDL מטפל באתגרי Captcha ובמודעות מטעות."
+        "label": "כללי",
+        "description": "בחר היכן יישמרו ההורדות וכיצד MossDL מטפל באתגרי Captcha ובמודעות מטעות."
       },
       "solver": {
         "label": "דפדפני חמקנות",
@@ -210,6 +211,7 @@
       "failed": "נכשל"
     },
     "status": {
+      "needsYou": "זקוקה לך",
       "downloading": "מוריד",
       "queued": "בתור",
       "paused": "מושהה",
@@ -226,7 +228,9 @@
       "waitingPart1": "ממתין לחלק 1",
       "gettingMetadata": "מקבל מטא-נתונים",
       "pausedOnClose": "הושהה בעת סגירת MossDL; לחץ על המשך כדי להמשיך",
-      "partialMissing": "הקובץ החלקי חסר בדיסק; לחץ על המשך כדי להתחיל מחדש"
+      "vpnOff": "{{vpn}} כבוי. חבר אותו מחדש ולחץ על המשך",
+      "partialMissing": "הקובץ החלקי חסר בדיסק; לחץ על המשך כדי להתחיל מחדש",
+      "repairing": "בתיקון"
     },
     "actions": {
       "pause": "השהה",
@@ -432,7 +436,58 @@
       "queue_paused": "התור מושהה",
       "queue_window": "מחוץ לחלון המתוזמן",
       "scheduled": "מתוזמן להמשך",
+      "free_limit": "ממתין לסיום המגבלה החינמית",
       "host_cooldown": "המתנת שרת"
+    },
+    "failure": {
+      "removed": {
+        "title": "הקובץ כבר לא קיים",
+        "help": "האתר מחק או העביר את הקובץ. חפשו קישור אחר."
+      },
+      "login": {
+        "title": "נדרשת כניסה לחשבון",
+        "help": "האתר דורש חשבון. הוסיפו אותו בהגדרות ונסו שוב."
+      },
+      "denied": {
+        "title": "האתר סירב לגישה",
+        "help": "ייתכן שהקובץ פרטי או חסום באזור שלכם. פתחו את הדף בדפדפן כדי לבדוק."
+      },
+      "busy": {
+        "title": "הגעתם למגבלת ההורדות",
+        "help": "האתר מגביל הורדות. המתינו מעט ונסו שוב."
+      },
+      "expired": {
+        "title": "תוקף הקישור פג",
+        "help": "העתיקו קישור חדש מהאתר והוסיפו אותו שוב."
+      },
+      "network": {
+        "title": "לא ניתן להגיע לאתר",
+        "help": "בדקו את החיבור ונסו שוב. ייתכן גם שהאתר מושבת."
+      },
+      "disk": {
+        "title": "הדיסק מלא",
+        "help": "פנו מקום ונסו שוב."
+      },
+      "folder": {
+        "title": "לא ניתן לשמור בתיקייה",
+        "help": "סגרו תוכניות שמשתמשות בקובץ או הורידו לתיקייה אחרת."
+      },
+      "content": {
+        "title": "קובץ פגום או שגוי",
+        "help": "התקבל קובץ שונה מהצפוי. נסו שוב או חפשו קישור אחר."
+      },
+      "unsupported": {
+        "title": "לא נתמך",
+        "help": "הקובץ מוגן מפני העתקה או בפורמט שלא ניתן להוריד."
+      },
+      "route": {
+        "title": "ה-VPN או הפרוקסי לא פועל",
+        "help": "ההורדה נעצרה כי החיבור שנבחר לא פועל. בדקו אותו ונסו שוב."
+      },
+      "ffmpeg": {
+        "title": "נדרש FFmpeg",
+        "help": "התקינו את FFmpeg בהגדרות המדיה ונסו שוב."
+      }
     }
   },
   "tours": {
@@ -802,8 +857,6 @@
     "captchaAutoSolveSub": "שלח אתגרים חדשים ישירות לפותר במקום להמתין ללחיצה על הכרזה",
     "captchaAutoOpenTurnstile": "פתח אוטומטית את Cloudflare Turnstile בדפדפן",
     "captchaAutoOpenTurnstileSub": "הפעל אוטומטית את העוזר בדפדפן ברירת המחדל בעת אתגר Cloudflare",
-    "captchaShowAutoBanner": "הצג כרזת CAPTCHA אוטומטית",
-    "captchaShowAutoBannerSub": "השאר את הכרזה מוצגת בזמן ש-Clearcote פותר אוטומטית",
     "sectionPendingChallenges": "אתגרים ממתינים",
     "noPendingChallenges": "אין אתגרי CAPTCHA ממתינים.",
     "captchaTransferFallback": "העברה",
@@ -842,9 +895,14 @@
     "accountStateHealthy": "תקין",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "דילוג על קטעי חסות",
+    "mediaSkipSponsorsSub": "חותך קטעי חסות מסרטוני YouTube בעזרת נתוני הקהילה של SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "השתמש ב-{{host}} במקום",
+    "moreHosts": "אתרים נוספים עם הקובץ הזה",
+    "useHostFailed": "לא ניתן לעבור אל {{host}}.",
     "aboutAccelerationLabel": "האצה:",
     "aboutAccelerationValue": "מנוע הורדת טווחים מפוצל ב-32 זרמים",
     "aboutArchitectureDesc": "מופעל על-ידי ארכיטקטורה דו-שכבתית: מעטפת שולחן עבודה מקומית (Tauri v2 + React 19) המחוברת למנוע מרובה-זרמים מואץ הכותב ישירות לדיסק (שרת Rust + Python).",
@@ -1161,7 +1219,15 @@
     "toolbarCopyUrl": "העתק URL",
     "toolbarDedupe": "הסר כפילויות",
     "toolbarDedupeTitle": "הסר הורדות כפולות",
-    "toolbarDedupeTitleCount": "הסר הורדות כפולות (נמצאו {{count}})",
+    "dupAlready": "כבר בהורדות: {{name}}",
+    "dupFinished": "כבר הורד: {{name}}",
+    "dupRetrying": "מנסה שוב: {{name}}",
+    "dupDownloadAgain": "הורד שוב",
+    "dupSameFile": "אותו שם וגודל כמו הורדה מ-{{host}}: {{name}}",
+    "dupUseAsBackup": "השתמש כאתר גיבוי",
+    "dupUseAsBackupFor": "השתמש כאתר גיבוי להורדה מ-{{host}}",
+    "dedupeBody": "כפילויות שנמצאו: {{number}}. העותק המתקדם ביותר יישאר. קבצים שהושלמו נשארים בדיסק.",
+    "dedupeNone": "לא נמצאו הורדות כפולות",
     "toolbarDelete": "מחק",
     "toolbarDeleteSelected": "מחק נבחרים",
     "toolbarFolder": "תיקייה",
@@ -1218,6 +1284,15 @@
     "chartWaiting": "ממתין לנתוני העברה…"
   },
   "exploreExt": {
+    "pageShow": "הצגת הדף",
+    "pageHint": "לחצו על כפתור ההורדה של האתר עצמו. פרסומות נשארות חסומות, ואי אפשר להקליד כאן דבר.",
+    "pageOpening": "הדף נפתח…",
+    "pageChanged": "הדף השתנה לפני שהלחיצה הגיעה, ולכן לא נעשה בה שימוש. לחצו שוב.",
+    "pageAdvertClosed": "לשונית פרסומת נסגרה. אם לא קרה דבר, לחצו שוב על הכפתור.",
+    "pageOwnBrowser": "רק הדפדפן שלכם יכול לשמור את הקובץ הזה.",
+    "pageNotLoaded": "לא ניתן היה לטעון את הדף.",
+    "pageClosed": "הדף נסגר.",
+    "pageAdded": "נוסף להורדות",
     "errorBoundaryTitle": "אירעה שגיאה ביישום",
     "errorBoundaryMessage": "שגיאה בלתי צפויה שיבשה את ממשק המשתמש. פרטי השגיאה והאבחון תועדו אוטומטית ביומן האבחון.",
     "errorBoundaryReload": "טען יישום מחדש",
@@ -1422,6 +1497,8 @@
     "exploreRemovedRows_other": "{{count}} שורות הוסרו",
     "exploreCouldNotOpen": "לא ניתן לפתוח: {{error}}",
     "exploreTerminalNotice": "״{{label}}״ הוא הפריט הסופי — {{reason}}",
+    "asksForDrive": "האתר מבקש גישה ל-Google Drive שלך לפני שליחת הקובץ. MossDL לא עושה זאת במקומך.",
+    "asksForField": "האתר מבקש \"{{field}}\" לפני שליחת הקובץ. יש לפתוח את הדף בדפדפן.",
     "exploreNoFurtherLinks": "אין קישורים נוספים לעקוב אחריהם.",
     "exploreActionsFor": "פעולות עבור {{label}}",
     "exploreClearedSites_one": "נוקה אתר קודם {{count}}",
@@ -1471,6 +1548,7 @@
     "exploreAddFilesToDownloads_other": "הוסף {{count}} קבצים להורדות",
     "exploreAddPartsToDownloads_one": "הוסף חלק {{count}} להורדות",
     "exploreAddPartsToDownloads_other": "הוסף {{count}} חלקים להורדות",
+    "exploreBestHidden": "ההתאמה הטובה ביותר מוסתרת: {{name}}",
     "exploreMatchCount": "{{found}} מתוך {{total}} תואמים",
     "exploreSiteCount_one": "אתר {{count}}",
     "exploreSiteCount_other": "{{count}} אתרים",
@@ -1520,9 +1598,34 @@
     "devLogContextJsonLabel": "הקשר JSON",
     "devLogCopyJson": "העתק JSON",
     "devLogRawEventLabel": "אירוע גולמי",
-    "devLogCopyRawEventJson": "העתק JSON של אירוע גולמי"
+    "devLogCopyRawEventJson": "העתק JSON של אירוע גולמי",
+    "requestChance": "סיכוי של {{match}}% שזה הקובץ שביקשת",
+    "requestClear": "נקה את מה שאתה מחפש",
+    "requestLabel": "מה אתה מחפש?",
+    "requestPlaceholder": "מה אתה מחפש? (אופציונלי)",
+    "requestStop": "עצור",
+    "requestSwitch": "תאר את הקובץ הרצוי (ניסיוני)",
+    "requestSwitchFailed": "לא ניתן לשמור את ההגדרה: {{error}}",
+    "requestTitle": "לדוגמה: גרסה ניידת ל-Windows. לאחר מכן ״חקור״ בודק כמה דפים ומדרג כל קובץ.",
+    "why_chip_match": "סוג מעבד מתאים",
+    "why_chip_other": "סוג מעבד שונה",
+    "why_excluded_word": "מכיל משהו ששללת",
+    "why_form_match": "סוג חבילה מתאים",
+    "why_form_other": "סוג חבילה שונה",
+    "why_name_match": "השם תואם",
+    "why_newest_version": "הגרסה החדשה ביותר כאן",
+    "why_older_version": "גרסה ישנה יותר",
+    "why_same_site": "באותו אתר",
+    "why_system_match": "מערכת הפעלה מתאימה",
+    "why_system_other": "מערכת הפעלה שונה",
+    "why_test_version": "גרסת ניסיון",
+    "why_version_match": "הגרסה שביקשת",
+    "why_version_other": "גרסה שונה"
   },
   "routesExt": {
+    "clickPicture": "לחצו על המקום בתמונה שהאתר מבקש.",
+    "clickPictureAgain": "האתר לא קיבל את הלחיצה ומבקש שוב.",
+    "clickPictureChanged": "התמונה השתנתה לפני שהלחיצה הגיעה, ולכן לא נעשה בה שימוש. זו התמונה החדשה.",
     "otherWireGuard": "WireGuard אחר",
     "confLooksGood": "נראה תקין · {{endpoint}}",
     "providerSetupPage": "דף ההגדרה של {{name}}",
@@ -1619,6 +1722,7 @@
     "inUseLower": "בשימוש",
     "connectTo": "התחבר אל {{name}}",
     "disconnectTitle": "חזור לחיבור שלך",
+    "useDirect": "השתמש בחיבור ישיר",
     "disconnect": "התנתק",
     "nextBestTitle": "המנוע בוחר את החיבור התקין הבא",
     "nextBest": "הטוב ביותר הבא",
@@ -1642,8 +1746,8 @@
     "autoSwitchOnQuotaHint": "העבר הורדה לחיבור אחר כאשר מגיעים למגבלת השרת",
     "autoSwitchOnQuotaHeaderTitle": "כאשר מגיעים למגבלת ההורדה של שרת, העבר את ההורדה לחיבור אחר",
     "includeProxies": "כלול שרתי פרוקסי",
-    "allowDirectFallback": "אפשר חזרה לחיבור ישיר",
-    "allowDirectFallbackHint": "כיבוי שומר על ה-IP האמיתי שלך מוסתר",
+    "allowDirectFallback": "המשך אם ה-VPN כבוי",
+    "allowDirectFallbackHint": "כבוי: ההורדות ממתינות ל-VPN",
     "proxyCountOne": "פרוקסי {{count}}",
     "proxyCountOther": "{{count}} שרתי פרוקסי",
     "checkManyNow": "בדוק {{count}} כעת",
@@ -1819,8 +1923,8 @@
     "autoSwitchQuotaLabel": "החלף VPN / פרוקסי אוטומטית במכסת שרת",
     "autoSwitchQuotaDesc": "״הגעת למגבלה היומית״, ״המתן שעתיים״ וכדומה. ההורדה עוברת לחיבור התקין הבא וממשיכה.",
     "includeProxiesWhenSwitching": "כלול שרתי פרוקסי בהחלפה",
-    "allowDirectFallbackLabel": "אפשר חזרה לחיבור ישיר",
-    "allowDirectFallbackDesc": "כבה כדי לשמור על ה-IP האמיתי שלך מוסתר: הורדות ימתינו ל-VPN או לפרוקסי במקום להשתמש בחיבור שלך.",
+    "allowDirectFallbackLabel": "המשך דרך החיבור הרגיל שלך כשה-VPN כבוי",
+    "allowDirectFallbackDesc": "כבה כדי לשמור על ה-IP האמיתי שלך מוסתר: ההורדות מושהות עד שה-VPN חוזר, והחלפה אוטומטית לעולם לא בוחרת בחיבור ישיר.",
     "newDownloads": "הורדות חדשות",
     "connectionForNewDownloads": "חיבור להורדות חדשות",
     "connectionForNewDownloadsDesc": "מוגדר גם מכל מיקום או פרוקסי באמצעות ״השתמש להורדות״.",
@@ -1916,5 +2020,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "רשימת ההורדות שלך נפגמה. MossDL שחזר את כל מה שעדיין היה ניתן לקריאה ושמר את הקובץ הפגום.",
+    "vpnOffUsingDirect": "{{vpn}} כבוי, ולכן ההורדות משתמשות בחיבור הרגיל שלך"
   }
 }

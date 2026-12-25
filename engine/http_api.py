@@ -9,6 +9,7 @@ from .service import (EngineService, _redact_diagnostic, authenticate_headless_t
                       headless_required_scope, pre_dispatch)
 
 
+MAX_BODY_BYTES = 4 * 1024 * 1024
 _CAPTURE_METHOD_SCOPES = {
     "browser_capture_batch": "read",
     "capture_batch": "read",
@@ -43,6 +44,8 @@ def create_http_server(data_dir: str, host: str = "127.0.0.1", port: int = 8787,
     svc = service or EngineService(data_dir)
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 30  # A client that stops sending must not hold a thread forever.
+
         def _auth_context(self, request_payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
             value = self.headers.get("Authorization", "")
             if value.startswith("Bearer "):
@@ -81,7 +84,14 @@ def create_http_server(data_dir: str, host: str = "127.0.0.1", port: int = 8787,
             if self.path != "/rpc":
                 self._write(404, {"error": "not found"})
                 return
-            length = min(int(self.headers.get("Content-Length", "0")), 4 * 1024 * 1024)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if not 0 <= length <= MAX_BODY_BYTES:
+                self.close_connection = True
+                self._write(413 if length > 0 else 400, {"error": "bad Content-Length"})
+                return
             raw = self.rfile.read(length).decode("utf-8")
             try:
                 request = json.loads(raw) if raw else {}

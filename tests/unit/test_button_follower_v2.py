@@ -905,7 +905,7 @@ class TestHardenedFollowerFlows(unittest.TestCase):
         self.assertIsNone(res.error)
         self.assertTrue(any("[FOLLOW_POPUNDER_RETRY]" in m for m in telemetry_events))
 
-    def test_popunder_blocked_never_retries_more_than_once(self) -> None:
+    def test_a_button_that_only_opens_adverts_is_given_up(self) -> None:
         ctx = _MockContext()
         blocker = _FakeBlocker({"https://pop.evil.test/ad"})
         clicks = {"n": 0}
@@ -920,9 +920,9 @@ class TestHardenedFollowerFlows(unittest.TestCase):
         with patch("engine.browser_solver.list_verdicts", return_value=AsyncMock(return_value=False)):
             res = asyncio.run(follow(page, url, blocker=blocker, button_hint={"tag": "button", "text": btn["text"]}))
 
-        self.assertEqual(clicks["n"], 2)
+        self.assertEqual(clicks["n"], 1 + button_follower.MAX_ADVERT_REPRESSES)
         self.assertIsNone(res.direct_url)
-        self.assertIn("loop detected", res.error or "")
+        self.assertIn("only opened adverts", res.error or "")
 
     def test_hint_matching_handles_whitespace_badges_truncation_and_unique_class(self) -> None:
         hint = {"tag": "button", "classes": ["file-download-btnn"], "text": "Direct Download"}

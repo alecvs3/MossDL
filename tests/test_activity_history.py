@@ -117,12 +117,23 @@ class TestServiceActivityRpcs(unittest.TestCase):
         self.assertEqual(self.service.dispatch("shortlink_history"), [])
         self.assertEqual(self.service.dispatch("task_activity_counts", {"ids": []}), {})
 
-    def test_banner_and_auto_solve_settings_are_accepted(self):
-        result = self.service.dispatch("ui_settings_update", {"settings": {
-            "captcha": {"captchaAutoSolve": True, "captchaShowAutoBanner": False}}})
+    def test_auto_solve_setting_is_accepted(self):
+        result = self.service.dispatch("ui_settings_update", {"settings": {"captcha": {"captchaAutoSolve": True}}})
         self.assertTrue(result["settings"]["captcha"]["captchaAutoSolve"])
-        self.assertFalse(result["settings"]["captcha"]["captchaShowAutoBanner"])
         self.assertTrue(self.service._captcha_auto_solve_enabled())
+
+    def test_settings_that_still_have_the_removed_banner_key_load(self):
+        old = {"captcha": {"captchaAutoSolve": True, "captchaShowAutoBanner": False}}
+        self.service.store.set_setting("ui_settings", old)
+        self.service._invalidate_ui_settings_cache()
+        self.assertTrue(self.service.dispatch("ui_settings_get", {})["captcha"]["captchaAutoSolve"])
+        self.service.dispatch("ui_settings_update", {"settings": {"captcha": {"captchaAutoSolve": False}}})
+
+        bundle = {"format": "mossdl-settings", "version": 1, "settings": old}
+        preview = self.service.dispatch("settings_import_preview", {"bundle": bundle})
+        self.assertEqual([d["key"] for d in preview["diffs"]], ["captchaAutoSolve"])
+        applied = self.service.dispatch("settings_import_apply", {"bundle": bundle})
+        self.assertTrue(applied["settings"]["captcha"]["captchaAutoSolve"])
 
     def test_manual_required_auto_solves_once_only_when_enabled(self):
         calls: list[tuple[str, dict]] = []

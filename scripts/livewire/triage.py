@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -51,17 +52,21 @@ def load_triage_state(logs_dir: Path) -> dict[str, Any]:
         return {"bundles": {}}
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-        if isinstance(data, dict) and isinstance(data.get("bundles"), dict):
-            return data
-    except Exception:
-        pass
-    return {"bundles": {}}
+    except json.JSONDecodeError as exc:
+        # Treating this as empty would overwrite every recorded status on the next save.
+        raise SystemExit(f"Triage state is unreadable, nothing was changed: {path} ({exc})") from exc
+    if not (isinstance(data, dict) and isinstance(data.get("bundles"), dict)):
+        raise SystemExit(f"Triage state has an unexpected shape, nothing was changed: {path}")
+    return data
 
 
 def save_triage_state(logs_dir: Path, state: dict[str, Any]) -> None:
     path = _state_path(logs_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    # Replace in one step so another agent never reads a half-written file.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def sync_bundles(logs_dir: Path) -> list[dict[str, Any]]:
@@ -167,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     p_set.add_argument("--agent", help="Assigned subagent conversationId or role.")
     p_set.add_argument("--resolution", help="Short summary or commit hash.")
 
+    p_set.add_argument("--unproven", metavar="WHY", help="Mark fixed without a passing case, e.g. a layout fix.")
+
     p_insp = sub.add_parser("inspect", help="Dump bundle + ±15s merged shell/engine logs.")
     p_insp.add_argument("bundle_id")
     p_insp.add_argument("--window", type=float, default=15.0)
@@ -185,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
             st = str(i.get("status") or "pending").upper().ljust(10)
             dom = str(i.get("domain") or "engine").ljust(16)
             res = f" -> {i['resolution']}" if i.get("resolution") else ""
+            res += f" [{i['proof']}]" if i.get("proof") else ""
             print(f"{st} [{dom}] {i['bundle_id']} | {i.get('note')!r}{res}")
         return 0
 
@@ -195,6 +203,17 @@ def main(argv: list[str] | None = None) -> int:
         if stem not in state["bundles"]:
             print(f"Unknown bundle_id: {stem}", file=sys.stderr)
             return 1
+        if args.status == "fixed":
+            from livewire.prove import proof_of
+
+            proven, detail = proof_of(stem)
+            if not proven and not args.unproven:
+                print(f"Not marked fixed: {detail}.\nAdd a case and run scripts/livewire/prove.py (record, check, before), "
+                      "or pass --unproven with the reason a replay cannot show it.", file=sys.stderr)
+                return 1
+            state["bundles"][stem]["proof"] = detail if proven else f"unproven: {args.unproven}"
+        else:
+            state["bundles"][stem].pop("proof", None)
         state["bundles"][stem]["status"] = args.status
         if args.agent is not None:
             state["bundles"][stem]["agent"] = args.agent

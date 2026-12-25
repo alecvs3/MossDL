@@ -9,7 +9,10 @@ import re
 import urllib.parse
 from dataclasses import dataclass
 from email.message import Message
-from typing import Any
+from typing import Any, Iterable
+
+from . import file_types
+from .content_disposition import filename_from_disposition
 
 
 # ---------------------------------------------------------------------------
@@ -36,13 +39,8 @@ _WEB_SCRIPT_EXTENSIONS = frozenset({
     "php", "asp", "aspx", "jsp", "cgi", "cfm",
 })
 
-_MEDIA_EXTENSIONS = frozenset({
-    "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",
-    "mp3", "flac", "aac", "wav", "ogg", "m4a",
-    "rar", "7z", "zip", "tar", "gz", "iso", "bin",
-    "exe", "msi", "dmg", "apk",
-    "pdf", "epub", "cbz", "cbr",
-})
+# Any suffix the shared table knows; "bin" has no category but is still a file's.
+_MEDIA_EXTENSIONS = frozenset(file_types.EXTENSIONS) | {"bin"}
 
 _RE_HEX_HASH = re.compile(r'^[0-9a-f]{16,}$', re.I)
 _RE_UUID = re.compile(
@@ -83,18 +81,9 @@ def extract_header_candidates(headers: dict[str, str] | Message, url: str = "") 
         disposition = headers.get("Content-Disposition") or ""
 
     candidates: list[TitleCandidate] = []
-    # RFC 5987 encoded form: filename*=UTF-8''...
-    m = re.search(r"filename\*=(?:UTF-8'')?([^;]+)", disposition, re.I)
-    if m:
-        name = urllib.parse.unquote(m.group(1).strip().strip('"'))
-        if name:
-            candidates.append(TitleCandidate(name, "header"))
-    # Plain form: filename="..."
-    m = re.search(r'filename=["\']?([^"\';\r\n]+)["\']?', disposition, re.I)
-    if m:
-        name = m.group(1).strip().strip('"\'')
-        if name:
-            candidates.append(TitleCandidate(name, "header"))
+    name = filename_from_disposition(disposition)
+    if name:
+        candidates.append(TitleCandidate(name, "header"))
     # Fallback: leaf of URL path
     if not candidates and url:
         leaf = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1].split("?")[0])
@@ -298,6 +287,106 @@ def best_package_title(part_names: list[str], provider_title: str = "") -> str:
     title = re.sub(r'[-]{2,}', ' ', title)
     title = re.sub(r'\s+', ' ', title).strip(" -_")
     return title or "Package"
+
+
+def server_name_is_better(current: str, resolved: str, url: str) -> bool:
+    """Whether the server's file name should replace a name only guessed from the link.
+
+    Intake names a task after its link (get.php, file.bin) before the server is
+    asked. A name the person or a page gave differs from that guess and is kept.
+    """
+    if not resolved or resolved == current or current != best_title(extract_url_candidates(url)):
+        return False
+    known = {name: file_types.name_category(file_types.clean_name(name)) for name in (current, resolved)}
+    if known[resolved] is None and known[current] is not None:
+        return False
+    # A name in the link's query (?title=Holiday) was put there on purpose.
+    return current in {c.text for c in extract_url_candidates(url) if c.source == "url_path"} or not known[current]
+
+
+# A file name's ending that must survive a rename, or a split archive no longer unpacks: ".part1.rar", ".7z.001", ".r00".
+_RE_ENDING = re.compile(r"^(?P<stem>.+?)(?P<ending>(?:[._-]part\d+)?(?:\.(?:tar|7z|zip|rar))?\.[a-z0-9]{1,8})$", re.I)
+
+
+def is_random_name(name: str) -> bool:
+    """Whether a host's name is only a generated id. Kept strict: a short code, a version or a date is a name.
+
+    src/lib/randomName.ts holds the same rule; tests/random_name_cases.json keeps the two alike.
+    """
+    parted = _RE_ENDING.match(name.strip())
+    stem = parted["stem"] if parted else name.strip()
+    if _RE_UUID.match(stem):
+        return True
+    if re.fullmatch(r"[0-9a-f]{16,}", stem, re.I):
+        return bool(re.search(r"\d", stem) and re.search(r"[a-f]", stem, re.I))
+    switches = len(re.findall(r"[A-Za-z](?=\d)|\d(?=[A-Za-z])", stem))
+    return bool(re.fullmatch(r"[A-Za-z0-9]{20,}", stem) and re.search(r"[a-z]", stem) and re.search(r"[A-Z]", stem) and switches >= 8)
+
+
+def readable_name(release: str, name: str) -> str:
+    """The release's name with the file's own ending when the host only gave an id, else the host's name."""
+    parted = _RE_ENDING.match(name.strip())
+    return f"{release}{parted['ending']}" if release and parted and is_random_name(name) else name
+
+
+def rename_item(item: Any, name: str, saved_folder: str = "") -> None:
+    """Give a resolved file the task's name.
+
+    Some plugins put the file's name in `relative_path` too. Left there, the file landed in a folder called
+    "Star-Kart.rar". A task already saving into such a folder keeps it, so its partial file is still found.
+    """
+    parts = re.split(r"[\\/]", item.relative_path or "")
+    if parts[-1] and parts[-1] == item.display_name and re.split(r"[\\/]", saved_folder)[-1] != parts[-1]:
+        item.relative_path = "/".join([*parts[:-1], name])
+    item.display_name = name
+
+
+# Words a button is made of. What is left after them says what the button is for.
+_BUTTON_WORDS = _GENERIC_WORDS | frozenset({
+    "direct", "link", "links", "mirror", "server", "host", "hoster", "button", "click", "here", "now", "via", "from", "on",
+    "free", "fast", "slow", "premium", "alternative", "alt", "option", "backup", "torrentless", "the", "this", "to", "your",
+})
+
+
+_RE_SITE_ADDRESS = re.compile(r"^(?:[a-z0-9-]+\.)+(?:com|net|org|to|io|cc|me|co|ru|info|xyz|site|download)$")
+
+
+def only_names_the_host(text: str, url: str, known_hosts: Iterable[str] = ()) -> bool:
+    """Whether a link's text is just a button's words or a host's name: "Direct link", "Mirror 1", "ViKiNG", "BuzzHeavier"."""
+    text = " ".join(t for t in text.lower().split() if not _RE_SITE_ADDRESS.match(t))
+    words = [w for w in re.findall(r"[^\W_]+", text) if w not in _BUTTON_WORDS and not w.isdigit()]
+    left = "".join(words)
+    if not left:
+        return True
+    own = (urllib.parse.urlsplit(url).hostname or "").lower().removeprefix("www.")
+    labels = {re.sub(r"[^a-z0-9]", "", h.removeprefix("www.").split(".")[0]) for h in (own, *known_hosts)}
+    whole = re.sub(r"[^a-z0-9]", "", own)
+    return left in labels or left == whole or (len(left) >= 5 and re.sub(r"[^a-z0-9]", "", own.split(".")[0]).startswith(left))
+
+
+def is_real_name(name: str, url: str) -> bool:
+    """Whether a reported name says what the file is, rather than repeating an id or a stock word."""
+    name = (name or "").strip()
+    stem = _stem(name)
+    if not name or "://" in name or stem.lower() in _GENERIC_WORDS | _CDN_VARIANT_WORDS:
+        return False
+    if _RE_PURE_DIGITS.match(stem) or _RE_HEX_HASH.match(stem) or is_random_name(name):
+        return False
+    parts = urllib.parse.urlsplit(url)
+    ids = [urllib.parse.unquote(p) for p in parts.path.split("/") if p]
+    ids += [v for values in urllib.parse.parse_qs(parts.query).values() for v in values]
+    # A plugin that finds no name makes one from the link's id: "viking_Qw7ErTy2Zx", "google-drive-1AbC".
+    made_up = any(re.fullmatch(r"(?:[a-z0-9]+[-_]){1,2}" + re.escape(i), stem, re.I) for i in ids if len(i) > 3)
+    known = file_types.name_category(file_types.clean_name(name)) or file_types.is_uncategorized(name)
+    return not made_up and (bool(known) or (name not in ids and not only_names_the_host(name, url)))
+
+
+def name_beats_link_text(resolved: str, url: str, name_source: str) -> bool:
+    """A name a plugin or server reports replaces a link's or button's text, but never one a person typed.
+
+    Callers that pass link text say so with `name_source` "link". Tasks without it keep their name.
+    """
+    return name_source == "link" and is_real_name(resolved, url)
 
 
 def name_from_items(items: list[Any]) -> str:

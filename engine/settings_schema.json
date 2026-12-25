@@ -19,9 +19,12 @@
       "tutorialCompleted": { "type": "boolean", "default": false },
       "lastSeenTourVersion": { "type": "string", "default": "" },
       "autoExtractArchives": { "type": "boolean", "default": true },
+      "extractPath": { "type": "string", "default": "" },
+      "directUnpackMode": { "type": "string", "default": "auto", "enum": ["auto", "always", "never"] },
       "packageSubfolder": { "type": "boolean", "default": true },
       "deleteArchivesAfterExtract": { "type": "boolean", "default": true },
       "autoTrySitePasswords": { "type": "boolean", "default": false },
+      "exploreRequest": { "type": "boolean", "default": false },
       "hostControl": { "type": "string", "default": "rust", "enum": ["python", "shadow", "rust"] }
     },
     "media": {
@@ -33,6 +36,7 @@
       "mediaSubtitles": { "type": "string", "default": "off" },
       "mediaSubtitleLang": { "type": "string", "default": "en" },
       "mediaEmbedMetadata": { "type": "boolean", "default": true },
+      "mediaSkipSponsors": { "type": "boolean", "default": false },
       "mediaPlaylist": { "type": "string", "default": "single" },
       "mediaFfmpegPath": { "type": "string", "default": "" },
       "mediaCookiesBrowser": { "type": "string", "default": "" }
@@ -80,7 +84,6 @@
       "captchaFlare": { "type": "boolean", "default": false, "capability": "captcha" },
       "captchaFlareEndpoint": { "type": "string", "default": "http://127.0.0.1:8191", "capability": "captcha" },
       "captchaAutoOpenManual": { "type": "boolean", "default": false, "capability": "captcha" },
-      "captchaShowAutoBanner": { "type": "boolean", "default": true, "capability": "captcha" },
       "captchaAutoSolve": { "type": "boolean", "default": false, "capability": "captcha" },
       "captchaAutoSolveExplore": { "type": "boolean", "default": true, "capability": "captcha" }
     },

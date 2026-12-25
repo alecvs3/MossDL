@@ -290,17 +290,36 @@ function PackageGroup({ pkg, children, statusSummary, columns, selectedIds, onSe
                 <Icon d={open ? ic.chevronDown : ic.chevronRight} size={12} />
               </button>
             ),
-            name: (
-              <span className="flex items-center gap-2 min-w-0">
-                <KindTile category="archives" size={20} />
-                <span className="px-1.5 rounded shrink-0" style={{ fontSize: "9px", fontWeight: 700, background: "rgba(192,132,252,0.15)", color: "#d8b4fe" }}>
-                  {t("exploreExt.historyPartsBadge", { count: pkg.items.length })}
+            name: (() => {
+              const isCol = pkg.kind === "collection";
+              const iconCategory = !isCol
+                ? "archives"
+                : pkg.subtype === "album"
+                ? "music"
+                : pkg.subtype === "series" || pkg.subtype === "playlist"
+                ? "videos"
+                : pkg.subtype === "gallery"
+                ? "pictures"
+                : pkg.items.find((i) => i.category && i.category !== "other")?.category || "other";
+              const badge = isCol
+                ? pkg.subtype === "album"
+                  ? t("shellExt.tracksCountBadge", { count: pkg.items.length, defaultValue: "{{count}} Tracks" })
+                  : pkg.subtype === "series"
+                  ? t("shellExt.episodesCountBadge", { count: pkg.items.length, defaultValue: "{{count}} Episodes" })
+                  : t("shellExt.itemsCountBadge", { count: pkg.items.length, defaultValue: "{{count}} Items" })
+                : t("exploreExt.historyPartsBadge", { count: pkg.items.length });
+              return (
+                <span className="flex items-center gap-2 min-w-0">
+                  <KindTile category={iconCategory} size={20} />
+                  <span className="px-1.5 rounded shrink-0" style={{ fontSize: "9px", fontWeight: 700, background: "rgba(192,132,252,0.15)", color: "#d8b4fe" }}>
+                    {badge}
+                  </span>
+                  <span className="truncate" style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1.25 }} title={pkg.name}>
+                    {pkg.name}
+                  </span>
                 </span>
-                <span className="truncate" style={{ fontSize: "12px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1.25 }} title={pkg.name}>
-                  {pkg.name}
-                </span>
-              </span>
-            ),
+              );
+            })(),
             activity: <span className="whitespace-nowrap truncate" style={{ fontSize: "9.5px", color: "var(--ink-45)", fontVariantNumeric: "tabular-nums" }}>{statusSummary}</span>,
             size: (
               <span className="whitespace-nowrap truncate" style={{ fontSize: "9.5px", color: "var(--ink-45)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>{fmtBytes(totalSize)}</span>

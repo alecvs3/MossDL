@@ -8,6 +8,7 @@
   },
   "display_name": "Dailymotion",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },

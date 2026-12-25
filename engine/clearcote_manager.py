@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
 import logging
@@ -20,7 +19,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .node_driver_manager import default_solver_root, ensure_env_node_path, ensure_node_driver, get_fresh_sandbox_root
-from .remote_zip import RangeNotSupportedError, _safe_extract_path, extract_remote_zip_filtered, write_zip_member
+from .component_download import download_verified
+from .remote_zip import _safe_extract_path, write_zip_member
 from .telemetry import telemetry_bus
 
 logger = logging.getLogger(__name__)
@@ -57,14 +57,16 @@ def get_system_chrome_candidates() -> list[str]:
 
 
 def is_clearcote_stripped_member(member_path: str) -> bool:
-    """Return True if a Clearcote archive member should be omitted (non-en locales, debug DLLs)."""
+    """Return True if a Clearcote archive member should be omitted (non-en locales, debug DLLs, unused binaries)."""
     fn = member_path.replace("\\", "/")
+    base = fn.split("/")[-1].lower()
     if "locales/" in fn:
-        base = fn.split("/")[-1].lower()
         if base and base != "en-us.pak":
             return True
     lower = fn.lower()
     if "vklayer_khronos_validation" in lower or "vkicd_mock_icd" in lower:
+        return True
+    if base in ("clearcote_lab.exe", "clearcote_lab"):
         return True
     return False
 
@@ -313,7 +315,6 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
     data = json.loads(route_http.urlopen(req, timeout=15).read())
     asset_url = None
     asset_name = None
-    asset_size = 0
     asset_digest = ""
     arch = platform.machine().lower()
     if sys.platform == "win32":
@@ -339,75 +340,29 @@ def install_clearcote(progress_callback: Optional[Callable[[int, str], None]] = 
         if any(tok in name for tok in platform_tokens) and name.endswith(".zip"):
             asset_url = a["browser_download_url"]
             asset_name = a["name"]
-            asset_size = a["size"]
-            # GitHub publishes "sha256:<hex>" for release assets; verified below when present.
+            # GitHub publishes "sha256:<hex>" for release assets.
             asset_digest = str(a.get("digest") or "")
             break
 
     if not asset_url:
         raise RuntimeError(f"No {platform_label} release asset found in latest Clearcote release")
 
-    used_range = False
+    # The whole file is fetched even though part of it is not kept: the published
+    # checksum covers the whole file, and this is a program that we go on to run.
+    algorithm, _, expected = asset_digest.partition(":")
+    if algorithm != "sha256" or not expected:
+        raise RuntimeError(f"GitHub published no checksum for {asset_name}, so it was not downloaded")
+    temp_zip = target_dir / "download.tmp.zip"
     try:
-        _notify(12, f"Inspecting {asset_name} index via HTTP Range (skipping non-en locales)...")
-        summary = extract_remote_zip_filtered(
-            asset_url,
-            target_dir,
-            is_clearcote_stripped_member,
-            progress_callback=_notify,
-            timeout=45.0,
-        )
-        used_range = True
-        fetched_mb = summary["bytes_fetched"] / (1024 * 1024)
-        total_mb = summary["total_archive_bytes"] / (1024 * 1024)
-        telemetry_bus.record(
-            level="INFO",
-            subsystem="engine:clearcote_manager",
-            message=(
-                f"[CLEARCOTE_INSTALL] Partial-ZIP complete: fetched {fetched_mb:.1f} MB of {total_mb:.1f} MB "
-                f"({summary['extracted']} kept, {summary['skipped']} skipped in {summary['requests']} range requests)"
-            ),
-            context=summary,
-            tier="engine",
-        )
-    except RangeNotSupportedError as exc:
-        telemetry_bus.record(
-            level="INFO",
-            subsystem="engine:clearcote_manager",
-            message=f"[CLEARCOTE_INSTALL] Origin does not support Range requests ({exc}); falling back to full download",
-            tier="engine",
-        )
-
-    if not used_range:
-        temp_zip = target_dir / "download.tmp.zip"
-        _notify(15, f"Downloading {asset_name}...")
-
-        req_dl = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
-        with route_http.urlopen(req_dl, timeout=30) as resp, open(temp_zip, "wb") as out:
-            total = int(resp.headers.get("Content-Length", asset_size)) or asset_size
-            dl = 0
-            sha256 = hashlib.sha256()
-            while True:
-                chunk = resp.read(1024 * 1024)
-                if not chunk:
-                    break
-                out.write(chunk)
-                sha256.update(chunk)
-                dl += len(chunk)
-                pct = 15 + int((dl / total) * 65)
-                _notify(pct, f"Downloading: {dl / (1024*1024):.1f} / {total / (1024*1024):.1f} MB")
-
-        if asset_digest.startswith("sha256:") and sha256.hexdigest() != asset_digest.split(":", 1)[1].lower():
-            temp_zip.unlink(missing_ok=True)
-            raise RuntimeError(f"{asset_name} does not match the checksum GitHub published for it")
-        _notify(82, "Unpacking and stripping non-en locales and debug DLLs...")
+        download_verified(asset_url, temp_zip, expected, _notify, label=asset_name)
+        _notify(87, "Unpacking and stripping non-en locales and debug DLLs...")
         with zipfile.ZipFile(temp_zip, "r") as zf:
             for member in zf.infolist():
                 if member.is_dir() or is_clearcote_stripped_member(member.filename):
                     continue
                 dest = _safe_extract_path(target_dir, member.filename)
                 write_zip_member(dest, member, zf.read(member))
-
+    finally:
         temp_zip.unlink(missing_ok=True)
     _VERIFIED_EXE_CACHE.clear()
     if not ensure_env_node_path():

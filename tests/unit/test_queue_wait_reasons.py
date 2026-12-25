@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from engine.models import DownloadTask
 from engine.service import EngineService
 
 
@@ -43,6 +46,23 @@ class QueueWaitReasonTests(unittest.TestCase):
         })
         payload = _wait_for(self.service, task["id"], "scheduled")
         self.assertAlmostEqual(payload["queue_wait"]["until"], start_at, delta=1.0)
+
+    def test_a_free_limit_is_named_and_the_download_starts_when_it_ends(self) -> None:
+        started = threading.Event()
+
+        async def enqueue(*_args, **_kwargs):
+            started.set()
+
+        until = time.time() + 3
+        with patch.object(self.service, "_enqueue_task", enqueue):
+            task = DownloadTask("https://example.test/d.bin", self._tmp.name, scheduled_at=until,
+                                user_challenge={"free_limit_until": until})
+            self.service.store.save(task)
+            self.service._wake_pump()
+            _wait_for(self.service, task.id, "free_limit", timeout=2.5)
+            self.assertFalse(started.is_set())
+            self.assertTrue(started.wait(15), "the download never started after the limit ended")
+        self.assertGreaterEqual(time.time(), until)
 
     def test_reason_bumps_the_tasks_revision(self) -> None:
         before = self.service.dispatch("ui_snapshot", {"sections": ["tasks"]})["section_revisions"]["tasks"]

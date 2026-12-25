@@ -5,6 +5,8 @@ import React, { useEffect, useState } from "react";
 
 export interface ToastOptions {
   action?: { label: string; run: () => void };
+  /** A second choice beside the action. */
+  also?: { label: string; run: () => void };
   tone?: "ok" | "danger";
   /** ms; actions stay a little longer so there is time to reach them. */
   duration?: number;
@@ -51,19 +53,20 @@ export function ToastHost() {
       {items.map((item) => (
         <div key={item.id} className={`toast${item.tone ? ` ${item.tone}` : ""}${item.leaving ? " leaving" : ""}`}>
           <span>{item.message}</span>
-          {item.action && (
+          {[item.action, item.also].map((action) => action && (
             <button
+              key={action.label}
               type="button"
               className="toast-action"
               onClick={() => {
                 acted.add(item.id);
-                item.action!.run();
+                action.run();
                 setItems((current) => current.filter((t) => t.id !== item.id));
               }}
             >
-              {item.action.label}
+              {action.label}
             </button>
-          )}
+          ))}
         </div>
       ))}
     </div>

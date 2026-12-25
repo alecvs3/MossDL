@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { DownloadWithHistory } from "../types";
 import { BYTES_PER_MB, isGenuinelyDownloading } from "../types";
 import { formatBytes, formatSpeed } from "../../lib/format";
+import { isSolving, isWaitingForUser } from "../../lib/stopReason";
 import { Icon, ic } from "../icons";
 
 export function DownloadsStatusBar({ downloads, selectedCount }: { downloads: DownloadWithHistory[]; selectedCount: number }) {
@@ -15,7 +16,9 @@ export function DownloadsStatusBar({ downloads, selectedCount }: { downloads: Do
   const parts: [number, string, string?][] = [
     [active.length, t("downloads.status.downloading").toLowerCase(), "active"],
     [count((d) => d.status === "queued"), t("downloads.status.queued").toLowerCase()],
-    [count((d) => d.status === "paused" || d.status === "needs_user"), t("downloads.status.paused").toLowerCase()],
+    [count(isSolving), t("downloads.status.resolving").toLowerCase()],
+    [count(isWaitingForUser), t("downloads.status.needsYou").toLowerCase()],
+    [count((d) => d.status === "paused"), t("downloads.status.paused").toLowerCase()],
     [count((d) => d.status === "completed"), t("downloads.status.completed").toLowerCase()],
     [count((d) => d.status === "error"), t("downloads.status.failed").toLowerCase(), "bad"],
   ];

@@ -59,6 +59,83 @@ _CONTENT_MEDIA_HOSTS = ("i.redd.it", "preview.redd.it", "i.imgur.com", "pbs.twim
 _EMBEDDED_HTTP_URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+", re.I)
 
 
+_VOID_HREF_PREFIXES = ("javascript:", "data:", "vbscript:", "#", "void(0)")
+_VOID_DOWNLOAD_CTA_RE = re.compile(
+    r"^(?:"
+    r"(?:start|free|direct|regular|slow|fast|mirror)\s+download(?:\s+(?:now|here|file|link))?|"
+    r"download(?:\s+(?:now|here|file|link|patch|rom|mod|pack|installer|latest(?:\s+version)?|"
+    r"from\s+[\w .+-]{1,32}|server\s*\d+|for\s+[\w .+-]{1,24}|"
+    r"\[[^\]]{1,48}\]|\([^)]{1,36}\)|"
+    r"\d+(?:[.,]\d+)?\s*(?:[kKmMgGtT]i?[bB]|bytes)))?|"
+    r"get\s+(?:file|link|download)|"
+    r"(?:create|generate)\s+(?:download\s+)?link|"
+    r"(?:download\s+)?mirror\s*#?\d{1,3}|"
+    r"(?:telecharger|télécharger|descargar|herunterladen|baixar|scarica|scaricare|pobierz|indir|"
+    r"скачать|загрузить|завантажити|下载|下載|ダウンロード|다운로드|تحميل)(?:\s+[\w .+-]{1,32})?"
+    r")$",
+    re.I,
+)
+_STD_ANCHOR_ATTRS = frozenset({
+    "href", "id", "class", "style", "title", "target", "rel",
+    "role", "tabindex", "name", "lang", "dir", "draggable", "hidden",
+})
+
+
+def is_void_href(raw_href: str) -> bool:
+    """True when an anchor href is empty or a non-navigable placeholder (javascript:, #, etc.)."""
+    low = (raw_href or "").strip().lower()
+    return not low or low.startswith(_VOID_HREF_PREFIXES)
+
+
+def is_js_placeholder_href(raw_href: str) -> bool:
+    """True for JS-driven placeholder hrefs ('', '#', '#!', '#0', 'javascript:...', 'void(0)'),
+    excluding named in-page scroll anchors like '#downloads'."""
+    low = (raw_href or "").strip().lower()
+    return (
+        not low
+        or low in ("#", "#!", "#0")
+        or low.startswith(("javascript:", "void(0)"))
+    )
+
+
+def is_interactive_void_anchor(
+    *,
+    text: str,
+    attrs: dict[str, str],
+    element_id: str = "",
+    classes: list[str] | None = None,
+    dom_region: str = "",
+    raw_href: str = "",
+) -> bool:
+    """Single source of truth for whether a void/JS-driven `<a>` is a clickable control."""
+    label = " ".join((text or "").split()).strip()
+    if not label:
+        return False
+    cls_list = classes or []
+    has_custom_payload_attr = any(
+        k not in _STD_ANCHOR_ATTRS and not k.startswith("aria-") and str(v or "").strip()
+        for k, v in attrs.items()
+    )
+    if (
+        "data-host" in attrs
+        or "data-sealed-link" in attrs
+        or "aria-controls" in attrs
+        or "onclick" in attrs
+        or str(attrs.get("target", "")).strip().lower() == "_blank"
+        or str(attrs.get("role", "")).strip().lower() == "button"
+        or (is_js_placeholder_href(raw_href) and any("download" in c.lower() or "mirror" in c.lower() for c in cls_list))
+        or (bool(element_id) and has_custom_payload_attr)
+    ):
+        return True
+    # JS-bound download/mirror CTAs (addEventListener / jQuery / SPA handlers) outside site nav chrome,
+    # only for true JS placeholder hrefs (never named in-page scroll links like href="#downloads").
+    return (
+        is_js_placeholder_href(raw_href)
+        and (dom_region or "").lower() not in ("nav", "header", "footer")
+        and bool(_VOID_DOWNLOAD_CTA_RE.fullmatch(label))
+    )
+
+
 def _extract_embedded_http_url(raw: str) -> str:
     m = _EMBEDDED_HTTP_URL_RE.search(raw or "")
     return m.group(0).rstrip(".,;:") if m else ""
@@ -374,7 +451,7 @@ class DomCleaner(HTMLParser):
         elif tag_lower not in ("body", "html"):
             cls_tokens = [c.lower() for c in classes]
             has_chrome_class = any(
-                c in ("sidebar", "left-sidebar", "right-sidebar", "widget-area", "site-footer", "site-header", "related-posts", "comments-area", "comment-list")
+                c in ("sidebar", "left-sidebar", "right-sidebar", "widget-area", "site-footer", "site-header", "related-posts", "comments-area", "comment-list", "message-user", "message-userdetails", "message-cell--user", "author-box", "post-author", "message-signature")
                 or (
                     "sidebar" in c
                     and not any(neg in c for neg in ("no-sidebar", "has-sidebar", "with-sidebar", "without-sidebar", "sidebar-open", "sidebar-collapsed", "layout-"))
@@ -470,6 +547,14 @@ class DomCleaner(HTMLParser):
             }
             return
 
+        # Track nested interactive elements inside a synthetic clickable non-button (e.g. <div onclick>)
+        if (
+            self._current_button
+            and self._current_button.get("is_synthetic")
+            and tag_lower in ("a", "button", "form", "input", "select", "textarea")
+        ):
+            self._current_button["has_nested_interactive"] = True
+
         # Input tracking (hidden tokens, session keys inside forms)
         if tag_lower == "input":
             name = attrs.get("name")
@@ -481,11 +566,14 @@ class DomCleaner(HTMLParser):
         # Anchor tracking
         if tag_lower == "a":
             raw_href = attrs.get("href", "").strip()
+            anchor_method = "GET"
             if not raw_href or raw_href.lower().startswith(("javascript:", "data:", "vbscript:", "#", "void(0)")):
-                for candidate_attr in ("data-url", "data-href", "data-download-url", "data-target", "data-link", "data-destination"):
+                for candidate_attr in ("hx-get", "hx-post", "data-url", "data-href", "data-download-url", "data-target", "data-link", "data-destination"):
                     val = attrs.get(candidate_attr, "").strip()
                     if val and not val.lower().startswith(("javascript:", "#")):
                         raw_href = val
+                        if candidate_attr == "hx-post":
+                            anchor_method = "POST"
                         break
             if not raw_href or raw_href.lower().startswith(("javascript:", "data:", "vbscript:", "#", "void(0)")):
                 for fallback_attr in ("title", "onclick"):
@@ -497,6 +585,7 @@ class DomCleaner(HTMLParser):
             self._current_anchor = {
                 "href": target_url,
                 "raw_href": raw_href,
+                "method": anchor_method,
                 "id": element_id,
                 "classes": classes,
                 "attrs": attrs,
@@ -537,10 +626,12 @@ class DomCleaner(HTMLParser):
                 target_url = self._current_form["action"]
                 method = self._current_form["method"]
             else:
-                for candidate_attr in ("data-url", "data-href", "data-download-url", "data-target", "data-link", "data-destination"):
+                for candidate_attr in ("hx-get", "hx-post", "data-url", "data-href", "data-download-url", "data-target", "data-link", "data-destination"):
                     val = attrs.get(candidate_attr, "").strip()
                     if val and not val.lower().startswith(("javascript:", "#")):
                         target_url = urllib.parse.urljoin(self.base_url, val) if self.base_url else val
+                        if candidate_attr == "hx-post":
+                            method = "POST"
                         break
 
             self._current_button = {
@@ -609,6 +700,57 @@ class DomCleaner(HTMLParser):
                     )
                 )
             return
+
+        # Clickable non-anchor/non-button controls (e.g. <span class="btn" onclick="...">, <div role="button">)
+        if (
+            not self._current_anchor
+            and not self._current_button
+            and tag_lower in ("span", "div", "li", "label", "p", "i", "b", "strong", "em", "small")
+        ):
+            raw_onclick = attrs.get("onclick", "").strip().lower().rstrip(";").strip()
+            has_onclick = bool(
+                raw_onclick
+                and raw_onclick not in (
+                    "return false", "return true", "void(0)", "javascript:void(0)",
+                    "this.select()", "window.print()", "history.back()", "history.go(-1)",
+                )
+            )
+            has_button_role = attrs.get("role", "").strip().lower() == "button"
+            has_action_attr = any(
+                bool(attrs.get(k, "").strip())
+                for k in ("hx-get", "hx-post", "data-download-url", "data-sealed-link", "data-host")
+            )
+            if has_button_role or has_onclick or has_action_attr:
+                target_url = ""
+                method = "GET"
+                for candidate_attr in ("hx-get", "hx-post", "data-url", "data-href", "data-download-url", "data-target", "data-link", "data-destination"):
+                    val = attrs.get(candidate_attr, "").strip()
+                    if val and not val.lower().startswith(("javascript:", "#")):
+                        target_url = urllib.parse.urljoin(self.base_url, val) if self.base_url else val
+                        if candidate_attr == "hx-post":
+                            method = "POST"
+                        break
+                self._current_button = {
+                    "type": "button",
+                    "target_url": target_url,
+                    "method": method,
+                    "form_inputs": {},
+                    "id": element_id,
+                    "classes": classes,
+                    "attrs": attrs,
+                    "text_chunks": [],
+                    "is_ad": self._ad_depth > 0,
+                    "reason": reason or ("ad_container_child" if self._ad_depth > 0 else ""),
+                    "context_hint": self._line_context,
+                    "dom_region": self._effective_region(),
+                    "section_heading": self._current_heading,
+                    "spoiler_depth": self._spoiler_depth,
+                    "is_synthetic": True,
+                    "synthetic_tag": tag_lower,
+                    "stack_depth": len(self._tag_stack),
+                    "has_nested_interactive": False,
+                }
+                return
 
     def handle_data(self, data: str) -> None:
         text = data.strip()
@@ -685,7 +827,18 @@ class DomCleaner(HTMLParser):
             if item.get("heading"):
                 self._in_heading = False
                 heading_text = " ".join(self._heading_chunks).strip()[:160]
-                if heading_text:
+                h_region = self._effective_region()
+                h_cls = " ".join((item.get("attrs") or {}).get("class", "").lower().split())
+                is_author_meta = (
+                    h_region in ("aside", "nav", "header", "footer")
+                    or any(tok in h_cls for tok in ("usertitle", "userbanner", "message-name", "author", "signature", "badge", "breadcrumb"))
+                    or heading_text.lower() in {
+                        "moderator", "administrator", "admin", "staff", "staff member",
+                        "member", "well-known member", "new member", "active member",
+                        "vip", "donator", "guest", "author", "banned", "original poster",
+                    }
+                )
+                if heading_text and not is_author_meta:
                     self._current_heading = heading_text
                 self._heading_chunks = []
 
@@ -701,40 +854,31 @@ class DomCleaner(HTMLParser):
             raw_href = data["raw_href"]
 
             # Check if href is javascript:, void, or empty
-            is_void = (
-                not raw_href or
-                raw_href.lower().startswith(("javascript:", "data:", "vbscript:", "#", "void(0)"))
-            )
+            is_void = is_void_href(raw_href)
 
             is_ad = data["is_ad"] or is_ad_domain(target_url)
             reason = data["reason"] or ("ad_network_domain" if is_ad_domain(target_url) else "")
-            std_anchor_attrs = {
-                "href", "id", "class", "style", "title", "target", "rel",
-                "role", "tabindex", "name", "lang", "dir", "draggable", "hidden",
-            }
-            has_custom_payload_attr = any(
-                k not in std_anchor_attrs and not k.startswith("aria-") and str(v or "").strip()
-                for k, v in data["attrs"].items()
-            )
             is_interactive_anchor = bool(
                 is_void
-                and full_text
-                and (
-                    "data-host" in data["attrs"]
-                    or "data-sealed-link" in data["attrs"]
-                    or "aria-controls" in data["attrs"]
-                    or "onclick" in data["attrs"]
-                    or data["attrs"].get("target", "").strip().lower() == "_blank"
-                    or any("download" in c.lower() or "mirror" in c.lower() for c in data["classes"])
-                    or (bool(data["id"]) and has_custom_payload_attr)
+                and is_interactive_void_anchor(
+                    text=full_text,
+                    attrs=data["attrs"],
+                    element_id=data["id"],
+                    classes=data["classes"],
+                    dom_region=data.get("dom_region", ""),
+                    raw_href=raw_href,
                 )
             )
+            # A void/JS placeholder ("javascript:void(0)", "#") is not a destination URL;
+            # clearing target_url lets scorer, ranker, and browser follower treat it as a JS button.
+            if is_void and is_interactive_anchor:
+                target_url = ""
 
             elem = CleanedElement(
                 tag="a",
                 text=full_text,
                 target_url=target_url,
-                method="GET",
+                method=data.get("method", "GET"),
                 element_id=data["id"],
                 element_classes=data["classes"],
                 attributes=data["attrs"],
@@ -752,14 +896,29 @@ class DomCleaner(HTMLParser):
                 self.elements.append(elem)
             return
 
-        # Finalize button
-        if tag_lower == "button" and self._current_button:
+        # Finalize button (native <button> or synthetic clickable control)
+        is_closing_button = bool(
+            self._current_button
+            and (
+                (tag_lower == "button" and not self._current_button.get("is_synthetic"))
+                or (
+                    self._current_button.get("is_synthetic")
+                    and tag_lower == self._current_button.get("synthetic_tag")
+                    and len(self._tag_stack) == self._current_button.get("stack_depth", -1) - 1
+                )
+            )
+        )
+        if is_closing_button and self._current_button:
             data = self._current_button
             self._current_button = None
 
             full_text = " ".join(data["text_chunks"]).strip()
             if not full_text:
                 full_text = (data["attrs"].get("aria-label") or data["attrs"].get("title") or "").strip()
+            if data.get("is_synthetic") and (
+                data.get("has_nested_interactive") or not full_text or len(full_text) > 120
+            ):
+                return
             target_url = data["target_url"]
 
             is_ad = data["is_ad"] or is_ad_domain(target_url)

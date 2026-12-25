@@ -116,7 +116,7 @@ class HuggingFaceEnumerateResolveTests(unittest.TestCase):
                 )
             return _FakeResponse(page2)
 
-        with mock.patch.object(provider.urllib.request, "urlopen", side_effect=fake_urlopen):
+        with mock.patch.object(provider.route_http, "urlopen", side_effect=fake_urlopen):
             items = provider.enumerate("https://huggingface.co/org/demo", {"token": "hf_secret_123"})
 
         self.assertEqual(len(seen_requests), 2)
@@ -143,7 +143,7 @@ class HuggingFaceEnumerateResolveTests(unittest.TestCase):
         payload = json.dumps([
             {"type": "file", "path": "weights/shard-001.safetensors", "size": 1000},
         ]).encode()
-        with mock.patch.object(provider.urllib.request, "urlopen", return_value=_FakeResponse(payload)):
+        with mock.patch.object(provider.route_http, "urlopen", return_value=_FakeResponse(payload)):
             items = provider.enumerate("https://huggingface.co/datasets/org/ds/tree/v2/weights")
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].relative_path, "shard-001.safetensors")
@@ -163,7 +163,7 @@ class HuggingFaceEnumerateResolveTests(unittest.TestCase):
             return _FakeResponse(headers={"X-Linked-Size": "2048", "X-Linked-Etag": f'"{sha}"'})
 
         with mock.patch.dict(os.environ, {"HF_TOKEN": "hf_env_tok"}, clear=False):
-            with mock.patch.object(provider.urllib.request, "urlopen", side_effect=fake_urlopen):
+            with mock.patch.object(provider.route_http, "urlopen", side_effect=fake_urlopen):
                 items = provider.resolve("https://huggingface.co/org/demo/blob/main/dir/weights.bin")
 
         self.assertEqual(captured["method"], "HEAD")
@@ -180,7 +180,7 @@ class HuggingFaceEnumerateResolveTests(unittest.TestCase):
             {"type": "file", "path": "sub/a.bin", "size": 10},
             {"type": "file", "path": "sub/b.bin", "size": 20},
         ]).encode()
-        with mock.patch.object(provider.urllib.request, "urlopen", return_value=_FakeResponse(payload)):
+        with mock.patch.object(provider.route_http, "urlopen", return_value=_FakeResponse(payload)):
             all_files = provider.resolve("https://huggingface.co/org/demo")
             selected = provider.resolve("https://huggingface.co/org/demo", {"selected_item_ids": ["sub/b.bin"]})
 
@@ -193,21 +193,21 @@ class HuggingFaceEnumerateResolveTests(unittest.TestCase):
     def test_error_mapping_401_403_404_429(self):
         for code in (401, 403):
             err = _http_error("https://huggingface.co/api/models/org/gated/tree/main", code, "Forbidden")
-            with mock.patch.object(provider.urllib.request, "urlopen", side_effect=err):
+            with mock.patch.object(provider.route_http, "urlopen", side_effect=err):
                 with self.assertRaises(ProviderMappedError) as ctx:
                     provider.enumerate("https://huggingface.co/org/gated")
             self.assertEqual(ctx.exception.category, "auth_required")
             self.assertEqual(ctx.exception.status_code, code)
 
         err404 = _http_error("https://huggingface.co/api/models/org/missing/tree/main", 404, "Not Found")
-        with mock.patch.object(provider.urllib.request, "urlopen", side_effect=err404):
+        with mock.patch.object(provider.route_http, "urlopen", side_effect=err404):
             with self.assertRaises(ProviderMappedError) as ctx:
                 provider.enumerate("https://huggingface.co/org/missing")
         self.assertEqual(ctx.exception.category, "not_found")
         self.assertEqual(ctx.exception.status_code, 404)
 
         err429 = _http_error("https://huggingface.co/api/models/org/busy/tree/main", 429, "Too Many", {"Retry-After": "60"})
-        with mock.patch.object(provider.urllib.request, "urlopen", side_effect=err429):
+        with mock.patch.object(provider.route_http, "urlopen", side_effect=err429):
             with self.assertRaises(ProviderMappedError) as ctx:
                 provider.enumerate("https://huggingface.co/org/busy")
         self.assertEqual(ctx.exception.category, "quota_exceeded")
@@ -215,10 +215,12 @@ class HuggingFaceEnumerateResolveTests(unittest.TestCase):
 
     def test_hooks_and_plugin_contract(self):
         sys.path.insert(0, str(PLUGIN_DIR))
+        self.addCleanup(sys.modules.pop, "provider", None)
+        sys.modules.pop("provider", None)  # another plugin's module may still have this name
         try:
             hooks = _load_module("hf_test_hooks", "hooks.py")
             with mock.patch.object(
-                hooks.provider.urllib.request,
+                hooks.provider.route_http,
                 "urlopen",
                 return_value=_FakeResponse(headers={"Content-Length": "42"}),
             ):

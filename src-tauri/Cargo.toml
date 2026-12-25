@@ -5,12 +5,13 @@ members = [
     "crates/control-plane",
     "crates/archive-worker",
     "crates/native-host",
+    "crates/stealth-cdp",
 ]
 default-members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.2"
+version = "0.5.0"
 authors = ["MossDL contributors"]
 license = "GPL-3.0-or-later"
 edition = "2021"
@@ -34,6 +35,7 @@ tar = "0.4.46"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "aes-crypto", "bzip2", "zstd"] }
 sevenz-rust2 = { version = "0.24", default-features = false, features = ["aes256", "bzip2", "ppmd"] }
 rarchive = "0.1.2"
+rust-par2 = "=0.2.0"
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
 bzip2 = "0.6"
 zstd = { version = "0.14", default-features = false }

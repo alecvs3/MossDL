@@ -127,6 +127,39 @@ class ShortlinkBypasserSuiteTests(unittest.TestCase):
         client.configure(enabled=False)
         self.assertIsNone(client.resolve("https://linkvertise.com/123/example"))
 
+    def test_wrapper_with_release_title_reaches_the_file_host(self) -> None:
+        target = "https://vikingfile.com/f/fixture"
+        token = urllib.parse.quote(base64.b64encode(target.encode()).decode())
+        url = f"https://anchoreth.com/r-adsh?t=i&v={token}&s=[Site]+RY-1.rar"
+        resolver = RecursiveShortlinkResolver()
+        final_url, hops = asyncio.run(resolver.resolve_chain(url))
+        self.assertEqual((final_url, [h.strategy for h in hops]), (target, ["param_extract"]))
+
+        # The way Explore reaches it: a mirror form that answers with the wrapper.
+        async def fetch(*_args, **_kwargs):
+            return 302, "text/html", {"Location": url}, "", url
+        with patch.object(resolver, "_fetch", side_effect=fetch):
+            final_url, _ = asyncio.run(resolver.resolve_chain(
+                "https://blog.example/processing/", method="POST", form_data={"link_key": "1"}))
+        self.assertEqual(final_url, target)
+
+    def test_downloads_carrying_other_addresses_are_not_unwrapped(self) -> None:
+        resolver = RecursiveShortlinkResolver()
+        home = base64.b64encode(b"https://anchoreth.com/home").decode()
+        other = base64.b64encode(b"https://elsewhere.example/page").decode()
+        for url in (
+            "https://h.example/get?file=a.rar",
+            "https://h.example/dl.php?name=a.zip&r=https://h.example/home",
+            "https://h.example/download?filename=a.zip&redirect=https://h.example/login",
+            "https://h.example/proxy?url=https://files.example/a.zip&sig=abc",
+            "https://h.example/dl?file=a.zip&u=https://h.example/user/1",
+            "https://debrid.example/dl?file=a.zip&link=https://vikingfile.com/f/x",
+            f"https://anchoreth.com/r-adsh?v={home}&s=a.rar",
+            f"https://anchoreth.com/r-adsh?v={other}&s=a.rar",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(asyncio.run(resolver.resolve_chain(url)), (url, []))
+
     def test_network_loop_adshrink_anchoreth_chain(self) -> None:
         resolver = RecursiveShortlinkResolver(max_hops=10)
         start_url = "https://network-loop.com/.safe/redirect.html?u=aHR0cHM6Ly93d3cuc2hyaW5rLXNlcnZpY2UuaXQvYnRuL2dtRkZDQw=="

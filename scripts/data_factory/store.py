@@ -122,7 +122,7 @@ def compute_dom_simhash(html: str) -> str:
 
 
 def assign_leakproof_split(root_domain: str, template_cluster: str | None = None) -> str:
-    """Deterministic 70/15/15 split keyed by template cluster (or root domain) to prevent leakage."""
+    """Provisional split only. Check connected components before downstream use."""
     key = (template_cluster or "").strip().lower() or extract_root_domain(root_domain)
     bucket = int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16) % 100
     if bucket < 70:

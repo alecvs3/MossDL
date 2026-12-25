@@ -100,8 +100,8 @@
       "Ja. MossDL speichert den Fortschritt und kann nach einem Netzwerkausfall oder Neustart fortfahren, sofern der Server dies unterstützt."
     ],
     [
-      "Sind MossDownloader, MossDL und MDL dasselbe Projekt?",
-      "Ja. MossDownloader ist der vollständige Name, MossDL die Kurzform und MDL die Abkürzung."
+      "Sind MossDL und MossDownloader dasselbe Projekt?",
+      "Ja. MossDL ist die Kurzform von MossDownloader, und mossdownloader.com ist die offizielle Website."
     ]
   ],
   "data": "Die App erfordert kein Konto und sendet weder Nutzungsstatistiken noch Absturzberichte. Protokolle bleiben lokal, Zugangsdaten liegen im Anmeldespeicher des Betriebssystems. Filterlisten, Website-Symbole, Updateprüfungen und optionale CAPTCHA-Dienste können externe Anfragen auslösen.",

@@ -1,12 +1,7 @@
-"""Offline GBDT ranker trainer for MossDL Explore (Phase 3).
+"""Offline ranker experiments using synthetic controls and reviewed training snapshots.
 
-Trains a compact gradient-boosted decision-tree ensemble (zero external ML
-dependencies — pure Python + second-order Newton leaf updates) on the 36-feature
-schema in `engine.explore_features`, strictly using `train` (140 sites) for
-fitting and `val` (55 sites) for evaluation, never touching `frozen_holdout`.
-
-Exports the compact JSON model directly to:
-  src-tauri/crates/transfer-core/src/transfer_core/explore_ranker_model.json
+CLI validation is a synthetic smoke test only. Export requires reviewed data,
+an explicit output path and a separate release process.
 """
 from __future__ import annotations
 
@@ -15,12 +10,15 @@ import hashlib
 import json
 import math
 import random
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from benchmark.explore_corpus.loader import CorpusEntry, load_corpus
 from benchmark.explore_corpus.plugin_gap import PluginIndexMatcher
 from benchmark.explore_corpus.recorder import DEFAULT_SNAPSHOTS_DIR
+from benchmark.explore_corpus.split_audit import SplitAudit, audit_snapshots
+from scripts.data_factory.store import extract_root_domain
 from engine.explore_features import (
     FEATURE_NAMES,
     ExploreFeatureCandidate,
@@ -315,70 +313,102 @@ def _eval_tree(nodes: list[dict[str, Any]], feats: list[float]) -> float:
     return 0.0
 
 
+def _review_path(path: Path) -> Path:
+    return path.with_name(path.name.removesuffix(".explore.json") + ".review.json")
+
+
+def _blank_review(digest: str) -> dict:
+    return {
+        "snapshot_sha256": digest,
+        "reviewer": "",
+        "task_id": "",
+        "positive_indices": [],
+        "negative_indices": [],
+    }
+
+
+def _create_review_template(snapshot: Path, audit: SplitAudit) -> None:
+    if snapshot not in audit.allowed_paths:
+        raise ValueError("Snapshot is ineligible or absent")
+    template = _blank_review(audit.allowed_digests[snapshot])
+    with _review_path(snapshot).open("x", encoding="utf-8") as output:
+        json.dump(template, output, indent=2)
+        output.write("\n")
+
+
+def _reviewed_labels(review: dict, digest: str, count: int) -> list[int | None]:
+    """Indices address the full original ordering, bound to exact file bytes."""
+    if not isinstance(review, dict) or review.get("snapshot_sha256") != digest:
+        raise ValueError("Invalid or stale snapshot review digest")
+    for field in ("reviewer", "task_id"):
+        if not isinstance(review.get(field), str) or not review[field].strip():
+            raise ValueError(f"Missing review {field}")
+    labels: list[int | None] = [None] * count
+    for key, label in (("positive_indices", 1), ("negative_indices", 0)):
+        indices = review.get(key)
+        if not isinstance(indices, list):
+            raise ValueError(f"Expected list for {key}")
+        for idx in indices:
+            if type(idx) is not int or not 0 <= idx < count or labels[idx] is not None:
+                raise ValueError("Invalid or repeated review index")
+            labels[idx] = label
+    return labels
+
+
+def _read_review(path: Path, audit: SplitAudit) -> list[int | None] | None:
+    """Ignore a newly created blank template. Reject stale or incomplete edits."""
+    sidecar = _review_path(path)
+    if not sidecar.is_file():
+        return None
+    review = json.loads(sidecar.read_text(encoding="utf-8-sig"))
+    digest = audit.allowed_digests[path]
+    if review == _blank_review(digest):
+        return None
+    return _reviewed_labels(review, digest, len(audit.allowed_records[path]["elements"]))
+
+
 def _load_real_train_snapshots(
     snapshots_dir: Path = DEFAULT_SNAPSHOTS_DIR,
-) -> list[tuple[ExploreFeaturePageContext, list[ExploreFeatureCandidate], list[int]]]:
-    """Load real live-recorded `train` snapshots (`*.explore.json`) with oracle labels."""
-    if not snapshots_dir.is_dir():
-        return []
+    *,
+    audit: SplitAudit | None = None,
+    counts: Counter | None = None,
+) -> list[tuple[ExploreFeaturePageContext, list[ExploreFeatureCandidate], list[int | None]]]:
+    """Use explicit review pairs, retaining unknown candidates for feature context."""
+    audit = audit if audit is not None else audit_snapshots(snapshots_dir)
+    counts = counts if counts is not None else Counter()
     matcher = PluginIndexMatcher()
-    pages: list[tuple[ExploreFeaturePageContext, list[ExploreFeatureCandidate], list[int]]] = []
-    for path in sorted(snapshots_dir.glob("*.explore.json")):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+    pages = []
+    for path in sorted(audit.allowed_paths):
+        labels = _read_review(path, audit)
+        if labels is None:
+            counts["unreviewed"] += 1
             continue
-        if str(data.get("split") or "") != "train":
+        data = audit.allowed_records[path]
+        raw_elems = data["elements"]
+        if 1 not in labels or 0 not in labels:
+            counts["without_reviewed_pair"] += 1
             continue
-        raw_elems = list(data.get("elements") or [])
-        if len(raw_elems) < 2:
-            continue
-        expected_host = str(data.get("expected_terminal_host") or "").lower().removeprefix("www.")
         ctx = ExploreFeaturePageContext(
             page_title=str(data.get("title") or ""),
             source_url=str(data.get("url") or ""),
         )
-        cands: list[ExploreFeatureCandidate] = []
-        labels: list[int] = []
-        for idx, el in enumerate(raw_elems[:80]):
-            url = str(el.get("target_url") or "")
+        cands = []
+        for idx, el in enumerate(raw_elems):
             host = str(el.get("host") or "").lower().removeprefix("www.")
-            kind = str(el.get("file_kind") or "")
-            role = str(el.get("payload_role") or "")
-            is_img = kind == "pictures" or role == "page_media"
-            is_chrome = bool(el.get("is_chrome"))
-            is_known = bool(matcher.match(host)[0]) or (bool(expected_host) and (host == expected_host or host.endswith("." + expected_host)))
-            is_dl_target = (
-                not is_chrome
-                and not is_img
-                and (
-                    is_known
-                    or bool(el.get("is_shortlink"))
-                    or str(el.get("method") or "GET").upper() == "POST"
-                    or kind in ("archives", "applications", "disk_images")
-                    or any(k in url.lower() for k in ("/get-installer/", "/get-manual/", "/getmod-", "/download/"))
-                )
-            )
-            cands.append(ExploreFeatureCandidate(
-                id=str(el.get("id") or f"r{idx}"),
-                url=url,
-                text=str(el.get("text") or ""),
-                host=host,
-                filename_hint=str(el.get("filename_hint") or ""),
-                file_kind=kind,
-                tag=str(el.get("tag") or "a"),
-                method=str(el.get("method") or "GET"),
-                dom_region=str(el.get("dom_region") or ("aside" if is_chrome else "main")),
-                element_classes=list(el.get("element_classes") or []),
-                base_score=float(el.get("score") or 0.0),
-                is_image=is_img,
-                is_known_hoster=is_known,
-                is_shortlink=bool(el.get("is_shortlink")),
-                size_hint=str(el.get("size_hint") or ""),
-            ))
-            labels.append(1 if is_dl_target else 0)
-        if any(labels) and not all(labels):
-            pages.append((ctx, cands, labels))
+            cands.append(ExploreFeatureCandidate.from_mapping({
+                **el,
+                "id": str(el.get("id") or f"r{idx}"),
+                "url": str(el.get("target_url") or ""),
+                "host": host,
+                "dom_region": el.get("dom_region") or ("aside" if el.get("is_chrome") else "main"),
+                "base_score": float(el.get("score") or 0.0),
+                "is_image": el.get("file_kind") == "pictures" or el.get("payload_role") == "page_media",
+                "is_known_hoster": bool(matcher.match(host)[0]),
+            }))
+        counts["reviewed_groups"] += 1
+        counts["reviewed_rows"] += len(labels) - labels.count(None)
+        counts["context_only_rows"] += labels.count(None)
+        pages.append((ctx, cands, labels))
     return pages
 
 
@@ -431,32 +461,39 @@ def train_model(
     learning_rate: float = 0.22,
     reg_lambda: float = 2.0,
     include_real_snapshots: bool = True,
+    snapshots_dir: Path = DEFAULT_SNAPSHOTS_DIR,
 ) -> dict[str, Any]:
     rows: list[list[float]] = []
     targets: list[float] = []
     groups: list[list[int]] = []
 
-    def _add_page(ctx: ExploreFeaturePageContext, cands: list[ExploreFeatureCandidate], labels: list[int]) -> None:
+    def _add_page(ctx: ExploreFeaturePageContext, cands: list[ExploreFeatureCandidate], labels: list[int | None]) -> None:
         feats_list = extract_page_features(cands, ctx)
         start = len(rows)
-        for vec, lbl in zip(feats_list, labels):
-            rows.append(vec)
-            targets.append(float(lbl))
+        for vec, lbl in zip(feats_list, labels, strict=True):
+            if lbl is not None:
+                rows.append(vec)
+                targets.append(float(lbl))
         groups.append(list(range(start, len(rows))))
 
+    audit = audit_snapshots(snapshots_dir)
+    counts = Counter(reviewed_groups=0, synthetic_groups=0)
     for entry in train_entries:
+        if entry.split != "train":
+            raise ValueError("Only train entries are allowed")
+        if entry.id in audit.blocked_train_ids or extract_root_domain(entry.domain) in audit.blocked_roots:
+            counts["blocked_catalog_entries"] += 1
+            continue
         ctx, cands, labels = _synthesize_labeled_page(entry)
         _add_page(ctx, cands, labels)
+        counts["synthetic_groups"] += 1
 
     if include_real_snapshots:
-        real_pages = _load_real_train_snapshots()
-        # Up-weight real live DOM snapshots (2x) so real-world distributions drive splits
-        # without drowning out pure-gallery contrast pairs.
-        for _repeat in range(2):
-            for ctx, cands, labels in real_pages:
-                _add_page(ctx, cands, labels)
+        for ctx, cands, labels in _load_real_train_snapshots(snapshots_dir, audit=audit, counts=counts):
+            _add_page(ctx, cands, labels)
         # Explicit pure-gallery vs real-download media contrast pairs so the model preserves
         # gallery image scoring when page_has_real_downloads=0 while suppressing page_media when 1.
+        counts["synthetic_groups"] += 20
         for gi in range(10):
             g_ctx = ExploreFeaturePageContext(page_title=f"Gallery Set {gi}", source_url=f"https://gallery{gi}.example/set")
             _add_page(g_ctx, [
@@ -485,6 +522,7 @@ def train_model(
 
     return {
         "version": 1,
+        "training": {"counts": dict(counts), "split_audit": audit.summary()},
         "feature_names": list(FEATURE_NAMES),
         "base_score": base_score,
         "learning_rate": learning_rate,
@@ -524,21 +562,48 @@ def evaluate_model(model_dict: dict[str, Any], val_entries: list[CorpusEntry]) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Train Explore GBDT ranker on train split and evaluate on val.")
+    parser = argparse.ArgumentParser(description="Offline Explore ranker experiment with synthetic smoke validation.")
     parser.add_argument("--trees", type=int, default=24)
     parser.add_argument("--depth", type=int, default=3)
     parser.add_argument("--lr", type=float, default=0.22)
-    parser.add_argument("--out", type=Path, default=DEFAULT_MODEL_OUT)
+    parser.add_argument("--out", type=Path, help="New experimental JSON file (default dry run)")
+    parser.add_argument("--snapshots-dir", type=Path, default=DEFAULT_SNAPSHOTS_DIR)
+    parser.add_argument("--review-template", help="Eligible snapshot filename under --snapshots-dir")
     args = parser.parse_args(argv)
+    if args.review_template:
+        if args.out:
+            parser.error("Review creation and model export are separate operations")
+        try:
+            _create_review_template(args.snapshots_dir / args.review_template, audit_snapshots(args.snapshots_dir))
+        except (OSError, ValueError):
+            parser.error("Ineligible snapshot or review already exists")
+        print("Created blank .review.json. Fill reviewer, task_id and zero-based candidate indices.")
+        return 0
 
     train_entries = load_corpus(split="train")
     val_entries = load_corpus(split="val")
-    model_dict = train_model(train_entries, n_trees=args.trees, max_depth=args.depth, learning_rate=args.lr)
+    if args.out and args.out.resolve() == DEFAULT_MODEL_OUT.resolve():
+        parser.error("Direct export to the shipped model is disabled")
+    if args.trees < 1 or args.depth < 1 or not math.isfinite(args.lr) or args.lr <= 0:
+        parser.error("Require positive tree count, depth and finite learning rate")
+    try:
+        model_dict = train_model(train_entries, n_trees=args.trees, max_depth=args.depth,
+                                 learning_rate=args.lr, snapshots_dir=args.snapshots_dir)
+    except (ValueError, TypeError, OSError):
+        parser.error("Invalid training input. Check split registry, snapshots and review digests/indices.")
     metrics = evaluate_model(model_dict, val_entries)
 
-    args.out.write_text(json.dumps(model_dict, indent=2) + "\n", encoding="utf-8")
-    print(f"Trained {args.trees}-tree GBDT on {len(train_entries)} train sites -> {args.out}")
-    print(f"Validation ({len(val_entries)} unseen sites): {json.dumps(metrics)}")
+    print(f"Training inventory: {json.dumps(model_dict['training'])}")
+    print(f"Synthetic smoke validation only: {json.dumps(metrics)}")
+    if args.out:
+        if not model_dict["training"]["counts"]["reviewed_groups"]:
+            parser.error("Synthetic-only model export refused. Add eligible reviewed pairs.")
+        try:
+            encoded = json.dumps(model_dict, indent=2, allow_nan=False)
+            with args.out.open("x", encoding="utf-8") as output:
+                output.write(encoded + "\n")
+        except (OSError, ValueError):
+            parser.error("Export failed. Require finite model values and a writable new destination.")
     return 0
 
 

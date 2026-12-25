@@ -10,6 +10,7 @@
     "token": true
   },
   "hooks": {
+    "describe": "enumerate",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -19,6 +20,12 @@
   ],
   "id": "gofile",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown",
+    "asks": [],
+    "note": "No official statement found",
+    "source": "engine/providers/gofile.py"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 8

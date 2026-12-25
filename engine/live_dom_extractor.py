@@ -60,8 +60,9 @@ LIVE_DOM_EXTRACTOR_JS = r"""() => {
 
   function push(item) {
     if (out.length >= MAX_ITEMS) return;
-    if (!item.url || seen.has(item.url)) return;
-    seen.add(item.url);
+    const key = item.url ? (item.kind + ':' + item.url) : (item.kind + ':' + (item.id || '') + ':' + (item.text || ''));
+    if (!key || seen.has(key)) return;
+    seen.add(key);
     out.push(item);
   }
 
@@ -123,7 +124,25 @@ LIVE_DOM_EXTRACTOR_JS = r"""() => {
         const href = absUrl(el.getAttribute('href') || '');
         if (href) {
           const text = (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 140);
-          push({ kind: 'link', url: href, text, in_shadow: true });
+          push({ kind: 'link', url: href, text, id: el.id || '', classes: [...(el.classList || [])], in_shadow: true });
+        }
+      } else if (inShadow && (tag === 'button' || (tag === 'input' && (el.type === 'submit' || el.type === 'button')) || el.getAttribute('role') === 'button')) {
+        if (!el.disabled && el.getAttribute('aria-disabled') !== 'true') {
+          const text = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+          if (text) {
+            const form = el.closest ? el.closest('form') : null;
+            const formAction = form ? absUrl(form.getAttribute('action') || '') : '';
+            const formMethod = form ? (form.getAttribute('method') || 'GET').toUpperCase() : 'GET';
+            push({
+              kind: 'button',
+              url: formAction,
+              method: formMethod,
+              text,
+              id: el.id || '',
+              classes: [...(el.classList || [])],
+              in_shadow: true,
+            });
+          }
         }
       }
 
@@ -187,6 +206,114 @@ def _walk_jsonld_media(node: Any, out: list[tuple[str, str]], *, allow_bare_str:
             out.append((val, ""))
         elif isinstance(val, (dict, list)):
             _walk_jsonld_media(val, out, allow_bare_str=True)
+
+
+_TITLE_META_RE = re.compile(
+    r"""<meta\s+[^>]*?(?:property|name)=["'](?:og:title|twitter:title)["'][^>]*?content=["'](?P<val>[^"']+)["']""",
+    re.I,
+)
+_TITLE_META_REV_RE = re.compile(
+    r"""<meta\s+[^>]*?content=["'](?P<val>[^"']+)["'][^>]*?(?:property|name)=["'](?:og:title|twitter:title)["']""",
+    re.I,
+)
+_H1_RE = re.compile(r"<h1\b[^>]*>(?P<body>.*?)</h1>", re.I | re.S)
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_GENERIC_HEADINGS = frozenset({
+    "home", "index", "download", "downloads", "sign in", "log in", "login",
+    "register", "menu", "search", "error", "loading", "404", "not found",
+})
+_JSONLD_ENTITY_TYPES = frozenset({
+    "videogame", "game", "softwareapplication", "mobileapplication", "webapplication",
+    "movie", "tvseries", "tvepisode", "musicrecording", "musicalbum",
+    "product", "book", "article", "creativework", "mediaobject", "videoobject",
+})
+
+
+def _norm_brand(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (value or "").lower())
+
+
+def _site_brand_tokens(base_url: str) -> set[str]:
+    host = (urllib.parse.urlsplit(base_url or "").hostname or "").lower().removeprefix("www.")
+    tokens = set()
+    if host:
+        tokens.add(_norm_brand(host))
+        first = host.split(".", 1)[0]
+        if len(first) >= 2:
+            tokens.add(_norm_brand(first))
+    return {t for t in tokens if t}
+
+
+def _is_informative_title(candidate: str, brand_tokens: set[str]) -> bool:
+    cleaned = " ".join(html_lib.unescape(candidate or "").split()).strip()
+    if len(cleaned) < 2 or len(cleaned) > 180:
+        return False
+    low = cleaned.lower()
+    if low in _GENERIC_HEADINGS:
+        return False
+    norm = _norm_brand(cleaned)
+    return bool(norm) and norm not in brand_tokens
+
+
+def extract_best_page_title(html: str, base_url: str, current_title: str) -> str:
+    """Upgrade a missing or bare-brand `<title>` on detail pages (common on SPAs).
+
+    - On a bare-brand `<title>` of a non-root detail page (e.g. `<title>Axekin</title>`
+      at `/games/PPSA09862`), only typed schema.org JSON-LD entity names override it,
+      so marketing slogans in `<h1>`/`og:title` never break brand matching on homepages.
+    - When `<title>` is completely empty, fall back to JSON-LD -> `og:title` -> `<h1>`.
+    """
+    cur = " ".join(html_lib.unescape(current_title or "").split()).strip()
+    brand_tokens = _site_brand_tokens(base_url)
+    is_empty = not cur
+    if not is_empty and _norm_brand(cur) not in brand_tokens:
+        return cur
+    if not html:
+        return cur
+    path = (urllib.parse.urlsplit(base_url or "").path or "").strip("/")
+    if not is_empty and not path:
+        return cur
+
+    # 1. JSON-LD primary entity name/headline (always safe on detail pages and empty titles)
+    for m in _JSONLD_RE.finditer(html[:300_000]):
+        raw_json = m.group("body").strip()
+        if not raw_json or len(raw_json) > 250_000:
+            continue
+        try:
+            data = json.loads(raw_json)
+        except ValueError:
+            continue
+        items = data if isinstance(data, list) else (data.get("@graph", []) if isinstance(data, dict) and "@graph" in data else [data])
+        for node in items:
+            if not isinstance(node, dict):
+                continue
+            raw_type = node.get("@type")
+            types = {str(t).lower() for t in (raw_type if isinstance(raw_type, list) else [raw_type]) if t}
+            if not (types & _JSONLD_ENTITY_TYPES):
+                continue
+            for key in ("name", "headline"):
+                val = node.get(key)
+                if isinstance(val, str) and _is_informative_title(val, brand_tokens):
+                    return " ".join(html_lib.unescape(val).split()).strip()[:160]
+
+    if not is_empty:
+        return cur
+
+    # 2. OpenGraph / Twitter title (only when <title> is completely absent)
+    head_sample = html[:120_000]
+    for pattern in (_TITLE_META_RE, _TITLE_META_REV_RE):
+        for m in pattern.finditer(head_sample):
+            val = m.group("val")
+            if _is_informative_title(val, brand_tokens):
+                return " ".join(html_lib.unescape(val).split()).strip()[:160]
+
+    # 3. First informative <h1> (only when <title> is completely absent)
+    for m in _H1_RE.finditer(html[:250_000]):
+        raw_h1 = _HTML_TAG_STRIP_RE.sub(" ", m.group("body"))
+        if _is_informative_title(raw_h1, brand_tokens):
+            return " ".join(html_lib.unescape(raw_h1).split()).strip()[:160]
+
+    return cur
 
 
 def extract_structured_media(html: str, base_url: str) -> list[CleanedElement]:
@@ -299,26 +426,72 @@ def merge_live_elements(
 ) -> int:
     """Merge Shadow DOM live items and sniffed network media into cleaner.elements without duplicates."""
     existing = {el.target_url for el in cleaner.elements if el.target_url}
+    existing_buttons = {
+        (el.element_id or "", (el.text or "").strip().lower())
+        for el in cleaner.elements
+        if el.tag == "button"
+    }
     added = 0
 
     for item in live_items or []:
+        kind = str(item.get("kind") or "link")
         raw_url = str(item.get("url") or "").strip()
+        text = str(item.get("text") or "").strip()
+        elem_id = str(item.get("id") or "").strip()
+        in_shadow = bool(item.get("in_shadow"))
+        in_frame = bool(item.get("in_frame"))
+        if kind == "button":
+            if not text:
+                continue
+            bkey = (elem_id, text.lower())
+            if bkey in existing_buttons:
+                continue
+            url = urllib.parse.urljoin(base_url, html_lib.unescape(raw_url)) if (raw_url and base_url) else html_lib.unescape(raw_url)
+            if url and is_ad_domain(url):
+                continue
+            method = str(item.get("method") or "GET").upper()
+            raw_fd = item.get("form_data")
+            form_data = {str(k): str(v) for k, v in raw_fd.items()} if isinstance(raw_fd, dict) and raw_fd else None
+            raw_classes = [str(c) for c in (item.get("classes") or []) if isinstance(c, str)]
+            cleaner.elements.append(
+                CleanedElement(
+                    tag="button",
+                    text=text,
+                    target_url=url if method == "POST" else "",
+                    method=method if method == "POST" else "GET",
+                    form_inputs=form_data or {},
+                    element_id=elem_id,
+                    element_classes=raw_classes + ["live-dom", "live-button"],
+                    dom_region="main",
+                    attributes={
+                        "data-source": "live_dom",
+                        "data-in-shadow": str(in_shadow).lower(),
+                        "data-in-frame": str(in_frame).lower(),
+                    },
+                )
+            )
+            existing_buttons.add(bkey)
+            added += 1
+            continue
         if not raw_url:
             continue
         url = urllib.parse.urljoin(base_url, html_lib.unescape(raw_url)) if base_url else html_lib.unescape(raw_url)
         if url in existing or is_ad_domain(url):
             continue
-        kind = str(item.get("kind") or "link")
-        text = str(item.get("text") or "").strip()
         fallback = {"image": "Photo", "video": "Video", "audio": "Audio"}.get(kind, "Link")
         cleaner.elements.append(
             CleanedElement(
                 tag="a",
                 text=text or _leaf_label(url, fallback),
                 target_url=url,
-                element_id="",
+                element_id=elem_id,
                 element_classes=["live-dom", f"live-{kind}"],
-                attributes={"data-source": "live_dom", "data-in-shadow": str(bool(item.get("in_shadow"))).lower()},
+                dom_region="main",
+                attributes={
+                    "data-source": "live_dom",
+                    "data-in-shadow": str(in_shadow).lower(),
+                    "data-in-frame": str(in_frame).lower(),
+                },
             )
         )
         existing.add(url)

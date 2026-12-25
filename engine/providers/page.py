@@ -27,8 +27,8 @@ class PageProvider:
     @classmethod
     def extract_links(cls, url: str, secrets: dict[str, str] | None = None) -> list[ResolvedItem]:
         headers = {"User-Agent": "transfer-manager/0.1", "Accept": "text/html,application/xhtml+xml"}
-        if secrets and secrets.get("referer"):
-            headers["Referer"] = secrets["referer"]
+        if referer := route_http.source_referer(str((secrets or {}).get("referer") or ""), url):
+            headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers)
         with route_http.urlopen(request, timeout=30) as response:
             body = response.read(4 * 1024 * 1024 + 1)

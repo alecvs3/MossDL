@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import http.client
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -250,6 +251,29 @@ class ClickNLoadTests(unittest.TestCase):
                 self.assertFalse(st_off["running"])
             finally:
                 svc.close()
+
+    def test_batch_stored_by_the_desktop_shell_keeps_names_folder_and_password(self) -> None:
+        # The same row the Rust listener writes, including the title older versions stored.
+        details = {"package": "Pack", "origin": "https://site.test", "source_url": None,
+                   "referrer": "https://site.test/page", "passwords": ["hunter2"]}
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            service = EngineService(tmp)
+            try:
+                for name in ("a.bin", "b.bin"):
+                    url = f"https://files.test/{name}"
+                    service.store.save_link({"id": name, "url": url, "normalized_url": url, "source": "clicknload",
+                                             "source_context": json.dumps(details), "title": "Pack"})
+                listed = service.dispatch("list_linkgrabber", {})
+                self.assertNotIn("hunter2", json.dumps(listed))
+                self.assertEqual({row["source_context"] for row in listed}, {"Pack (https://site.test)"})
+                tasks = service.dispatch("linkgrabber_enqueue", {})
+                self.assertEqual({task["display_name"] for task in tasks}, {"a.bin", "b.bin"})
+                for task in tasks:
+                    self.assertEqual(Path(task["destination"]).name, "Pack")
+                    self.assertTrue(service.store.get(task["id"]).password_ref)
+                self.assertEqual(service.store.link_batch("a.bin")["passwords"], [])
+            finally:
+                service.close()
 
 
 if __name__ == "__main__":

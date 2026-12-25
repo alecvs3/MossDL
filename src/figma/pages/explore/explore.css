@@ -18,6 +18,8 @@
   flex: 1; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
   border-radius: 5px; border: 1px solid var(--line-09); background: var(--surface-04); color: var(--ink-40);
 }
+.xp-wanted { flex: 0 1 260px; min-width: 120px; }
+.xp-stop { height: 30px; }
 .xp-url:focus-within { border-color: var(--accent-light); background: var(--surface-06); }
 .xp-url input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--ink-90); font-size: 12px; }
 .xp-url kbd, .xp-legend kbd {
@@ -88,6 +90,8 @@
 .xp-row.best .xp-label { font-weight: 600; }
 .xp-row.low .xp-label, .xp-row.low .xp-ico { color: var(--ink-40); }
 .xp-row.low .kind-tile { opacity: 0.55; }
+/* Its host wants a check or a pause right now; it can still be chosen. */
+.xp-row.refusing .xp-label, .xp-row.refusing .xp-host, .xp-row.refusing .kind-tile { opacity: 0.6; }
 .xp-row.low .xp-sub { color: var(--ink-25); }
 .xp-when { font-size: 11px; color: var(--ink-40); white-space: nowrap; }
 
@@ -116,9 +120,10 @@
 .xp-kind { font-size: 9.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-30); }
 .xp-num { font-family: var(--font-mono); font-size: 10px; color: var(--ink-40); white-space: nowrap; }
 .xp-host { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11px; color: var(--ink-45); }
-.xp-match { display: flex; align-items: center; gap: 6px; }
-.xp-match b { font-weight: 500; font-size: 10.5px; width: 34px; text-align: right; color: var(--ink-40); font-variant-numeric: tabular-nums; }
-.xp-bar { width: 44px; height: 3px; border-radius: 2px; background: var(--surface-08); overflow: hidden; }
+/* The bar gives way in a narrow column, so the number never runs under the row buttons. */
+.xp-match { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
+.xp-match b { flex: none; font-weight: 500; font-size: 10.5px; width: 34px; text-align: right; color: var(--ink-40); font-variant-numeric: tabular-nums; }
+.xp-bar { flex: 0 1 44px; min-width: 0; height: 3px; border-radius: 2px; background: var(--surface-08); overflow: hidden; }
 .xp-bar > span { display: block; height: 100%; background: var(--ink-35); }
 .xp-match.hi b { color: var(--success); }
 .xp-match.hi .xp-bar > span { background: var(--success); }

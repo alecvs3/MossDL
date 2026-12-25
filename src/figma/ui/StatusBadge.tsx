@@ -1,8 +1,10 @@
+import { failureCode } from "../../lib/failureReason";
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { stageCountdownRemaining, type DownloadStatus, type HistoryStatus } from "../types";
 import type { TaskState } from "../../api";
 import { formatDuration } from "../../lib/format";
+import { stopReason } from "../../lib/stopReason";
 
 interface StatusBadgeProps {
   status: DownloadStatus | HistoryStatus;
@@ -109,13 +111,7 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
   let label = t("downloads.status.downloading");
   let dot = false;
 
-  const localizedPausedReason = pausedReason
-    ? pausedReason.includes("Paused when MossDL closed")
-      ? t("downloads.status.pausedOnClose")
-      : pausedReason.includes("Partial file missing on disk")
-        ? t("downloads.status.partialMissing")
-        : pausedReason
-    : "";
+  const pauseReason = rawState === "paused" ? stopReason({ status: "paused", error, pausedReason }) : "";
 
   if (rawState) {
     // Live countdown anchored to the engine stage entry timestamp.
@@ -183,8 +179,8 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
         case "needs_user":
           c = "#fbbf24";
           bg = "rgba(251, 191, 36, 0.18)";
-          label = detailedStatus || t("downloads.status.captcha");
-          dot = true;
+          label = detailedStatus || t("downloads.status.needsYou");
+          dot = false;
           break;
         case "retrying":
           c = "#f97316";
@@ -195,7 +191,8 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
         case "paused":
           c = "var(--warning)";
           bg = "rgba(245,158,11,0.16)";
-          label = detailedStatus || (localizedPausedReason ? `${t("downloads.status.paused")}: ${localizedPausedReason}` : t("downloads.status.paused"));
+          label = detailedStatus || t("downloads.status.paused");
+          if (pauseReason) label = pauseReason.toLowerCase().startsWith(label.toLowerCase()) ? pauseReason : `${label}: ${pauseReason}`;
           dot = false;
           break;
         case "completed":
@@ -238,7 +235,8 @@ export function StatusBadge({ status, rawState, detailedStatus, stage, stageDeta
     dot = config.dot;
   }
 
-  const tooltip = error || pausedReason || label;
+  const failure = failureCode(rawState, stageDetail);
+  const tooltip = failure ? [t(`errors.failure.${failure}.help`), error].filter(Boolean).join("\n") : rawState === "paused" ? label : error || pausedReason || label;
 
   return (
     <span

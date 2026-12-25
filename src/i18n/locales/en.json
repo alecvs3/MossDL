@@ -121,14 +121,15 @@
     "titleSandbox": "Setup Wizard (Fresh Sandbox)",
     "closeAria": "Close setup wizard",
     "stepsAria": "Setup steps",
+    "folderError": "Couldn't use that folder. Check that it exists and that you can save files in it. Your current folder hasn't changed.",
     "steps": {
       "media": {
         "label": "Optional tools",
         "description": "Choose tools for media and RAR archives. You can skip this step and return in Media settings."
       },
       "protection": {
-        "label": "Protection",
-        "description": "Choose how MossDL handles CAPTCHAs and misleading ads."
+        "label": "General",
+        "description": "Choose where downloads are saved and how MossDL handles CAPTCHAs and misleading ads."
       },
       "solver": {
         "label": "Browsers",
@@ -224,6 +225,7 @@
       "failed": "Failed"
     },
     "status": {
+      "needsYou": "Needs you",
       "downloading": "Downloading",
       "queued": "Queued",
       "paused": "Paused",
@@ -240,7 +242,9 @@
       "waitingPart1": "Waiting for Part 1",
       "gettingMetadata": "Getting metadata",
       "pausedOnClose": "Paused when MossDL closed; press Resume to continue",
-      "partialMissing": "Partial file missing on disk; press Resume to restart"
+      "vpnOff": "{{vpn}} is off. Reconnect it, then press Resume",
+      "partialMissing": "Partial file missing on disk; press Resume to restart",
+      "repairing": "Repairing"
     },
     "actions": {
       "pause": "Pause",
@@ -446,7 +450,58 @@
       "queue_paused": "Queue paused",
       "queue_window": "Outside scheduled window",
       "scheduled": "Scheduled for later",
+      "free_limit": "Waiting for the free limit to end",
       "host_cooldown": "Host cooldown"
+    },
+    "failure": {
+      "removed": {
+        "title": "File no longer there",
+        "help": "The site deleted or moved this file. Look for another link."
+      },
+      "login": {
+        "title": "Sign-in needed",
+        "help": "This site needs an account. Add it in Settings, then retry."
+      },
+      "denied": {
+        "title": "Site refused access",
+        "help": "The file may be private or blocked in your region. Open the page in your browser to check."
+      },
+      "busy": {
+        "title": "Download limit reached",
+        "help": "The site is limiting downloads. Wait a while, then retry."
+      },
+      "expired": {
+        "title": "Link expired",
+        "help": "Copy a fresh link from the site and add it again."
+      },
+      "network": {
+        "title": "Can't reach the site",
+        "help": "Check your connection, then retry. The site may also be down."
+      },
+      "disk": {
+        "title": "Disk full",
+        "help": "Free up some space, then retry."
+      },
+      "folder": {
+        "title": "Can't save to the folder",
+        "help": "Close any program using the file, or download to another folder."
+      },
+      "content": {
+        "title": "Damaged or wrong file",
+        "help": "What arrived isn't the expected file. Retry, or look for another link."
+      },
+      "unsupported": {
+        "title": "Not supported",
+        "help": "The file is copy-protected or in a format that can't be downloaded."
+      },
+      "route": {
+        "title": "VPN or proxy not working",
+        "help": "The download stopped because the selected connection isn't working. Check it, then retry."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg needed",
+        "help": "Install FFmpeg in the Media settings, then retry."
+      }
     }
   },
   "tours": {
@@ -617,8 +672,6 @@
     "captchaPositionalSub": "Off by default — experimental",
     "captchaRecaptcha": "reCAPTCHA v2 / v3",
     "captchaRecaptchaSub": "Handle Google reCAPTCHA challenges",
-    "captchaShowAutoBanner": "Show automatic CAPTCHA banner",
-    "captchaShowAutoBannerSub": "Keep the banner visible while Clearcote is solving automatically",
     "captchaSkipError": "Could not skip CAPTCHA",
     "captchaSolutionAria": "Solution for {{provider}}",
     "captchaSolveError": "Could not solve CAPTCHA",
@@ -856,9 +909,14 @@
     "useProxyServer": "Use proxy server",
     "useProxyServerSub": "Route downloads through a proxy",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Skip sponsor segments",
+    "mediaSkipSponsorsSub": "Cuts sponsored parts out of YouTube videos, using SponsorBlock's community data"
   },
   "shellExt": {
+    "useHostInstead": "Use {{host}} instead",
+    "moreHosts": "Other hosts with this file",
+    "useHostFailed": "Couldn't switch to {{host}}.",
     "aboutAccelerationLabel": "Acceleration:",
     "aboutAccelerationValue": "32-stream segmented range fetcher",
     "aboutArchitectureDesc": "Powered by a dual-tier architecture: Native desktop shell (Tauri v2 + React 19) coupled to an accelerated direct-to-disk multi-stream engine (Rust + Python backend).",
@@ -971,6 +1029,7 @@
     "deletePackage": "Delete package",
     "deleteSubtitle": "This action will remove the transfer from your list.",
     "deselectAll": "Deselect all",
+    "deselectAllItems": "Deselect all items",
     "deselectAllParts": "Deselect all parts",
     "deselectDownload": "Deselect download",
     "deselectItem": "Deselect {{name}}",
@@ -995,6 +1054,8 @@
     "drmProtectedTitle": "DRM-protected / subscription-only track — cannot be downloaded",
     "errorWithMessage": "Error: {{error}}",
     "expandItem": "Expand {{name}}",
+    "collapseItems": "Collapse items",
+    "expandItems": "Expand items",
     "expandParts": "Expand parts",
     "explore": "Explore",
     "exportHistory": "Export history…",
@@ -1084,13 +1145,18 @@
     "openWithDefaultApp": "Open file with default application",
     "packageNamePartsTitle": "{{name}} ({{count}} parts)",
     "pageActions": "Page actions",
+    "episodesCountBadge": "{{count}} Episodes",
+    "itemsCountBadge": "{{count}} Items",
     "partsCountBadge": "{{count}} Parts",
+    "tracksCountBadge": "{{count}} Tracks",
     "pauseAllParts": "Pause all parts",
     "pauseItem": "Pause {{name}}",
     "paused": "Paused",
+    "pkgAllItemsCompleted": "All Items Completed",
     "pkgAllPartsCompleted": "All Parts Completed",
     "pkgCleaningUpArchives": "Cleaning up archives",
     "pkgDownloading": "Downloading ({{index}}/{{total}})",
+    "pkgErrorInItem": "Error in Item",
     "pkgErrorInPart": "Error in Part",
     "pkgExtracting": "Extracting...",
     "pkgExtractionFailed": "Extraction failed",
@@ -1146,6 +1212,7 @@
     "saveTo": "Save to",
     "saveToFolderAria": "Save to folder",
     "selectAll": "Select all",
+    "selectAllItems": "Select all items",
     "selectAllParts": "Select all parts",
     "selectDownload": "Select download",
     "selectItem": "Select {{name}}",
@@ -1175,7 +1242,15 @@
     "toolbarCopyUrl": "Copy URL",
     "toolbarDedupe": "Dedupe",
     "toolbarDedupeTitle": "Remove duplicate downloads",
-    "toolbarDedupeTitleCount": "Remove duplicate downloads ({{count}} found)",
+    "dupAlready": "Already in Downloads: {{name}}",
+    "dupFinished": "Already downloaded: {{name}}",
+    "dupRetrying": "Trying again: {{name}}",
+    "dupDownloadAgain": "Download again",
+    "dupSameFile": "Same name and size as a download from {{host}}: {{name}}",
+    "dupUseAsBackup": "Use as backup host",
+    "dupUseAsBackupFor": "Use as backup host for the {{host}} download",
+    "dedupeBody": "Duplicates found: {{number}}. The copy that is furthest along stays. Finished files stay on disk.",
+    "dedupeNone": "No duplicate downloads found",
     "toolbarDelete": "Delete",
     "toolbarDeleteSelected": "Delete Selected",
     "toolbarFolder": "Folder",
@@ -1232,6 +1307,15 @@
     "zoomOut": "Zoom out"
   },
   "exploreExt": {
+    "pageShow": "Show the page",
+    "pageHint": "Press the site's own download button. Adverts stay blocked, and nothing can be typed here.",
+    "pageOpening": "Opening the page…",
+    "pageChanged": "The page changed before your click arrived, so it was not used. Press again.",
+    "pageAdvertClosed": "An advert tab was closed. If nothing happened, press the button again.",
+    "pageOwnBrowser": "Only your own browser can save this file.",
+    "pageNotLoaded": "The page could not be loaded.",
+    "pageClosed": "The page was closed.",
+    "pageAdded": "Added to Downloads",
     "activityCaptchas": "Captchas",
     "activityCaptchasSolved": "{{solved}}/{{total}} solved",
     "activityError": "Error",
@@ -1392,8 +1476,11 @@
     "exploreLegendMenu": "menu",
     "exploreLegendSelectAll": "select all",
     "exploreLinksGridAria": "Explored links",
+    "exploreBestHidden": "Best match hidden: {{name}}",
     "exploreMatchCount": "{{found}} of {{total}} match",
     "exploreNewCount": "{{count}} new",
+    "asksForDrive": "The site wants access to your Google Drive before it sends this file. MossDL does not do that for you.",
+    "asksForField": "The site asks for “{{field}}” before it sends this file. Open the page in your browser.",
     "exploreNoFurtherLinks": "there are no further links to follow.",
     "exploreNoLinkFound": "No link found in that text",
     "exploreNoMatchFilters": "Nothing matches these filters.",
@@ -1482,6 +1569,14 @@
     "mediaRecommended": "Recommended",
     "mediaRecommendedLower": "recommended",
     "mediaSourceFallback": "Source media",
+    "requestChance": "{{match}}% likely to be the file you asked for",
+    "requestClear": "Clear what you are looking for",
+    "requestLabel": "What are you looking for?",
+    "requestPlaceholder": "What are you looking for? (optional)",
+    "requestStop": "Stop",
+    "requestSwitch": "Describe the file you want (trial)",
+    "requestSwitchFailed": "Could not save this setting: {{error}}",
+    "requestTitle": "Example: portable version for Windows. Explore then checks a few pages and rates each file.",
     "rowAddToDownloads": "Add to Downloads",
     "rowBestMatch": "Best match",
     "rowCollapse": "Collapse",
@@ -1534,9 +1629,26 @@
     "verifySiteStepCapture": "When the destination opens, send it to MossDL with Capture or paste its link into Explore.",
     "verifySiteStepHelp": "Retry the original page if the site remembers your progress.",
     "verifySiteStepInstruction": "Complete the site's required step in your browser.",
-    "verifyTrustCapture": "If you trust this site, use MossDL Capture’s “Share this site's login” on the download site. This gives MossDL access to that site’s session. Then retry this page."
+    "verifyTrustCapture": "If you trust this site, use MossDL Capture’s “Share this site's login” on the download site. This gives MossDL access to that site’s session. Then retry this page.",
+    "why_chip_match": "Right processor type",
+    "why_chip_other": "Different processor type",
+    "why_excluded_word": "Contains something you ruled out",
+    "why_form_match": "Right kind of package",
+    "why_form_other": "Different kind of package",
+    "why_name_match": "Name matches",
+    "why_newest_version": "Newest version here",
+    "why_older_version": "Older version",
+    "why_same_site": "On the same site",
+    "why_system_match": "Right system",
+    "why_system_other": "Different system",
+    "why_test_version": "Test version",
+    "why_version_match": "Version you asked for",
+    "why_version_other": "Different version"
   },
   "routesExt": {
+    "clickPicture": "Click the place in the picture that the site asks for.",
+    "clickPictureAgain": "The site did not accept that click and asks again.",
+    "clickPictureChanged": "The picture changed before your click arrived, so it was not used. This is the new one.",
     "aSiteFallback": "A site",
     "accessTokenHelp": "Create a Manual Access Token in your Nord Account dashboard. MossDL fetches your NordLynx private key and all lowest-load cities automatically.",
     "accountId": "Account ID",
@@ -1558,10 +1670,10 @@
     "address": "address",
     "addresses": "addresses",
     "allProvidersCount": "All providers · {{count}}",
-    "allowDirectFallback": "Allow Direct fallback",
-    "allowDirectFallbackDesc": "Turn off to keep your real IP hidden: downloads wait for a VPN or proxy instead of using your own connection.",
-    "allowDirectFallbackHint": "Off keeps your real IP hidden",
-    "allowDirectFallbackLabel": "Allow falling back to Direct",
+    "allowDirectFallback": "Continue if the VPN is off",
+    "allowDirectFallbackDesc": "Turn off to keep your real IP hidden: downloads pause until the VPN is back, and automatic switching never picks Direct.",
+    "allowDirectFallbackHint": "Off: downloads wait for the VPN",
+    "allowDirectFallbackLabel": "Continue over your normal connection when the VPN is off",
     "answer": "Answer",
     "anyProvider": "Any provider",
     "apiKeyPlaceholder": "API key",
@@ -1660,6 +1772,7 @@
     "disableAll": "Disable all",
     "disconnect": "Disconnect",
     "disconnectTitle": "Go back to your own connection",
+    "useDirect": "Use Direct",
     "dismiss": "Dismiss",
     "down": "Down",
     "download": "Download",
@@ -1914,5 +2027,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Your download list was damaged. MossDL restored everything it could still read and kept the damaged file.",
+    "vpnOffUsingDirect": "{{vpn}} is off, so downloads use your normal connection"
   }
 }

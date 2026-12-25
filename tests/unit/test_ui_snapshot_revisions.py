@@ -55,6 +55,19 @@ class TestUiSnapshotRevisions(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_a_restarted_engine_never_calls_its_state_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sections, known = ["tasks", "linkgrabber"], {}
+            for _ in range(2):
+                svc = EngineService(Path(tmp))
+                try:
+                    reply = svc.dispatch("ui_snapshot", {"sections": sections, "known_revisions": known})
+                finally:
+                    svc.close()
+                self.assertEqual([name for name in sections if name not in reply], [])
+                self.assertFalse(any(reply["section_revisions"][name].startswith("rs:") for name in sections))
+                known = reply["section_revisions"]
+
     def test_ui_snapshot_sections_and_known_revisions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -104,8 +117,49 @@ class TestUiSnapshotRevisions(unittest.TestCase):
                 fourth = svc.dispatch("ui_snapshot", {"sections": sections, "known_revisions": revs3})
                 self.assertIn("tasks", fourth)
                 self.assertNotIn("settings", fourth)
+
+                # External connection writing an unrelated setting must NOT invalidate tasks.
+                revs4 = fourth["section_revisions"]
+                other = TaskStore(tmp_path / "data" / "downloads.sqlite3")
+                try:
+                    other.set_setting("external_probe", True)
+                    fifth = svc.dispatch("ui_snapshot", {"sections": ["tasks", "settings"], "known_revisions": revs4})
+                    self.assertIn("tasks", fifth["unchanged_sections"])
+                    self.assertNotIn("tasks", fifth)
+                    self.assertIn("settings", fifth)
+
+                    # External connection writing a task MUST invalidate tasks.
+                    other.save(
+                        DownloadTask(
+                            id="t-ext",
+                            source_url="https://example.com/ext.bin",
+                            destination=str(tmp_path),
+                            state="queued",
+                        )
+                    )
+                    sixth = svc.dispatch(
+                        "ui_snapshot",
+                        {"sections": ["tasks"], "known_revisions": fifth["section_revisions"]},
+                    )
+                    self.assertIn("tasks", sixth)
+                    self.assertEqual({t["id"] for t in sixth["tasks"]}, {"t-delta", "t-ext"})
+                finally:
+                    other.close()
             finally:
                 svc.close()
+
+    def test_queue_index_eliminates_temp_sort(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "store.db")
+            try:
+                rows = store.db.execute(
+                    "EXPLAIN QUERY PLAN SELECT * FROM tasks ORDER BY queue_id, priority DESC, queue_order, created_at"
+                ).fetchall()
+                plan = " ".join(str(r[3]) for r in rows)
+                self.assertIn("idx_tasks_queue", plan)
+                self.assertNotIn("TEMP B-TREE", plan)
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":

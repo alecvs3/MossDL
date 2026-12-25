@@ -8,6 +8,7 @@
   },
   "display_name": "Pixeldrain",
   "hooks": {
+    "describe": "describe",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -17,6 +18,12 @@
   ],
   "id": "pixeldrain",
   "implementation": "python",
+  "free_download": {
+    "quota": "slows",
+    "asks": [],
+    "note": "Past the free amount per address in 24 hours, downloads go on at a lower speed. A file linked too widely can ask for a CAPTCHA",
+    "source": "https://pixeldrain.com/about"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 4

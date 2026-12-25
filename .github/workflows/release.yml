@@ -1,7 +1,15 @@
-# Builds the Windows installers on GitHub's runners, has SignPath sign them,
-# and drafts a GitHub Release. Push a tag like v0.2.0, or run it by hand.
-# When a release is published, the `winget` job submits an update PR to
-# microsoft/winget-pkgs via wingetcreate if WINGET_PR_TOKEN is configured.
+# Fast-failing, parallel release pipeline for MossDL.
+#
+# Execution tree (short gates -> long parallel builds -> draft -> post-publish fan-out):
+#   Level 0: preflight (ubuntu-latest, ~45s)
+#            - verifies app/extension/tag version sync, Cargo.lock --locked, and fast-aborts
+#              if CI already failed on main for this commit
+#            - builds the platform-independent frontend (dist/) and browser extensions ONCE
+#   Level 1: verify-ci + build (Windows) + build-linux + build-macos (arm64 & x64) in parallel
+#            - each OS runner downloads the prebuilt web/extension bundle and runs PyInstaller
+#              + Rust helper compilation concurrently (--parallel --locked)
+#   Level 2: publish (ubuntu-latest, ~30s) -> SHA256SUMS.txt + draft GitHub Release
+#   Level 3: on release published -> winget + virustotal + publish-extensions + deploy-website
 #
 # Repository secrets (Settings -> Secrets and variables -> Actions):
 #   SIGNPATH_API_TOKEN          API token of the SignPath CI user (signing is skipped without it)
@@ -13,6 +21,8 @@
 #                               Chrome Web Store OAuth credentials to auto-publish on release, optional
 #   WEB_EXT_API_KEY, WEB_EXT_API_SECRET
 #                               Firefox AMO API credentials to auto-publish on release, optional
+#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+#                               Cloudflare Pages deploy credentials to auto-update mossdownloader.com on release, optional
 # Repository variables:
 #   SIGNPATH_PROJECT_SLUG       set once the SignPath project is approved; signing is skipped without it
 #   SIGNPATH_POLICY_SLUG        default: release-signing
@@ -40,12 +50,110 @@ permissions:
   actions: read
 
 jobs:
-  # The tests already ran on main for this commit; publish waits for that
-  # result instead of rebuilding and running everything a second time.
-  verify-ci:
+  # Level 0 fast gate (~45s): catch version/tag mismatches, stale Cargo.lock, already-red CI,
+  # or broken frontend/extension builds BEFORE spawning any Windows/Linux/macOS build runner.
+  preflight:
     if: github.event_name != 'release' && !inputs.publish_extensions_only
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      notes_path: ${{ steps.meta.outputs.notes_path }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify version sync, tag match, and release notes
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
+
+          tauri_ver = json.loads(pathlib.Path("src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
+          pkg_ver = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))["version"]
+          cargo_toml = pathlib.Path("src-tauri/Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
+          cargo_ver = m.group(1) if m else ""
+          if len({tauri_ver, pkg_ver, cargo_ver}) != 1:
+              sys.exit(
+                  f"::error::Version mismatch across manifests: "
+                  f"tauri.conf.json={tauri_ver}, package.json={pkg_ver}, src-tauri/Cargo.toml={cargo_ver}"
+              )
+
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref_type == "tag" and ref_name != f"v{tauri_ver}":
+              sys.exit(f"::error::Release tag {ref_name} does not match application version {tauri_ver}")
+
+          sys.path.insert(0, "browser_extension/scripts")
+          import publish_stores
+          ext_ver = publish_stores.verify_version_sync()
+          print(f"Verified app version {tauri_ver} and extension version {ext_ver}")
+
+          notes = f"docs/RELEASE_NOTES_{tauri_ver}.md"
+          notes_path = notes if pathlib.Path(notes).is_file() else ""
+          if not notes_path:
+              print(f"::notice::No {notes} found; GitHub will auto-generate release notes.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={tauri_ver}\n")
+              fh.write(f"notes_path={notes_path}\n")
+          PY
+
+      - name: Fast-abort if CI already failed on main for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          state=$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --limit 1 \
+            --json status,conclusion,url --jq '.[0] | select(. != null) | "\(.status) \(.conclusion) \(.url)"') || state=""
+          echo "CI preflight check for $GITHUB_SHA: ${state:-no run yet}"
+          case "$state" in
+            "completed success "*) echo "CI already passed on main." ;;
+            "completed "*)
+              echo "::error::CI already failed on main ($state); aborting release before starting OS builds."
+              exit 1
+              ;;
+            *) echo "CI is in progress or starting; verify-ci will wait in parallel with builds." ;;
+          esac
+
+      - name: Verify src-tauri/Cargo.lock is up to date
+        run: cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version 1 > /dev/null
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build platform-independent frontend and browser extensions once
+        run: |
+          npm ci
+          npm run build
+          npm ci --prefix browser_extension
+          npm run check --prefix browser_extension
+          npm run test --prefix browser_extension
+          npm run build --prefix browser_extension
+          python3 scripts/build_browser_extension.py package --output dist-ext
+
+      - name: Upload shared web and extension bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-and-extension-bundle
+          path: |
+            dist
+            browser_extension/build
+            dist-ext
+          if-no-files-found: error
+          retention-days: 1
+
+  # Level 1 (parallel with OS builds): wait for CI on main so nothing publishes unless CI is green.
+  verify-ci:
+    needs: [preflight]
+    if: github.event_name != 'release' && !inputs.publish_extensions_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       actions: read
     steps:
@@ -56,7 +164,6 @@ jobs:
         run: |
           missing=0
           while true; do
-            # A failed lookup counts as "not found yet" and is retried; gh prints why.
             state=$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --limit 1 \
               --json status,conclusion,url --jq '.[0] | select(. != null) | "\(.status) \(.conclusion) \(.url)"') || state=""
             echo "CI for $GITHUB_SHA: ${state:-no run found}"
@@ -66,16 +173,17 @@ jobs:
               "")
                 # The run can take a moment to appear when main and the tag are pushed together.
                 missing=$((missing + 1))
-                if [ "$missing" -ge 10 ]; then
+                if [ "$missing" -ge 15 ]; then
                   echo "::error::No CI run on main for $GITHUB_SHA. Push the commit to main first."
                   exit 1
                 fi
                 ;;
             esac
-            sleep 30
+            sleep 15
           done
 
   build:
+    needs: [preflight]
     if: github.event_name != 'release' && !inputs.publish_extensions_only
     runs-on: windows-latest
     timeout-minutes: 90
@@ -88,6 +196,11 @@ jobs:
       MOSSDL_DOWNLOAD_BASE_URL: ${{ vars.MOSSDL_DOWNLOAD_BASE_URL }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-and-extension-bundle
+          path: .
 
       - uses: actions/setup-node@v4
         with:
@@ -110,32 +223,20 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install -r requirements.txt
-          python -m pip install pyinstaller yt-dlp patchright curl_cffi==0.16.2
+          python -m pip install -r requirements.txt pyinstaller curl_cffi==0.16.2
           npm ci
 
-      - name: Build the extension
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $ErrorActionPreference = "Stop"
-          python -c "import sys; sys.path.insert(0, 'browser_extension/scripts'); import publish_stores; print('Verified synced version:', publish_stores.verify_version_sync())"
-          npm ci --prefix browser_extension
-          npm run build --prefix browser_extension
-
-      - name: Build installers
+      - name: Build engine, Rust helpers, and Windows installers
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version 1 | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "src-tauri/Cargo.lock is out of date (--locked check failed)." }
-          ./scripts/release.ps1 -SkipGate
+          ./scripts/release.ps1 -SkipGate -SkipFrontendBuild -SkipExtensionPackage -Parallel -Locked
 
       - name: Find the release folder
         id: out
         shell: pwsh
         run: |
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $version = "${{ needs.preflight.outputs.version }}"
           "dir=dist/release/$version" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
 
@@ -198,7 +299,7 @@ jobs:
           )) {
             $s = Get-AuthenticodeSignature $f
             Write-Host ("{0}: {1} ({2})" -f $f, $s.Status, $s.SignerCertificate.Subject)
-            if (-not $s.SignerCertificate) { throw "$f is not signed: $($s.Status)" }
+            if ($s.Status -ne "Valid") { throw "$f has no valid signature: $($s.Status)" }
           }
           npx tauri bundle --config .build/tauri.release.json
           if ($LASTEXITCODE -ne 0) { throw "Re-bundling signed binaries failed." }
@@ -207,8 +308,9 @@ jobs:
           Get-ChildItem "$bundle/nsis/*_$($version)_*.exe", "$bundle/msi/*_$($version)_*.msi", "$bundle/nsis/*_$($version)_*.sig", "$bundle/msi/*_$($version)_*.sig" -ErrorAction SilentlyContinue |
             Copy-Item -Destination "${{ steps.out.outputs.dir }}" -Force
 
-      - name: Upload unsigned installers
+      - name: Upload unsigned installers for SignPath
         id: unsigned
+        if: env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_PROJECT_SLUG != ''
         uses: actions/upload-artifact@v4
         with:
           name: mossdl-unsigned
@@ -246,7 +348,7 @@ jobs:
           foreach ($f in $files) {
             $s = Get-AuthenticodeSignature $f.FullName
             Write-Host ("{0}: {1} ({2})" -f $f.Name, $s.Status, $s.SignerCertificate.Subject)
-            if (-not $s.SignerCertificate) { throw "$($f.FullName) is not signed: $($s.Status)" }
+            if ($s.Status -ne "Valid") { throw "$($f.FullName) has no valid signature: $($s.Status)" }
           }
 
       - name: Collect release files
@@ -260,7 +362,7 @@ jobs:
           }
           Get-ChildItem "${{ steps.out.outputs.dir }}/*.sig", "${{ steps.out.outputs.dir }}/latest.json" -ErrorAction SilentlyContinue |
             Copy-Item -Destination upload
-          Get-ChildItem "${{ steps.out.outputs.dir }}/browser-extension/*.zip" -ErrorAction SilentlyContinue |
+          Get-ChildItem "dist-ext/*.zip" -ErrorAction SilentlyContinue |
             Copy-Item -Destination upload
           if ($env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path upload/latest.json)) {
             # Authenticode changes installer bytes, so updater signatures must
@@ -287,6 +389,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
+    needs: [preflight]
     if: github.event_name != 'release' && !inputs.publish_extensions_only
     runs-on: ubuntu-22.04
     timeout-minutes: 90
@@ -298,6 +401,11 @@ jobs:
       MOSSDL_DOWNLOAD_BASE_URL: ${{ vars.MOSSDL_DOWNLOAD_BASE_URL }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-and-extension-bundle
+          path: .
 
       - name: Install Linux Tauri & packaging dependencies
         run: |
@@ -328,18 +436,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install -r requirements.txt
-          python -m pip install pyinstaller yt-dlp patchright playwright curl_cffi==0.16.2
+          python -m pip install -r requirements.txt pyinstaller curl_cffi==0.16.2
           npm ci
-          npm ci --prefix browser_extension
-          npm run build --prefix browser_extension
 
       - name: Build engine, helpers, and Linux bundles (.AppImage, .deb, .rpm)
         run: |
           export PYTHONDONTWRITEBYTECODE=1
-          python scripts/build_engine.py
+          python scripts/build_engine.py --parallel --locked
           python scripts/verify_packaged_engine.py src-tauri/resources
-          npm run build
           cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features custom-protocol --bin transfer-manager
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
@@ -390,6 +494,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    needs: [preflight]
     if: github.event_name != 'release' && !inputs.publish_extensions_only
     strategy:
       fail-fast: false
@@ -409,6 +514,11 @@ jobs:
       MOSSDL_DOWNLOAD_BASE_URL: ${{ vars.MOSSDL_DOWNLOAD_BASE_URL }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-and-extension-bundle
+          path: .
 
       - uses: actions/setup-node@v4
         with:
@@ -431,18 +541,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python3 -m pip install -r requirements.txt
-          python3 -m pip install pyinstaller yt-dlp patchright playwright curl_cffi==0.16.2
+          python3 -m pip install -r requirements.txt pyinstaller curl_cffi==0.16.2
           npm ci
-          npm ci --prefix browser_extension
-          npm run build --prefix browser_extension
 
       - name: Build engine, helpers, and macOS bundles (.dmg, .app.tar.gz)
         run: |
           export PYTHONDONTWRITEBYTECODE=1
-          python3 scripts/build_engine.py
+          python3 scripts/build_engine.py --parallel --locked
           python3 scripts/verify_packaged_engine.py src-tauri/resources
-          npm run build
           cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features custom-protocol --bin transfer-manager
           cp src-tauri/target/release/transfer-manager src-tauri/target/release/MossDL
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
@@ -479,9 +585,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    # Builds start right away, alongside verify-ci; nothing is published
-    # unless CI passed on main for this commit.
-    needs: [verify-ci, build, build-linux, build-macos]
+    # Level 2: only runs after preflight, CI on main, and all 4 platform builds pass.
+    needs: [preflight, verify-ci, build, build-linux, build-macos]
     if: github.event_name != 'release' && !inputs.publish_extensions_only && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -494,19 +599,8 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Generate SHA256SUMS and check version
-        id: meta
+      - name: Generate SHA256SUMS
         run: |
-          version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Release tag $GITHUB_REF_NAME does not match application version $version"
-            exit 1
-          fi
-          notes="docs/RELEASE_NOTES_$version.md"
-          if [ -f "$notes" ]; then
-            echo "notes=$notes" >> "$GITHUB_OUTPUT"
-          fi
           (cd artifacts && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
           (cd artifacts && sha256sum --check SHA256SUMS.txt)
           ls -la artifacts
@@ -515,12 +609,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
-          name: MossDL ${{ steps.meta.outputs.version }}
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.meta.outputs.version) }}
+          name: MossDL ${{ needs.preflight.outputs.version }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.preflight.outputs.version) }}
           target_commitish: ${{ github.sha }}
           files: artifacts/*
-          body_path: ${{ steps.meta.outputs.notes }}
-          generate_release_notes: ${{ steps.meta.outputs.notes == '' }}
+          body_path: ${{ needs.preflight.outputs.notes_path }}
+          generate_release_notes: ${{ needs.preflight.outputs.notes_path == '' }}
 
   winget:
     if: github.event_name == 'release' && !github.event.release.prerelease
@@ -561,6 +655,10 @@ jobs:
           $version = $env:RELEASE_TAG.TrimStart('v')
           $installerUrl = "https://github.com/$($env:REPO)/releases/download/$($env:RELEASE_TAG)/MossDL_${version}_x64-setup.exe"
           Invoke-WebRequest -Uri "https://aka.ms/wingetcreate/latest" -OutFile "wingetcreate.exe"
+          $sig = Get-AuthenticodeSignature .\wingetcreate.exe
+          if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
+            throw "wingetcreate.exe is not signed by Microsoft: $($sig.Status)"
+          }
           .\wingetcreate.exe update alecvs3.MossDL --version $version --urls $installerUrl --submit
           if ($LASTEXITCODE -ne 0) { throw "wingetcreate update failed" }
 
@@ -624,3 +722,55 @@ jobs:
         if: steps.check.outputs.needed == 'true'
         run: |
           python3 browser_extension/scripts/publish_stores.py --only "${{ matrix.store }}"
+
+  deploy-website:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GITHUB_TOKEN: ${{ github.token }}
+      REQUIRE_RELEASE: "1"
+    steps:
+      - name: Check whether Cloudflare deployment secrets are configured
+        id: cf
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not configured; skipping website deploy."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.cf.outputs.enabled == 'true'
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        if: steps.cf.outputs.enabled == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Build, check, and verify website
+        if: steps.cf.outputs.enabled == 'true'
+        run: |
+          npm ci --prefix website
+          npm run build --prefix website
+          npm run check --prefix website
+          npm run test:unit --prefix website
+
+      - name: Deploy website to Cloudflare Pages
+        if: steps.cf.outputs.enabled == 'true'
+        run: |
+          npx --prefix website wrangler pages deploy website/dist --project-name mossdl-website --branch main --commit-hash "${{ github.sha }}"
+
+      - name: Ping IndexNow for updated release pages
+        if: steps.cf.outputs.enabled == 'true'
+        continue-on-error: true
+        run: |
+          node website/scripts/ping-indexnow.mjs

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { solverProgress } from "../../liveAdapters";
 
+const searchProgress = (pages: number, best: number) =>
+  best > 0 ? `Checked ${pages} page${pages === 1 ? "" : "s"}, best so far ${Math.round(best * 100)}%` : `Checked ${pages} page${pages === 1 ? "" : "s"}…`;
+
 /** Only a live request can update its row. Delayed events may arrive after a retry. */
 export function useSolverProgress() {
   const pending = useRef(new Map<string, string>());
@@ -8,9 +11,9 @@ export function useSolverProgress() {
 
   useEffect(() => {
     function receive(event: Event) {
-      const { request_id, step, engine } = (event as CustomEvent).detail ?? {};
+      const { request_id, step, engine, pages, best } = (event as CustomEvent).detail ?? {};
       const row = pending.current.get(request_id);
-      const label = solverProgress(step, engine);
+      const label = step === "search" ? searchProgress(pages, best) : solverProgress(step, engine);
       if (row && label) setProgress((prev) => ({ ...prev, [row]: label }));
     }
     window.addEventListener("mossdl:explore-solver", receive);
@@ -33,5 +36,9 @@ export function useSolverProgress() {
     }
   }, []);
 
-  return { progress, track };
+  /** Request ids still running for a row. */
+  const requestsFor = useCallback((row: string) =>
+    [...pending.current].filter(([, r]) => r === row).map(([request]) => request), []);
+
+  return { progress, track, requestsFor };
 }

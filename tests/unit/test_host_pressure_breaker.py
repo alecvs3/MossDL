@@ -83,8 +83,8 @@ class HostPressureBreakerTests(unittest.TestCase):
         self.assertEqual(reason, "retry_after")
         self.assertEqual(profile.breaker.state, BREAKER_FROZEN)
         self.assertEqual(profile.verified_ceiling, 1)
-        # Retry-After (120s) is honored up to the bounded max cooldown (90s), no 300s blackout.
-        self.assertAlmostEqual(profile.breaker.cooldown_until - time.time(), 90.0, delta=3.0)
+        # A wait the host asked for is honored in full (up to an hour); only our own guesses stop at 90s.
+        self.assertAlmostEqual(profile.breaker.cooldown_until - time.time(), 120.0, delta=3.0)
         self.assertTrue(self.auditor.is_host_in_cooldown(host))
 
         allowed, target, because = self.auditor.admission_decision(host, "task-2", active=0)
@@ -206,6 +206,15 @@ class HostPressureBreakerTests(unittest.TestCase):
 
         self.assertEqual(profile.breaker.state, BREAKER_CLOSED)
         self.assertEqual(profile.verified_ceiling, 2)
+
+    def test_clean_resolves_close_the_breaker_after_a_cooldown(self):
+        self.auditor.note_pressure_failure("landing.test", "task-1", status_code=429, retry_after=30.0)
+        breaker = self.auditor._profiles["landing.test"].breaker
+        breaker.cooldown_until = time.time() - 1
+        for _ in range(12):
+            if self.auditor.record_resolve_success("landing.test", "task-1"):
+                break
+        self.assertEqual(breaker.state, BREAKER_CLOSED)
 
     def test_probation_failure_refreezes_with_doubled_cooldown(self):
         host = "refreeze.example.com"

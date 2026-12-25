@@ -8,6 +8,7 @@ second browser/provider pass itself.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -16,7 +17,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from engine import http_client
+from engine import http_client, route_http
 from engine.critical_trace import mark, span
 from engine.errors import NeedsUser, ProviderMappedError, ProviderUnavailable
 from engine.models import ResolvedItem
@@ -37,6 +38,11 @@ class PrimaryFlowUnsupported(ProviderUnavailable):
 _OFFLINE = re.compile(
     r"(?i)(file\s+(?:not\s+found|was\s+deleted|has\s+been\s+(?:deleted|removed)|expired|unavailable)|"
     r"could\s+not\s+be\s+found|no\s+such\s+file|link\s+(?:is\s+)?dead)"
+)
+_MAINTENANCE = re.compile(
+    r"(?i)(?:this\s+server\s+is\s+in\s+maintenance\s+mode|"
+    r"server\s+is\s+(?:currently\s+)?(?:under|in)\s+maintenance|"
+    r"temporarily\s+unavailable\s+due\s+to\s+maintenance)"
 )
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
 
@@ -139,7 +145,7 @@ def _api_result(url: str, code: str, name: str, secrets: dict[str, Any]) -> Reso
         return None
     endpoint = f"https://datanodes.to/api/file/direct_link?file_code={code}&key={key}"
     try:
-        with urllib.request.urlopen(urllib.request.Request(endpoint, headers=_headers(secrets)), timeout=12) as response:
+        with route_http.urlopen(urllib.request.Request(endpoint, headers=_headers(secrets)), timeout=12) as response:
             payload = json.loads(response.read().decode("utf-8", "replace"))
         result = payload.get("result") if isinstance(payload, dict) else None
         if payload.get("status") == 200 and isinstance(result, dict) and result.get("url"):
@@ -148,6 +154,23 @@ def _api_result(url: str, code: str, name: str, secrets: dict[str, Any]) -> Reso
     except Exception as exc:
         _trace(secrets.get("task_id"), "api_failed", level="WARN", error_type=type(exc).__name__)
     return None
+
+
+def describe(url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+    """Name and size from the landing page alone; the download's own session is left untouched."""
+    code, name = _identity(url)
+    response = http_client.get(url, headers=_headers(dict(secrets or {})), timeout=15, session_key=f"datanodes:describe:{code}")
+    body = response.read(2 * 1024 * 1024).decode("utf-8", "replace")
+    if response.status >= 400:
+        raise ProviderMappedError(f"DataNodes refused the file page (HTTP {response.status})",
+                                  "rate_limited" if response.status in {429, 509} else "provider_rejected", int(response.status))
+    visible = re.sub(r"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>", " ", body, flags=re.I | re.S)
+    visible = re.sub(r"<a\b[^>]*>.*?</a>|<[^>]+>", " ", visible, flags=re.I | re.S)
+    if _MAINTENANCE.search(visible):
+        raise ProviderMappedError("DataNodes: Server is in maintenance mode — try again in a few minutes", "transient_network", 503)
+    shown = [n for n in re.findall(r'name=["\']fname["\']\s+value=["\']([^"\']+)', body) if n.strip().lower() != "download"]
+    name = html.unescape(shown[-1]) if shown else name
+    return [ResolvedItem("datanodes", url, name, name, size=_size(body), metadata={"type": "file"}, item_id=code)]
 
 
 def resolve(url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
@@ -191,6 +214,8 @@ def resolve(url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedIte
     visible = re.sub(r"<a\b[^>]*>.*?</a>|<[^>]+>", " ", visible, flags=re.I | re.S)
     if response.status == 404 or _OFFLINE.search(visible):
         raise ProviderMappedError("DataNodes: File not found or deleted", "not_found", 404)
+    if _MAINTENANCE.search(visible):
+        raise ProviderMappedError("DataNodes: Server is in maintenance mode — try again in a few minutes", "transient_network", 503)
     if response.status in {429, 509}:
         raise ProviderMappedError(f"DataNodes landing rate limited (HTTP {response.status})", "rate_limited", int(response.status))
     if response.status >= 500:
@@ -237,6 +262,10 @@ def resolve(url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedIte
         raise PrimaryFlowUnsupported("DataNodes plugin could not identify the step-two form")
     timer = TimerDetector.best_candidate(TimerDetector.detect_candidates(body))
     countdown = float(timer.seconds if timer is not None else 10)
+    if timer is None:
+        cd_prop = re.search(r':?countdown=["\'](\d+)["\']', body, re.I)
+        if cd_prop:
+            countdown = float(int(cd_prop.group(1)))
     site_key = key_match.group(1) if key_match else "0x4AAAAAAD8U9nktqncPIkBM"
     state = build_continuation(
         url=url, file_code=code, file_name=name, rand=rand_match.group(1),

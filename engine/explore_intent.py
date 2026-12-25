@@ -5,15 +5,11 @@ import re
 from urllib.parse import urlsplit
 
 from .element_scorer import ElementScorer
-
-_DOWNLOAD_LOGIN = re.compile(
-    r"<(?:h[1-6]|button)\b[^>]*>\s*(?:sign|log)\s+in\s+to\s+(?:unlock|access)\s+(?:this|the)\s+download\s*</",
-    re.I,
-)
+from .explore_login import login_evidence
 
 
 def download_requires_login(html: str) -> bool:
-    return bool(_DOWNLOAD_LOGIN.search(html))
+    return login_evidence(html) == "notice"
 
 
 def free_download_button(tag: str, text: str, classes: list[str]) -> bool:

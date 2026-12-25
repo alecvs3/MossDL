@@ -9,6 +9,7 @@
     "refresh": true
   },
   "hooks": {
+    "describe": "enumerate",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -18,6 +19,9 @@
   ],
   "id": "transfer.it",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 8

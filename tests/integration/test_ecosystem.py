@@ -232,9 +232,9 @@ class EcosystemTests(unittest.TestCase):
                 "file": {"id": "file", "type": "file", "name": "report.bin", "size": 12, "link": "https://cdn.test/report"}
             }}
         }}
-        with patch("engine.providers.gofile._get_json", return_value=payload) as request:
+        with patch("engine.providers.gofile._get_response", return_value=(payload, {})) as request:
             items = GofileProvider.resolve("https://gofile.io/d/demo", {"password": "pw", "selected_item_ids": "file"})
-        with patch("engine.providers.gofile._get_json", return_value=payload) as request:
+        with patch("engine.providers.gofile._get_response", return_value=(payload, {})) as request:
             tree = GofileProvider.enumerate("https://gofile.io/d/demo", {"password": "pw"})
         self.assertEqual(items[0].relative_path, "root/nested/report.bin")
         self.assertEqual(items[0].item_id, "file")

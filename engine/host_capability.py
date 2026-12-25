@@ -23,7 +23,10 @@ def _host_key(url_or_host: str) -> str:
     if not raw:
         return ""
     if "://" in raw:
-        host = (urllib.parse.urlsplit(raw).hostname or "").lower()
+        parsed = urllib.parse.urlsplit(raw)
+        host = (parsed.hostname or "").lower()
+        if host in {"127.0.0.1", "localhost", "::1"} and parsed.port:
+            return f"{host}:{parsed.port}"
     else:
         host = raw.split("/", 1)[0].split(":", 1)[0].lower()
     if host.startswith("www.") and host.count(".") >= 2:

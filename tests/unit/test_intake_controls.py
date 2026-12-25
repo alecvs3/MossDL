@@ -73,30 +73,19 @@ class IntakeControlTests(unittest.TestCase):
             service.close()
             shutil.rmtree(root, ignore_errors=True)
 
-    def test_bulk_actions_skip_active_and_paused_rust_direct_tasks(self):
+    def test_bulk_actions_leave_out_only_what_the_shell_handled(self):
         root = Path(__file__).resolve().parent / ".test-artifacts" / "intake-controls-rust-direct"
         shutil.rmtree(root, ignore_errors=True)
         service = EngineService(root)
         try:
-            service._managed_by_rust = True
-            active_rust = DownloadTask("https://example.test/a.bin", str(root), backend="rust-direct", state="downloading")
-            paused_rust = DownloadTask("https://example.test/b.bin", str(root), backend="rust-direct", state="paused")
-            queued_py = DownloadTask("https://example.test/c.bin", str(root), backend="rust", state="queued")
-            for item in (active_rust, paused_rust, queued_py):
+            handled = DownloadTask("https://example.test/a.bin", str(root), backend="rust-direct", state="downloading")
+            other = DownloadTask("https://example.test/b.bin", str(root), backend="rust-direct", state="paused")
+            for item in (handled, other):
                 service.store.save(item)
-            paused = service.dispatch("tasks_pause_all", {})
-            self.assertIn(queued_py.id, paused["affected_ids"])
-            self.assertNotIn(active_rust.id, paused["affected_ids"])
-            self.assertNotIn(paused_rust.id, paused["affected_ids"])
-            self.assertEqual(service.store.get(active_rust.id).state, "downloading")
-            resumed = service.dispatch("tasks_resume_all", {})
-            self.assertNotIn(paused_rust.id, resumed["affected_ids"])
-            self.assertEqual(service.store.get(paused_rust.id).state, "paused")
-            stopped = service.dispatch("tasks_stop_all", {})
-            self.assertNotIn(active_rust.id, stopped["affected_ids"])
-            self.assertNotIn(paused_rust.id, stopped["affected_ids"])
-            self.assertEqual(service.store.get(active_rust.id).state, "downloading")
-            self.assertEqual(service.store.get(paused_rust.id).state, "paused")
+            stopped = service.dispatch("tasks_stop_all", {"handled_ids": [handled.id]})
+            self.assertEqual(stopped["affected_ids"], [other.id])
+            self.assertEqual(service.store.get(handled.id).state, "downloading")
+            self.assertEqual(service.store.get(other.id).state, "canceled")
         finally:
             service.close()
             shutil.rmtree(root, ignore_errors=True)

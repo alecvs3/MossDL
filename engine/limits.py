@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from .admission_queue import AdmissionQueue
 from .errors import DownloadCanceled, DownloadPaused, NeedsUser
-from .reliability import FailureClass, classify_failure
+from .reliability import FailureClass, classify_failure, is_disk_space_error
 from .storage_concurrency import ResizableSemaphore
 
 logger = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ def is_local_outcome(error: BaseException) -> bool:
     if isinstance(error, (asyncio.CancelledError, GeneratorExit, DownloadPaused,
                           DownloadCanceled, NeedsUser, CoreUnavailable)):
         return True
-    return isinstance(error, OSError) and error.errno == errno.ENOSPC
+    return is_disk_space_error(error)
 
 
 class AdmissionAborted(RuntimeError):
@@ -319,8 +319,8 @@ class SchedulerPolicy:
     provider_limits: dict[str, int] = field(default_factory=lambda: {
         "google-drive": 2,
         "1fichier": 1,
-        "rapidgator": 1,
-        "ddownload": 1,
+        "rapidgator": 1, "akirabox": 1,
+        "ddownload": 1, "nitroflare": 1,
         "krakenfiles": 2,
         "pixeldrain": 2,
         "mega": 2,
@@ -572,7 +572,7 @@ class ResourceManager:
     # widen again -- so a provider whose host ceiling later rises stays pinned to
     # its opening width for the life of the process.
     provider_slot_widths: dict[str, int] = field(default_factory=dict)
-    account_slots: dict[str, asyncio.Semaphore] = field(default_factory=dict)
+    account_slots: dict[str, ResizableSemaphore] = field(default_factory=dict)
     # Provider manifest request rates pace resolver/API calls. Payloads usually
     # run against a separate CDN host and must not inherit that page-request
     # delay. Keep the public attribute for compatibility with diagnostics.
@@ -681,6 +681,9 @@ class ResourceManager:
             slot.resize(width)
             self.provider_slot_widths[pid] = width
         prefix = f"{pid}:"
+        for key, account in self.account_slots.items():
+            if key.startswith(prefix):
+                account.resize(self._account_width(pid, width))
         with self.adaptive._condition:
             changed = False
             for key, state in self.adaptive._states.items():
@@ -691,6 +694,14 @@ class ResourceManager:
                         changed = True
             if changed:
                 self.adaptive._condition.notify_all()
+
+    def _account_width(self, provider: str, width: int) -> int:
+        """A signed-in account gets what its provider states, or the cautious default if it states nothing.
+
+        A fixed 1 here held every second MEGA file back for as long as the first one ran.
+        """
+        floor = max(1, int(self.policy.per_account_transfers))
+        return max(floor, width) if provider in self.policy.provider_limits else floor
 
     @asynccontextmanager
     async def item_slot(self, item):
@@ -723,10 +734,12 @@ class ResourceManager:
             account_key = f"{provider}:{account_ref}" if account_ref else None
             account_slot = None
             if account_key:
-                account_slot = self.account_slots.setdefault(
-                    account_key,
-                    asyncio.Semaphore(max(1, self.policy.per_account_transfers)),
-                )
+                account_width = self._account_width(provider, self.provider_slot_widths[provider])
+                account_slot = self.account_slots.get(account_key)
+                if account_slot is None:
+                    account_slot = self.account_slots[account_key] = ResizableSemaphore(account_width)
+                else:
+                    account_slot.resize(account_width)
         key = f"{provider}:{account_ref or '-'}:{target_host or 'unknown'}"
         permit = await self._acquire_permit(
             key,
@@ -755,7 +768,7 @@ class ResourceManager:
             raise
         finally:
             if account_acquired and account_slot is not None:
-                account_slot.release()
+                await account_slot.release()
             if provider_acquired:
                 await provider_slot.release()
 
@@ -804,11 +817,40 @@ def _volume_root_key(path: object) -> str:
 
 
 class DiskReservationLedger:
-    """Tracks promised remaining bytes per destination volume across active tasks."""
+    """Tracks promised remaining bytes and active destination files across tasks."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._entries: dict[str, tuple[str, int]] = {}
+        self._destinations: dict[str, str] = {}
+        self._task_destinations: dict[str, set[str]] = {}
+
+    @staticmethod
+    def _destination_key(dest_path: object) -> str:
+        import os
+        return os.path.normcase(os.path.realpath(str(dest_path)))
+
+    def claim_destination(self, task_id: str, dest_path: object) -> str | None:
+        """Claim an active destination path for ``task_id``.
+
+        Returns ``None`` on success, or the owning ``task_id`` when a different
+        active task is already writing to that exact path (prevents two mirrors
+        from clobbering the same ``.part`` file and raising ``os error 2``).
+        """
+        key = self._destination_key(dest_path)
+        with self._lock:
+            owner = self._destinations.get(key)
+            if owner is not None and owner != task_id:
+                return owner
+            self._destinations[key] = task_id
+            self._task_destinations.setdefault(task_id, set()).add(key)
+            return None
+
+    def release_destination(self, task_id: str) -> None:
+        with self._lock:
+            for key in self._task_destinations.pop(task_id, ()):
+                if self._destinations.get(key) == task_id:
+                    self._destinations.pop(key, None)
 
     def reserve(
         self,
@@ -853,6 +895,9 @@ class DiskReservationLedger:
     def release(self, task_id: str) -> None:
         with self._lock:
             self._entries.pop(task_id, None)
+            for key in self._task_destinations.pop(task_id, ()):
+                if self._destinations.get(key) == task_id:
+                    self._destinations.pop(key, None)
 
     def reserved_for(self, dest_path: object, exclude_task_id: str | None = None) -> int:
         key = _volume_root_key(dest_path)

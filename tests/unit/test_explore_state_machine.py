@@ -107,9 +107,13 @@ class TestHopSession(unittest.TestCase):
             cookies={"step_token": "tok2"},
         )
         hdrs2 = session.headers_for("https://sub.gate.example.com/step2")
-        self.assertEqual(hdrs2["Referer"], "https://gate.example.com/step1")
+        # Another host, so only the origin; the page's own host gets its address.
+        self.assertEqual(hdrs2["Referer"], "https://gate.example.com/")
+        self.assertEqual(session.headers_for("https://gate.example.com/step2")["Referer"], "https://gate.example.com/step1")
         self.assertIn("cf_clearance=cf_tok_123", hdrs2["Cookie"])
-        self.assertIn("sid=abc999", hdrs2["Cookie"])
+        # Set without a Domain, so it stays on the host that set it.
+        self.assertNotIn("sid=abc999", hdrs2["Cookie"])
+        self.assertIn("sid=abc999", session.headers_for("https://gate.example.com/step2")["Cookie"])
         self.assertIn("step_token=tok2", hdrs2["Cookie"])
 
         # Syncing session cookies back to clearance_cache preserves unified UA.

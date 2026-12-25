@@ -30,7 +30,7 @@ export function ShortlinksTab({ onAddUrl }: { onAddUrl?: (url: string) => void }
     setBusy(true);
     setError(null);
     setResult(null);
-    try { setResult(await resolveShortlinkChain(url.trim())); }
+    try { setResult(await resolveShortlinkChain(url.trim(), undefined, undefined, undefined, true)); }
     catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   };

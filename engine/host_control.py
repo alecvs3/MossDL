@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from .concurrency_auditor import CooldownStatus, concurrency_auditor
+from .concurrency_auditor import BREAKER_FROZEN, CooldownStatus, concurrency_auditor
 from .telemetry import telemetry_bus
 
 MODES = ("python", "shadow", "rust")
@@ -61,6 +61,8 @@ class HostControl:
         self._item_pressure_delta: dict[str, int] = {}
         self._item_retry_delta: dict[str, int] = {}
         self._needs_item_hydration = False
+        # Widths Python was using while Rust had no samples: Rust starts from them.
+        self._seed_widths: dict[str, int] = {}
 
     # -- configuration -------------------------------------------------------
 
@@ -102,8 +104,23 @@ class HostControl:
                 self._status_at = 0.0
                 self._item_width_cache = {}
                 self._needs_item_hydration = True
+            self._generation = generation
+            self._restore_cooldowns()
         self._generation = generation
         return result if isinstance(result, dict) else None
+
+    def _restore_cooldowns(self) -> None:
+        """Tell a restarted core which hosts still asked us to wait; it starts with none."""
+        now, restored = time.time(), []
+        for prof in concurrency_auditor.list_profiles():
+            remaining = float(prof.breaker.cooldown_until or 0.0) - now
+            if prof.breaker.state != BREAKER_FROZEN or remaining <= 0 or not prof.host or prof.host in _LOOPBACK:
+                continue
+            self._signal(prof.host, "data", False, pressure=True, retry_after=remaining)
+            restored.append(prof.host)
+        if restored:
+            _record("INFO", f"[HOST_CONTROL_COOLDOWNS_RESTORED] {len(restored)} host(s) still cooling down",
+                    {"hosts": restored[:20]})
 
     def _rust_status(self, host: str) -> Optional[dict[str, Any]]:
         now = time.monotonic()
@@ -125,10 +142,13 @@ class HostControl:
             self._status, self._status_at = by_host, time.monotonic()
         return by_host.get(host, {})
 
-    def _signal(self, host: str, stage: str, ok: bool, *, pressure: bool = False, retry_after: float = 0.0) -> None:
+    def _signal(self, host: str, stage: str, ok: bool, *, pressure: bool = False, retry_after: float = 0.0,
+                progress: bool = False) -> None:
         if self.mode() == "python" or not host or host in _LOOPBACK:
             return
         params: dict[str, Any] = {"host": host, "stage": stage, "ok": ok, "pressure": pressure}
+        if progress:
+            params["progress"] = True
         if retry_after > 0:
             params["retry_after_s"] = float(retry_after)
         if self._rpc("orchestrator_host_signal", params) is not None:
@@ -200,6 +220,7 @@ class HostControl:
         entry = self._rust_status(clean)
         rust = int((entry or {}).get("data_width") or 0)
         if not rust:  # Rust has no samples for this host yet: no opinion
+            self._seed_widths.setdefault(clean, max(1, int(python_window)))
             return python_window
         if mode == "rust":
             return rust
@@ -222,6 +243,7 @@ class HostControl:
         entry = self._rust_status(clean)
         rust = int((entry or {}).get("data_width") or 0)
         if not rust:  # Rust has no samples for this server yet: no opinion
+            self._seed_widths[clean] = max(1, int(python_limit))
             return python_limit
         if mode == "rust":
             return rust
@@ -247,16 +269,23 @@ class HostControl:
         return python
 
     def package_siblings(self, package_key: str, members: list[Any], part1_id: str, *, part1_proven: bool,
-                         since_last_release: float, stagger: float) -> Any:
+                         since_last_release: float, stagger: float, leader_settled: bool = False,
+                         max_lanes: int | None = None) -> Any:
         """Step 6a: which later parts wait behind part 1, and which one to release now."""
         from .multipart_gate import SiblingDecision, sibling_decision
-        params = {"action": "siblings", "part1_id": part1_id, "part1_proven": part1_proven,
-                  "since_last_release_s": min(since_last_release, 1e9), "stagger_s": stagger,
-                  "members": [{"id": m.id, "part": m.part, "state": m.state} for m in members]}
+        params: dict[str, Any] = {
+            "action": "siblings", "part1_id": part1_id, "part1_proven": part1_proven,
+            "since_last_release_s": min(since_last_release, 1e9), "stagger_s": stagger,
+            "leader_settled": leader_settled,
+            "members": [{"id": m.id, "part": m.part, "state": m.state} for m in members],
+        }
+        if max_lanes is not None:
+            params["max_lanes"] = int(max_lanes)
         return self._package_gate(
             "siblings", package_key,
             lambda: sibling_decision(members, part1_id, part1_proven=part1_proven,
-                                     since_last_release=since_last_release, stagger=stagger),
+                                     since_last_release=since_last_release, stagger=stagger,
+                                     leader_settled=leader_settled, max_lanes=max_lanes),
             params,
             lambda r: SiblingDecision(
                 part1_released=bool(r.get("part1_released")), hold=list(r.get("hold") or []),
@@ -287,6 +316,9 @@ class HostControl:
             "host": clean, "ok": bool(ok), "severe": bool(severe),
             "active_width": max(1, int(active_width)), "ceiling": max(1, int(ceiling)),
         }
+        seed = self._seed_widths.get(clean)
+        if seed:
+            params["seed_width"] = seed
         if ok and bytes_transferred > 0 and seconds > 0:
             # Throughput of this slot times the slots in use approximates the host total.
             params["goodput_bps"] = bytes_transferred / seconds * params["active_width"]
@@ -523,7 +555,8 @@ class HostControl:
             response_text=response_text, cooldown_seconds=cooldown_seconds,
         )
         if clean:
-            self._signal(clean, "data", False, pressure=True, retry_after=cooldown_seconds)
+            # Our own estimate, not a wait the host asked for.
+            self._signal(clean, "data", False, pressure=True, retry_after=min(cooldown_seconds, 90.0))
         return result
 
     def pressure_failure(self, host: str, task_id: str = "", *, stage: str, status_code: Optional[int] = None,
@@ -551,6 +584,16 @@ class HostControl:
         if ok:
             self._signal((host or "").lower(), "data", True)
 
+    def transfer_progressing(self, host: str) -> None:
+        """Bytes are flowing from ``host``: lets Rust reopen it after a cooldown
+        without waiting for a whole file to finish."""
+        clean = (host or "").lower().strip()
+        if self.mode() == "python" or not clean or clean in _LOOPBACK:
+            return
+        entry = self._rust_status(clean) or {}
+        if entry.get("data_state") in ("open", "half_open") and not entry.get("cooling_down"):
+            self._signal(clean, "data", True, progress=True)
+
     def record_response_headers(self, host: str, task_id: str, headers: dict[str, Any]) -> None:
         """Record rate-limit / Retry-After response headers against the host breaker."""
         concurrency_auditor.record_response_headers(host, task_id, headers)
@@ -562,6 +605,46 @@ class HostControl:
                 with self._lock:
                     self._status_at = 0.0
         return cleared
+
+    # -- unified facade (eliminates direct concurrency_auditor callers) --------
+
+    def attach_store(self, store: Any, data_dir: Any) -> None:
+        concurrency_auditor.attach_store(store, data_dir)
+
+    def save_all_profiles(self) -> None:
+        for prof in concurrency_auditor.list_profiles():
+            concurrency_auditor.save_profile(prof.host)
+
+    def close(self) -> None:
+        concurrency_auditor.close()
+
+    def get_profile(self, host: str) -> Any:
+        return concurrency_auditor.get_profile(host)
+
+    def verified_ceiling(self, host: str) -> int:
+        return int(concurrency_auditor.get_profile(host).verified_ceiling)
+
+    def cooldown_remaining(self, host: str) -> tuple[float, str]:
+        """Return (remaining_seconds, state_label) using the active host-control mode."""
+        if self.mode() == "python":
+            snap = concurrency_auditor.breaker_snapshot(host)
+            return max(0.0, float(snap.get("cooldown_remaining") or 0.0)), str(snap.get("state") or "normal")
+        status = self.cooldown(host)
+        if status.in_cooldown:
+            return max(0.0, float(status.remaining_seconds)), status.state
+        return 0.0, status.state
+
+    def record_stream_started(self, host: str, stream_id: str) -> None:
+        concurrency_auditor.record_stream_started(host, stream_id)
+        concurrency_auditor.detect_preemption(host, stream_id)
+
+    def record_stream_progress(self, host: str, stream_id: str, byte_count: int, speed_bps: float) -> None:
+        concurrency_auditor.update_stream_progress(host, stream_id, byte_count, speed_bps)
+
+    def record_speed_dip(
+        self, host: str, stream_id: str, current_speed: float, baseline_speed: float, reason: str
+    ) -> None:
+        concurrency_auditor.record_speed_dip(host, stream_id, current_speed, baseline_speed, reason)
 
 
 host_control = HostControl()

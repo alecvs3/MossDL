@@ -1,0 +1,43 @@
+{
+  "category": "file-host",
+  "schema_version": 1,
+  "roles": [
+    "resolver"
+  ],
+  "id": "ddownload",
+  "version": "1.0.0",
+  "display_name": "DDownload",
+  "hosts": [
+    "ddownload.com",
+    "ddl.to"
+  ],
+  "match": {
+    "schemes": [
+      "https",
+      "http"
+    ],
+    "path_regex": "^/[0-9a-z]{12}(?:/|$)"
+  },
+  "capabilities": {
+    "http": true,
+    "folders": false,
+    "refresh": true,
+    "ranges": true
+  },
+  "free_download": {
+    "quota": "limited",
+    "asks": ["captcha", "wait"],
+    "note": "One free file about every 2 hours; Turnstile and 30 seconds for each",
+    "source": "engine/providers/ddownload.py"
+  },
+  "limits": {
+    "max_concurrent_items": 1,
+    "requests_per_second": 2
+  },
+  "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
+    "resolve": "resolve",
+    "refresh": "refresh"
+  }
+}

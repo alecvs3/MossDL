@@ -100,6 +100,7 @@
     "titleSandbox": "Майстер налаштування (Чиста пісочниця)",
     "closeAria": "Закрити майстер налаштування",
     "stepsAria": "Кроки налаштування",
+    "folderError": "Не вдалося використати цю теку. Переконайтеся, що вона існує і що в неї можна зберігати файли. Поточну теку не змінено.",
     "steps": {
       "solver": {
         "label": "Стелс-браузери",
@@ -114,8 +115,8 @@
         "description": "Підключіть браузер до MossDL."
       },
       "protection": {
-        "label": "Захист",
-        "description": "Виберіть, як MossDL обробляє капчі та оманливу рекламу."
+        "label": "Загальні",
+        "description": "Виберіть, куди зберігати завантаження і як MossDL обробляє капчі та оманливу рекламу."
       },
       "media": {
         "label": "Optional tools",
@@ -203,6 +204,7 @@
       "failed": "З помилкою"
     },
     "status": {
+      "needsYou": "Потрібна ваша участь",
       "downloading": "Завантажується",
       "queued": "У черзі",
       "paused": "Призупинено",
@@ -219,7 +221,9 @@
       "waitingPart1": "Очікування частини 1",
       "gettingMetadata": "Отримання метаданих",
       "pausedOnClose": "Призупинено під час закриття MossDL; натисніть «Відновити», щоб продовжити",
-      "partialMissing": "Незавершений файл відсутній на диску; натисніть «Відновити», щоб почати знову"
+      "vpnOff": "{{vpn}} вимкнено. Підключіть його знову та натисніть «Відновити»",
+      "partialMissing": "Незавершений файл відсутній на диску; натисніть «Відновити», щоб почати знову",
+      "repairing": "Відновлення"
     },
     "actions": {
       "pause": "Призупинити",
@@ -425,7 +429,58 @@
       "queue_paused": "Чергу призупинено",
       "queue_window": "Поза розкладом",
       "scheduled": "Заплановано на пізніше",
+      "free_limit": "Очікування завершення безкоштовного ліміту",
       "host_cooldown": "Пауза хоста"
+    },
+    "failure": {
+      "removed": {
+        "title": "Файлу більше немає",
+        "help": "Сайт видалив або перемістив цей файл. Пошукайте інше посилання."
+      },
+      "login": {
+        "title": "Потрібен вхід",
+        "help": "Цей сайт вимагає облікового запису. Додайте його в налаштуваннях і повторіть спробу."
+      },
+      "denied": {
+        "title": "Сайт відмовив у доступі",
+        "help": "Файл може бути приватним або заблокованим у вашому регіоні. Відкрийте сторінку в браузері, щоб перевірити."
+      },
+      "busy": {
+        "title": "Досягнуто ліміту завантажень",
+        "help": "Сайт обмежує завантаження. Зачекайте трохи й повторіть спробу."
+      },
+      "expired": {
+        "title": "Термін дії посилання минув",
+        "help": "Скопіюйте нове посилання із сайту й додайте його знову."
+      },
+      "network": {
+        "title": "Не вдається зв'язатися із сайтом",
+        "help": "Перевірте з'єднання й повторіть спробу. Можливо, сайт також не працює."
+      },
+      "disk": {
+        "title": "Диск заповнено",
+        "help": "Звільніть місце й повторіть спробу."
+      },
+      "folder": {
+        "title": "Не вдається зберегти в папку",
+        "help": "Закрийте програми, що використовують файл, або завантажте в іншу папку."
+      },
+      "content": {
+        "title": "Пошкоджений або не той файл",
+        "help": "Отримано не той файл, що очікувався. Повторіть спробу або пошукайте інше посилання."
+      },
+      "unsupported": {
+        "title": "Не підтримується",
+        "help": "Файл захищено від копіювання або його формат неможливо завантажити."
+      },
+      "route": {
+        "title": "VPN або проксі не працює",
+        "help": "Завантаження зупинено, бо вибране з'єднання не працює. Перевірте його й повторіть спробу."
+      },
+      "ffmpeg": {
+        "title": "Потрібен FFmpeg",
+        "help": "Установіть FFmpeg у налаштуваннях медіа й повторіть спробу."
+      }
     }
   },
   "settingsExt": {
@@ -701,8 +756,6 @@
     "captchaAutoSolveSub": "Одразу надсилати нові перевірки розв’язувачу замість очікування кліку на банері",
     "captchaAutoOpenTurnstile": "Автоматично відкривати Cloudflare Turnstile у браузері",
     "captchaAutoOpenTurnstileSub": "Автоматично запускати помічник у типовому браузері під час перевірки Cloudflare",
-    "captchaShowAutoBanner": "Показувати банер авторозв’язання капч",
-    "captchaShowAutoBannerSub": "Залишати банер видимим, доки Clearcote розв’язує автоматично",
     "sectionPendingChallenges": "Очікувані перевірки",
     "noPendingChallenges": "Немає очікуваних капч.",
     "captchaTransferFallback": "передача",
@@ -741,9 +794,14 @@
     "accountStateHealthy": "справний",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Пропускати спонсорські вставки",
+    "mediaSkipSponsorsSub": "Вирізає спонсорські частини з відео YouTube за даними спільноти SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "Використати {{host}}",
+    "moreHosts": "Інші хостинги з цим файлом",
+    "useHostFailed": "Не вдалося перейти на {{host}}.",
     "aboutAccelerationLabel": "Прискорення:",
     "aboutAccelerationValue": "32-потоковий сегментний завантажувач",
     "aboutArchitectureDesc": "Побудовано на дворівневій архітектурі: нативна настільна оболонка (Tauri v2 + React 19) у зв’язці з прискореним багатопотоковим рушієм прямого запису на диск (Rust + Python).",
@@ -1060,7 +1118,15 @@
     "toolbarCopyUrl": "Копіювати URL",
     "toolbarDedupe": "Дублікати",
     "toolbarDedupeTitle": "Прибрати дублікати завантажень",
-    "toolbarDedupeTitleCount": "Прибрати дублікати завантажень (знайдено: {{count}})",
+    "dupAlready": "Уже в завантаженнях: {{name}}",
+    "dupFinished": "Уже завантажено: {{name}}",
+    "dupRetrying": "Повторна спроба: {{name}}",
+    "dupDownloadAgain": "Завантажити знову",
+    "dupSameFile": "Назва й розмір збігаються із завантаженням з {{host}}: {{name}}",
+    "dupUseAsBackup": "Використати як запасний хостинг",
+    "dupUseAsBackupFor": "Використати як запасний хостинг для завантаження з {{host}}",
+    "dedupeBody": "Знайдено дублікатів: {{number}}. Залишиться копія з найбільшим прогресом. Готові файли залишаться на диску.",
+    "dedupeNone": "Повторюваних завантажень немає",
     "toolbarDelete": "Видалити",
     "toolbarDeleteSelected": "Видалити вибрані",
     "toolbarFolder": "Тека",
@@ -1117,6 +1183,15 @@
     "chartWaiting": "Очікування даних передачі…"
   },
   "exploreExt": {
+    "pageShow": "Показати сторінку",
+    "pageHint": "Натисніть кнопку завантаження на самому сайті. Реклама залишається заблокованою, вводити тут нічого не можна.",
+    "pageOpening": "Відкриваємо сторінку…",
+    "pageChanged": "Сторінка змінилася до того, як надійшло ваше натискання, тому його не використано. Натисніть ще раз.",
+    "pageAdvertClosed": "Рекламну вкладку закрито. Якщо нічого не сталося, натисніть кнопку ще раз.",
+    "pageOwnBrowser": "Зберегти цей файл може лише ваш браузер.",
+    "pageNotLoaded": "Не вдалося завантажити сторінку.",
+    "pageClosed": "Сторінку закрито.",
+    "pageAdded": "Додано до завантажень",
     "errorBoundaryTitle": "Сталася помилка програми",
     "errorBoundaryMessage": "Несподівана помилка перервала роботу інтерфейсу. Відомості про помилку й діагностику автоматично записано до журналу.",
     "errorBoundaryReload": "Перезавантажити програму",
@@ -1321,6 +1396,8 @@
     "exploreRemovedRows_other": "Прибрано рядків: {{count}}",
     "exploreCouldNotOpen": "Не вдалося відкрити: {{error}}",
     "exploreTerminalNotice": "«{{label}}» — кінцевий елемент: {{reason}}",
+    "asksForDrive": "Перш ніж надіслати цей файл, сайт вимагає доступ до вашого Google Диска. MossDL не робить цього за вас.",
+    "asksForField": "Перш ніж надіслати цей файл, сайт запитує «{{field}}». Відкрийте сторінку в браузері.",
     "exploreNoFurtherLinks": "подальших посилань для переходу немає.",
     "exploreActionsFor": "Дії для {{label}}",
     "exploreClearedSites_one": "Очищено {{count}} попередній сайт",
@@ -1370,6 +1447,7 @@
     "exploreAddFilesToDownloads_other": "Додати файли ({{count}}) до Завантажень",
     "exploreAddPartsToDownloads_one": "Додати {{count}} частину до Завантажень",
     "exploreAddPartsToDownloads_other": "Додати частини ({{count}}) до Завантажень",
+    "exploreBestHidden": "Найкращий результат приховано: {{name}}",
     "exploreMatchCount": "Знайдено {{found}} із {{total}}",
     "exploreSiteCount_one": "{{count}} сайт",
     "exploreSiteCount_other": "Сайтів: {{count}}",
@@ -1419,9 +1497,34 @@
     "devLogContextJsonLabel": "Контекст JSON",
     "devLogCopyJson": "Копіювати JSON",
     "devLogRawEventLabel": "Вихідна подія",
-    "devLogCopyRawEventJson": "Копіювати JSON події"
+    "devLogCopyRawEventJson": "Копіювати JSON події",
+    "requestChance": "Імовірність, що це потрібний вам файл: {{match}}%",
+    "requestClear": "Очистити опис того, що ви шукаєте",
+    "requestLabel": "Що ви шукаєте?",
+    "requestPlaceholder": "Що ви шукаєте? (необов’язково)",
+    "requestStop": "Стоп",
+    "requestSwitch": "Описати потрібний файл (пробна функція)",
+    "requestSwitchFailed": "Не вдалося зберегти це налаштування: {{error}}",
+    "requestTitle": "Приклад: портативна версія для Windows. Потім програма перевірить кілька сторінок і оцінить кожен файл.",
+    "why_chip_match": "Відповідний тип процесора",
+    "why_chip_other": "Інший тип процесора",
+    "why_excluded_word": "Містить те, що ви виключили",
+    "why_form_match": "Відповідний вид пакета",
+    "why_form_other": "Інший вид пакета",
+    "why_name_match": "Назва збігається",
+    "why_newest_version": "Найновіша версія тут",
+    "why_older_version": "Старіша версія",
+    "why_same_site": "На тому самому сайті",
+    "why_system_match": "Відповідна система",
+    "why_system_other": "Інша система",
+    "why_test_version": "Тестова версія",
+    "why_version_match": "Запитана версія",
+    "why_version_other": "Інша версія"
   },
   "routesExt": {
+    "clickPicture": "Натисніть на те місце на зображенні, яке просить сайт.",
+    "clickPictureAgain": "Сайт не прийняв це натискання й запитує знову.",
+    "clickPictureChanged": "Зображення змінилося до того, як надійшло ваше натискання, тому його не використано. Ось нове.",
     "otherWireGuard": "Інший WireGuard",
     "confLooksGood": "Виглядає коректно · {{endpoint}}",
     "providerSetupPage": "Сторінка налаштування {{name}}",
@@ -1518,6 +1621,7 @@
     "inUseLower": "використовується",
     "connectTo": "Підключитися до {{name}}",
     "disconnectTitle": "Повернутися до вашого звичайного з’єднання",
+    "useDirect": "Без VPN",
     "disconnect": "Відключитися",
     "nextBestTitle": "Рушій вибере наступне справне з’єднання",
     "nextBest": "Наступне краще",
@@ -1541,8 +1645,8 @@
     "autoSwitchOnQuotaHint": "Переносити завантаження на інше з’єднання при досягненні ліміту хоста",
     "autoSwitchOnQuotaHeaderTitle": "При досягненні ліміту хоста переносити завантаження на інше з’єднання",
     "includeProxies": "Включати проксі",
-    "allowDirectFallback": "Дозволити перехід на пряме з’єднання",
-    "allowDirectFallbackHint": "У вимкненому стані ваш реальний IP залишається прихованим",
+    "allowDirectFallback": "Продовжувати, якщо VPN вимкнено",
+    "allowDirectFallbackHint": "Вимк.: завантаження чекають на VPN",
     "proxyCountOne": "{{count}} проксі",
     "proxyCountOther": "Проксі: {{count}}",
     "checkManyNow": "Перевірити ({{count}})",
@@ -1718,8 +1822,8 @@
     "autoSwitchQuotaLabel": "Автоматично перемикати VPN / проксі при вичерпанні квоти хоста",
     "autoSwitchQuotaDesc": "«Досягнуто денний ліміт», «зачекайте 2 години» тощо. Завантаження переноситься на наступне справне з’єднання й відновлюється.",
     "includeProxiesWhenSwitching": "Включати проксі під час перемикання",
-    "allowDirectFallbackLabel": "Дозволити перехід на пряме з’єднання",
-    "allowDirectFallbackDesc": "Вимкніть, щоб приховувати реальний IP: завантаження чекатимуть на VPN або проксі замість використання вашого з’єднання.",
+    "allowDirectFallbackLabel": "Продовжувати через звичайне з’єднання, коли VPN вимкнено",
+    "allowDirectFallbackDesc": "Вимкніть, щоб ваш реальний IP залишався прихованим: завантаження призупиняться до повернення VPN, а автоматичне перемикання ніколи не вибере пряме з’єднання.",
     "newDownloads": "Нові завантаження",
     "connectionForNewDownloads": "З’єднання для нових завантажень",
     "connectionForNewDownloadsDesc": "Також задається в будь-якої локації чи проксі кнопкою «Використовувати для завантажень».",
@@ -1918,5 +2022,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Список завантажень було пошкоджено. MossDL відновив усе, що вдалося прочитати, і зберіг пошкоджений файл.",
+    "vpnOffUsingDirect": "{{vpn}} вимкнено, тому завантаження використовують ваше звичайне з’єднання"
   }
 }

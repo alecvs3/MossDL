@@ -1,0 +1,46 @@
+{
+  "category": "file-host",
+  "schema_version": 1,
+  "roles": [
+    "resolver"
+  ],
+  "id": "turbobit",
+  "version": "1.0.0",
+  "display_name": "Turbobit",
+  "hosts": [
+    "turbobit.net",
+    "trbt.cc",
+    "tbit.to",
+    "hitfile.net",
+    "hil.to"
+  ],
+  "match": {
+    "schemes": [
+      "https",
+      "http"
+    ],
+    "path_regex": "^/(?:download/free/)?[0-9a-z]{12}(?:/|\\.|$)"
+  },
+  "capabilities": {
+    "http": true,
+    "folders": false,
+    "refresh": true,
+    "ranges": false
+  },
+  "free_download": {
+    "quota": "limited",
+    "asks": ["captcha", "wait"],
+    "note": "Free downloads require a countdown and CAPTCHA with per-IP cooldowns between files",
+    "source": "engine/providers/turbobit.py"
+  },
+  "limits": {
+    "max_concurrent_items": 1,
+    "requests_per_second": 2
+  },
+  "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
+    "resolve": "resolve",
+    "refresh": "refresh"
+  }
+}

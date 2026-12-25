@@ -22,6 +22,7 @@ pub(super) struct CoreSession {
 impl CoreSession {
     pub fn spawn(path: &Path, dev_log: Option<Arc<DevLogSink>>) -> Result<Self, String> {
         let mut command = Command::new(path);
+        command.env("MOSSDL_EXIT_ON_STDIN_EOF", "1");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

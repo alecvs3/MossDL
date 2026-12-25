@@ -5,7 +5,7 @@ import { settingDefinition } from "../src/figma/settingsSchema.ts";
 
 // Every row in Settings is searchable, and every entry still has its row.
 const read = (name: string) => readFileSync(new URL(`../src/figma/pages/${name}`, import.meta.url), "utf8");
-const sources = ["SettingsPage.tsx", "UpdateSettings.tsx", "AdblockSettings.tsx", "settings/MediaTab.tsx"].map(read).join("\n");
+const sources = ["SettingsPage.tsx", "UpdateSettings.tsx", "AdblockSettings.tsx", "settings/MediaTab.tsx", "settings/ProxySettings.tsx"].map(read).join("\n");
 const rowLabels = [
   ...sources.matchAll(/<SettingRow\b[^>]*?\b(?:settingId|label)="([^"]+)"/g),
 ].map((m) => m[1]);

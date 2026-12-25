@@ -154,6 +154,8 @@ class FaviconCache:
         if hint:
             urls.append(hint)
         labels = host.split(".")
+        if not all(labels) or len(labels[-1]) < 2 or not labels[-1][0].isalpha():
+            return urls  # an IP address or dotted text such as "1.1m" has no site icon
         # sub.example.co → example.co: CDNs and mirrors rarely carry their own icon.
         for i in range(len(labels) - 1):
             urls.append(f"https://{'.'.join(labels[i:])}/favicon.ico")

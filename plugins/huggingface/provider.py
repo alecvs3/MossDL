@@ -10,6 +10,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from engine import route_http
 from engine.errors import NeedsUser, ProviderMappedError, ProviderUnavailable
 from engine.models import ResolvedItem
 
@@ -138,7 +139,7 @@ def _fetch_tree_entries(api_url: str, headers: dict[str, str]) -> list[dict[str,
     while next_url:
         req = urllib.request.Request(next_url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with route_http.urlopen(req, timeout=30) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
                 link_header = resp.headers.get("Link") or ""
         except urllib.error.HTTPError as exc:
@@ -159,7 +160,7 @@ def _fetch_tree_entries(api_url: str, headers: dict[str, str]) -> list[dict[str,
 def _probe_file_head(direct_url: str, headers: dict[str, str]) -> tuple[int | None, str | None]:
     req = urllib.request.Request(direct_url, headers=headers, method="HEAD")
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with route_http.urlopen(req, timeout=30) as resp:
             raw_size = resp.headers.get("X-Linked-Size") or resp.headers.get("Content-Length")
             size = int(raw_size) if raw_size and raw_size.isdigit() else None
             raw_etag = (resp.headers.get("X-Linked-Etag") or resp.headers.get("ETag") or "").strip('"')

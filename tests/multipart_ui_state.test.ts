@@ -650,4 +650,46 @@ console.log("--- Running Multipart UI State Tests ---");
   console.log("  [PASS] Explicit packageKey Grouping (Explore Linked Parts & Media Collections)");
 }
 
+// 16. Canonical collection:<subtype>:<hash>:<slug> keys, metadata preservation, and no false prefix folding
+{
+  const seriesEps = [3, 1, 2].map((ep) =>
+    taskToFigmaDownload({
+      id: `ep-${ep}`,
+      source_url: `https://cdn.example/show/s01e0${ep}.mkv`,
+      destination: "N:\\dl's\\My Show — Season 1",
+      display_name: `Episode ${ep}.mkv`,
+      state: "queued",
+      completed_bytes: 0,
+      size: 0,
+      package_key: "collection:series:1a2b3c4d:my-show-season-1",
+      package_part_number: ep,
+      package_part_count: 3,
+      browser_context: {
+        package_kind: "collection",
+        package_name: "My Show — Season 1",
+        collection_subtype: "series",
+      },
+    } as Task)
+  );
+  const unrelated = taskToFigmaDownload({
+    id: "unrelated-1",
+    source_url: "https://cdn.example/other/My Show — Season 1 Trailer.mp4",
+    destination: "N:\\dl's",
+    display_name: "My Show — Season 1 Trailer.mp4",
+    state: "queued",
+    completed_bytes: 0,
+    size: 0,
+  } as Task);
+
+  const res = partitionMultiPartItems([...seriesEps, unrelated], undefined, { groupRelatedFiles: true });
+  assert.equal(res.packages.length, 1);
+  assert.equal(res.packages[0].kind, "collection");
+  assert.equal(res.packages[0].subtype, "series");
+  assert.equal(res.packages[0].name, "My Show — Season 1");
+  assert.deepEqual(res.packages[0].items.map((i) => i.packagePartNumber), [1, 2, 3]);
+  assert.equal(res.standalone.length, 1, "Unrelated file with matching title prefix must NOT fold into a collection");
+  assert.equal(res.standalone[0].id, "unrelated-1");
+  console.log("  [PASS] Canonical Collection Packages (Subtype, Persisted Title, Non-Prefix Folding)");
+}
+
 console.log("All Multipart UI State Tests Passed Successfully!");

@@ -68,6 +68,17 @@ def _call_rust_gbdt(
     raise AssertionError("No JSON-RPC response from transfer-core")
 
 
+class RankPercentileTests(unittest.TestCase):
+    def test_strict_order_and_near_ties(self):
+        for values in ([1.0], [0.0] * 100, [0, 0, 1e-12, 1.1e-12, 2, 2, 99, 99 + 1e-12]):
+            rows = extract_page_features([{"base_score": score} for score in values])
+            for score, row in zip(values, rows):
+                lower = sum(v < score for v in values)
+                ties = sum(abs(v - score) <= 1e-12 for v in values)
+                expected = 1.0 if len(values) == 1 else (lower + (ties - 1) / 2) / (len(values) - 1)
+                self.assertEqual(row[2], expected)
+
+
 class TestExploreGbdtRanker(unittest.TestCase):
     def test_schema_36_features_matches_model_json(self) -> None:
         self.assertEqual(FEATURE_COUNT, 36)

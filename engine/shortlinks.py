@@ -105,6 +105,34 @@ def is_catalogued(url: str, catalog: dict[str, Any]) -> bool:
     return hostname in catalog_hosts(catalog)
 
 
+def reads_like_page(url: str, catalog: dict[str, Any]) -> bool:
+    """True for an ordinary page of a site that is only listed because it also hands out short links.
+
+    The list holds many normal sites. A front page is never a short link, and a
+    worded address ("/some-article-title/") is an article unless the site has its own unwrapping rule.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.query or parsed.fragment:
+        return False
+    segments = [part for part in parsed.path.split("/") if part]
+    if not segments:
+        return True
+    host = _normalize_host(parsed.hostname or "")
+    if any(entry.get("definitions") for entry in catalog.get("entries", []) if _normalize_host(str(entry.get("host") or "")) == host):
+        return False
+    return len([word for word in segments[-1].split("-") if word]) >= 4
+
+
+def _is_loopback_host(hostname: str | None) -> bool:
+    host = (hostname or "").strip().lower().strip("[]")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _safe_url(value: str, source_url: str) -> str | None:
     value = html.unescape(urllib.parse.unquote(str(value))).strip().strip("'\"")
     if value.startswith("//"):
@@ -116,7 +144,12 @@ def _safe_url(value: str, source_url: str) -> str | None:
         return None
     try:
         address = ipaddress.ip_address(parsed.hostname)
-        if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved:
+        if address.is_loopback:
+            # Allow loopback -> loopback (local/self-hosted services), never external -> loopback (SSRF).
+            src_host = urllib.parse.urlsplit(source_url).hostname if source_url else None
+            if not _is_loopback_host(src_host):
+                return None
+        elif address.is_private or address.is_link_local or address.is_reserved:
             return None
     except ValueError:
         pass

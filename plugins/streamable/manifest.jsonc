@@ -8,6 +8,7 @@
   },
   "display_name": "Streamable",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },

@@ -479,15 +479,15 @@ class CaptchaTests(unittest.TestCase):
                     "challenge_id": challenge.id,
                     "solver_id": "clearcote",
                 })
+                deadline = time.time() + 2
+                while time.time() < deadline:
+                    current = service.store.get(task.id)
+                    if current and current.user_challenge.get("solver_error"):
+                        break
+                    time.sleep(0.01)
 
             self.assertTrue(result["success"])
             self.assertTrue(result["started"])
-            deadline = time.time() + 2
-            while time.time() < deadline:
-                current = service.store.get(task.id)
-                if current and current.user_challenge.get("solver_error"):
-                    break
-                time.sleep(0.01)
             current = service.store.get(task.id)
             self.assertFalse(current.user_challenge["solver_active"])
             self.assertIn("solver_error", current.user_challenge)
@@ -553,14 +553,14 @@ class CaptchaTests(unittest.TestCase):
 
             with patch("engine.browser_solver.solver_daemon.solve_challenge_sync", return_value={"success": False, "error": "browser unavailable"}):
                 result = service.dispatch("captcha_solve", {"challenge_id": challenge.id, "solver_id": "clearcote"})
+                deadline = time.time() + 2
+                while time.time() < deadline:
+                    current = service.store.get(task.id)
+                    if current and current.user_challenge.get("solver_error"):
+                        break
+                    time.sleep(0.01)
 
             self.assertTrue(result["started"])
-            deadline = time.time() + 2
-            while time.time() < deadline:
-                current = service.store.get(task.id)
-                if current and current.user_challenge.get("solver_error"):
-                    break
-                time.sleep(0.01)
             current = service.store.get(task.id)
             self.assertFalse(current.user_challenge["solver_active"])
             self.assertEqual(current.user_challenge["solver_error"], "browser unavailable")

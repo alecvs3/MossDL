@@ -20,14 +20,26 @@ mod checkpoint;
 mod checksum;
 #[path = "transfer_core/dns.rs"]
 mod dns;
+#[path = "transfer_core/dom_menus.rs"]
+mod dom_menus;
 #[path = "transfer_core/dom_tools.rs"]
 mod dom_tools;
+#[path = "transfer_core/explore_fast.rs"]
+mod explore_fast;
 #[path = "transfer_core/explore_features.rs"]
 mod explore_features;
+#[path = "transfer_core/explore_features_route.rs"]
+mod explore_features_route;
+#[path = "transfer_core/explore_features_v2.rs"]
+mod explore_features_v2;
 #[path = "transfer_core/explore_gbdt.rs"]
 mod explore_gbdt;
+#[path = "transfer_core/explore_pick/mod.rs"]
+mod explore_pick;
 #[path = "transfer_core/explore_ranker.rs"]
 mod explore_ranker;
+#[path = "transfer_core/explore_set_ranker.rs"]
+mod explore_set_ranker;
 #[path = "transfer_core/telemetry_sink.rs"]
 mod telemetry_sink;
 #[path = "transfer_core/hls.rs"]
@@ -72,6 +84,8 @@ mod session;
 mod storage;
 #[path = "transfer_core/tunnel/mod.rs"]
 mod tunnel;
+#[path = "transfer_core/stream_record.rs"]
+mod stream_record;
 #[path = "transfer_core/validator_check.rs"]
 mod validator_check;
 #[path = "transfer_core/wanted.rs"]
@@ -320,6 +334,14 @@ enum SkipProbeDecision {
     Disqualified { reason: &'static str },
 }
 
+fn file_version(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(reqwest::header::ETAG)
+        .or_else(|| headers.get(reqwest::header::LAST_MODIFIED))
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
 fn evaluate_skip_probe(
     known_size: Option<u64>,
     known_accept_ranges: Option<bool>,
@@ -499,6 +521,7 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
         let request = client
             .get(&params.url)
             .headers(probe_headers.clone())
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .header(reqwest::header::RANGE, range_header.clone())
             .send();
         let sent = params.interruptible(request).await?;
@@ -521,6 +544,7 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
                     let alt_req = alt_client
                         .get(&params.url)
                         .headers(probe_headers.clone())
+                        .header(reqwest::header::ACCEPT_ENCODING, "identity")
                         .header(reqwest::header::RANGE, range_header)
                         .send();
                     if let Ok(Ok(alt_resp)) = params.interruptible(alt_req).await {
@@ -614,12 +638,7 @@ async fn probe(client: &Client, params: &DownloadParams, request_headers: &Heade
     let size = content_range_total(response.headers())
         .or(response.content_length().filter(|size| *size > 0))
         .or(params.size);
-    let validator = response
-        .headers()
-        .get(reqwest::header::ETAG)
-        .or_else(|| response.headers().get(reqwest::header::LAST_MODIFIED))
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.to_string());
+    let validator = file_version(response.headers());
     let server_digests = http_guards::parse_server_digests(response.headers());
     if !server_digests.is_empty() {
         eprintln!("[SERVER_DIGEST_HINT] parsed {} server-announced digest header(s)", server_digests.len());
@@ -821,7 +840,7 @@ async fn download_range(
     sink: writer::Sink,
     trackers: scheduler::Trackers,
     range_scheduler: Arc<scheduler::RangeScheduler>,
-    expected_validator: Option<Arc<String>>,
+    version: checkpoint::FileVersion,
     metrics: Arc<ranges::Metrics>,
     retire: Arc<session::TransferControl>,
     initial: Option<reqwest::Response>,
@@ -906,11 +925,12 @@ async fn download_range(
             let mut req = client
                 .get(&params.url)
                 .headers((*request_headers).clone())
+                .header(reqwest::header::ACCEPT_ENCODING, "identity")
                 .header(
                     reqwest::header::RANGE,
                     format!("bytes={current_offset}-{req_end}"),
                 );
-            if let Some(tag) = expected_validator.as_deref().filter(|tag| tag.starts_with('"')) {
+            if let Some(tag) = version.get().and_then(Option::as_deref).filter(|tag| tag.starts_with('"')) {
                 req = req.header(reqwest::header::IF_RANGE, tag);
             }
             let sent = tokio::select! {
@@ -1033,16 +1053,15 @@ async fn download_range(
             }
             return Err("invalid Content-Range".into());
         }
-        if let Some(expected) = expected_validator.as_ref() {
-            let actual = response
-                .headers()
-                .get(reqwest::header::ETAG)
-                .or_else(|| response.headers().get(reqwest::header::LAST_MODIFIED))
-                .and_then(|v| v.to_str().ok());
-            if let Some(actual_val) = actual {
-                if expected.as_str() != actual_val {
-                    return Err("validator changed".into());
+        let actual = file_version(response.headers());
+        let expected = version.get_or_init(|| actual.clone());
+        if let (Some(expected), Some(actual)) = (expected, &actual) {
+            if expected != actual {
+                if params.skip_probe_active {
+                    eprintln!("[SKIP_PROBE_FALLBACK] slot at {current_offset}: the file's version tag differs between responses; falling back");
+                    return Err(format!("{SKIP_PROBE_FALLBACK_PREFIX}validator_changed"));
                 }
+                return Err("validator changed".into());
             }
         }
         let mut stream = response.bytes_stream();
@@ -1258,12 +1277,31 @@ async fn download_single(
             .and_then(|v| v.to_str())
             .unwrap_or("download")
     ));
+    let mut record = stream_record::Record::open(&part)?;
+    let result = stream_to_part(client, params, request_headers, destination, &part, &mut record, initial).await;
+    match &result {
+        Ok(_) => record.finish(),
+        Err(_) => record.save(),
+    }
+    result
+}
+
+async fn stream_to_part(
+    client: &Client,
+    params: &DownloadParams,
+    request_headers: &HeaderMap,
+    destination: &Path,
+    part: &Path,
+    record: &mut stream_record::Record,
+    initial: Option<reqwest::Response>,
+) -> Result<SingleOutcome, String> {
     let mut transform = params.transform.as_ref().map(TransformSpec::cipher).transpose()?;
     let mut backoff = Backoff::default();
     // The probe's response streams from byte 0, so it is only usable when
     // there is no partial file to resume.
     let mut initial = initial;
-    for attempt in 0..=params.max_retries {
+    // One more round than the retries allow, for starting over when the file changed.
+    for attempt in 0..=params.max_retries + 1 {
         params.check_control()?;
         let offset = fs::metadata(&part).await.map(|v| v.len()).unwrap_or(0);
         let prefetched = initial.take();
@@ -1275,7 +1313,12 @@ async fn download_single(
         } else {
             let mut request = client.get(&params.url).headers(request_headers.clone());
             if offset > 0 {
-                request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+                request = request
+                    .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                    .header(reqwest::header::RANGE, format!("bytes={offset}-"));
+                if let Some(tag) = record.if_range() {
+                    request = request.header(reqwest::header::IF_RANGE, tag);
+                }
             }
             match params.interruptible(request.send()).await? {
                 Ok(response) => response,
@@ -1300,6 +1343,17 @@ async fn download_single(
             params.interruptible(sleep_retry(Some(&response), &mut backoff)).await?;
             continue;
         }
+        if offset > 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+            eprintln!(
+                "[STREAM_416_RESTART] stale partial ({offset}B) received HTTP 416; discarding and restarting from byte 0"
+            );
+            record.discard()?;
+            record.begin(None, None);
+            if attempt <= params.max_retries {
+                continue;
+            }
+            return Err(structured_error(response, params).await);
+        }
         if !response.status().is_success() && response.status() != StatusCode::PARTIAL_CONTENT {
             return Err(structured_error(response, params).await);
         }
@@ -1310,6 +1364,34 @@ async fn download_single(
             let msg = extract_html_error_message(&text).unwrap_or_else(|| "provider returned an HTML error page instead of a file".into());
             return Err(msg);
         }
+        let response_encoding = http_guards::unexpected_content_encoding(response.headers());
+        let dest_lower = destination
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+            .unwrap_or_default();
+        let dest_looks_gzipped =
+            dest_lower.ends_with(".gz") || dest_lower.ends_with(".tgz") || dest_lower.ends_with(".gzip");
+        let mut gzip_decoder: Option<flate2::write::GzDecoder<Vec<u8>>> = None;
+        if let Some(ref enc) = response_encoding {
+            if resumed {
+                eprintln!(
+                    "[STREAM_ENCODING_RESTART] resumed response carried Content-Encoding: {enc}; discarding partial and restarting from byte 0"
+                );
+                record.discard()?;
+                record.begin(None, None);
+                continue;
+            }
+            if matches!(enc.as_str(), "gzip" | "x-gzip") && !dest_looks_gzipped {
+                eprintln!(
+                    "[STREAM_GZIP_DECODE] transparently decoding Content-Encoding: {enc} into {}",
+                    destination.display()
+                );
+                gzip_decoder = Some(flate2::write::GzDecoder::new(Vec::new()));
+            } else if !dest_looks_gzipped {
+                return Err(format!("unsupported Content-Encoding '{enc}' on file download"));
+            }
+        }
         if resumed {
             let content_range = response
                 .headers()
@@ -1319,6 +1401,18 @@ async fn download_single(
             if !content_range.starts_with(&format!("bytes {offset}-")) {
                 return Err("invalid Content-Range for resumed download".into());
             }
+            if !record.continues(content_range_total(response.headers()), &file_version(response.headers())) {
+                eprintln!("[STREAM_RESTART] the file changed on the server since {offset} bytes were saved; starting over");
+                record.discard()?;
+                continue;
+            }
+        } else {
+            let size = if gzip_decoder.is_some() {
+                None
+            } else {
+                content_range_total(response.headers()).or(response.content_length())
+            };
+            record.begin(size, file_version(response.headers()));
         }
         let raw_file = if resumed {
             OpenOptions::new()
@@ -1331,7 +1425,15 @@ async fn download_single(
             File::create(&part).await.map_err(|e| e.to_string())?
         };
         let mut file = tokio::io::BufWriter::with_capacity(writer::BATCH, raw_file);
-        let effective_size = if params.skip_probe_active {
+        let wire_expected = if gzip_decoder.is_some() {
+            response.content_length()
+        } else {
+            None
+        };
+        let mut wire_total: u64 = 0;
+        let effective_size = if gzip_decoder.is_some() {
+            None
+        } else if params.skip_probe_active {
             response.content_length().or(params.size)
         } else {
             params.size.or_else(|| {
@@ -1399,26 +1501,41 @@ async fn download_single(
                     if let Some(limiter) = params.limiter.as_ref() {
                         params.interruptible(limiter.acquire(chunk.len())).await?;
                     }
-                    if let Some(cipher) = transform.as_mut() {
-                        let mut plain = chunk.to_vec();
-                        cipher.seek(total);
-                        cipher.apply(&mut plain);
-                        html_sniffer.feed(total, &plain)?;
-                        if let Some(hasher) = live_hasher.as_mut() {
-                            hasher.update(&plain);
+                    wire_total += chunk.len() as u64;
+                    let decoded_buf: Option<Vec<u8>> = if let Some(dec) = gzip_decoder.as_mut() {
+                        use std::io::Write as _;
+                        if let Err(err) = dec.write_all(&chunk) {
+                            stream_error = Some(format!("gzip decode error: {err}"));
+                            break;
                         }
-                        file.write_all(&plain).await.map_err(|e| e.to_string())?;
+                        Some(std::mem::take(dec.get_mut()))
                     } else {
-                        html_sniffer.feed(total, &chunk)?;
-                        if let Some(hasher) = live_hasher.as_mut() {
-                            hasher.update(&chunk);
+                        None
+                    };
+                    let payload: &[u8] = decoded_buf.as_deref().unwrap_or(&chunk);
+                    if !payload.is_empty() {
+                        if let Some(cipher) = transform.as_mut() {
+                            let mut plain = payload.to_vec();
+                            cipher.seek(total);
+                            cipher.apply(&mut plain);
+                            html_sniffer.feed(total, &plain)?;
+                            if let Some(hasher) = live_hasher.as_mut() {
+                                hasher.update(&plain);
+                            }
+                            file.write_all(&plain).await.map_err(|e| e.to_string())?;
+                        } else {
+                            html_sniffer.feed(total, payload)?;
+                            if let Some(hasher) = live_hasher.as_mut() {
+                                hasher.update(payload);
+                            }
+                            file.write_all(payload).await.map_err(|e| e.to_string())?;
                         }
-                        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+                        total += payload.len() as u64;
                     }
-                    total += chunk.len() as u64;
                     if last_report.elapsed() >= Duration::from_millis(250) {
                         let reported = effective_size.map(|s| total.min(s)).unwrap_or(total);
                         emit_progress(params.transfer_id(), reported, effective_size);
+                        record.save();
                         last_report = Instant::now();
                     }
                     if let Some(expected) = effective_size {
@@ -1434,6 +1551,46 @@ async fn download_single(
             }
         }
         drop(stream); // EOF-02: close the keepalive response before flushing/renaming
+        if stream_error.is_none() {
+            if let Some(dec) = gzip_decoder.take() {
+                if let Some(expected_wire) = wire_expected {
+                    if wire_total != expected_wire {
+                        stream_error = Some(format!(
+                            "gzip wire size mismatch: expected {expected_wire}, got {wire_total}"
+                        ));
+                    }
+                }
+                if stream_error.is_none() {
+                    match dec.finish() {
+                        Ok(tail) => {
+                            if !tail.is_empty() {
+                                if let Some(cipher) = transform.as_mut() {
+                                    let mut plain = tail;
+                                    cipher.seek(total);
+                                    cipher.apply(&mut plain);
+                                    html_sniffer.feed(total, &plain)?;
+                                    if let Some(hasher) = live_hasher.as_mut() {
+                                        hasher.update(&plain);
+                                    }
+                                    file.write_all(&plain).await.map_err(|e| e.to_string())?;
+                                    total += plain.len() as u64;
+                                } else {
+                                    html_sniffer.feed(total, &tail)?;
+                                    if let Some(hasher) = live_hasher.as_mut() {
+                                        hasher.update(&tail);
+                                    }
+                                    file.write_all(&tail).await.map_err(|e| e.to_string())?;
+                                    total += tail.len() as u64;
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            stream_error = Some(format!("gzip stream truncated or corrupt: {err}"));
+                        }
+                    }
+                }
+            }
+        }
         let final_total = effective_size.unwrap_or(total);
         emit_progress(params.transfer_id(), total, Some(final_total));
         file.flush().await.map_err(|e| e.to_string())?;
@@ -1468,6 +1625,12 @@ async fn download_single(
                 (sha256, comparable)
             };
             if !checksum::matches(params.checksum.as_deref(), &comparable) {
+                eprintln!(
+                    "[CHECKSUM_MISMATCH_DISCARD] removing corrupted partial {} so retries start fresh",
+                    part.display()
+                );
+                let _ = record.discard();
+                record.begin(None, None);
                 return Err("download checksum mismatch".into());
             }
             (sha256, expected_algo.map(|a| a.name().to_string()), Some(comparable))
@@ -1516,6 +1679,37 @@ async fn hash_file(path: &Path, expected: Option<&str>) -> Result<(u64, String, 
     }
     let (sha256, comparable) = hasher.finish();
     Ok((bytes, sha256, comparable))
+}
+
+/// Saved bytes worth asking the host about ranges again before discarding them.
+const RANGE_RECHECK_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_RANGE_RECHECKS: u32 = 2;
+
+/// Whether to probe again instead of discarding `saved` bytes: one server of a
+/// pool can ignore ranges that the others honour.
+async fn recheck_ranges(params: &DownloadParams, saved: u64, tried: &mut u32) -> Result<bool, String> {
+    let again = saved >= RANGE_RECHECK_BYTES && *tried < MAX_RANGE_RECHECKS;
+    range_policy::decision(
+        params.transfer_id(),
+        if again { "range_support_recheck" } else { "range_partial_discarded" },
+        serde_json::json!({ "saved": saved, "rechecks": *tried }),
+    );
+    if again {
+        *tried += 1;
+        params.interruptible(tokio::time::sleep(Duration::from_secs(u64::from(*tried)))).await?;
+    }
+    Ok(again)
+}
+
+async fn remove_segmented_partial(journal: &Path, part: &Path) -> Result<(), String> {
+    for stale in [journal, part] {
+        if let Err(error) = fs::remove_file(stale).await {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(format!("could not remove segmented fallback state: {error}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn download(
@@ -1626,6 +1820,7 @@ async fn download(
     };
     let journal_path = part_path.with_extension("part.ranges.json");
     let mut allow_skip_probe = true;
+    let mut range_rechecks = 0;
 
     loop {
         let mut link = hosts::Link::new(shared.hosts.clone(), scope_of(&url));
@@ -1733,6 +1928,14 @@ async fn download(
                 return Err("remote file is empty".into());
             }
         }
+        let saved = checkpoint::Journal::saved_bytes(&journal_path);
+        if saved > 0 && (probe.size.is_none() || !probe.ranges) {
+            // A single stream cannot continue a segmented partial.
+            if recheck_ranges(&params, saved, &mut range_rechecks).await? {
+                continue;
+            }
+            remove_segmented_partial(&journal_path, &part_path).await?;
+        }
         if let Some(existing_size) = fs::metadata(&destination)
             .await
             .ok()
@@ -1786,8 +1989,14 @@ async fn download(
             || (effective_files >= 2
                 && size <= BATCH_SINGLE_STREAM_MAX_BYTES
                 && (params.max_segments / effective_files <= 1 || queued_bytes > size.saturating_mul(2)));
+        // Continue a partial the way it was started, or its progress is lost.
+        let partial = stream_record::partial(&part_path);
+        let keep_stream = partial == stream_record::Partial::Stream && size <= BATCH_SINGLE_STREAM_MAX_BYTES;
         let use_ranges = probe.ranges
-            && (params.max_range_bytes.is_some_and(|n| n > 0)
+            && !keep_stream
+            && (partial == stream_record::Partial::Segmented
+                || saved > 0
+                || params.max_range_bytes.is_some_and(|n| n > 0)
                 || (size > params.min_segment_size && !batch_saturated));
         if batch_saturated && probe.ranges && size > params.min_segment_size {
             range_policy::decision(
@@ -1804,7 +2013,7 @@ async fn download(
         }
         if !use_ranges {
             let single = download_single(&probe_client, &params, &request_headers, &destination, probe_stream).await?;
-            if single.bytes != size {
+            if single.bytes != size && probe.content_encoding.is_none() {
                 if params.skip_probe_active {
                     eprintln!(
                         "[SKIP_PROBE_FALLBACK] single-stream actual size {} disagreed with known_size {}",
@@ -1836,14 +2045,16 @@ async fn download(
         let cap = link.cap();
         let (dest_file, unbuffered, allocated_size) =
             writer::open_part_file(&part_path, size, params.transfer_id())?;
-        let identity = probe
-            .validator
-            .as_ref()
-            .filter(|v| !v.starts_with("W/"))
+        let version = checkpoint::FileVersion::default();
+        if !params.skip_probe_active {
+            let _ = version.set(probe.validator.clone());
+        }
+        let identity = checkpoint::strong(&probe.validator)
             .or(params.checksum.as_ref())
             .map(|v| format!("{size}:{v}"))
             .unwrap_or_else(|| format!("{size}:{}", params.relative_path));
-        let journal = checkpoint::Journal::open(journal_path.clone(), &dest_file, size, identity);
+        let journal = checkpoint::Journal::open(journal_path.clone(), &dest_file, size, identity)
+            .follow(version.clone());
         let preexisting_journal = journal.completed() > 0;
         let remaining = size.saturating_sub(journal.completed());
         let worthwhile = remaining.div_ceil(MIN_INITIAL_RANGE).max(1) as usize;
@@ -1854,8 +2065,10 @@ async fn download(
         };
         let count = params.max_segments.max(1).min(worthwhile).min(fair);
         let learned_width = link.optimal_width();
+        let host_limit = hosts::SHARED_LIMIT.max(params.max_segments);
         let opening = count
             .min(cap.unwrap_or(count))
+            .min(link.share(host_limit))
             .min(learned_width.unwrap_or(count));
         if opening < count {
             range_policy::decision(params.transfer_id(), "range_host_cap_applied", serde_json::json!({
@@ -1911,7 +2124,7 @@ async fn download(
             total_size: size,
             fresh_start: !preexisting_journal,
             pending,
-            validator: probe.validator,
+            version,
             initial: probe_stream,
             sink: writer_tx,
             hold: &hold,
@@ -1919,6 +2132,7 @@ async fn download(
             policy,
             static_width: count,
             link,
+            host_limit,
             opened,
         }
         .execute()
@@ -1977,15 +2191,12 @@ async fn download(
         }
 
         if unexpected_200 {
-            // Discard the preallocated segmented partial before the single-stream
-            // fallback, which manages its own ".part" resume state.
-            for stale in [&journal_path, &part_path] {
-                if let Err(error) = fs::remove_file(stale).await {
-                    if error.kind() != io::ErrorKind::NotFound {
-                        return Err(format!("could not remove segmented fallback state: {error}"));
-                    }
-                }
+            let saved = checkpoint::Journal::saved_bytes(&journal_path);
+            if recheck_ranges(&params, saved, &mut range_rechecks).await? {
+                continue;
             }
+            // The single-stream fallback manages its own ".part" resume state.
+            remove_segmented_partial(&journal_path, &part_path).await?;
             let single = download_single(&client, &params, &request_headers, &destination, None).await?;
             let actual = fs::metadata(&destination).await.map_err(|e| e.to_string())?.len();
             return Ok(DownloadResult {
@@ -2019,6 +2230,12 @@ async fn download(
                 ));
             }
             if !checksum::matches(params.checksum.as_deref(), &comparable) {
+                eprintln!(
+                    "[CHECKSUM_MISMATCH_DISCARD] removing corrupted segmented partial {} so retries start fresh",
+                    part_path.display()
+                );
+                let _ = fs::remove_file(&part_path).await;
+                let _ = fs::remove_file(&journal_path).await;
                 return Err("download checksum mismatch".into());
             }
             for hint in &server_digests {
@@ -2046,10 +2263,13 @@ async fn download(
             (bytes, String::new(), None, None)
         };
         finalize_completed_file(&part_path, &destination, &params)?;
-        if journal_written || preexisting_journal {
-            if let Err(error) = fs::remove_file(&journal_path).await {
-                if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("[CHECKPOINT_CLEANUP] {error}");
+        if journal_written || has_partial_state {
+            // The .tmp is left when an earlier helper was stopped during a save.
+            for stale in [journal_path.clone(), journal_path.with_extension("json.tmp")] {
+                if let Err(error) = fs::remove_file(&stale).await {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        eprintln!("[CHECKPOINT_CLEANUP] {}: {error}", stale.display());
+                    }
                 }
             }
         }
@@ -2318,6 +2538,38 @@ async fn async_main() {
                     });
                 });
             }
+            "explore_fetch" => {
+                let pool = pool.clone();
+                running.spawn(async move {
+                    let result = async {
+                        let req = serde_json::from_value::<explore_fast::ExploreFetchRequest>(request.params)
+                            .map_err(|e| e.to_string())?;
+                        let proxy = req.capsule.proxy.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        let client = pool.get(proxy)?;
+                        explore_fast::explore_fetch(&client, req).await
+                    }.await;
+                    session::emit(&match result {
+                        Ok(res) => serde_json::json!({"jsonrpc":"2.0","id":request.id,"result":res}),
+                        Err(reason) => error_response(request.id, "EXPLORE_FETCH_FAILED", &reason),
+                    });
+                });
+            }
+            "probe_links" => {
+                let pool = pool.clone();
+                running.spawn(async move {
+                    let result = async {
+                        let req = serde_json::from_value::<explore_fast::ProbeLinksRequest>(request.params)
+                            .map_err(|e| e.to_string())?;
+                        let proxy = req.capsule.proxy.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        let client = pool.get(proxy)?;
+                        Ok::<_, String>(explore_fast::probe_links(&client, req).await)
+                    }.await;
+                    session::emit(&match result {
+                        Ok(outcomes) => serde_json::json!({"jsonrpc":"2.0","id":request.id,"result":{"outcomes":outcomes}}),
+                        Err(reason) => error_response(request.id, "PROBE_LINKS_FAILED", &reason),
+                    });
+                });
+            }
             "egress_ip" => {
                 let pool = pool.clone();
                 running.spawn(async move {
@@ -2498,11 +2750,32 @@ async fn async_main() {
                     Err(message) => error_response(request.id, "EXPLORE_GBDT_FAILED", &message),
                 });
             }
+            "explore_pick" => {
+                let result = explore_pick::handle_request(&request.params);
+                session::emit(&match result {
+                    Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
+                    Err(message) => error_response(request.id, "EXPLORE_PICK_FAILED", &message),
+                });
+            }
+            "explore_likely" => {
+                let result = explore_pick::likely::handle_request(&request.params);
+                session::emit(&match result {
+                    Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
+                    Err(message) => error_response(request.id, "EXPLORE_LIKELY_FAILED", &message),
+                });
+            }
             "dom_clean" => {
                 let result = dom_tools::handle_dom_clean(&request.params);
                 session::emit(&match result {
                     Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
                     Err(message) => error_response(request.id, "DOM_CLEAN_FAILED", &message),
+                });
+            }
+            "dom_extract_menus" => {
+                let result = dom_menus::handle_dom_extract_menus(&request.params);
+                session::emit(&match result {
+                    Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
+                    Err(message) => error_response(request.id, "DOM_EXTRACT_MENUS_FAILED", &message),
                 });
             }
             "dom_score" => {
@@ -2589,7 +2862,19 @@ async fn async_main() {
         }
     }
 
-    // stdin closed: let anything still in flight finish and report.
+    // stdin closed: when managed by a parent controller (Python engine or Rust
+    // control plane), pause in-flight transfers immediately so an orphaned helper
+    // never races with a restarted engine over `.part` files. Standalone piped
+    // CLI invocations without MOSSDL_EXIT_ON_STDIN_EOF=1 still let in-flight jobs finish.
+    let exit_on_eof = std::env::var("MOSSDL_EXIT_ON_STDIN_EOF")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if exit_on_eof {
+        let paused = registry.pause_all();
+        if paused > 0 {
+            eprintln!("[CORE_STDIN_EOF] pausing {paused} in-flight transfer(s) on parent disconnect");
+        }
+    }
     while let Some(result) = running.join_next().await {
         if let Err(error) = result {
             eprintln!("[CORE_TASK_JOIN_FAILED] {error}");

@@ -1,0 +1,17 @@
+{
+  "comment": "First match wins. Shared by engine/failure_reasons.py and the Rust control plane; labels live in the locale files under errors.failure.",
+  "rules": [
+    { "code": "route", "status": [407], "text": ["proxy connect", "proxy authentication", "wireguard", "socks route", "socks proxy", "tunnel is", "vpn is", "vpn adapter", "is unavailable: ", "is no longer configured", "has no endpoint to proxy", "route profile"] },
+    { "code": "disk", "status": [507], "text": ["no space", "not enough free space", "not enough space", "disk full", "insufficient storage", "os error 112", "os error 28)", "enospc"] },
+    { "code": "folder", "status": [], "text": ["permission denied", "access is denied", "read-only file system", "path escapes", "reserved destination filename", "being used by another process", "winerror 32", "os error 32)", "destination folder"] },
+    { "code": "ffmpeg", "status": [], "text": ["ffmpeg is required", "ffmpeg is not installed", "ffmpeg not found"] },
+    { "code": "removed", "status": [404, 410], "text": ["file not found", "was deleted", "file expired", "has been removed", "been removed", "dmca", "taken down", "no longer available", "video unavailable"] },
+    { "code": "login", "status": [401], "text": ["unauthorized", "login required", "requires authentication", "requires microsoft sign-in", "sign in to", "gated access", "invalid token"] },
+    { "code": "busy", "status": [429, 509], "text": ["too many requests", "too many users", "rate limit", "rate-limit", "quota", "bandwidth limit", "traffic exhausted"] },
+    { "code": "expired", "status": [], "text": ["url expired", "link expired", "link has expired", "session expired", "continuation expired", "continuation is expired", "cookie expired"] },
+    { "code": "denied", "status": [403, 451], "text": ["forbidden", "is private", "private video", "premium required", "account suspended", "not available in your country"] },
+    { "code": "content", "status": [], "text": ["checksum", "html response", "html error page", "html page instead", "corrupt", "truncated", "size mismatch", "length mismatch", "does not match", "integrity validation"] },
+    { "code": "unsupported", "status": [], "text": ["unsupported", "drm"] },
+    { "code": "network", "status": [408, 500, 502, 503, 504, 520, 521, 522, 523, 524], "text": ["timed out", "timeout", "connection reset", "reset by peer", "broken pipe", "incomplete read", "unexpected eof", "connection aborted", "connection closed", "connection refused", "connection error", "forcibly closed", "error sending request", "error reading a body", "dns error", "getaddrinfo", "name resolution", "network is unreachable", "network error", "temporarily unavailable"] }
+  ]
+}

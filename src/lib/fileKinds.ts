@@ -1,6 +1,8 @@
 // Display metadata for engine file categories (engine/file_classifier.py).
 // The engine decides what a file is; this only says how each category looks.
 
+import fileTypes from "../../engine/file_types.json" with { type: "json" };
+
 /** `icon` is a key of `ic` in figma/icons.tsx (kept as a name so this file stays UI-free). */
 export interface KindMeta { label: string; color: string; icon: string }
 
@@ -33,4 +35,19 @@ export function extensionOf(name: string): string {
   const leaf = name.split(/[?#]/)[0].split("/").pop() ?? "";
   const match = /\.([a-z0-9]{1,8})$/i.exec(leaf);
   return match ? match[1].toLowerCase() : "";
+}
+
+/** Every suffix in engine/file_types.json. */
+export const FILE_EXTENSIONS: ReadonlySet<string> = new Set(
+  [...Object.values(fileTypes.categories), fileTypes.uncategorized].flatMap((names) => names.split(" ")),
+);
+
+// Sites serve ordinary pages under source-code names (three.js, package.json).
+const CODE_EXTENSIONS = new Set(fileTypes.categories.code_data.split(" "));
+
+/** Whether a link's path ends in a downloadable file's name, split volumes included. */
+export function isFileName(path: string): boolean {
+  const ext = extensionOf(path);
+  if (/^(?:[rz]\d{2,3}|0\d{2})$/.test(ext)) return true;
+  return FILE_EXTENSIONS.has(ext) && !CODE_EXTENSIONS.has(ext);
 }

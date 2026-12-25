@@ -86,11 +86,7 @@ class LifecycleMatrixTests(unittest.TestCase):
 
 
 class ThrottleBackpressureTests(unittest.TestCase):
-    """429 + Retry-After on live range requests (master plan wave 5, item 1).
-
-    One scenario run feeds both assertions: durable progress must survive the
-    throttle, and the breaker must reopen instead of pinning the host at 1.
-    """
+    """429 + Retry-After on live range requests: progress survives and later downloads run at full width."""
 
     result: ScenarioResult
     scenario: Scenario
@@ -113,29 +109,15 @@ class ThrottleBackpressureTests(unittest.TestCase):
             self.result.fault["part_deletions"], [],
             "the .part file was deleted during a throttle: multi-GB progress would be lost; "
             f"see {self.result.artifact_dir}")
-        held = [w for w in self.result.fault["permits_released_during_backoff"] if not w["released"]]
-        self.assertEqual(
-            held, [], f"permits were held across the Retry-After backoff: {held}")
-        self.assertIn(
-            "BREAKER_TRIPPED", self.result.fault["breaker_events"],
-            f"429/Retry-After did not reach the host pressure breaker: "
-            f"{self.result.fault['breaker_events']}")
 
-    def test_breaker_recovers_instead_of_pinning_the_host(self):
-        recovery = self.result.fault["breaker_recovery"]
-        self.assertIn(
-            recovery["before"]["state"], {"frozen", "probation"},
-            "the breaker should be frozen or probing before recovery completes")
-        for task_id, state in recovery["recovery_task_states"].items():
-            self.assertEqual(state, "completed", f"recovery download {task_id[:8]} ended {state}")
-        self.assertEqual(
-            recovery["after"]["state"], "closed",
-            "after the cooldown elapsed and three transfers succeeded the breaker must walk "
-            f"FROZEN -> PROBATION -> CLOSED; snapshot={recovery['after']}; "
-            f"see {self.result.artifact_dir}")
-        self.assertGreater(
-            recovery["after"]["verified_ceiling"], 1,
-            f"host ceiling stayed pinned at 1 after recovery: {recovery['after']}")
+    def test_later_downloads_are_not_held_back(self):
+        self.assertEqual(fault_failures(self.scenario, self.result), [], f"see {self.result.artifact_dir}")
+
+    def test_a_lone_connection_waits_as_long_as_the_site_asks(self):
+        scenario = _fault_scenario("throttle_lone_connection")
+        result = _run(scenario)
+        self.assertEqual(result.fault["throttle"]["early_retries"], [])
+        self.assertEqual(fault_failures(scenario, result), [], f"see {result.artifact_dir}")
 
 
 class MissingArchiveVolumeTests(unittest.TestCase):

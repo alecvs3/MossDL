@@ -15,10 +15,11 @@ from typing import Any, ClassVar
 
 logger = logging.getLogger(__name__)
 
-from ..errors import NeedsUser, ProviderMappedError, ProviderUnavailable
+from ..errors import NeedsCaptcha, NeedsUser, ProviderMappedError, ProviderUnavailable
 from ..models import ResolvedItem
-from .hosted import HostedProvider, _fetch, _headers, _json, _links, _safe_name, _selected
-from .. import route_http
+from .hosted import BROWSER_USER_AGENT, MAX_RESPONSE, HostedProvider, _fetch, _headers, _json, _links, _safe_name, _selected, parse_size, raise_for_host_status, raise_if_checked, response_cookies
+from .. import http_client, route_http
+from ..server_down import SiteNotAnswering, raise_if_down
 
 # Anti-storm circuit: a browser solve that is immediately rejected by the
 # provider must not trigger another solve forever. After
@@ -54,6 +55,7 @@ def _post(url: str, data: dict[str, Any] | None = None, json_body: dict[str, Any
         req_headers.update(headers)
     try:
         response = http_client.post(url, data=data, json_data=json_body, headers=req_headers, timeout=timeout)
+        raise_if_checked(response, url)
         if response.status in {401, 403}:
             raise ProviderMappedError("provider authentication or access was rejected", "authentication_required", response.status)
         if response.status == 404:
@@ -62,7 +64,7 @@ def _post(url: str, data: dict[str, Any] | None = None, json_body: dict[str, Any
             raise ProviderUnavailable(f"provider request failed with HTTP {response.status}")
         res_body = response.read(16 * 1024 * 1024 + 1)
         return res_body, response.geturl() or url, response.headers
-    except (ProviderMappedError, ProviderUnavailable):
+    except (NeedsUser, ProviderUnavailable):
         raise
     except Exception as exc:
         raise ProviderUnavailable(f"provider request failed: {exc}") from exc
@@ -85,6 +87,11 @@ OFFLINE_PATTERN = re.compile(
     r"(?:(?:file\s+)?deleted\s+by\s+(?:administration|its\s+owner|the\s+owner))|"
     r"(?:(?:file\s+)?removed\s+due\s+to\s+copyright|(?:file\s+)?removed\s+by\s+dmca))"
 )
+MAINTENANCE_PATTERN = re.compile(
+    r"(?i)(?:this\s+server\s+is\s+in\s+maintenance\s+mode|"
+    r"server\s+is\s+(?:currently\s+)?(?:under|in)\s+maintenance|"
+    r"temporarily\s+unavailable\s+due\s+to\s+maintenance)"
+)
 
 
 def assert_file_online(text: str, host_label: str = "Host") -> None:
@@ -95,6 +102,8 @@ def assert_file_online(text: str, host_label: str = "Host") -> None:
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     if OFFLINE_PATTERN.search(cleaned):
         raise ProviderMappedError(f"{host_label}: File not found or deleted on host", "not_found", 404)
+    if MAINTENANCE_PATTERN.search(cleaned):
+        raise ProviderMappedError(f"{host_label}: Server is in maintenance mode — try again in a few minutes", "transient_network", 503)
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +112,21 @@ def assert_file_online(text: str, host_label: str = "Host") -> None:
 # ---------------------------------------------------------------------------
 class VikingfileProvider(HostedProvider):
     id, hosts = "vikingfile", ("vikingfile.com", "vik1ngfile.site")
+
+    @staticmethod
+    def _shown(text: str) -> tuple[str, str]:
+        """The name and size on the file's page; either may be empty."""
+        name = re.search(r'id=["\']filename["\'][^>]*>([^<]+)<', text)
+        size = re.search(r'id=["\']size["\'][^>]*>([^<]+)<', text)
+        return html.unescape(name[1]).strip() if name else "", size[1].strip() if size else ""
+
+    @classmethod
+    def describe(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        file_id = [p for p in urllib.parse.urlsplit(url).path.split("/") if p][-1]
+        name, size = cls._shown(_fetch(f"https://vikingfile.com/f/{file_id}", secrets)[0].decode("utf-8", "replace"))
+        if not name:
+            raise ProviderUnavailable("VikingFile's page does not show a file name")
+        return [cls._item(url, file_id, name, None, parse_size(size), metadata={"type": "file"})]
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
@@ -121,10 +145,8 @@ class VikingfileProvider(HostedProvider):
         body, final, _ = _fetch(f"https://vikingfile.com/f/{file_id}", secrets)
         text = body.decode("utf-8", "replace")
 
-        name_match = re.search(r'id=["\']filename["\'][^>]*>([^<]+)<', text)
-        size_match = re.search(r'id=["\']size["\'][^>]*>([^<]+)<', text)
-        filename = name_match.group(1).strip() if name_match else f"viking_{file_id}"
-        size_str = size_match.group(1).strip() if size_match else ""
+        filename, size_str = cls._shown(text)
+        filename = filename or f"viking_{file_id}"
 
         # Check turnstile token in secrets
         token = secrets.get("turnstile_token") or secrets.get("cf-turnstile-response")
@@ -177,6 +199,7 @@ class VikingfileProvider(HostedProvider):
                 solve_res = solver_daemon.solve_challenge_sync(
                     f"https://vikingfile.com/f/{file_id}", timeout_seconds=25.0, task_id=task_id,
                 )
+                raise_if_down(solve_res)
                 if solve_res.get("success"):
                     # Priority 1: Direct URL captured via response interception or DOM
                     direct = solve_res.get("direct_url")
@@ -225,6 +248,8 @@ class VikingfileProvider(HostedProvider):
                         context={**t_ctx, "engine": solve_res.get("engine"), "error": solve_res.get("error")},
                         tier="engine",
                     )
+            except SiteNotAnswering:
+                raise
             except Exception as e:
                 logger.debug("Automated solver on VikingFile failed: %s", e)
 
@@ -340,29 +365,120 @@ class KoofrProvider(HostedProvider):
 
 
 # ---------------------------------------------------------------------------
-# 4. Fileditch / TheDitch (fileditch.com, fileditchfiles.me, theditch.st)
+# 4. Fileditch / TheDitch: the hosts fileditchalbums.st names for FileDitch links
 # ---------------------------------------------------------------------------
 class FileditchProvider(HostedProvider):
-    id, hosts = "fileditch", ("fileditch.com", "fileditchfiles.me", "theditch.st")
+    id, hosts = "fileditch", ("fileditch.com", "fileditchfiles.me", "fileditchfiles.st", "fileditchvids.st",
+                              "itsfileditchfiles.st", "theditch.st")
+    # The class of the block that holds FileDitch's own "Verifying your browser" page.
+    _CHECK = "verifying-overlay"
+
+    @classmethod
+    def _open(cls, url: str, secrets: dict[str, Any] | None, asked: str | None) -> tuple[Any, str, dict[str, str]]:
+        """GET url as one browser visit: follow its redirects, sending each host back the cookies it set.
+
+        The user's own cookies go only to `asked`, the host of the link they gave."""
+        secrets = secrets or {}
+        anyone = {key: value for key, value in secrets.items() if key not in {"cookie", "cookies", "cf_clearance", "api_token"}}
+        jar: dict[str, dict[str, str]] = {}
+        current = url
+        for _ in range(6):
+            host = urllib.parse.urlsplit(current).hostname or ""
+            headers = _headers(secrets if host == asked else anyone)
+            headers["User-Agent"] = str(secrets.get("user_agent") or BROWSER_USER_AGENT)
+            if jar.get(host):
+                sent = [headers.get("Cookie", ""), *(f"{name}={value}" for name, value in jar[host].items())]
+                headers["Cookie"] = "; ".join(filter(None, sent))
+            try:
+                response = http_client.get(current, headers=headers, timeout=float(secrets.get("timeout", 20)),
+                                           allow_redirects=False, stream=True)
+            except Exception as exc:
+                raise ProviderUnavailable(f"provider request failed: {exc}") from exc
+            jar.setdefault(host, {}).update(response_cookies(response))
+            target = response.headers.get("Location") if response.status in {301, 302, 303, 307, 308} else None
+            if not target:
+                return response, current, headers
+            response.close()
+            current = urllib.parse.urljoin(current, target)
+        raise ProviderUnavailable("FileDitch redirected too many times")
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        parsed = urllib.parse.urlsplit(url)
-        # Direct cdn link
-        if any(p in parsed.path for p in ("/temp/", "/beta123/", "/alpha7/")):
-            fname = parsed.path.rsplit("/", 1)[-1]
-            return [cls._item(url, parsed.path, fname, url, metadata={"type": "file"})]
-
-        body, final, _ = _fetch(url, secrets)
-        text = body.decode("utf-8", "replace")
-        btn = re.search(r'href=["\'](https?://[^"\']+)["\'][^>]*class=["\'][^"\']*btn-main[^"\']*["\']', text) or \
-              re.search(r'class=["\'][^"\']*btn-main[^"\']*["\'][^>]*href=["\'](https?://[^"\']+)["\']', text) or \
-              re.search(r'id=["\']fd-go["\'][^>]*href=["\'](https?://[^"\']+)["\']', text)
-        if btn:
-            direct = html.unescape(btn.group(1))
-            fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]
-            return [cls._item(url, parsed.path, fname, direct, metadata={"type": "file"})]
+        secrets = secrets or {}
+        page, asked = url, urllib.parse.urlsplit(url).hostname
+        # The file address the app's browser got by sitting through the check (engine/fileditch_page.py).
+        solved = secrets.get("captcha_solution")
+        solved = solved if isinstance(solved, dict) else {}
+        link = str(solved.get("direct_url") or "")
+        checked = ""  # the page that asked for the check, once `link` is being opened instead of it
+        # A short link shows a page whose button holds the file address, which is opened the same way.
+        for _ in range(3):
+            response, final, sent = cls._open(page, secrets, asked)
+            try:
+                if checked and response.status >= 400:  # the link no longer works: the page has to be asked again
+                    raise cls._check(url, checked)
+                raise_if_checked(response, final)
+                raise_for_host_status("FileDitch", response.status)
+                disposition = response.headers.get("Content-Disposition", "")
+                if "text/html" not in response.headers.get("Content-Type", "").lower() or "attachment" in disposition.lower():
+                    item = cls._file(url, checked or page, final, response.headers, sent)
+                    named = _safe_name(urllib.parse.urlsplit(checked).path)
+                    if checked and item.display_name.casefold() != named.casefold():
+                        raise cls._refused(url, "another file")
+                    return [item]
+                if checked:
+                    raise cls._refused(url, "a web page")
+                body = bytearray()
+                for chunk in response.iter_content():
+                    body += chunk
+                    if len(body) > MAX_RESPONSE:
+                        raise ProviderUnavailable("provider response exceeded the safety limit")
+            finally:
+                response.close()
+            text = body.decode("utf-8", "replace")
+            if cls._CHECK in text:
+                if not link.startswith("https://"):
+                    raise cls._check(url, page)
+                checked, page, asked = page, link, urllib.parse.urlsplit(link).hostname
+                # Only what the browser would send there: the user's cookies for the page's host stay there.
+                secrets = {"user_agent": secrets.get("user_agent"), "cookies": solved.get("cookies"),
+                           "timeout": secrets.get("timeout", 20)}
+                continue
+            button = re.search(r'href=["\'](https?://[^"\']+)["\'][^>]*class=["\'][^"\']*btn-main[^"\']*["\']', text) or \
+                re.search(r'class=["\'][^"\']*btn-main[^"\']*["\'][^>]*href=["\'](https?://[^"\']+)["\']', text) or \
+                re.search(r'id=["\']fd-go["\'][^>]*href=["\'](https?://[^"\']+)["\']', text)
+            if not button:
+                break
+            page = html.unescape(button.group(1))
         raise ProviderUnavailable("Fileditch direct link was not found")
+
+    @classmethod
+    def _check(cls, source: str, page: str) -> NeedsCaptcha:
+        """Ask the engine to open `page` in its browser, under the user's CAPTCHA settings and browser limits."""
+        return NeedsCaptcha("FileDitch checks your browser before it gives this file. Press Solve to let MossDL open "
+                            "the page, or open it in Explore. Your own browser is the last resort", "browser_session",
+                            {"url": page, "page_url": page, "host": urllib.parse.urlsplit(source).hostname,
+                             "reason": "browser_check", "can_show_page": True})
+
+    @staticmethod
+    def _refused(url: str, got: str) -> NeedsUser:
+        return NeedsUser(f"The link from FileDitch's page led to {got}, so MossDL did not take it. "
+                         "Open the page in Explore to try inside MossDL; your own browser is the last resort",
+                         "browser_handoff", {"url": url, "reason": "wrong_file", "can_show_page": True})
+
+    @classmethod
+    def _file(cls, source: str, page: str, direct: str, headers: Any, sent: dict[str, str]) -> ResolvedItem:
+        """The file the server is sending, under its own name and size, with what this visit asked for it with."""
+        parts = urllib.parse.urlsplit(direct)
+        disposition = headers.get("Content-Disposition", "")
+        named = re.search(r"""filename\*=(?:UTF-8'')?([^;]+)""", disposition, re.I) or \
+            re.search(r"""filename="?([^";]+)""", disposition, re.I)
+        name = named[1].strip(' "') if named else urllib.parse.parse_qs(parts.query).get("f", [parts.path])[-1]
+        length = str(headers.get("Content-Length", ""))
+        item = cls._item(source, urllib.parse.urlsplit(source).path, name, direct,
+                         int(length) if length.isdigit() else None, metadata={"type": "file"})
+        item.headers = {"Referer": page, **{key: sent[key] for key in ("User-Agent", "Cookie") if sent.get(key)}}
+        return item
 
 
 # ---------------------------------------------------------------------------
@@ -1395,15 +1511,19 @@ class BuzzHeavierProvider(HostedProvider):
         hx = re.search(r'class=["\'][^"\']*download-btn[^"\']*["\'][^>]*hx-get=["\']([^"\']+)["\']', text)
         if hx:
             hx_url = urllib.parse.urljoin(final, html.unescape(hx.group(1)))
-            # Request HEAD or GET with HX-Request: true
-            req = urllib.request.Request(hx_url, headers={**_headers(secrets), "HX-Request": "true", "HX-Current-URL": url})
-            try:
-                with route_http.urlopen(req, timeout=15) as resp:
-                    direct = resp.headers.get("hx-redirect") or resp.geturl()
-                    fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or "download"
-                    return [cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})]
-            except Exception:
-                pass
+            # The same client as the page: a check passed there is tied to its cookies and browser.
+            headers = _headers(secrets)
+            answer = http_client.get(hx_url, headers={**headers, "HX-Request": "true", "HX-Current-URL": url, "Referer": url}, timeout=15)
+            raise_if_checked(answer, hx_url)
+            raise_for_host_status("BuzzHeavier", answer.status)
+            redirect = answer.headers.get("hx-redirect") or (answer.geturl() if answer.geturl() != hx_url else "")
+            if redirect:
+                direct = urllib.parse.urljoin(hx_url, redirect)
+                fname = urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1] or "download"
+                item = cls._item(url, urllib.parse.urlsplit(final).path, fname, direct, metadata={"type": "file"})
+                if cls.match(direct):  # the file is behind the same check; no other site gets its cookies
+                    item.headers = {k: v for k, v in headers.items() if k in {"User-Agent", "Cookie"}}
+                return [item]
         raise ProviderUnavailable("BuzzHeavier download link not found")
 
 
@@ -1610,6 +1730,11 @@ class VoeProvider(HostedProvider):
 # ---------------------------------------------------------------------------
 class FuckingFastProvider(HostedProvider):
     id, hosts = "fuckingfast", ("fuckingfast.co",)
+
+    @classmethod
+    def describe(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        name = urllib.parse.unquote(urllib.parse.urlsplit(url).fragment).strip()  # the site's own links carry it
+        return [cls._item(url, url, name, None, metadata={"type": "file"})] if "." in name else super().describe(url, secrets)
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
@@ -1980,6 +2105,7 @@ class DatanodesProvider(HostedProvider):
                     if ck.lower() not in {"file_code", "file_name", "download_link", "task_id"}:
                         initial_cookies[ck] = cv
             solve_res = solver_daemon.solve_challenge_sync(url, timeout_seconds=50.0, initial_cookies=initial_cookies, task_id=task_id)
+            raise_if_down(solve_res)
             if solve_res.get("success"):
                 freshly_solved = True
                 fresh_timer_info = dict(solve_res.get("timer") or {})
@@ -2029,6 +2155,8 @@ class DatanodesProvider(HostedProvider):
             else:
                 try:
                     turnstile_tok, harvested_cookies = _do_solve()
+                except SiteNotAnswering:
+                    raise
                 except Exception as e:
                     logger.debug("Automated solver on DataNodes failed: %s", e)
 
@@ -2355,7 +2483,23 @@ class DatanodesProvider(HostedProvider):
                 "retryable", int(post_observation["status"]),
             )
 
-        detail = post_observation.get("error") or f"HTTP {post_observation.get('status') or 'unknown'} with empty response"
+        if resp_str:
+            stripped_resp = resp_str.strip()
+            if stripped_resp.startswith("{") and stripped_resp.endswith("}"):
+                try:
+                    payload = json.loads(stripped_resp)
+                except Exception:
+                    payload = None
+                if isinstance(payload, dict):
+                    err_text = str(payload.get("error") or payload.get("message") or "").strip()
+                    if err_text:
+                        raise ProviderUnavailable(f"DataNodes rejected the download request: {err_text}")
+
+        detail = post_observation.get("error") or (
+            f"HTTP {post_observation.get('status') or 'unknown'} without download link"
+            if resp_str
+            else f"HTTP {post_observation.get('status') or 'unknown'} with empty response"
+        )
         raise ProviderUnavailable(f"DataNodes download link not found ({detail})")
 
 
@@ -2383,15 +2527,50 @@ class WebmshareProvider(HostedProvider):
 # 41. SendNow (send.now)
 # ---------------------------------------------------------------------------
 class SendNowProvider(HostedProvider):
-    id, hosts = "send_now", ("send.now",)
+    id, hosts = "send_now", ("send.now", "send.cm")
+
+    @classmethod
+    def _page(cls, url: str, secrets: dict[str, Any] | None) -> tuple[str, str]:
+        """The file page. After several quick requests Send.now puts a Turnstile form in front of it."""
+        body, final, _ = _fetch(url, secrets)
+        text = body.decode("utf-8", "replace")
+        key = cls._check_key(text)
+        token = str((secrets or {}).get("turnstile_token") or "")
+        if key and token:
+            form = {"op": "download1", "id": urllib.parse.urlsplit(final).path.strip("/").split("/")[0], "rand": "",
+                    "referer": "", "cf-turnstile-response": token, "download_a": "CONTINUE"}
+            answer = http_client.post(final, data=form, headers={**_headers(secrets), "Referer": final}, timeout=20.0)
+            text = answer.read(2 * 1024 * 1024).decode("utf-8", "replace")
+            key = cls._check_key(text)
+        if key:
+            raise NeedsUser("Send.now wants its security check completed", "turnstile",
+                            {"url": final, "page_url": final, "host": "send.now", "site_key": key})
+        assert_file_online(text, "SendNow")
+        return text, final
+
+    @staticmethod
+    def _check_key(text: str) -> str | None:
+        key = re.search(r"""class=["']cf-turnstile["'][^>]*data-sitekey=["']([^"']+)""", text, re.I)
+        return key[1] if key and re.search(r"""name=["']op["'] value=["']download1["']""", text) else None
+
+    @staticmethod
+    def _name_and_size(text: str) -> tuple[str, int] | None:
+        shared = re.search(r"\[URL=[^\]]+\]([^\[]+?)\s+-\s+(\d+)\s*\[/URL\]", text)
+        return (html.unescape(shared[1]), int(shared[2])) if shared else None
+
+    @classmethod
+    def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        text, final = cls._page(url, secrets)
+        known = cls._name_and_size(text)
+        if not known:
+            raise ProviderUnavailable("SendNow file details not found")
+        file_id = urllib.parse.urlsplit(final).path.strip("/").split("/")[0]
+        return [cls._item(url, file_id, known[0], None, known[1], metadata={"type": "file"})]
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        from .. import http_client
-
-        body, final, _ = _fetch(url, secrets)
-        text = body.decode("utf-8", "replace")
-        assert_file_online(text, "SendNow")
+        text, final = cls._page(url, secrets)
+        size = (cls._name_and_size(text) or ("", None))[1]
 
         form_data: dict[str, str] = {}
         for m in re.finditer(r'<input[^>]+type=["\']hidden["\'][^>]*>', text, re.I):
@@ -2410,17 +2589,21 @@ class SendNowProvider(HostedProvider):
                 if loc:
                     direct = urllib.parse.urljoin(final, loc)
                     fname = urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]) or "download"
-                    item = cls._item(url, form_data["id"], fname, direct, metadata={"type": "file"})
+                    item = cls._item(url, form_data["id"], fname, direct, size, metadata={"type": "file"})
                     item.headers = {"Referer": final}
                     return [item]
                 post_text = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+                if re.search(r"reached your download limit", post_text, re.I):
+                    raise ProviderMappedError("Send.now's free daily download limit is used up on this connection", "quota")
                 cdn = re.search(r'href=["\'](https?://[^"\']+/d/[^"\']+)["\']', post_text, re.I)
                 if cdn:
                     direct = html.unescape(cdn.group(1))
                     fname = urllib.parse.unquote(urllib.parse.urlsplit(direct).path.rsplit("/", 1)[-1]) or "download"
-                    return [cls._item(url, form_data["id"], fname, direct, metadata={"type": "file"})]
-            except Exception:
-                pass
+                    return [cls._item(url, form_data["id"], fname, direct, size, metadata={"type": "file"})]
+            except ProviderMappedError:
+                raise
+            except Exception as exc:
+                logger.warning("[SENDNOW_FORM_FAILED] %s: %s", type(exc).__name__, exc)
 
         dl = re.search(r'href=["\'](https?://[^"\']*(?:/d/|download)[^"\']+)["\']', text, re.I)
         if dl:
@@ -2627,6 +2810,15 @@ class YandexDiskProvider(HostedProvider):
     hosts = ("disk.yandex.com", "disk.yandex.ru", "disk.yandex.com.tr", "yadi.sk")
 
     @classmethod
+    def describe(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        info = _json(f"https://cloud-api.yandex.net/v1/disk/public/resources?public_key={urllib.parse.quote(url)}&limit=100", secrets)
+        if info.get("type") == "dir":
+            return cls.enumerate(url, secrets)
+        if not info.get("name"):
+            raise ProviderUnavailable("Yandex Disk did not name the file")
+        return [cls._item(url, info.get("resource_id", url), info["name"], None, info.get("size"), metadata={"type": "file"})]
+
+    @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         dl_api = f"https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key={urllib.parse.quote(url)}"
         try:
@@ -2663,19 +2855,61 @@ class YandexDiskProvider(HostedProvider):
 # ---------------------------------------------------------------------------
 class RootzProvider(HostedProvider):
     id, hosts = "rootz", ("rootz.so", "www.rootz.so")
+    _SITE = "https://www.rootz.so"
+
+    @classmethod
+    def _file(cls, url: str, secrets: dict[str, Any] | None) -> tuple[str, dict[str, Any], dict[str, str]]:
+        """The file's id, its record and the headers its page sends. A short link's record needs the page's token."""
+        file_id = [p for p in urllib.parse.urlsplit(url).path.split("/") if p][-1]
+        if "-" in file_id:
+            return file_id, _json(f"{cls._SITE}/api/files/download/{file_id}", secrets).get("data") or {}, {}
+        page = f"{cls._SITE}/d/{file_id}"
+        token = re.search(r'pageToken\\?"\s*:\s*\\?"([^"\\]+)', _fetch(page, secrets)[0].decode("utf-8", "replace"))
+        if not token:
+            raise ProviderUnavailable("Rootz's page did not carry its download token")
+        headers = {"X-Page-Token": token[1], "Referer": page}
+        api = f"{cls._SITE}/api/files/download-by-short?shortId={file_id}"
+        response = http_client.request("GET", api, headers={**_headers(secrets, True), **headers}, timeout=20)
+        if response.status != 200:
+            raise ProviderUnavailable(f"Rootz refused the file's details (HTTP {response.status})")
+        return file_id, json.loads(response.read(1024 * 1024)).get("data") or {}, headers
+
+    @classmethod
+    def _describe(cls, url: str, file_id: str, data: dict[str, Any], direct: str | None) -> ResolvedItem:
+        name = data.get("filename") or data.get("fileName") or f"rootz-{file_id}"
+        return cls._item(url, file_id, name, direct, data.get("size"), metadata={"type": "file"})
+
+    @classmethod
+    def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        file_id, data, _ = cls._file(url, secrets)
+        return [cls._describe(url, file_id, data, None)]
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        parsed = urllib.parse.urlsplit(url)
-        file_id = [p for p in parsed.path.split("/") if p][-1]
-        endpoint = "download-by-short" if "-" not in file_id else "download"
-        api_url = f"https://www.rootz.so/api/files/{endpoint}/{file_id}"
-        data = _json(api_url, secrets).get("data", {})
+        file_id, data, headers = cls._file(url, secrets)
+        if data.get("status") == "deleted":
+            raise ProviderMappedError("Rootz: file not found or deleted", "not_found", 404)
         direct = data.get("url")
-        fname = data.get("filename") or data.get("fileName") or f"rootz-{file_id}"
-        if direct:
-            return [cls._item(url, file_id, fname, direct, data.get("size"), metadata={"type": "file"})]
-        raise ProviderUnavailable("Rootz download link not found")
+        if not direct and data.get("fileId"):
+            if data.get("passwordProtected"):
+                raise NeedsUser("This Rootz file needs a password. Enter it in your browser", "browser_handoff",
+                                {"url": url, "reason": "password"})
+            cooldown = float(data.get("cooldownRemaining") or 0)
+            if cooldown > 0:
+                raise ProviderMappedError("Rootz asks for a pause between downloads", "rate_limited", 429, cooldown)
+            answer = http_client.request("GET", f"{cls._SITE}/api/files/proxy-download/{data['fileId']}",
+                                         headers={**_headers(secrets), **headers}, timeout=20, allow_redirects=False)
+            direct = str(answer.headers.get("Location") or answer.headers.get("location") or "")
+            target = urllib.parse.urlsplit(direct)
+            if not target.hostname or target.hostname.removeprefix("www.") == "rootz.so":
+                query = dict(urllib.parse.parse_qsl(target.query))
+                if query.get("error") == "rate_limited" or answer.status == 429:
+                    raise ProviderMappedError("Rootz asks for a pause between downloads", "rate_limited", 429,
+                                              float(query.get("retry_after") or 60))
+                raise ProviderUnavailable(f"Rootz did not return the file ({query.get('error') or f'HTTP {answer.status}'})")
+        if not direct:
+            raise ProviderUnavailable("Rootz download link not found")
+        return [cls._describe(url, file_id, data, direct)]
 
 
 # ---------------------------------------------------------------------------

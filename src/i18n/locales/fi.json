@@ -105,10 +105,11 @@
     "titleSandbox": "Ohjattu käyttöönotto (Hiekkalaatikko)",
     "closeAria": "Sulje ohjattu käyttöönotto",
     "stepsAria": "Käyttöönoton vaiheet",
+    "folderError": "Kansiota ei voitu käyttää. Tarkista, että se on olemassa ja että voit tallentaa siihen tiedostoja. Nykyinen kansiosi ei muuttunut.",
     "steps": {
       "protection": {
-        "label": "Suojaus",
-        "description": "Valitse, miten MossDL käsittelee CAPTCHA-haasteet ja harhaanjohtavat mainokset."
+        "label": "Yleiset",
+        "description": "Valitse, minne lataukset tallennetaan ja miten MossDL käsittelee CAPTCHA-haasteet ja harhaanjohtavat mainokset."
       },
       "solver": {
         "label": "Häiveselaimet",
@@ -208,6 +209,7 @@
       "failed": "Epäonnistuneet"
     },
     "status": {
+      "needsYou": "Tarvitsee sinua",
       "downloading": "Ladataan",
       "queued": "Jonossa",
       "paused": "Keskeytetty",
@@ -224,7 +226,9 @@
       "waitingPart1": "Odotetaan osaa 1",
       "gettingMetadata": "Haetaan metatietoja",
       "pausedOnClose": "Keskeytetty MossDL:n sulkeutuessa; jatka painamalla Jatka",
-      "partialMissing": "Osittainen tiedosto puuttuu levyltä; käynnistä uudelleen painamalla Jatka"
+      "vpnOff": "{{vpn}} on pois päältä. Yhdistä se uudelleen ja paina Jatka",
+      "partialMissing": "Osittainen tiedosto puuttuu levyltä; käynnistä uudelleen painamalla Jatka",
+      "repairing": "Korjataan"
     },
     "actions": {
       "pause": "Keskeytä",
@@ -430,7 +434,58 @@
       "queue_paused": "Jono keskeytetty",
       "queue_window": "Ajastetun ikkunan ulkopuolella",
       "scheduled": "Ajastettu myöhemmäksi",
+      "free_limit": "Odotetaan ilmaisrajan päättymistä",
       "host_cooldown": "Palvelimen jäähyaika"
+    },
+    "failure": {
+      "removed": {
+        "title": "Tiedostoa ei enää ole",
+        "help": "Sivusto on poistanut tai siirtänyt tiedoston. Etsi toinen linkki."
+      },
+      "login": {
+        "title": "Kirjautuminen vaaditaan",
+        "help": "Sivusto vaatii tilin. Lisää se asetuksissa ja yritä uudelleen."
+      },
+      "denied": {
+        "title": "Sivusto esti pääsyn",
+        "help": "Tiedosto voi olla yksityinen tai estetty alueellasi. Tarkista avaamalla sivu selaimessa."
+      },
+      "busy": {
+        "title": "Latausraja täynnä",
+        "help": "Sivusto rajoittaa latauksia. Odota hetki ja yritä uudelleen."
+      },
+      "expired": {
+        "title": "Linkki on vanhentunut",
+        "help": "Kopioi sivustolta uusi linkki ja lisää se uudelleen."
+      },
+      "network": {
+        "title": "Sivustoon ei saada yhteyttä",
+        "help": "Tarkista yhteys ja yritä uudelleen. Sivusto voi myös olla poissa käytöstä."
+      },
+      "disk": {
+        "title": "Levy on täynnä",
+        "help": "Vapauta tilaa ja yritä uudelleen."
+      },
+      "folder": {
+        "title": "Kansioon ei voi tallentaa",
+        "help": "Sulje tiedostoa käyttävät ohjelmat tai lataa toiseen kansioon."
+      },
+      "content": {
+        "title": "Vioittunut tai väärä tiedosto",
+        "help": "Saapunut tiedosto ei ole odotettu. Yritä uudelleen tai etsi toinen linkki."
+      },
+      "unsupported": {
+        "title": "Ei tuettu",
+        "help": "Tiedosto on kopiosuojattu tai muodossa, jota ei voi ladata."
+      },
+      "route": {
+        "title": "VPN tai välityspalvelin ei toimi",
+        "help": "Lataus pysähtyi, koska valittu yhteys ei toimi. Tarkista se ja yritä uudelleen."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg tarvitaan",
+        "help": "Asenna FFmpeg media-asetuksissa ja yritä uudelleen."
+      }
     }
   },
   "tours": {
@@ -600,8 +655,6 @@
     "captchaPositionalSub": "Pois oletuksena — kokeellinen",
     "captchaRecaptcha": "reCAPTCHA v2 / v3",
     "captchaRecaptchaSub": "Käsittele Google reCAPTCHA -haasteet",
-    "captchaShowAutoBanner": "Näytä automaattinen CAPTCHA-banneri",
-    "captchaShowAutoBannerSub": "Pidä banneri näkyvissä, kun Clearcote ratkaisee automaattisesti",
     "captchaSkipError": "CAPTCHA-ohitus epäonnistui",
     "captchaSolutionAria": "Ratkaisu kohteelle {{provider}}",
     "captchaSolveError": "CAPTCHA-ratkaisu epäonnistui",
@@ -840,9 +893,14 @@
     "useProxyServerSub": "Reititä lataukset välityspalvelimen kautta",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Ohita sponsoroidut osuudet",
+    "mediaSkipSponsorsSub": "Leikkaa sponsoroidut osat pois YouTube-videoista SponsorBlock-yhteisön tietojen avulla"
   },
   "shellExt": {
+    "useHostInstead": "Käytä sen sijaan: {{host}}",
+    "moreHosts": "Muut palvelut, joissa tämä tiedosto on",
+    "useHostFailed": "Palveluun {{host}} ei voitu vaihtaa.",
     "aboutAccelerationLabel": "Kiihdytys:",
     "aboutAccelerationValue": "32-virtainen segmentoitu aluehakija",
     "aboutArchitectureDesc": "Toimii kaksitasoisella arkkitehtuurilla: natiivi työpöytäkuori (Tauri v2 + React 19) yhdistettynä kiihdytettyyn suoraan levylle kirjoittavaan monivirtamoottoriin (Rust + Python-taustajärjestelmä).",
@@ -1159,7 +1217,15 @@
     "toolbarCopyUrl": "Kopioi URL",
     "toolbarDedupe": "Poista kaksoiskappaleet",
     "toolbarDedupeTitle": "Poista päällekkäiset lataukset",
-    "toolbarDedupeTitleCount": "Poista päällekkäiset lataukset ({{count}} löytyi)",
+    "dupAlready": "On jo latauksissa: {{name}}",
+    "dupFinished": "Jo ladattu: {{name}}",
+    "dupRetrying": "Yritetään uudelleen: {{name}}",
+    "dupDownloadAgain": "Lataa uudelleen",
+    "dupSameFile": "Sama nimi ja koko kuin latauksella palvelusta {{host}}: {{name}}",
+    "dupUseAsBackup": "Käytä varapalveluna",
+    "dupUseAsBackupFor": "Käytä varapalveluna lataukselle palvelusta {{host}}",
+    "dedupeBody": "Kaksoiskappaleita: {{number}}. Pisimmällä oleva kopio säilyy. Valmiit tiedostot pysyvät levyllä.",
+    "dedupeNone": "Päällekkäisiä latauksia ei löytynyt",
     "toolbarDelete": "Poista",
     "toolbarDeleteSelected": "Poista valitut",
     "toolbarFolder": "Kansio",
@@ -1216,6 +1282,15 @@
     "chartWaiting": "Odotetaan siirtotietoja…"
   },
   "exploreExt": {
+    "pageShow": "Näytä sivu",
+    "pageHint": "Paina sivuston omaa latauspainiketta. Mainokset pysyvät estettyinä, eikä tähän voi kirjoittaa mitään.",
+    "pageOpening": "Avataan sivua…",
+    "pageChanged": "Sivu muuttui ennen kuin napsautuksesi ehti perille, joten sitä ei käytetty. Paina uudelleen.",
+    "pageAdvertClosed": "Mainosvälilehti suljettiin. Jos mitään ei tapahtunut, paina painiketta uudelleen.",
+    "pageOwnBrowser": "Vain oma selaimesi voi tallentaa tämän tiedoston.",
+    "pageNotLoaded": "Sivua ei voitu ladata.",
+    "pageClosed": "Sivu suljettiin.",
+    "pageAdded": "Lisätty latauksiin",
     "activityCaptchas": "Captchat",
     "activityCaptchasSolved": "{{solved}}/{{total}} ratkaistu",
     "activityError": "Virhe",
@@ -1376,8 +1451,11 @@
     "exploreLegendMenu": "valikko",
     "exploreLegendSelectAll": "valitse kaikki",
     "exploreLinksGridAria": "Tutkitut linkit",
+    "exploreBestHidden": "Paras osuma on piilossa: {{name}}",
     "exploreMatchCount": "{{found}} / {{total}} täsmää",
     "exploreNewCount": "{{count}} uutta",
+    "asksForDrive": "Sivusto haluaa pääsyn Google Driveesi ennen kuin se lähettää tämän tiedoston. MossDL ei tee sitä puolestasi.",
+    "asksForField": "Sivusto pyytää tietoa ”{{field}}” ennen kuin se lähettää tämän tiedoston. Avaa sivu selaimessasi.",
     "exploreNoFurtherLinks": "ei enempää seurattavia linkkejä.",
     "exploreNoLinkFound": "Tekstistä ei löytynyt linkkiä",
     "exploreNoMatchFilters": "Mikään ei vastaa näitä suodattimia.",
@@ -1466,6 +1544,14 @@
     "mediaRecommended": "Suositeltu",
     "mediaRecommendedLower": "suositeltu",
     "mediaSourceFallback": "Lähdemedia",
+    "requestChance": "{{match}} % todennäköisyys, että tämä on pyytämäsi tiedosto",
+    "requestClear": "Tyhjennä, mitä etsit",
+    "requestLabel": "Mitä etsit?",
+    "requestPlaceholder": "Mitä etsit? (valinnainen)",
+    "requestStop": "Pysäytä",
+    "requestSwitch": "Kuvaile haluamasi tiedosto (kokeilu)",
+    "requestSwitchFailed": "Asetusta ei voitu tallentaa: {{error}}",
+    "requestTitle": "Esimerkki: siirrettävä versio Windowsille. Tutki tarkistaa sitten muutaman sivun ja arvioi jokaisen tiedoston.",
     "rowAddToDownloads": "Lisää Latauksiin",
     "rowBestMatch": "Paras osuma",
     "rowCollapse": "Kutista",
@@ -1518,9 +1604,26 @@
     "verifySiteStepCapture": "Kun kohdesivu avautuu, lähetä se MossDL:ään Capturella tai liitä sen linkki Tutki-näkymään.",
     "verifySiteStepHelp": "Yritä alkuperäistä sivua uudelleen, jos sivusto muistaa edistymisesi.",
     "verifySiteStepInstruction": "Suorita sivuston vaatima vaihe selaimessasi.",
-    "verifyTrustCapture": "Jos luotat tähän sivustoon, käytä MossDL Capture -toimintoa “Jaa tämän sivuston kirjautuminen” lataussivustolla. Tämä antaa MossDL:lle pääsyn istuntoon. Yritä sitten tätä sivua uudelleen."
+    "verifyTrustCapture": "Jos luotat tähän sivustoon, käytä MossDL Capture -toimintoa “Jaa tämän sivuston kirjautuminen” lataussivustolla. Tämä antaa MossDL:lle pääsyn istuntoon. Yritä sitten tätä sivua uudelleen.",
+    "why_chip_match": "Oikea suoritintyyppi",
+    "why_chip_other": "Eri suoritintyyppi",
+    "why_excluded_word": "Sisältää jotain, minkä rajasit pois",
+    "why_form_match": "Oikeanlainen paketti",
+    "why_form_other": "Erilainen paketti",
+    "why_name_match": "Nimi vastaa",
+    "why_newest_version": "Uusin versio täällä",
+    "why_older_version": "Vanhempi versio",
+    "why_same_site": "Samalla sivustolla",
+    "why_system_match": "Oikea käyttöjärjestelmä",
+    "why_system_other": "Eri käyttöjärjestelmä",
+    "why_test_version": "Testiversio",
+    "why_version_match": "Pyytämäsi versio",
+    "why_version_other": "Eri versio"
   },
   "routesExt": {
+    "clickPicture": "Napsauta kuvasta kohtaa, jota sivusto pyytää.",
+    "clickPictureAgain": "Sivusto ei hyväksynyt napsautusta ja kysyy uudelleen.",
+    "clickPictureChanged": "Kuva vaihtui ennen kuin napsautuksesi ehti perille, joten sitä ei käytetty. Tässä on uusi kuva.",
     "aSiteFallback": "Sivusto",
     "accessTokenHelp": "Luo manuaalinen käyttötunnus Nord Account -hallintapaneelissa. MossDL hakee automaattisesti NordLynx-yksityisavaimesi ja vähiten kuormitetut kaupungit.",
     "accountId": "Tilin ID",
@@ -1542,10 +1645,10 @@
     "address": "osoite",
     "addresses": "osoitetta",
     "allProvidersCount": "Kaikki palveluntarjoajat · {{count}}",
-    "allowDirectFallback": "Salli paluu suoraan yhteyteen",
-    "allowDirectFallbackDesc": "Poista käytöstä pitääksesi todellisen IP-osoitteesi piilossa: lataukset odottavat VPN:ää tai välityspalvelinta oman yhteytesi sijaan.",
-    "allowDirectFallbackHint": "Pois päältä pitää todellisen IP-osoitteesi piilossa",
-    "allowDirectFallbackLabel": "Salli paluu suoraan yhteyteen",
+    "allowDirectFallback": "Jatka, jos VPN on pois päältä",
+    "allowDirectFallbackDesc": "Poista käytöstä, niin todellinen IP-osoitteesi pysyy piilossa: lataukset keskeytyvät, kunnes VPN palaa, eikä automaattinen vaihto koskaan valitse suoraa yhteyttä.",
+    "allowDirectFallbackHint": "Pois: lataukset odottavat VPN-yhteyttä",
+    "allowDirectFallbackLabel": "Jatka tavallisella yhteydellä, kun VPN on pois päältä",
     "answer": "Vastaus",
     "anyProvider": "Mikä tahansa palveluntarjoaja",
     "apiKeyPlaceholder": "API-avain",
@@ -1644,6 +1747,7 @@
     "disableAll": "Poista kaikki käytöstä",
     "disconnect": "Katkaise yhteys",
     "disconnectTitle": "Palaa omaan yhteyteesi",
+    "useDirect": "Käytä suoraa",
     "dismiss": "Hylkää",
     "down": "Pois",
     "download": "Lataa",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Latausluettelosi oli vioittunut. MossDL palautti kaiken, mikä oli vielä luettavissa, ja säilytti vioittuneen tiedoston.",
+    "vpnOffUsingDirect": "{{vpn}} on pois päältä, joten lataukset käyttävät tavallista yhteyttäsi"
   }
 }

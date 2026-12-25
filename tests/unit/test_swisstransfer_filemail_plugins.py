@@ -60,7 +60,7 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(expected_host, manifest["hosts"])
             self.assertTrue(manifest["capabilities"]["folders"])
             self.assertTrue(manifest["capabilities"]["passwords"])
-            self.assertEqual(set(manifest["hooks"].keys()), {"enumerate", "resolve", "refresh"})
+            self.assertEqual(set(manifest["hooks"].keys()), {"describe", "enumerate", "resolve", "refresh"})
 
 
 class SwissTransferPluginTests(unittest.TestCase):

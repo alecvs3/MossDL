@@ -7,23 +7,38 @@ import { useTranslation } from "react-i18next";
  * after a fast local import. Keep the module, never the page instance.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function loadOnVisit<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
+export type LoadOnVisitComponent<T extends ComponentType<any>> = ComponentType<ComponentProps<T>> & {
+  preload: () => Promise<void>;
+};
+
+export function loadOnVisit<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): LoadOnVisitComponent<T> {
   let ready: T | undefined;
   let pending: ReturnType<typeof load> | undefined;
 
-  return function OnDemandPage(props: ComponentProps<T>) {
+  const preload = (): Promise<void> => {
+    if (ready) return Promise.resolve();
+    pending ??= load();
+    return pending.then(
+      module => {
+        ready = module.default;
+      },
+      error => {
+        pending = undefined;
+        throw error;
+      },
+    );
+  };
+
+  function OnDemandPage(props: ComponentProps<T>) {
     const { t } = useTranslation();
     const [Page, setPage] = useState<T | undefined>(() => ready);
     const [failed, setFailed] = useState(false);
     useEffect(() => {
       if (Page || failed) return;
       let active = true;
-      pending ??= load();
-      void pending.then(module => {
-        ready = module.default;
-        if (active) setPage(() => module.default);
+      void preload().then(() => {
+        if (active && ready) setPage(() => ready);
       }, error => {
-        pending = undefined;
         if (active) {
           console.error("Could not load page", error);
           setFailed(true);
@@ -40,5 +55,8 @@ export function loadOnVisit<T extends ComponentType<any>>(load: () => Promise<{ 
           : t("common.loading", "Loading…")}
       </div>
     );
-  };
+  }
+
+  OnDemandPage.preload = preload;
+  return OnDemandPage;
 }

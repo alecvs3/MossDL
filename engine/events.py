@@ -20,6 +20,9 @@ class EventPublisher:
     def acknowledge(self, event_id: int) -> None:
         self.store.mark_event_published(event_id)
 
+    def acknowledge_many(self, event_ids: list[int]) -> None:
+        self.store.mark_events_published(event_ids)
+
     def events_since(self, event_id: int = 0, limit: int = 100) -> list[dict[str, Any]]:
         return self.store.events_since(event_id, limit)
 

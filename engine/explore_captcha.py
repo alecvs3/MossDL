@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable
@@ -52,6 +54,10 @@ def explore_auto_solve(service: Any) -> bool:
                 and prefs.get("captchaAutoSolveExplore", True))
 
 
+def may_pass_check(service: Any, url: str) -> bool:
+    return explore_auto_solve(service) and not service.captcha.host_skipped(urlsplit(url).hostname or "")
+
+
 def _log(reason: str, **context: Any) -> None:
     telemetry_bus.record(level="INFO", subsystem="engine:explore", tier="engine",
                          message=f"[EXPLORE_CAPTCHA] {reason}", context=context)
@@ -85,8 +91,12 @@ async def _solve(manager: Any, challenge: CaptchaChallenge) -> bool:
 
 
 def run_with_verification(service: Any, url: str, auth: ExploreAuth,
-                          action: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+                          action: Callable[[str], dict[str, Any]],
+                          may_solve: Callable[[str], bool] = lambda _host: True) -> dict[str, Any]:
+    """`may_solve(host)` is asked right before an attempt, so a search can limit how many it makes."""
     result = action("")
+    if result.get("verification_tried"):
+        return result
     if result.get("gate_type") not in {"captcha_gate", "verification_gate"} and not result.get("captcha"):
         return result
     if not explore_auto_solve(service):
@@ -101,6 +111,8 @@ def run_with_verification(service: Any, url: str, auth: ExploreAuth,
         if service.captcha.host_skipped(dest.hostname):
             _log("Host skipped by user", host=dest.hostname)
             return result
+        if not may_solve(dest.hostname):
+            return result
         same_origin = (origin.scheme, origin.netloc) == (dest.scheme, dest.netloc)
         challenge = CaptchaChallenge(
             provider_id=dest.hostname, captcha_type=CaptchaType.BROWSER_SESSION, timeout_seconds=35,
@@ -114,3 +126,39 @@ def run_with_verification(service: Any, url: str, auth: ExploreAuth,
     except Exception as exc:
         _log("Returning to manual verification", error=type(exc).__name__)
     return result
+
+
+# The app gives a page crawl 180 seconds; the rest is for loading pages.
+CODE_SECONDS = 140
+
+
+def ask_for_code(service: Any, url: str, deadline: float, image: bytes, mime: str, check: Callable[[str], bool]) -> bool:
+    """Show an image code on the Captchas page and hand the answer to `check`, which submits it to the site."""
+    host = urlsplit(url).hostname or ""
+    if not image or not mime.startswith("image/"):
+        _log("Image code could not be loaded", host=host, mime=mime)
+        return False
+    seconds = deadline - time.monotonic()
+    if seconds < 20 or service.captcha.host_skipped(host):
+        _log("Image code not asked for", host=host, seconds_left=round(seconds))
+        return False
+    manager = service.captcha
+    challenge = CaptchaChallenge(
+        provider_id=host, captcha_type=CaptchaType.IMAGE_TEXT, timeout_seconds=seconds,
+        params={"page_url": url, "image_data": f"data:{mime};base64,{base64.b64encode(image).decode('ascii')}",
+                "person_only": not explore_auto_solve(service), "answer_seconds": seconds},
+    )
+    if sink := progress_sink.get():
+        sink("solver_queued", {})
+        sink("code_needed", {})
+    try:
+        answer = manager.request_solution_sync(challenge)
+    except Exception as exc:
+        _log("Image code not answered", host=host, error=str(exc))
+        manager.skip_challenge(challenge.id)  # take an unanswered code off the page
+        return False
+    code = str(answer.get("text") or answer.get("token") or "").strip()
+    accepted = bool(code) and check(code)
+    verdict = manager.verifier.accept if accepted else manager.verifier.reject
+    verdict(challenge.id, "the site showed the links" if accepted else "the site asked for another code")
+    return accepted

@@ -22,6 +22,8 @@ SIBLING_CASES = [
      [("p1", 1, "retrying"), ("p2", 2, "completed"), ("p3", 3, "pending_probe")], False, 9.0, 2.0),
     ("small package: lanes capped at its size",
      [("p1", 1, "resolving"), ("p2", 2, "pending_probe")], True, 9.0, 2.0),
+    ("queued sibling counts as an active lane and prevents cascade leak",
+     [("p1", 1, "downloading"), ("p2", 2, "queued"), ("p3", 3, "pending_probe")], True, 9.0, 2.0),
 ]
 
 PAYLOAD_CASES = [

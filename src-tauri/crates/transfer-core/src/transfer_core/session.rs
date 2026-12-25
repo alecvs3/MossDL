@@ -261,6 +261,22 @@ impl Registry {
         }
     }
 
+    /// Ask every transfer currently in flight to pause cleanly so partial state
+    /// is flushed and file handles are closed before process exit.
+    pub fn pause_all(&self) -> usize {
+        let controls: Vec<Arc<TransferControl>> = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for control in &controls {
+            control.pause();
+        }
+        controls.len()
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries
@@ -301,6 +317,16 @@ mod tests {
         registry.forget("task-1");
         assert_eq!(registry.len(), 0);
         assert!(!registry.stop("task-1", false), "a finished transfer cannot be stopped");
+    }
+
+    #[test]
+    fn registry_pause_all_pauses_every_active_transfer() {
+        let registry = Registry::default();
+        let c1 = registry.register("t1");
+        let c2 = registry.register("t2");
+        assert_eq!(registry.pause_all(), 2);
+        assert_eq!(c1.check().unwrap_err(), PAUSED_MESSAGE);
+        assert_eq!(c2.check().unwrap_err(), PAUSED_MESSAGE);
     }
 
     #[test]

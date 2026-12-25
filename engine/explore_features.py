@@ -4,6 +4,7 @@ Exact parity with `src-tauri/crates/transfer-core/src/transfer_core/explore_feat
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import math
 import urllib.parse
 from dataclasses import dataclass, field
@@ -116,7 +117,30 @@ def _clamp(v: float, lo: float, hi: float) -> float: return lo if v < lo else (h
 def _bool_f(v: bool) -> float: return 1.0 if v else 0.0
 def _ascii_alnum(ch: str) -> bool: o = ord(ch); return (48 <= o <= 57) or (65 <= o <= 90) or (97 <= o <= 122)
 def _ascii_digit(ch: str) -> bool: o = ord(ch); return 48 <= o <= 57
-def _ascii_lower(s: str) -> str: return "".join(chr(ord(c) + 32) if 65 <= ord(c) <= 90 else c for c in s)
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _ascii_lower(s: str) -> str:
+    return s.lower() if s.isascii() else s.translate(_ASCII_LOWER)
+
+
+def _score_ranks(scores: list[float]) -> dict[float, float]:
+    """Strict lower count plus half the other scores inside the Rust tie tolerance."""
+    ordered = sorted(s for s in scores if not math.isnan(s))
+    ranks = {}
+    for score in set(scores):
+        if len(scores) == 1:
+            ranks[score] = 1.0
+        elif math.isnan(score):
+            ranks[score] = -0.5 / (len(scores) - 1)
+        else:
+            # Compare differences directly to avoid rounding the epsilon at large scores.
+            def delta(other):
+                return other - score
+            tied = bisect_right(ordered, 1e-12, key=delta) - bisect_left(ordered, -1e-12, key=delta)
+            ranks[score] = (bisect_left(ordered, score) + 0.5 * (tied - 1)) / (len(scores) - 1)
+    return ranks
+
 
 
 def _parse_url(url_str: str) -> urllib.parse.SplitResult | None:
@@ -235,6 +259,7 @@ def extract_page_features(
     mean_score = sum(base_scores) / n
     std_score = math.sqrt(sum((s - mean_score) ** 2 for s in base_scores) / n)
     max_score = max(base_scores)
+    ranks = _score_ranks(base_scores)
 
     areas = [max(0.0, float(c.bbox_width)) * max(0.0, float(c.bbox_height)) for c in cands]
     pos_areas = sorted(a for a in areas if a > 0.0)
@@ -266,9 +291,7 @@ def extract_page_features(
     for i, c in enumerate(cands):
         bs = base_scores[i]
         zscore = _clamp((bs - mean_score) / std_score, -4.0, 4.0) if std_score > 1e-6 else 0.0
-        rank_pct = 1.0 if n <= 1 else (
-            sum(1.0 for s in base_scores if s < bs) + 0.5 * (sum(1.0 for s in base_scores if abs(s - bs) <= 1e-12) - 1.0)
-        ) / (n - 1.0)
+        rank_pct = ranks[bs]
         area_ratio = _clamp(areas[i] / median_area, 0.0, 10.0) if (median_area > 0.0 and areas[i] > 0.0) else 1.0
         cl_sz = c.cluster_size if c.cluster_size > 0 else cluster_counts.get((hosts[i], regions[i], tags[i]), 1)
         url_l, text_l, ef_l = _ascii_lower(c.url), c.text.lower(), _ascii_lower(eff_names[i])

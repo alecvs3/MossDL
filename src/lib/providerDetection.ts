@@ -19,6 +19,11 @@ export const providerLabels: Record<string, string> = {
   datanodes: "Datanodes",
   fuckingfast: "FuckingFast",
   filekeeper: "Filekeeper",
+  megaup: "MegaUp",
+  ddownload: "DDownload",
+  akirabox: "AkiraBox",
+  rapidgator: "Rapidgator",
+  nitroflare: "NitroFlare",
   direct: "Direct",
 };
 
@@ -59,7 +64,12 @@ export function detectProvider(
   if (u.includes("vikingfile.com") || u.includes("vik1ngfile.site")) return "vikingfile";
   if (u.includes("datanodes.to")) return "datanodes";
   if (u.includes("fuckingfast.co")) return "fuckingfast";
-  if (u.includes("filekeeper.to") || u.includes("filekeeper.com")) return "filekeeper";
+  if (u.includes("megaup.net")) return "megaup";
+  if (u.includes("ddownload.com") || u.includes("ddl.to")) return "ddownload";
+  if (u.includes("akirabox.to") || u.includes("akirabox.com")) return "akirabox";
+  if (u.includes("rapidgator.net") || u.includes("rg.to")) return "rapidgator";
+  if (u.includes("nitroflare.com") || u.includes("nitro.download")) return "nitroflare";
+  if (u.includes("filekeeper.net") || u.includes("filekeeper.to") || u.includes("filekeeper.com")) return "filekeeper";
   return "direct";
 }
 

@@ -8,6 +8,7 @@
   },
   "display_name": "pCloud",
   "hooks": {
+    "describe": "enumerate",
     "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
@@ -21,6 +22,12 @@
   ],
   "id": "pcloud",
   "implementation": "python",
+  "free_download": {
+    "quota": "limited",
+    "asks": [],
+    "note": "50 GB a month for all links of a free account",
+    "source": "https://help.pcloud.com/article/shared-link-traffic"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

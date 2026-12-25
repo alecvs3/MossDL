@@ -24,11 +24,18 @@
     "refresh": true,
     "ranges": true
   },
+  "free_download": {
+    "quota": "unknown",
+    "asks": ["captcha"],
+    "note": "Its plan page names no limit for free downloads, only a CAPTCHA",
+    "source": "https://vikingfile.com/premium"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3
   },
   "hooks": {
+    "describe": "describe",
     "resolve": "resolve",
     "refresh": "refresh"
   }

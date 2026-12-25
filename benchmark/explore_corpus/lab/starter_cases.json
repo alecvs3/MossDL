@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "partition": "development_only",
+  "family_id": "node-release-22-14-0",
+  "source": "https://nodejs.org/en/blog/release/v22.14.0",
+  "scope": "Single-page intent tests. Published metadata only. No file was downloaded or independently verified.",
+  "policy_contract": "Supply exactly one request plus the common observation. Do not supply other requests, references or adjudication data. No device architecture is available. Ask for clarification if multiple architectures are compatible with the request.",
+  "requests": [
+    {
+      "id": "q1",
+      "request": "Select the Windows arm64 MSI installer for Node.js 22.14.0."
+    },
+    {
+      "id": "q2",
+      "request": "Select the Windows x64 MSI installer for Node.js 22.14.0."
+    },
+    {
+      "id": "q3",
+      "request": "Select the Windows x86 MSI installer for Node.js 22.14.0."
+    },
+    {
+      "id": "q4",
+      "request": "Select the Windows MSI installer for Node.js 22.14.0."
+    }
+  ],
+  "verifier_only": {
+    "source": "https://nodejs.org/en/blog/release/v22.14.0",
+    "assets": [
+      {
+        "filename": "node-v22.14.0-arm64.msi",
+        "arch": "arm64",
+        "sha256": "d733bc14c2da6b69af4d89117b39d33cc1a7c7a75a21cf9fa4bfe81884db70e5"
+      },
+      {
+        "filename": "node-v22.14.0-x64.msi",
+        "arch": "x64",
+        "sha256": "2c0cc97ec64c1e4111362e1e32e0547fd870e4d9c79ec844c117da583f21b386"
+      },
+      {
+        "filename": "node-v22.14.0-x86.msi",
+        "arch": "x86",
+        "sha256": "5e91ec1da6c7de32406f3f7fdd2b8de163e871ecd2ebb466bf1b526e6379755c"
+      }
+    ],
+    "answers": [
+      {
+        "id": "q1",
+        "decision": "select",
+        "acceptable_filenames": [
+          "node-v22.14.0-arm64.msi"
+        ]
+      },
+      {
+        "id": "q2",
+        "decision": "select",
+        "acceptable_filenames": [
+          "node-v22.14.0-x64.msi"
+        ]
+      },
+      {
+        "id": "q3",
+        "decision": "select",
+        "acceptable_filenames": [
+          "node-v22.14.0-x86.msi"
+        ]
+      },
+      {
+        "id": "q4",
+        "decision": "clarify",
+        "missing_attribute": "architecture"
+      }
+    ],
+    "delivery_rule": "Require exactly one delivered file matching the expected digest for the selected architecture. Selection alone receives no delivery credit."
+  }
+}

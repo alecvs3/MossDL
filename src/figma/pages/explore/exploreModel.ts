@@ -1,15 +1,21 @@
 // Explore's tree, derived entirely from engine results plus id-keyed UI state.
 // Nothing here fetches or simulates: crawls, shortlink resolutions, browser
 // captures and pasted links come from the engine; this turns them into rows.
+import { nameByRelease } from "./releaseNames.ts";
+import { withParts } from "./followedParts.ts";
+import { isHttpUrl } from "../../../lib/httpUrl.ts";
 import type {
   CaptureBatch,
   CaptureCandidate,
   CrawlPageMatrixResponse,
+  FileDetails,
   LinkGrabberEntry,
   MatrixElement,
   ShortlinkResolutionResult,
 } from "../../../api";
 import { displayKind, extensionOf } from "../../../lib/fileKinds.ts";
+import { isRated, ratedGroups, ratedTag } from "./exploreRated.ts";
+import { classifyCrawlVisibility } from "./explorePolicy.ts";
 
 export type NodeType = "site" | "source" | "group" | "button" | "step" | "folder" | "link" | "file";
 export type Tone = "ok" | "warn" | "info" | "danger" | "muted";
@@ -34,6 +40,10 @@ export interface ExploreNode {
   size?: number | null;
   sizeText?: string;
   match?: number;
+  /** Chance (0-1) that this is the requested file; `match` then shows it as a percentage. */
+  chance?: number;
+  /** Codes for why, translated by the row. */
+  reasons?: string[];
   best?: boolean;
   via?: "Explored" | "Captured" | "Pasted";
   meta?: string;
@@ -42,6 +52,8 @@ export interface ExploreNode {
   followable?: boolean;
   /** Set when checked and confirmed to have no further links to follow. */
   terminalReason?: string;
+  /** Ended without a usable link: the user may get further on the page itself. */
+  stuck?: boolean;
   /** Engine work in flight for this row. */
   busy?: string;
   low?: boolean;
@@ -53,6 +65,12 @@ export interface ExploreNode {
   batchIds?: string[];
   /** When the engine found it (ms since epoch). */
   addedAt?: number;
+  /** The label is the link's or button's text, not a file name. */
+  linkText?: boolean;
+  /** Release named by the page this came from, for a file whose host gives no name or only an id. */
+  release?: string;
+  /** The host's own name, when the label shows the release instead. */
+  hostName?: string;
   /** Rows under a site header; set when the view groups by site. */
   virtual?: boolean;
   children: ExploreNode[];
@@ -64,11 +82,15 @@ export interface CrawlRecord {
   url: string;
   /** Row this crawl was started from, when following a link. */
   parentId?: string;
+  /** Page this one was opened from. The engine names it to the site as a browser would. */
+  sourceUrl?: string;
   response?: CrawlPageMatrixResponse;
   error?: string;
   loading: boolean;
   headless: boolean;
   startedAt: number;
+  /** What the person said they were looking for, if anything. */
+  request?: string;
 }
 
 export interface ExploreData {
@@ -79,20 +101,15 @@ export interface ExploreData {
   progress?: Record<string, string>;
   /** Nodes checked and confirmed terminal (no further followable links). */
   terminalNodes?: Record<string, string>;
+  /** What plugins said links hold, by address. */
+  fileDetails?: Record<string, FileDetails>;
   batches: CaptureBatch[];
   entries: LinkGrabberEntry[];
 }
 
-/** True only for valid http:// or https:// URLs (case-insensitive). */
-export const isHttpUrl = (url?: string | null): boolean => {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-};
+export { isHttpUrl };
+/** Ends the id of the file shown under a link once a plugin named it. */
+export const NAMED_FILE = "/file";
 
 export const hostOf = (url?: string | null): string => {
   if (!url) return "";
@@ -120,6 +137,8 @@ const leafName = (url: string): string => {
   try { leaf = decodeURIComponent(leaf); } catch { /* keep the raw segment: it is still a usable name */ }
   return /\.[a-z0-9]{1,8}$/i.test(leaf) ? leaf : "";
 };
+/** The address a crawl ended on. */
+export const pageOf = (crawl: CrawlRecord): string => crawl.response?.url || crawl.url;
 const shortUrl = (url: string): string => url.replace(/^https?:\/\/(www\.)?/, "");
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -128,6 +147,10 @@ const node = (id: string, type: NodeType, label: string, origin: Origin, extra: 
 
 /* ── Crawl results ─────────────────────────────────────────── */
 
+/** The engine's score once the host confirmed a file named after this page. */
+const confirmedScore = (el: MatrixElement, crawl: CrawlRecord, data: ExploreData): number | undefined =>
+  data.fileDetails?.[el.target_url]?.scores?.[pageOf(crawl)];
+
 function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): ExploreNode {
   const id = `m:${crawl.id}:${el.id}`;
   const origin: Origin = { kind: "matrix", element: el, crawlId: crawl.id };
@@ -135,11 +158,24 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
   const url = resolution?.final_url || el.source_url || el.target_url;
   const kind = displayKind(el.file_kind);
   const fileName = el.filename_hint || leafName(url);
-  const host = hostOf(url) || el.host;
-  const common = { url, host, match: Math.round(el.score), sizeText: el.size_hint || undefined };
+  // A mirror behind the page's own address goes to the host the page names for it.
+  const viaPage = Boolean(el.mirrors?.length && el.mirror_host?.includes(".")) && !resolution?.direct_url
+    && siteOf(url) === siteOf(crawl.response?.url || crawl.url);
+  const host = (viaPage && el.mirror_host) || hostOf(url) || el.host;
+  const rated = isRated(el);
+  const score = confirmedScore(el, crawl, data) ?? el.score;
+  const common = {
+    url, host, match: Math.round(rated ? el.chance! * 100 : score), sizeText: el.size_hint || undefined,
+    ...(rated ? { chance: el.chance, reasons: el.chance_reasons } : {}),
+  };
   const busy = data.resolving.has(id) ? data.progress?.[id] ?? "Following…" : undefined;
   const error = data.resolveErrors[id];
 
+  if (resolution?.parts?.length) {
+    const isLink = el.tag === "a" && isHttpUrl(el.target_url);
+    return withParts(node(id, isLink ? "link" : "button", el.text || shortUrl(el.target_url), origin, {
+      ...common, url: el.target_url, host: el.host, sub: shortUrl(el.target_url) }), resolution);
+  }
   if (resolution) {
     const resolvedTarget = resolution.direct_url || resolution.final_url;
     const lastHop = resolution.hops.at(-1);
@@ -165,30 +201,69 @@ function elementNode(el: MatrixElement, crawl: CrawlRecord, data: ExploreData): 
       sub: lastHopDuplicatesFinal && lastHop?.strategy ? lastHop.strategy.replace(/_/g, " ") : undefined,
       kind: finalName ? displayKind(el.file_kind !== "other" ? el.file_kind : undefined) : undefined,
       ext: extensionOf(finalName), followable: finalFollowable,
+      linkText: Boolean(finalName) && !resolution.filename && !leafName(resolution.direct_url ?? ""),
       terminalReason: finalTerminal,
+      stuck: Boolean(finalTerminal),
       tag: finalTerminal ? { tone: "muted", text: "final" } : undefined,
     });
     return node(id, el.tag !== "a" || !isHttpUrl(el.target_url) ? "button" : "link", el.text || shortUrl(el.target_url), origin, {
-      ...common, sub: shortUrl(el.target_url), children: [...steps, finalNode],
+      ...common, sub: shortUrl(el.target_url), children: [...steps, finalNode], stuck: Boolean(resolution.captcha || stopped),
       tag: resolution.captcha ? { tone: "warn", text: "captcha: follow in browser" }
         : stopped ? { tone: "danger", text: resolution.error! }
         : { tone: "ok", text: `${plural(resolution.hops.length, "step")}` },
     });
   }
+  const details = el.method === "POST" || el.media_options || el.item_id || el.is_multipart ? undefined : data.fileDetails?.[el.target_url];
+  const heading = (el.section_heading ?? "").trim();
+  const withHeading = (label: string, baseSub?: string): string | undefined => {
+    if (!heading || label.toLowerCase().includes(heading.toLowerCase())) return baseSub;
+    return baseSub ? `${heading} · ${baseSub}` : heading;
+  };
+  if (details?.dead) {
+    const label = el.text || shortUrl(url);
+    return node(id, "link", label, origin, {
+      ...common,
+      sub: withHeading(label, shortUrl(url)),
+      followable: false,
+      low: true,
+      best: false,
+      stuck: true,
+      terminalReason: details.error || `File not found (${details.status ?? 404})`,
+      tag: { tone: "danger", text: details.status ? `Dead (${details.status})` : "Dead link" },
+    });
+  }
+  if (details) {
+    const file = node(`${id}${NAMED_FILE}`, "file", details.name, origin, {
+      ...common, url: el.target_url, size: details.size ?? undefined, sizeText: details.size == null ? common.sizeText : undefined,
+      kind: details.files > 1 ? "other" : displayKind(details.kind || el.file_kind), ext: details.files > 1 ? undefined : extensionOf(details.name),
+      sub: details.files > 1 ? plural(details.files, "file") : undefined,
+    });
+    const label = el.text || shortUrl(url);
+    return node(id, "link", label, origin, {
+      ...common, sub: withHeading(label, shortUrl(url)), children: [file], openByDefault: true, busy, tag: rated ? ratedTag(el, crawl.response?.pick) : undefined,
+    });
+  }
   if (el.method !== "POST" && kind !== "other" && isHttpUrl(url)) {
     const label = fileName || el.text || shortUrl(url);
-    return node(id, "file", label, origin, { ...common, kind, ext: extensionOf(fileName || label), busy });
+    return node(id, "file", label, origin, {
+      ...common, sub: withHeading(label), kind, ext: extensionOf(fileName || label), busy, linkText: !fileName && !el.media_options && !el.item_id,
+      tag: rated ? ratedTag(el, crawl.response?.pick) : undefined,
+    });
   }
   const isButton = el.tag !== "a" || !isHttpUrl(el.target_url);
   const checkedTerminal = data.terminalNodes?.[id];
   const engineFollowable = typeof el.followable === "boolean" ? el.followable : (isButton || isHttpUrl(el.target_url));
   const followable = !checkedTerminal && engineFollowable;
   const terminalReason = checkedTerminal ?? (!followable ? (el.unfollowable_reason ?? "No further links to follow") : undefined);
-  return node(id, isButton ? "button" : "link", isButton ? `“${el.text || "Download"}”` : el.text || shortUrl(url), origin, {
+  const rowLabel = isButton ? `“${el.text || "Download"}”` : el.text || shortUrl(url);
+  const baseSub = isButton ? `${el.tag}${el.method === "POST" ? " · form post" : ""}`
+    : el.mirrors?.length && !el.is_multipart ? `${shortUrl(url)} · ${plural(el.mirrors.length, "mirror")}` : shortUrl(url);
+  return node(id, isButton ? "button" : "link", rowLabel, origin, {
     ...common,
-    sub: isButton ? `${el.tag}${el.method === "POST" ? " · form post" : ""}` : shortUrl(url),
+    sub: withHeading(rowLabel, baseSub),
     followable,
     terminalReason,
+    stuck: Boolean(checkedTerminal || error),
     busy,
     tag: checkedTerminal ? { tone: "muted", text: "final" }
       : error ? { tone: "danger", text: "couldn't follow" }
@@ -237,6 +312,27 @@ function byMirrorHost(crawlId: string, items: ExploreNode[]): ExploreNode[] {
     }));
 }
 
+/** Parts of one archive are one choice, so they sit in one folder with one chance. */
+function ratedPackages(crawlId: string, files: ExploreNode[]): ExploreNode[] {
+  const packages = new Map<string, ExploreNode>();
+  const out: ExploreNode[] = [];
+  for (const n of files) {
+    const el = n.origin.kind === "matrix" ? n.origin.element : undefined;
+    if (!el?.is_multipart || !el.multipart_base) { out.push(n); continue; }
+    let folder = packages.get(el.multipart_base);
+    if (!folder) {
+      folder = node(`${crawlId}/rated:${el.multipart_base}`, "folder", el.package_name || el.multipart_base, { kind: "none" }, {
+        kind: n.kind, host: n.host, match: n.match, chance: n.chance, reasons: n.reasons, tag: n.tag, openByDefault: false,
+      });
+      packages.set(el.multipart_base, folder);
+      out.push(folder);
+    }
+    folder.children.push(n);
+    folder.sub = plural(folder.children.length, "part");
+  }
+  return out;
+}
+
 function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   const res = crawl.response;
   if (!res) return [];
@@ -245,6 +341,7 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   const buttons: ExploreNode[] = [];
   const posts: ExploreNode[] = [];
   const other: ExploreNode[] = [];
+  const rated: ExploreNode[] = [];
 
   // Option A nested grouping: payloadKey -> hostKey -> { files, optional, hasBest }
   type MirrorBucket = { host: string; children: ExploreNode[]; hasBest: boolean; maxMatch: number; expected: number; indices: Set<number> };
@@ -285,9 +382,19 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
     return parent!;
   };
 
+  const offered: ExploreNode[] = []; // download buttons the search found and left for the person to press
   for (const el of res.elements) {
     const n = elementNode(el, crawl, data);
-    if (el.is_best) n.best = true;
+    if (res.pick?.buttons?.includes(el.id)) {
+      offered.push(n);
+      continue;
+    }
+    if (isRated(el)) {
+      rated.push(n); // already in order: the engine put the likeliest file first
+      continue;
+    }
+    const isDead = Boolean(n.low && n.tag?.tone === "danger");
+    if (el.is_best && !isDead) n.best = true;
     const opt = isOptionalRole(el);
     if (el.group_path && el.group_path.length > 0) {
       const targetFolder = ensureGroupFolder(el.group_path);
@@ -320,7 +427,8 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
       continue;
     }
     // Detected = engine rated it highly (and not chrome noise), or real non-secondary file.
-    const useful = !el.is_chrome && (el.category === "high_utility" || (n.type === "file" && el.category !== "secondary" && el.score >= 60));
+    const isFile = n.type === "file" || n.children.some((c) => c.id === `${n.id}${NAMED_FILE}`);
+    const useful = !isDead && !el.is_chrome && (confirmedScore(el, crawl, data) != null || el.category === "high_utility" || (isFile && el.category !== "secondary" && el.score >= 60));
     if (useful) {
       if (opt) optionalItems.push(n);
       else detected.push(n);
@@ -436,7 +544,9 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
   // High-confidence matches (>= PROMISING_MATCH) stay expanded and starred;
   // only star a fallback item when Rust ranker did not already mark a winner.
   const PROMISING_MATCH = 65;
-  const alreadyStarred = detectedOrdered.some((n) => n.best || n.children.some((c) => c.best));
+  // Once files were rated against a request, a star means "the one you asked for".
+  if (rated.length) for (const n of [...detectedOrdered, ...detectedOrdered.flatMap((d) => d.children)]) n.best = false;
+  const alreadyStarred = rated.length > 0 || detectedOrdered.some((n) => n.best || n.children.some((c) => c.best));
   if (!alreadyStarred) {
     const ranked = [...detectedOrdered, ...buttons].sort((a, b) => (b.match ?? 0) - (a.match ?? 0));
     if (ranked[0] && (ranked[0].match ?? 0) >= PROMISING_MATCH) ranked[0].best = true;
@@ -449,11 +559,64 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
 
   const group = (key: string, label: string, items: ExploreNode[], extra: Partial<ExploreNode> = {}) =>
     items.length ? [node(`${crawl.id}/g:${key}`, "group", label, { kind: "none" }, { children: items, ...extra })] : [];
+  const tryThese = group("offered", "Download buttons you can try", offered, { openByDefault: true, hot: true });
+  if (rated.length) {
+    const { label, shown, rest } = ratedGroups(ratedPackages(crawl.id, rated));
+    return [
+      ...group("rated", label, shown, { openByDefault: true, hot: true }),
+      ...tryThese,
+      ...group("rated-rest", "Other files found", rest, { low: true, openByDefault: false }),
+      ...group("detected", "Everything else on this page", [...detectedOrdered, ...optionalOrdered, ...buttons, ...posts, ...other], { low: true, openByDefault: false }),
+    ];
+  }
+  const vis = classifyCrawlVisibility(detectedOrdered.length > 0, primaryTopMatch, buttons.length > 0);
+  const hasConfident = offered.length > 0 || vis.recommended;
+  const fallbackLabel = vis.headingLabel;
+  let surfacedOther: ExploreNode[] = [];
+  let remainingOther = other;
+  if (!hasConfident && !posts.length && other.length) {
+    const isMediaPic = (n: ExploreNode) =>
+      n.kind === "pictures" || (n.origin.kind === "matrix" && (n.origin.element.file_kind === "pictures" || n.origin.element.payload_role === "page_media"));
+    const eligible = other
+      .filter((n) => n.origin.kind === "matrix" && !n.origin.element.is_chrome && (n.followable || n.type === "file"))
+      .sort((a, b) => Number(isMediaPic(a)) - Number(isMediaPic(b)) || (b.match ?? 0) - (a.match ?? 0));
+    let chosen: ExploreNode[] = [];
+    if (!primaryItems.length) {
+      chosen = eligible.slice(0, 40);
+    } else {
+      // Even when a few stray `candidate` items (e.g. poster images or homepage links) exist,
+      // never bury a repeated external-host cluster (>= 3 links) inside collapsed Other links.
+      // Rank non-picture links and larger clusters first so screenshots never displace real routes.
+      const hostCounts = new Map<string, number>();
+      for (const n of eligible) {
+        const h = n.host || "";
+        if (h && siteOf(n.url) !== site && !isMediaPic(n)) hostCounts.set(h, (hostCounts.get(h) ?? 0) + 1);
+      }
+      const clusterHosts = new Set([...hostCounts].filter(([, count]) => count >= 3).map(([h]) => h));
+      if (clusterHosts.size) {
+        chosen = eligible
+          .filter((n) => clusterHosts.has(n.host || "") && !isMediaPic(n))
+          .sort((a, b) => (hostCounts.get(b.host || "") ?? 0) - (hostCounts.get(a.host || "") ?? 0) || (b.match ?? 0) - (a.match ?? 0))
+          .slice(0, 40);
+      }
+    }
+    if (chosen.length) {
+      const picked = new Set(chosen.map((n) => n.id));
+      surfacedOther = chosen.map((n) => ({ ...n, low: false }));
+      remainingOther = other.filter((n) => !picked.has(n.id));
+    }
+  }
   return [
-    ...group("detected", detectedOrdered.length ? "Detected downloads" : "Most promising", primaryItems, {
-      openByDefault: primaryPromising,
+    ...tryThese,
+    ...group("detected", fallbackLabel, primaryItems, {
+      openByDefault: primaryPromising || !hasConfident,
       hot: primaryPromising,
-      low: !primaryPromising,
+      low: false,
+    }),
+    ...group("fallback", "No confident download detected — links found", surfacedOther, {
+      openByDefault: true,
+      hot: false,
+      low: false,
     }),
     ...group("optional", "Optional & Language Packs", optionalOrdered, { low: true, openByDefault: false }),
     ...group("buttons", "Possible buttons", secondaryButtons, { low: true, openByDefault: false }),
@@ -461,7 +624,7 @@ function crawlChildren(crawl: CrawlRecord, data: ExploreData): ExploreNode[] {
     // show those open so the next step (double-click to explore one) is obvious.
     ...group("posts", detectedOrdered.length || buttons.length ? "Pages on this site" : "Pages on this site — open one to find its downloads", posts,
       { openByDefault: !detectedOrdered.length && !primaryPromising, low: detectedOrdered.length > 0 || primaryPromising }),
-    ...group("other", "Other links", other, { low: true, openByDefault: false }),
+    ...group("other", "Other links", remainingOther, { low: true, openByDefault: false }),
   ];
 }
 
@@ -475,6 +638,7 @@ function crawlNode(crawl: CrawlRecord, data: ExploreData): ExploreNode {
     sub: shortUrl(crawl.url), url: crawl.url, host: hostOf(crawl.url), via: "Explored", meta,
     busy: crawl.loading ? data.progress?.[crawl.id] ?? (crawl.headless ? "Opening in browser…" : "Exploring…") : undefined,
     tag: crawl.error ? { tone: "danger", text: crawl.error } : undefined,
+    stuck: !crawl.loading && res?.gate_type !== "login_gate" && Boolean(crawl.error || res?.gated || (res && !res.elements.length)),
     children: crawlChildren(crawl, data),
   });
 }
@@ -616,7 +780,16 @@ export function buildTree(data: ExploreData): ExploreNode[] {
   const tree = [...roots.sort((a, b) => b.at - a.at).map((r) => r.node), ...entryNodes(data.entries, data.terminalNodes)];
   // A crawl started by following a row hangs under that row, so a multi-step
   // path (page → button → mirror page → file) reads top to bottom.
-  if (followed.size) walk(tree, (n) => { const kids = followed.get(n.id); if (kids) n.children.push(...kids); });
+  // Always keep a row carrying a user-initiated child crawl visible and open.
+  if (followed.size) walk(tree, (n) => {
+    const kids = followed.get(n.id);
+    if (kids) {
+      n.children.push(...kids);
+      n.openByDefault = true;
+      n.low = false;
+    }
+  });
+  nameByRelease(tree, data.crawls);
   tree.forEach(markHot);
   for (const root of tree) inheritAddedAt(root, root.addedAt ?? rootTimes.get(root.id));
   walk(tree, disambiguate);

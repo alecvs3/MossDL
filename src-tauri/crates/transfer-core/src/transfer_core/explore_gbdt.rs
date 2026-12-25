@@ -10,8 +10,11 @@ use serde_json::Value;
 use crate::explore_features::{
     extract_page_features, ExploreFeatureCandidate, ExploreFeaturePageContext, FEATURE_COUNT, FEATURE_NAMES,
 };
+use crate::explore_features_route::{ROUTE_FEATURE_COUNT, ROUTE_FEATURE_NAMES};
+use crate::explore_features_v2::{V2_FEATURE_COUNT, V2_FEATURE_NAMES};
 
 const EMBEDDED_MODEL_JSON: &str = include_str!("explore_ranker_model.json");
+const EMBEDDED_V2_MODEL_JSON: &str = include_str!("explore_m1_v2_model.json");
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GbdtNode {
@@ -55,21 +58,22 @@ impl GbdtTree {
         self.expectations = exp;
     }
 
-    fn eval(&self, features: &[f64]) -> f64 {
+    fn eval(&self, features: &[f64], strict_less: bool) -> f64 {
         if self.nodes.is_empty() { return 0.0; }
         let mut idx: usize = 0;
         for _ in 0..self.nodes.len() {
             let node = &self.nodes[idx];
             if node.feature < 0 || node.left < 0 || node.right < 0 { return node.value; }
             let fval = features.get(node.feature as usize).copied().unwrap_or(0.0);
-            let next = if fval.is_nan() || fval <= node.threshold { node.left } else { node.right };
+            let go_left = fval.is_nan() || if strict_less { fval < node.threshold } else { fval <= node.threshold };
+            let next = if go_left { node.left } else { node.right };
             if next < 0 || (next as usize) >= self.nodes.len() { return node.value; }
             idx = next as usize;
         }
         self.nodes[idx].value
     }
 
-    fn accumulate_attribution(&self, features: &[f64], lr: f64, contribs: &mut [f64]) {
+    fn accumulate_attribution(&self, features: &[f64], lr: f64, strict_less: bool, contribs: &mut [f64]) {
         if self.nodes.is_empty() { return; }
         let mut idx: usize = 0;
         for _ in 0..self.nodes.len() {
@@ -77,7 +81,8 @@ impl GbdtTree {
             if node.feature < 0 || node.left < 0 || node.right < 0 { return; }
             let fidx = node.feature as usize;
             let fval = features.get(fidx).copied().unwrap_or(0.0);
-            let next = if fval.is_nan() || fval <= node.threshold { node.left } else { node.right };
+            let go_left = fval.is_nan() || if strict_less { fval < node.threshold } else { fval <= node.threshold };
+            let next = if go_left { node.left } else { node.right };
             if next < 0 || (next as usize) >= self.nodes.len() { return; }
             let next_idx = next as usize;
             if fidx < contribs.len() {
@@ -105,8 +110,37 @@ impl GbdtModel {
         Ok(model)
     }
 
+    pub fn from_json_str_v2(raw: &str) -> Result<Self, String> {
+        let mut model: GbdtModel = serde_json::from_str(raw).map_err(|e| format!("invalid v2 gbdt model json: {e}"))?;
+        if model.version != 2 {
+            return Err(format!("unsupported v2 gbdt model version: {}", model.version));
+        }
+        let max_v2 = FEATURE_COUNT + V2_FEATURE_COUNT;
+        let max_v2_route = max_v2 + ROUTE_FEATURE_COUNT;
+        let actual_len = model.feature_names.len();
+        if actual_len != max_v2_route && actual_len != max_v2 && actual_len != FEATURE_COUNT + 28 && actual_len != FEATURE_COUNT + 18 {
+            return Err(format!(
+                "v2 feature_names length mismatch: expected {max_v2_route}, {max_v2}, 64, or 54, got {actual_len}"
+            ));
+        }
+        for (i, expected) in FEATURE_NAMES.iter().chain(V2_FEATURE_NAMES.iter()).chain(ROUTE_FEATURE_NAMES.iter()).take(actual_len).enumerate() {
+            if model.feature_names[i] != *expected {
+                return Err(format!(
+                    "v2 feature_names[{i}] mismatch: expected {expected}, got {}",
+                    model.feature_names[i]
+                ));
+            }
+        }
+        for tree in &mut model.trees {
+            tree.compute_expectations();
+        }
+        Ok(model)
+    }
+
     pub fn predict_raw(&self, features: &[f64]) -> f64 {
-        self.base_score + self.learning_rate * self.trees.iter().map(|t| t.eval(features)).sum::<f64>()
+        // Version 1 (sklearn) uses `<= threshold`; Version 2+ (XGBoost JSON dump) uses strict `< threshold`.
+        let strict_less = self.version >= 2;
+        self.base_score + self.learning_rate * self.trees.iter().map(|t| t.eval(features, strict_less)).sum::<f64>()
     }
 
     pub fn predict_score_0_100(&self, features: &[f64]) -> u32 {
@@ -116,8 +150,9 @@ impl GbdtModel {
 
     pub fn explain_top_features(&self, features: &[f64], k: usize) -> Vec<(String, f64)> {
         if k == 0 { return Vec::new(); }
+        let strict_less = self.version >= 2;
         let mut contribs = vec![0.0_f64; self.feature_names.len()];
-        for tree in &self.trees { tree.accumulate_attribution(features, self.learning_rate, &mut contribs); }
+        for tree in &self.trees { tree.accumulate_attribution(features, self.learning_rate, strict_less, &mut contribs); }
         let mut pairs: Vec<(String, f64)> = self.feature_names.iter().zip(contribs)
             .filter(|(_, v)| v.abs() > 1e-12)
             .map(|(n, v)| (n.clone(), v)).collect();
@@ -128,9 +163,17 @@ impl GbdtModel {
 }
 
 static DEFAULT_MODEL: OnceLock<GbdtModel> = OnceLock::new();
+static DEFAULT_V2_MODEL: OnceLock<GbdtModel> = OnceLock::new();
 
 pub fn default_model() -> &'static GbdtModel {
     DEFAULT_MODEL.get_or_init(|| GbdtModel::from_json_str(EMBEDDED_MODEL_JSON).expect("embedded explore_ranker_model.json must be valid"))
+}
+
+pub fn default_v2_model() -> &'static GbdtModel {
+    DEFAULT_V2_MODEL.get_or_init(|| {
+        GbdtModel::from_json_str_v2(EMBEDDED_V2_MODEL_JSON)
+            .expect("embedded explore_m1_v2_model.json must be valid")
+    })
 }
 
 fn default_explain_k() -> usize { 3 }
@@ -197,5 +240,24 @@ mod tests {
         let top3 = model.explain_top_features(&feats[0], 3);
         assert_eq!(top3.len(), 3);
         assert!(top3[0].1.abs() >= top3[1].1.abs());
+    }
+
+    #[test]
+    fn xgboost_v2_uses_strict_less_threshold_for_binary_splits() {
+        let tree = GbdtTree {
+            nodes: vec![
+                GbdtNode { feature: 0, threshold: 1.0, left: 1, right: 2, value: 0.0 },
+                GbdtNode { feature: -1, threshold: 0.0, left: -1, right: -1, value: -1.0 },
+                GbdtNode { feature: -1, threshold: 0.0, left: -1, right: -1, value: 2.0 },
+            ],
+            expectations: Vec::new(),
+        };
+        let m_v1 = GbdtModel { version: 1, feature_names: vec!["f0".into()], base_score: 0.0, learning_rate: 1.0, trees: vec![tree.clone()] };
+        let m_v2 = GbdtModel { version: 2, feature_names: vec!["f0".into()], base_score: 0.0, learning_rate: 1.0, trees: vec![tree] };
+        // sklearn v1: 1.0 <= 1.0 -> left (-1.0)
+        assert_eq!(m_v1.predict_raw(&[1.0]), -1.0);
+        // XGBoost v2: 1.0 < 1.0 is false -> right (+2.0), 0.0 < 1.0 is true -> left (-1.0)
+        assert_eq!(m_v2.predict_raw(&[1.0]), 2.0);
+        assert_eq!(m_v2.predict_raw(&[0.0]), -1.0);
     }
 }

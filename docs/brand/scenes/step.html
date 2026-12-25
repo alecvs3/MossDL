@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MossDL homepage step</title>
+<!-- Close-ups for the website's "How it works" steps: step.html?s=pick|wait|finish -->
+<script src="../kit/load.js"></script>
+<style>
+  html, body { margin: 0; background: #0e211f !important; overflow: hidden; }
+  #stage { position: relative; width: 600px; height: 310px; overflow: hidden; }
+  /* Evergreen, nudged to the website's teal. */
+  #stage .figma-shell { --app-bg: #0e211f; --app-bg-deep: #0a1917; --titlebar-bg: #0a1b19; --surface-strong: #0e211f; }
+  #stage .card { background: #0e211f; }
+  #stage .progress-shimmer { background: var(--accent); }
+  #stage .card { border-radius: 0; box-shadow: none; }
+  #stage .card * { white-space: nowrap; }
+  #stage .xp-row { min-height: 34px; }
+  #stage .xp-chev { display: none; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+  const X = KIT_DATA.explore;
+  const box = { x: 0, y: 0, w: 600, h: 310, theme: "evergreen" };
+  const tick = ["select", "", "center", "24px"], name = ["name", "", null, "minmax(0,1fr)"], size = ["size", "", "flex-end", "64px"];
+  const table = (rows, defs) => `<div class="dt-scroll xp-table mk-cardtable" style="${K.cols(defs.map((d) => d[3]))}"><div class="dt-content">${rows.map((r) => K.exploreRow(r, { defs })).join("")}</div></div>`;
+  const head = (ic, title, sub, chip) => `<div class="card-head">${icon(ic, 13)} ${title} <span class="sub">· ${sub}</span><span class="grow"></span>${chip}</div>`;
+  const steps = {
+    pick: () => K.card({ ...box, zoom: 1.42, inner: head("globe", "Explore", X.site + X.page, '<span class="xp-count-chip">2 selected</span>')
+      + table(X.files.map((f, i) => ({ ...f, type: "file", depth: 0, label: f.name, low: false, check: i === 0 || i === 2 ? "on" : "off" })), [tick, name, size]) }),
+    wait: () => K.browserCard({ ...box, zoom: 1.5, count: 7, compact: true }),
+    finish: () => {
+      const base = { via: "filemirror.net", host: "filemirror.net", speed: 0 };
+      const list = [
+        { ...base, id: "film", name: "Sintel.2010.1080p.mkv", kind: "video", size: 1223, done: 880, speed: 31.6, status: "downloading", added: "resumed at 41%" },
+        { ...base, id: "subs", name: "sintel-subtitles-all", kind: "subtitles", size: 0.4, done: 0.4, status: "completed", added: "unpacked from .zip" },
+        { ...base, id: "score", name: "sintel-original-score.flac", kind: "audio", size: 318, done: 318, status: "completed", via: "opencinema.org", added: "2 min ago" },
+      ];
+      return K.card({ ...box, zoom: 1.55, inner: head("download", "Downloads", "1 active", '<span class="mk-total">↓ 31.6 MB/s</span>')
+        + K.downloadsPage({ list, t: 5, bare: true, grouped: false, columns: ["select", ["name", "minmax(80px,1fr)"], ["status", "106px"]] }) });
+    },
+  };
+  document.getElementById("stage").innerHTML = steps[params.get("s")]().replace("https://filemirror.net/f/8Kq2/sintel-2010", "filemirror.net/f/8Kq2");
+  markReady();
+</script>
+</body>
+</html>

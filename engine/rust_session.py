@@ -105,6 +105,8 @@ class CoreSession:
         if binary is None:
             raise CoreUnavailable("Rust transfer-core binary is unavailable")
         from .platform import host_subprocess_env
+        env = host_subprocess_env()
+        env["MOSSDL_EXIT_ON_STDIN_EOF"] = "1"
         process = subprocess.Popen(
             [str(binary)],
             text=True,
@@ -113,7 +115,7 @@ class CoreSession:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             bufsize=1,
-            env=host_subprocess_env(),
+            env=env,
             creationflags=subprocess_creationflags(),
         )
         self._process = process
@@ -353,7 +355,7 @@ def wait_for_result(
     inbox: "queue.Queue[Any]",
     *,
     progress: Callable[[int], None] | None,
-    on_total: Callable[[int], None] | None,
+    on_total: Callable[[int], None] | None = None,
     should_pause: Callable[[], bool],
     should_cancel: Callable[[], bool],
     request_stop: Callable[[bool], None],

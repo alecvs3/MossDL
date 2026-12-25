@@ -75,12 +75,13 @@ class TestTaskDeletion(unittest.TestCase):
             state="downloading",
         )
         self.service.store.save(task2)
+        self.service.store.record_task_file(task2.id, str(target_file), created=True)
 
         res = self.service.dispatch("delete_task", {"id": task2.id, "delete_files": True})
         self.assertEqual(res.get("deleted"), task2.id)
         self.assertFalse(target_file.exists())
         self.assertFalse(part_file.exists())
-        self.assertFalse(crdownload_file.exists())
+        self.assertTrue(crdownload_file.exists(), "a browser's partial is not MossDL's to delete")
 
 
     def test_batch_delete_tasks_with_files(self):

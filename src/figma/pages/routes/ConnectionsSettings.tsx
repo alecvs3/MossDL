@@ -61,13 +61,6 @@ export function ConnectionsSettings({ settings, routes, onChange }: {
             label={t("routesExt.includeProxiesWhenSwitching")}
             onChange={(v) => onChange("switchIncludesProxies", v)}
           />
-          <Check
-            sub
-            checked={settings.allowDirectFallback}
-            label={t("routesExt.allowDirectFallbackLabel")}
-            description={t("routesExt.allowDirectFallbackDesc")}
-            onChange={(v) => onChange("allowDirectFallback", v)}
-          />
         </div>
       </section>
 
@@ -90,6 +83,13 @@ export function ConnectionsSettings({ settings, routes, onChange }: {
               {usable.map((r) => <option key={r.id} value={r.id}>{routeLabel(r)}</option>)}
             </select>
           </label>
+          <Check
+            settingId="Continue when the VPN is off"
+            checked={settings.allowDirectFallback}
+            label={t("routesExt.allowDirectFallbackLabel")}
+            description={t("routesExt.allowDirectFallbackDesc")}
+            onChange={(v) => onChange("allowDirectFallback", v)}
+          />
         </div>
       </section>
 

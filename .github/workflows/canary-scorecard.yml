@@ -35,10 +35,12 @@ jobs:
       - name: Run Layer 3 Live Canary Scorecard
         env:
           PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+          CONCURRENCY: ${{ inputs.concurrency || '10' }}
+          BUCKET: ${{ inputs.bucket }}
         run: |
-          args=(--concurrency "${{ inputs.concurrency || '10' }}" --json-out .test-artifacts/canary-scorecard.json)
-          if [ -n "${{ inputs.bucket }}" ]; then
-            args+=(--bucket "${{ inputs.bucket }}")
+          args=(--concurrency "$CONCURRENCY" --json-out .test-artifacts/canary-scorecard.json)
+          if [ -n "$BUCKET" ]; then
+            args+=(--bucket "$BUCKET")
           fi
           python tests/canary/runner.py "${args[@]}"
 

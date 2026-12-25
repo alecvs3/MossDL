@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from .content_disposition import filename_from_disposition
 from .dom_cleaner import DomCleaner
 from .element_scorer import ElementScorer, MatrixElement
 from .explore_session import DEDICATED_PLUGIN_EXCLUDED, HopSession, match_dedicated_plugin
@@ -20,7 +21,6 @@ from .shortlink_resolver import _DIRECT_FILE_EXTENSIONS
 from .telemetry import telemetry_bus
 
 _HTML_LIKE_MIME_RE = re.compile(r"^(?:text/html|application/xhtml\+xml|application/xml|text/xml|text/plain)\b", re.I)
-_CONTENT_DISP_FILENAME_RE = re.compile(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', re.I)
 _BOT_GATE_RE = re.compile(
     r"(just a moment\.\.\.|cf-browser-verification|cf-turnstile|challenges\.cloudflare\.com|"
     r"ddos-guard|checking your browser before accessing|are you a robot|verify you are human|"
@@ -74,8 +74,7 @@ def _direct_file_from_headers(headers: dict[str, str] | None, url: str) -> tuple
         return False, ""
     if "attachment" not in disp.lower() and (not ctype or _HTML_LIKE_MIME_RE.search(ctype)):
         return False, ""
-    match = _CONTENT_DISP_FILENAME_RE.search(disp)
-    filename = urllib.parse.unquote(match.group(1).strip()) if match else ""
+    filename = filename_from_disposition(disp) or ""
     if not filename:
         filename = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]).strip() or "download"
     return True, filename

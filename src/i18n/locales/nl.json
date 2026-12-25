@@ -105,10 +105,11 @@
     "titleSandbox": "Installatiewizard (Schone sandbox)",
     "closeAria": "Installatiewizard sluiten",
     "stepsAria": "Installatiestappen",
+    "folderError": "Deze map kan niet worden gebruikt. Controleer of de map bestaat en of je er bestanden in kunt opslaan. Je huidige map is niet gewijzigd.",
     "steps": {
       "protection": {
-        "label": "Bescherming",
-        "description": "Kies hoe MossDL omgaat met CAPTCHA's en misleidende advertenties."
+        "label": "Algemeen",
+        "description": "Kies waar downloads worden opgeslagen en hoe MossDL omgaat met CAPTCHA's en misleidende advertenties."
       },
       "solver": {
         "label": "Stealth-browsers",
@@ -208,6 +209,7 @@
       "failed": "Mislukt"
     },
     "status": {
+      "needsYou": "Jouw hulp nodig",
       "downloading": "Downloaden",
       "queued": "In wachtrij",
       "paused": "Gepauzeerd",
@@ -224,7 +226,9 @@
       "waitingPart1": "Wachten op Deel 1",
       "gettingMetadata": "Metadata ophalen",
       "pausedOnClose": "Gepauzeerd bij het sluiten van MossDL; druk op Hervatten om door te gaan",
-      "partialMissing": "Gedeeltelijk bestand ontbreekt op schijf; druk op Hervatten om opnieuw te starten"
+      "vpnOff": "{{vpn}} is uit. Verbind opnieuw en druk daarna op Hervatten",
+      "partialMissing": "Gedeeltelijk bestand ontbreekt op schijf; druk op Hervatten om opnieuw te starten",
+      "repairing": "Repareren"
     },
     "actions": {
       "pause": "Pauzeren",
@@ -430,7 +434,58 @@
       "queue_paused": "Wachtrij gepauzeerd",
       "queue_window": "Buiten gepland venster",
       "scheduled": "Gepland voor later",
+      "free_limit": "Wacht tot de gratis limiet afloopt",
       "host_cooldown": "Host-afkoelperiode"
+    },
+    "failure": {
+      "removed": {
+        "title": "Bestand bestaat niet meer",
+        "help": "De site heeft dit bestand verwijderd of verplaatst. Zoek een andere link."
+      },
+      "login": {
+        "title": "Aanmelden vereist",
+        "help": "Deze site vereist een account. Voeg het toe in Instellingen en probeer het opnieuw."
+      },
+      "denied": {
+        "title": "Toegang geweigerd door de site",
+        "help": "Het bestand is mogelijk privé of geblokkeerd in je regio. Open de pagina in je browser om dit te controleren."
+      },
+      "busy": {
+        "title": "Downloadlimiet bereikt",
+        "help": "De site beperkt downloads. Wacht even en probeer het opnieuw."
+      },
+      "expired": {
+        "title": "Link verlopen",
+        "help": "Kopieer een nieuwe link van de site en voeg die opnieuw toe."
+      },
+      "network": {
+        "title": "Site niet bereikbaar",
+        "help": "Controleer je verbinding en probeer het opnieuw. De site kan ook offline zijn."
+      },
+      "disk": {
+        "title": "Schijf vol",
+        "help": "Maak ruimte vrij en probeer het opnieuw."
+      },
+      "folder": {
+        "title": "Kan niet opslaan in de map",
+        "help": "Sluit programma's die het bestand gebruiken of download naar een andere map."
+      },
+      "content": {
+        "title": "Beschadigd of verkeerd bestand",
+        "help": "Dit is niet het verwachte bestand. Probeer het opnieuw of zoek een andere link."
+      },
+      "unsupported": {
+        "title": "Niet ondersteund",
+        "help": "Het bestand is beveiligd tegen kopiëren of heeft een formaat dat niet kan worden gedownload."
+      },
+      "route": {
+        "title": "VPN of proxy werkt niet",
+        "help": "De download is gestopt omdat de gekozen verbinding niet werkt. Controleer die en probeer het opnieuw."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg vereist",
+        "help": "Installeer FFmpeg in de media-instellingen en probeer het opnieuw."
+      }
     }
   },
   "tours": {
@@ -600,8 +655,6 @@
     "captchaPositionalSub": "Standaard uit — experimenteel",
     "captchaRecaptcha": "reCAPTCHA v2 / v3",
     "captchaRecaptchaSub": "Verwerk Google reCAPTCHA-uitdagingen",
-    "captchaShowAutoBanner": "Automatische CAPTCHA-banner tonen",
-    "captchaShowAutoBannerSub": "Houd de banner zichtbaar terwijl Clearcote automatisch oplost",
     "captchaSkipError": "Kon CAPTCHA niet overslaan",
     "captchaSolutionAria": "Oplossing voor {{provider}}",
     "captchaSolveError": "Kon CAPTCHA niet oplossen",
@@ -840,9 +893,14 @@
     "useProxyServerSub": "Downloads via een proxy routeren",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Gesponsorde stukken overslaan",
+    "mediaSkipSponsorsSub": "Knipt gesponsorde delen uit YouTube-video's met de communitygegevens van SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "In plaats daarvan {{host}} gebruiken",
+    "moreHosts": "Andere hosts met dit bestand",
+    "useHostFailed": "Kan niet overschakelen naar {{host}}.",
     "aboutAccelerationLabel": "Versnelling:",
     "aboutAccelerationValue": "Gesegmenteerde range-fetcher met 32 streams",
     "aboutArchitectureDesc": "Aangedreven door een tweelaagse architectuur: native desktopshell (Tauri v2 + React 19) gekoppeld aan een versnelde direct-naar-schijf multistream-engine (Rust + Python-backend).",
@@ -1159,7 +1217,15 @@
     "toolbarCopyUrl": "URL kopiëren",
     "toolbarDedupe": "Ontdubbelen",
     "toolbarDedupeTitle": "Dubbele downloads verwijderen",
-    "toolbarDedupeTitleCount": "Dubbele downloads verwijderen ({{count}} gevonden)",
+    "dupAlready": "Staat al in Downloads: {{name}}",
+    "dupFinished": "Al gedownload: {{name}}",
+    "dupRetrying": "Opnieuw proberen: {{name}}",
+    "dupDownloadAgain": "Opnieuw downloaden",
+    "dupSameFile": "Zelfde naam en grootte als een download van {{host}}: {{name}}",
+    "dupUseAsBackup": "Als reservehost gebruiken",
+    "dupUseAsBackupFor": "Als reservehost gebruiken voor de download van {{host}}",
+    "dedupeBody": "Dubbele downloads gevonden: {{number}}. Het exemplaar dat het verst is, blijft. Voltooide bestanden blijven op de schijf.",
+    "dedupeNone": "Geen dubbele downloads gevonden",
     "toolbarDelete": "Verwijderen",
     "toolbarDeleteSelected": "Geselecteerde verwijderen",
     "toolbarFolder": "Map",
@@ -1216,6 +1282,15 @@
     "chartWaiting": "Wachten op overdrachtsgegevens…"
   },
   "exploreExt": {
+    "pageShow": "Pagina tonen",
+    "pageHint": "Klik op de downloadknop van de site zelf. Advertenties blijven geblokkeerd en je kunt hier niets typen.",
+    "pageOpening": "Pagina openen…",
+    "pageChanged": "De pagina veranderde voordat je klik aankwam, dus die is niet gebruikt. Klik opnieuw.",
+    "pageAdvertClosed": "Een advertentietabblad is gesloten. Klik opnieuw op de knop als er niets gebeurde.",
+    "pageOwnBrowser": "Alleen je eigen browser kan dit bestand opslaan.",
+    "pageNotLoaded": "De pagina kon niet worden geladen.",
+    "pageClosed": "De pagina is gesloten.",
+    "pageAdded": "Toegevoegd aan Downloads",
     "activityCaptchas": "Captcha's",
     "activityCaptchasSolved": "{{solved}}/{{total}} opgelost",
     "activityError": "Fout",
@@ -1376,8 +1451,11 @@
     "exploreLegendMenu": "menu",
     "exploreLegendSelectAll": "alles selecteren",
     "exploreLinksGridAria": "Verkende links",
+    "exploreBestHidden": "Beste resultaat verborgen: {{name}}",
     "exploreMatchCount": "{{found}} van {{total}} komen overeen",
     "exploreNewCount": "{{count}} nieuw",
+    "asksForDrive": "De site wil toegang tot je Google Drive voordat dit bestand wordt verstuurd. MossDL doet dat niet voor je.",
+    "asksForField": "De site vraagt om “{{field}}” voordat dit bestand wordt verstuurd. Open de pagina in je browser.",
     "exploreNoFurtherLinks": "er zijn geen verdere links om te volgen.",
     "exploreNoLinkFound": "Geen link gevonden in die tekst",
     "exploreNoMatchFilters": "Niets komt overeen met deze filters.",
@@ -1466,6 +1544,14 @@
     "mediaRecommended": "Aanbevolen",
     "mediaRecommendedLower": "aanbevolen",
     "mediaSourceFallback": "Bronmedia",
+    "requestChance": "{{match}}% kans dat dit het gevraagde bestand is",
+    "requestClear": "Wissen wat je zoekt",
+    "requestLabel": "Wat zoek je?",
+    "requestPlaceholder": "Wat zoek je? (optioneel)",
+    "requestStop": "Stoppen",
+    "requestSwitch": "Beschrijf het bestand dat je wilt (proef)",
+    "requestSwitchFailed": "Kon deze instelling niet opslaan: {{error}}",
+    "requestTitle": "Voorbeeld: draagbare versie voor Windows. Verkennen bekijkt dan een paar pagina's en beoordeelt elk bestand.",
     "rowAddToDownloads": "Toevoegen aan Downloads",
     "rowBestMatch": "Beste overeenkomst",
     "rowCollapse": "Samenvouwen",
@@ -1518,9 +1604,26 @@
     "verifySiteStepCapture": "Wanneer de bestemming opent, stuur deze naar MossDL met Capture of plak de link in Verkennen.",
     "verifySiteStepHelp": "Probeer de oorspronkelijke pagina opnieuw als de site je voortgang onthoudt.",
     "verifySiteStepInstruction": "Voltooi de vereiste stap van de site in je browser.",
-    "verifyTrustCapture": "Als je deze site vertrouwt, gebruik dan “Inloggegevens van deze site delen” van MossDL Capture op de downloadsite. Dit geeft MossDL toegang tot die sessie. Probeer deze pagina daarna opnieuw."
+    "verifyTrustCapture": "Als je deze site vertrouwt, gebruik dan “Inloggegevens van deze site delen” van MossDL Capture op de downloadsite. Dit geeft MossDL toegang tot die sessie. Probeer deze pagina daarna opnieuw.",
+    "why_chip_match": "Juiste processortype",
+    "why_chip_other": "Ander processortype",
+    "why_excluded_word": "Bevat iets dat je hebt uitgesloten",
+    "why_form_match": "Juiste soort pakket",
+    "why_form_other": "Ander soort pakket",
+    "why_name_match": "Naam komt overeen",
+    "why_newest_version": "Nieuwste versie hier",
+    "why_older_version": "Oudere versie",
+    "why_same_site": "Op dezelfde site",
+    "why_system_match": "Juiste besturingssysteem",
+    "why_system_other": "Ander besturingssysteem",
+    "why_test_version": "Testversie",
+    "why_version_match": "Gevraagde versie",
+    "why_version_other": "Andere versie"
   },
   "routesExt": {
+    "clickPicture": "Klik in de afbeelding op de plek waar de site om vraagt.",
+    "clickPictureAgain": "De site accepteerde die klik niet en vraagt het opnieuw.",
+    "clickPictureChanged": "De afbeelding veranderde voordat je klik aankwam, dus die is niet gebruikt. Dit is de nieuwe.",
     "aSiteFallback": "Een site",
     "accessTokenHelp": "Maak een handmatig toegangstoken aan in je Nord Account-dashboard. MossDL haalt automatisch je NordLynx-privésleutel en alle minst belaste steden op.",
     "accountId": "Account-ID",
@@ -1542,10 +1645,10 @@
     "address": "adres",
     "addresses": "adressen",
     "allProvidersCount": "Alle providers · {{count}}",
-    "allowDirectFallback": "Terugval op Direct toestaan",
-    "allowDirectFallbackDesc": "Schakel uit om je echte IP verborgen te houden: downloads wachten op een VPN of proxy in plaats van je eigen verbinding te gebruiken.",
-    "allowDirectFallbackHint": "Uit houdt je echte IP verborgen",
-    "allowDirectFallbackLabel": "Terugval op Direct toestaan",
+    "allowDirectFallback": "Doorgaan als de VPN uit is",
+    "allowDirectFallbackDesc": "Zet uit om je echte IP verborgen te houden: downloads pauzeren tot de VPN terug is en automatisch wisselen kiest nooit Direct.",
+    "allowDirectFallbackHint": "Uit: downloads wachten op de VPN",
+    "allowDirectFallbackLabel": "Doorgaan via je normale verbinding als de VPN uit is",
     "answer": "Antwoord",
     "anyProvider": "Elke provider",
     "apiKeyPlaceholder": "API-sleutel",
@@ -1644,6 +1747,7 @@
     "disableAll": "Alles uitschakelen",
     "disconnect": "Verbinding verbreken",
     "disconnectTitle": "Terug naar je eigen verbinding",
+    "useDirect": "Direct gebruiken",
     "dismiss": "Sluiten",
     "down": "Offline",
     "download": "Downloaden",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Je downloadlijst was beschadigd. MossDL heeft alles hersteld wat nog leesbaar was en het beschadigde bestand bewaard.",
+    "vpnOffUsingDirect": "{{vpn}} is uit, dus downloads gebruiken je normale verbinding"
   }
 }

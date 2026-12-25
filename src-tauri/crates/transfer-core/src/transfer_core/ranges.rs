@@ -35,6 +35,9 @@ const FACTORING_MAX_COLD_RTT_S: f64 = 0.080;
 /// 32 MiB finish cleanly in a single equal wave of 8 x 4 MiB segments).
 const FACTORING_MIN_SIZE: u64 = 64 * 1024 * 1024;
 
+/// Most bytes worker 0 may fetch again when it takes over the whole file.
+const TAKEOVER_MAX_REPEAT: u64 = 16 * 1024 * 1024;
+
 #[derive(Default)]
 pub struct Metrics {
     pub streaming: Arc<AtomicUsize>,
@@ -53,7 +56,7 @@ pub struct Run<'a> {
     pub total_size: u64,
     pub fresh_start: bool,
     pub pending: Vec<(u64, u64)>,
-    pub validator: Option<String>,
+    pub version: super::checkpoint::FileVersion,
     pub initial: Option<Response>,
     pub sink: writer::Sink,
     pub hold: &'a writer::Hold,
@@ -61,6 +64,8 @@ pub struct Run<'a> {
     pub policy: Policy,
     pub static_width: usize,
     pub link: hosts::Link,
+    /// Connections all transfers to this host may hold together.
+    pub host_limit: usize,
     /// The connection the probe's response arrived on.
     pub opened: hosts::Connection,
 }
@@ -94,7 +99,7 @@ impl Run<'_> {
             total_size,
             fresh_start,
             pending,
-            validator,
+            version,
             mut initial,
             sink,
             hold,
@@ -102,6 +107,7 @@ impl Run<'_> {
             mut policy,
             static_width,
             link,
+            host_limit,
             opened,
         } = self;
         let mut opened = Some(opened);
@@ -110,7 +116,6 @@ impl Run<'_> {
         let transfer = params.transfer_id();
         let remaining: u64 = pending.iter().map(|&(a, b)| b - a + 1).sum();
         let scheduler = Arc::new(RangeScheduler::new(&[], planner::MIB));
-        let validator = validator.map(Arc::new);
         let metrics = Arc::new(Metrics::default());
 
         // Seed policy warm RTT from host history if available.
@@ -266,7 +271,9 @@ impl Run<'_> {
                     } else {
                         None
                     };
-                    let Some(connection) = opened.take().or_else(|| link.open(adaptive || !extra)) else {
+                    let Some(connection) = opened.take().or_else(|| {
+                        if adaptive || !extra { link.open(true) } else { link.open_extra(active.len(), host_limit) }
+                    }) else {
                         log_skip(transfer, &mut last_skip, "host_connection_cap");
                         break;
                     };
@@ -374,7 +381,7 @@ impl Run<'_> {
                     let params = params.clone();
                     let req_headers = request_headers.clone();
                     let sink = sink.clone();
-                    let validator = validator.clone();
+                    let version = version.clone();
                     let metrics = metrics.clone();
                     let prefetched = if first == 0 { initial.take() } else { None };
                     let range_scheduler = scheduler.clone();
@@ -388,7 +395,7 @@ impl Run<'_> {
                             sink,
                             trackers,
                             range_scheduler,
-                            validator,
+                            version,
                             metrics,
                             retire,
                             prefetched,
@@ -476,7 +483,7 @@ impl Run<'_> {
                                 withheld,
                                 &mut shed_skip,
                             ) {
-                                if let Some(connection) = link.open(false) {
+                                if let Some(connection) = link.open_extra(active.len(), host_limit) {
                                     let trackers = scheduler.add_slot(cur, end);
                                     let hedge_idx = trackers.index;
                                     let retire = Arc::new(TransferControl::default());
@@ -518,7 +525,7 @@ impl Run<'_> {
                                     let params = params.clone();
                                     let req_headers = request_headers.clone();
                                     let sink = sink.clone();
-                                    let validator = validator.clone();
+                                    let version = version.clone();
                                     let metrics = metrics.clone();
                                     let range_scheduler = scheduler.clone();
                                     let worker_link = link.clone();
@@ -531,7 +538,7 @@ impl Run<'_> {
                                             sink,
                                             trackers,
                                             range_scheduler,
-                                            validator,
+                                            version,
                                             metrics,
                                             retire,
                                             None,
@@ -635,6 +642,7 @@ impl Run<'_> {
                                 && total_size > 0
                                 && index != 0
                                 && active.contains_key(&0)
+                                && fetched_elsewhere(&scheduler, &metrics) < TAKEOVER_MAX_REPEAT
                                 && scheduler.extend_slot_to(0, total_size - 1)
                             {
                                 single_stream_takeover = true;
@@ -730,6 +738,12 @@ impl Run<'_> {
         }
         outcome
     }
+}
+
+/// Bytes received outside worker 0's own range: a takeover fetches them again.
+fn fetched_elsewhere(scheduler: &RangeScheduler, metrics: &Metrics) -> u64 {
+    let own = scheduler.slot_bounds(0).map_or(0, |(current, _)| current);
+    metrics.received.load(Ordering::Relaxed).saturating_sub(own)
 }
 
 /// Retire the connection furthest below its fair share, if one is.

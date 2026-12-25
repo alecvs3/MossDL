@@ -8,16 +8,23 @@
   },
   "display_name": "Fileditch",
   "hooks": {
+    "describe": "resolve",
     "refresh": "refresh",
     "resolve": "resolve"
   },
   "hosts": [
     "fileditch.com",
     "fileditchfiles.me",
+    "fileditchfiles.st",
+    "fileditchvids.st",
+    "itsfileditchfiles.st",
     "theditch.st"
   ],
   "id": "fileditch",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3
@@ -33,6 +40,9 @@
     "hosts": [
       "fileditch.com",
       "fileditchfiles.me",
+      "fileditchfiles.st",
+      "fileditchvids.st",
+      "itsfileditchfiles.st",
       "theditch.st"
     ],
     "secrets": []

@@ -3,10 +3,7 @@
  * Keeps rows and the intake window showing the cleanest available name.
  */
 
-const MEDIA_EXTENSIONS = new Set([
-  "mp4","mkv","avi","mov","wmv","flv","webm","mp3","flac","aac","wav","ogg","m4a",
-  "rar","7z","zip","tar","gz","iso","bin","exe","msi","dmg","apk","pdf","epub","cbz","cbr",
-]);
+import { FILE_EXTENSIONS } from "./fileKinds.ts";
 
 const GENERIC_WORDS = new Set([
   "download","file","archive","attachment","stream","get","fetch",
@@ -55,7 +52,7 @@ export function scoreTitleCandidate(cand: TitleCandidate): number {
   if (GENERIC_WORDS.has(s.toLowerCase())) score -= 35;
   if (raw.includes("%") || raw.startsWith("?")) score -= 25;
 
-  if (MEDIA_EXTENSIONS.has(e)) score += 25;
+  if (FILE_EXTENSIONS.has(e)) score += 25;
   const letters = (s.match(/[a-zA-Z]/g) ?? []).length;
   if (s.length > 0 && letters / s.length >= 0.4) score += 20;
   if (RE_VERSION.test(raw)) score += 15;

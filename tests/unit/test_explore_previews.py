@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from engine.button_follower import follow, pick
+from engine.button_follower import _CANDIDATES, follow, pick
 from engine.explore_orchestrator import _evaluate_page_gate, _parse_html, orchestrate_explore, rank_page_links
 from engine.shortlink_resolver import RecursiveShortlinkResolver
 from tests.unit.test_button_follower_v2 import _MockPage, _cand
@@ -85,15 +85,19 @@ class PreviewRouting(unittest.TestCase):
         plugins = Mock()
         plugins.provider_for.side_effect = lambda u: "modsfire" if u == target else "generic"
 
-        async def hydrate(**kwargs):
-            page._pages_map[url] = [_cand(1, "Free Downloads", tag="button")]
+        looks, evaluate = [], page.evaluate
+
+        async def hydrate(script, *args):
+            looks.append(script)
+            if looks.count(_CANDIDATES) == 3:
+                page._pages_map[url] = [_cand(1, "Free Downloads", tag="button")]
+            return await evaluate(script, *args)
 
         async def click(p, _index):
             p._pages_map[url] = [_cand(2, "Download", target)]
             p._load_event.set()
 
-        page.get_by_role = Mock()
-        page.get_by_role.return_value.first.wait_for = AsyncMock(side_effect=hydrate)
+        page.evaluate = hydrate
         page._click_handler = click
         with patch("engine.browser_solver.list_verdicts", return_value=AsyncMock(return_value=False)):
             result = asyncio.run(follow(page, url, button_hint={"tag": "button", "text": "Free Downloads"},

@@ -166,7 +166,11 @@ class CoreRegressionsE2ETests(unittest.TestCase):
             svc.dispatch("download_task", {"id": t_zip["id"]})
             fin_zip = self._wait_terminal(svc, t_zip["id"])
             self.assertEqual(fin_zip["state"], "completed", fin_zip.get("error"))
-            self.assertTrue(any(p.name == "hello.txt" for p in dl_dir.rglob("*")))
+            # Extraction starts once the download counts as completed.
+            deadline = time.monotonic() + 15
+            while not any(p.name == "hello.txt" for p in dl_dir.rglob("*")):
+                self.assertLess(time.monotonic(), deadline, svc.store.list_archive_jobs())
+                time.sleep(0.05)
 
             # 7. Wrapped link unwrapping (thunder://)
             fresh_url = f"{self.base}/unwrapped-fresh.bin"

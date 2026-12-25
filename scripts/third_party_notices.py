@@ -1,6 +1,6 @@
 """Write THIRD_PARTY_NOTICES.md from the dependencies the app actually ships.
 
-Direct dependencies only (Rust crates from src-tauri/Cargo.toml, UI packages from
+Direct dependencies only (Rust crates of the src-tauri workspace, UI packages from
 package.json "dependencies", Python packages from requirements.txt), with the
 licence each one declares. Run before a release: python scripts/third_party_notices.py
 """
@@ -14,6 +14,8 @@ from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# Bundled by scripts/build_engine.py as dependencies of a requirement.
+BUNDLED_EXTRAS = ["curl_cffi", "yt-dlp-ejs"]
 
 
 def rust() -> list[tuple[str, str, str]]:
@@ -21,9 +23,9 @@ def rust() -> list[tuple[str, str, str]]:
         ["cargo", "metadata", "--format-version", "1", "--manifest-path", str(ROOT / "src-tauri/Cargo.toml")],
         capture_output=True, text=True, encoding="utf-8", check=True).stdout)
     by_id = {p["id"]: p for p in meta["packages"]}
-    root_id = meta["workspace_members"][0]
-    node = next(n for n in meta["resolve"]["nodes"] if n["id"] == root_id)
-    direct = [d["pkg"] for d in node["deps"] if any(k.get("kind") is None for k in d["dep_kinds"])]
+    ours = set(meta["workspace_members"])
+    direct = {d["pkg"] for n in meta["resolve"]["nodes"] if n["id"] in ours for d in n["deps"]
+              if any(k.get("kind") is None for k in d["dep_kinds"])} - ours
     rows = {(by_id[i]["name"], by_id[i]["version"], by_id[i].get("license") or "see crate") for i in direct}
     return sorted(rows)
 
@@ -40,7 +42,7 @@ def npm() -> list[tuple[str, str, str]]:
 
 def python() -> list[tuple[str, str, str]]:
     rows = []
-    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
+    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines() + BUNDLED_EXTRAS:
         name = re.split(r"[\s\[<>=#]", line.strip(), maxsplit=1)[0]
         if not name:
             continue
@@ -69,8 +71,9 @@ MossDL is licensed under GPL-3.0-or-later. It ships with the direct dependencies
 below, each under its own licence (their dependencies are listed in `Cargo.lock`
 and `package-lock.json`).
 
-Not shipped: RAR archives are extracted by the user's own 7-Zip if installed; the
-solver browser (Clearcote) is downloaded on request from its own releases; ad-block
+Not shipped: the user's own 7-Zip, if installed, is used for a few old RAR formats;
+the solver browsers Clearcote (BSD-3-Clause) and Camoufox (MPL-2.0), Node.js (MIT) and
+FFmpeg are downloaded on request from their own releases; ad-block
 filter lists are downloaded from their publishers and keep their own licences.
 
 ## Rust (transfer core, archive worker, desktop shell)

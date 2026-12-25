@@ -1,5 +1,6 @@
 import asyncio
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -33,8 +34,33 @@ class QuotaSignals(unittest.TestCase):
         store = self.service.store
         self.assertEqual(store.list_route_attempts(self.task.id)[-1]["outcome"], "quota_exceeded")
         self.assertEqual(store.list_provider_attempts(self.task.id)[-1]["retry_after"], 60)
-        self.assertEqual(store.get(self.task.id).state, "needs_user")
         pressure.assert_not_called()
+
+    def test_a_limit_with_an_end_is_waited_for_and_retry_skips_the_wait(self):
+        self.run_worker(ProviderMappedError("one file every 120 minutes", "quota", retry_after=7200))
+        waiting = self.service.store.get(self.task.id)
+        self.assertEqual((waiting.state, waiting.user_action), ("queued", None))
+        self.assertAlmostEqual(waiting.scheduled_at, time.time() + 7200, delta=10)
+        self.service.dispatch("pause_task", {"id": self.task.id})
+        self.service._engine_paused = False
+        resumed = self.service.dispatch("resume_task", {"id": self.task.id})
+        self.assertEqual((resumed["state"], resumed["scheduled_at"]), ("queued", waiting.scheduled_at))
+        self.service._engine_paused = True
+        self.service.dispatch("retry_task", {"id": self.task.id})
+        self.assertIsNone(self.service.store.get(self.task.id).scheduled_at)
+
+    def test_retry_keeps_a_start_time_the_user_chose(self):
+        self.task.scheduled_at = time.time() + 7200
+        self.service.store.save(self.task)
+        self.service.dispatch("retry_task", {"id": self.task.id})
+        self.assertEqual(self.service.store.get(self.task.id).scheduled_at, self.task.scheduled_at)
+
+    def test_a_limit_without_an_end_or_that_never_ends_asks_the_user(self):
+        self.run_worker(ProviderMappedError("limit reached", "quota"))
+        self.assertEqual(self.service.store.get(self.task.id).state, "needs_user")
+        with patch("engine.service._MOST_QUOTA_WAITS", 1):
+            self.run_worker(ProviderMappedError("limit reached", "quota", retry_after=60))
+        self.assertEqual(self.service.store.get(self.task.id).state, "needs_user")
 
     def test_exhausted_routes_do_not_cycle(self):
         routes = self.service.routes

@@ -96,6 +96,7 @@
     "titleSandbox": "설정 마법사 (새 샌드박스)",
     "closeAria": "설정 마법사 닫기",
     "stepsAria": "설정 단계",
+    "folderError": "이 폴더를 사용할 수 없습니다. 폴더가 있는지, 파일을 저장할 수 있는지 확인하세요. 현재 폴더는 변경되지 않았습니다.",
     "steps": {
       "solver": {
         "label": "스텔스 브라우저",
@@ -110,8 +111,8 @@
         "description": "브라우저를 MossDL에 연결합니다."
       },
       "protection": {
-        "label": "보호",
-        "description": "MossDL이 캡차와 오해를 유발하는 광고를 처리하는 방식을 선택합니다."
+        "label": "일반",
+        "description": "다운로드를 저장할 위치와 MossDL이 캡차와 오해를 유발하는 광고를 처리하는 방식을 선택합니다."
       },
       "media": {
         "label": "Optional tools",
@@ -199,6 +200,7 @@
       "failed": "실패함"
     },
     "status": {
+      "needsYou": "직접 입력 필요",
       "downloading": "다운로드 중",
       "queued": "대기열",
       "paused": "일시 정지됨",
@@ -215,7 +217,9 @@
       "waitingPart1": "파트 1 대기 중",
       "gettingMetadata": "메타데이터 가져오는 중",
       "pausedOnClose": "MossDL 종료 시 일시 정지됨. 계속하려면 재개를 누르세요",
-      "partialMissing": "디스크에 임시 파일이 없습니다. 다시 시작하려면 재개를 누르세요"
+      "vpnOff": "{{vpn}}이(가) 꺼져 있습니다. 다시 연결한 다음 재개를 누르세요",
+      "partialMissing": "디스크에 임시 파일이 없습니다. 다시 시작하려면 재개를 누르세요",
+      "repairing": "복구 중"
     },
     "actions": {
       "pause": "일시 정지",
@@ -421,7 +425,58 @@
       "queue_paused": "대기열 일시 정지됨",
       "queue_window": "예약 시간 외",
       "scheduled": "나중에 시작 예정",
+      "free_limit": "무료 제한이 끝나기를 기다리는 중",
       "host_cooldown": "호스트 대기 시간 중"
+    },
+    "failure": {
+      "removed": {
+        "title": "파일이 더 이상 없음",
+        "help": "사이트에서 이 파일을 삭제했거나 옮겼습니다. 다른 링크를 찾아보세요."
+      },
+      "login": {
+        "title": "로그인 필요",
+        "help": "이 사이트는 계정이 필요합니다. 설정에서 추가한 후 다시 시도하세요."
+      },
+      "denied": {
+        "title": "사이트에서 접근 거부",
+        "help": "비공개 파일이거나 사용 중인 지역에서 차단되었을 수 있습니다. 브라우저에서 페이지를 열어 확인하세요."
+      },
+      "busy": {
+        "title": "다운로드 한도 도달",
+        "help": "사이트에서 다운로드를 제한하고 있습니다. 잠시 기다린 후 다시 시도하세요."
+      },
+      "expired": {
+        "title": "링크 만료됨",
+        "help": "사이트에서 새 링크를 복사해 다시 추가하세요."
+      },
+      "network": {
+        "title": "사이트에 연결할 수 없음",
+        "help": "연결을 확인한 후 다시 시도하세요. 사이트가 중단되었을 수도 있습니다."
+      },
+      "disk": {
+        "title": "디스크 가득 참",
+        "help": "공간을 확보한 후 다시 시도하세요."
+      },
+      "folder": {
+        "title": "폴더에 저장할 수 없음",
+        "help": "파일을 사용 중인 프로그램을 닫거나 다른 폴더에 다운로드하세요."
+      },
+      "content": {
+        "title": "손상되었거나 잘못된 파일",
+        "help": "예상한 파일이 아닙니다. 다시 시도하거나 다른 링크를 찾아보세요."
+      },
+      "unsupported": {
+        "title": "지원되지 않음",
+        "help": "복사 방지된 파일이거나 다운로드할 수 없는 형식입니다."
+      },
+      "route": {
+        "title": "VPN 또는 프록시가 작동하지 않음",
+        "help": "선택한 연결이 작동하지 않아 다운로드가 중지되었습니다. 연결을 확인한 후 다시 시도하세요."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg 필요",
+        "help": "미디어 설정에서 FFmpeg를 설치한 후 다시 시도하세요."
+      }
     }
   },
   "settingsExt": {
@@ -697,8 +752,6 @@
     "captchaAutoSolveSub": "배너 클릭을 기다리지 않고 새 챌린지를 즉시 솔버로 전달",
     "captchaAutoOpenTurnstile": "브라우저에서 Cloudflare Turnstile 자동 열기",
     "captchaAutoOpenTurnstileSub": "Cloudflare 챌린지 발생 시 기본 브라우저에서 도우미를 자동으로 실행",
-    "captchaShowAutoBanner": "자동 캡차 배너 표시",
-    "captchaShowAutoBannerSub": "Clearcote가 자동으로 푸는 동안 배너를 계속 표시",
     "sectionPendingChallenges": "대기 중인 챌린지",
     "noPendingChallenges": "대기 중인 캡차 챌린지가 없습니다.",
     "captchaTransferFallback": "전송",
@@ -737,9 +790,14 @@
     "accountStateHealthy": "정상",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "스폰서 구간 건너뛰기",
+    "mediaSkipSponsorsSub": "SponsorBlock 커뮤니티 데이터를 사용해 YouTube 동영상의 스폰서 부분을 잘라냅니다"
   },
   "shellExt": {
+    "useHostInstead": "대신 {{host}} 사용",
+    "moreHosts": "이 파일이 있는 다른 호스트",
+    "useHostFailed": "{{host}}(으)로 전환할 수 없습니다.",
     "aboutAccelerationLabel": "가속:",
     "aboutAccelerationValue": "32스트림 분할 범위 페처",
     "aboutArchitectureDesc": "이중 계층 아키텍처 기반: 네이티브 데스크톱 셸(Tauri v2 + React 19)과 디스크 직접 쓰기 멀티스트림 가속 엔진(Rust + Python 백엔드).",
@@ -1056,7 +1114,15 @@
     "toolbarCopyUrl": "URL 복사",
     "toolbarDedupe": "중복 제거",
     "toolbarDedupeTitle": "중복된 다운로드 제거",
-    "toolbarDedupeTitleCount": "중복된 다운로드 제거 ({{count}}개 발견)",
+    "dupAlready": "이미 다운로드에 있음: {{name}}",
+    "dupFinished": "이미 다운로드됨: {{name}}",
+    "dupRetrying": "다시 시도 중: {{name}}",
+    "dupDownloadAgain": "다시 다운로드",
+    "dupSameFile": "{{host}} 다운로드와 이름과 크기가 같음: {{name}}",
+    "dupUseAsBackup": "예비 호스트로 사용",
+    "dupUseAsBackupFor": "{{host}} 다운로드의 예비 호스트로 사용",
+    "dedupeBody": "중복 {{number}}개를 찾았습니다. 가장 많이 진행된 항목은 유지됩니다. 완료된 파일은 디스크에 남습니다.",
+    "dedupeNone": "중복 다운로드가 없습니다",
     "toolbarDelete": "삭제",
     "toolbarDeleteSelected": "선택 항목 삭제",
     "toolbarFolder": "폴더",
@@ -1113,6 +1179,15 @@
     "chartWaiting": "전송 데이터 대기 중…"
   },
   "exploreExt": {
+    "pageShow": "페이지 보기",
+    "pageHint": "사이트의 다운로드 버튼을 직접 누르세요. 광고는 계속 차단되며 여기에는 아무것도 입력할 수 없습니다.",
+    "pageOpening": "페이지를 여는 중…",
+    "pageChanged": "클릭이 전달되기 전에 페이지가 바뀌어 사용되지 않았습니다. 다시 누르세요.",
+    "pageAdvertClosed": "광고 탭을 닫았습니다. 아무 일도 없었다면 버튼을 다시 누르세요.",
+    "pageOwnBrowser": "이 파일은 사용자의 브라우저에서만 저장할 수 있습니다.",
+    "pageNotLoaded": "페이지를 불러오지 못했습니다.",
+    "pageClosed": "페이지가 닫혔습니다.",
+    "pageAdded": "다운로드에 추가됨",
     "errorBoundaryTitle": "애플리케이션 오류 발생",
     "errorBoundaryMessage": "예기치 않은 오류로 인해 사용자 인터페이스가 중단되었습니다. 오류 및 진단 세부 정보가 진단 로그에 자동으로 기록되었습니다.",
     "errorBoundaryReload": "앱 새로고침",
@@ -1317,6 +1392,8 @@
     "exploreRemovedRows_other": "{{count}}개 행 제거됨",
     "exploreCouldNotOpen": "열 수 없습니다: {{error}}",
     "exploreTerminalNotice": "“{{label}}”은(는) 최종 항목입니다 — {{reason}}",
+    "asksForDrive": "사이트가 이 파일을 보내기 전에 Google Drive 접근 권한을 요구합니다. MossDL은 이를 대신 처리하지 않습니다.",
+    "asksForField": "사이트가 이 파일을 보내기 전에 “{{field}}”을(를) 요구합니다. 브라우저에서 페이지를 여세요.",
     "exploreNoFurtherLinks": "더 이상 따라갈 링크가 없습니다.",
     "exploreActionsFor": "{{label}} 작업",
     "exploreClearedSites_one": "이전 사이트 {{count}}개를 지웠습니다",
@@ -1366,6 +1443,7 @@
     "exploreAddFilesToDownloads_other": "파일 {{count}}개를 다운로드에 추가",
     "exploreAddPartsToDownloads_one": "파트 {{count}}개를 다운로드에 추가",
     "exploreAddPartsToDownloads_other": "파트 {{count}}개를 다운로드에 추가",
+    "exploreBestHidden": "가장 적합한 결과가 숨겨짐: {{name}}",
     "exploreMatchCount": "전체 {{total}}개 중 {{found}}개 일치",
     "exploreSiteCount_one": "사이트 {{count}}개",
     "exploreSiteCount_other": "사이트 {{count}}개",
@@ -1415,9 +1493,34 @@
     "devLogContextJsonLabel": "컨텍스트 JSON",
     "devLogCopyJson": "JSON 복사",
     "devLogRawEventLabel": "원시 이벤트",
-    "devLogCopyRawEventJson": "원시 이벤트 JSON 복사"
+    "devLogCopyRawEventJson": "원시 이벤트 JSON 복사",
+    "requestChance": "{{match}}% 확률로 요청한 파일",
+    "requestClear": "찾는 내용 지우기",
+    "requestLabel": "무엇을 찾고 있나요?",
+    "requestPlaceholder": "무엇을 찾고 있나요? (선택 사항)",
+    "requestStop": "중지",
+    "requestSwitch": "원하는 파일 설명하기 (시험 기능)",
+    "requestSwitchFailed": "이 설정을 저장할 수 없습니다: {{error}}",
+    "requestTitle": "예: Windows용 포터블 버전. 그러면 탐색이 몇몇 페이지를 확인하고 각 파일을 평가합니다.",
+    "why_chip_match": "맞는 프로세서 유형",
+    "why_chip_other": "다른 프로세서 유형",
+    "why_excluded_word": "제외한 내용이 포함됨",
+    "why_form_match": "맞는 패키지 형식",
+    "why_form_other": "다른 패키지 형식",
+    "why_name_match": "이름 일치",
+    "why_newest_version": "여기서 가장 최신 버전",
+    "why_older_version": "이전 버전",
+    "why_same_site": "같은 사이트",
+    "why_system_match": "맞는 운영체제",
+    "why_system_other": "다른 운영체제",
+    "why_test_version": "테스트 버전",
+    "why_version_match": "요청한 버전",
+    "why_version_other": "다른 버전"
   },
   "routesExt": {
+    "clickPicture": "사이트가 요구하는 이미지 속 위치를 클릭하세요.",
+    "clickPictureAgain": "사이트가 그 클릭을 받아들이지 않고 다시 요청합니다.",
+    "clickPictureChanged": "클릭이 전달되기 전에 이미지가 바뀌어 사용되지 않았습니다. 새 이미지입니다.",
     "otherWireGuard": "기타 WireGuard",
     "confLooksGood": "정상 · {{endpoint}}",
     "providerSetupPage": "{{name}} 설정 페이지",
@@ -1514,6 +1617,7 @@
     "inUseLower": "사용 중",
     "connectTo": "{{name}}에 연결",
     "disconnectTitle": "원래 인터넷 연결로 돌아가기",
+    "useDirect": "직접 연결 사용",
     "disconnect": "연결 끊기",
     "nextBestTitle": "엔진이 다음 정상 연결을 선택합니다",
     "nextBest": "다음 최적",
@@ -1537,8 +1641,8 @@
     "autoSwitchOnQuotaHint": "호스트 제한에 걸리면 다운로드를 다른 연결로 이동",
     "autoSwitchOnQuotaHeaderTitle": "호스트의 다운로드 제한에 걸리면 다운로드를 다른 연결로 이동합니다",
     "includeProxies": "프록시 포함",
-    "allowDirectFallback": "직접 연결 폴백 허용",
-    "allowDirectFallbackHint": "끄면 실제 IP를 숨긴 채로 유지합니다",
+    "allowDirectFallback": "VPN이 꺼져 있어도 계속",
+    "allowDirectFallbackHint": "끄면 다운로드가 VPN을 기다립니다",
     "proxyCountOne": "프록시 {{count}}개",
     "proxyCountOther": "프록시 {{count}}개",
     "checkManyNow": "{{count}}개 지금 확인",
@@ -1714,8 +1818,8 @@
     "autoSwitchQuotaLabel": "호스트 할당량 도달 시 VPN / 프록시 자동 전환",
     "autoSwitchQuotaDesc": "“일일 한도 도달”, “2시간 대기” 등의 상황에서 다운로드가 다음 정상 연결로 이동하여 재개됩니다.",
     "includeProxiesWhenSwitching": "전환 시 프록시 포함",
-    "allowDirectFallbackLabel": "직접 연결로 폴백 허용",
-    "allowDirectFallbackDesc": "실제 IP를 숨기려면 끄세요. 기본 연결을 쓰는 대신 VPN이나 프록시를 기다립니다.",
+    "allowDirectFallbackLabel": "VPN이 꺼져 있으면 일반 연결로 계속",
+    "allowDirectFallbackDesc": "끄면 실제 IP를 숨긴 채로 유지합니다. VPN이 돌아올 때까지 다운로드가 일시 정지되고, 자동 전환은 직접 연결을 선택하지 않습니다.",
     "newDownloads": "새 다운로드",
     "connectionForNewDownloads": "새 다운로드용 연결",
     "connectionForNewDownloadsDesc": "위치나 프록시에서 “다운로드에 사용”으로도 설정할 수 있습니다.",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "다운로드 목록이 손상되었습니다. MossDL이 읽을 수 있는 데이터를 모두 복원하고 손상된 파일은 보관했습니다.",
+    "vpnOffUsingDirect": "{{vpn}}이(가) 꺼져 있어 다운로드가 일반 연결을 사용합니다"
   }
 }

@@ -1,0 +1,43 @@
+{
+  "category": "file-host",
+  "schema_version": 1,
+  "roles": [
+    "resolver"
+  ],
+  "id": "filekeeper",
+  "version": "1.0.0",
+  "display_name": "FileKeeper",
+  "hosts": [
+    "filekeeper.net"
+  ],
+  "match": {
+    "schemes": [
+      "https",
+      "http"
+    ],
+    "path_regex": "^/[0-9a-z]{12}(?:/|$)"
+  },
+  "capabilities": {
+    "http": true,
+    "folders": false,
+    "refresh": true,
+    "ranges": true
+  },
+  "free_download": {
+    "quota": "none",
+    "asks": ["wait"],
+    "note": "Every tier gets unlimited downloads; the free one waits 5 seconds",
+    "source": "https://filekeeper.net/premium"
+  },
+  "limits": {
+    "max_concurrent_items": 1,
+    "requests_per_second": 2,
+    "call_seconds": 160
+  },
+  "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
+    "resolve": "resolve",
+    "refresh": "refresh"
+  }
+}

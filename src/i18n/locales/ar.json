@@ -113,10 +113,11 @@
     "titleSandbox": "معالج الإعداد (بيئة معزولة جديدة)",
     "closeAria": "إغلاق معالج الإعداد",
     "stepsAria": "خطوات الإعداد",
+    "folderError": "تعذّر استخدام هذا المجلد. تأكد من أنه موجود وأنه يمكنك حفظ الملفات فيه. لم يتغير مجلدك الحالي.",
     "steps": {
       "protection": {
-        "label": "الحماية",
-        "description": "اختر كيفية تعامل MossDL مع اختبارات التحقق والإعلانات المضللة."
+        "label": "عام",
+        "description": "اختر مكان حفظ التنزيلات وكيفية تعامل MossDL مع اختبارات التحقق والإعلانات المضللة."
       },
       "solver": {
         "label": "المتصفحات المتخفية",
@@ -216,6 +217,7 @@
       "failed": "فشل"
     },
     "status": {
+      "needsYou": "تحتاج تدخلك",
       "downloading": "جارٍ التنزيل",
       "queued": "في الانتظار",
       "paused": "متوقف مؤقتًا",
@@ -232,7 +234,9 @@
       "waitingPart1": "بانتظار الجزء 1",
       "gettingMetadata": "جارٍ جلب البيانات الوصفية",
       "pausedOnClose": "توقف مؤقتًا عند إغلاق MossDL؛ اضغط استئناف للمتابعة",
-      "partialMissing": "الملف الجزئي مفقود من القرص؛ اضغط استئناف لإعادة البدء"
+      "vpnOff": "{{vpn}} متوقف. أعد توصيله، ثم اضغط استئناف",
+      "partialMissing": "الملف الجزئي مفقود من القرص؛ اضغط استئناف لإعادة البدء",
+      "repairing": "جارٍ الإصلاح"
     },
     "actions": {
       "pause": "إيقاف مؤقت",
@@ -438,7 +442,58 @@
       "queue_paused": "قائمة الانتظار متوقفة مؤقتًا",
       "queue_window": "خارج الفترة المجدولة",
       "scheduled": "مجدول لوقت لاحق",
+      "free_limit": "في انتظار انتهاء الحد المجاني",
       "host_cooldown": "فترة تهدئة المضيف"
+    },
+    "failure": {
+      "removed": {
+        "title": "الملف لم يعد موجودًا",
+        "help": "حذف الموقع هذا الملف أو نقله. ابحث عن رابط آخر."
+      },
+      "login": {
+        "title": "يلزم تسجيل الدخول",
+        "help": "يتطلب هذا الموقع حسابًا. أضفه في الإعدادات ثم أعد المحاولة."
+      },
+      "denied": {
+        "title": "رفض الموقع الوصول",
+        "help": "قد يكون الملف خاصًا أو محظورًا في منطقتك. افتح الصفحة في المتصفح للتحقق."
+      },
+      "busy": {
+        "title": "تم بلوغ حد التنزيل",
+        "help": "يقيّد الموقع التنزيلات. انتظر قليلًا ثم أعد المحاولة."
+      },
+      "expired": {
+        "title": "انتهت صلاحية الرابط",
+        "help": "انسخ رابطًا جديدًا من الموقع وأضفه مرة أخرى."
+      },
+      "network": {
+        "title": "تعذر الوصول إلى الموقع",
+        "help": "تحقق من اتصالك ثم أعد المحاولة. قد يكون الموقع متوقفًا أيضًا."
+      },
+      "disk": {
+        "title": "القرص ممتلئ",
+        "help": "وفّر بعض المساحة ثم أعد المحاولة."
+      },
+      "folder": {
+        "title": "تعذر الحفظ في المجلد",
+        "help": "أغلق البرامج التي تستخدم الملف أو نزّله إلى مجلد آخر."
+      },
+      "content": {
+        "title": "ملف تالف أو غير صحيح",
+        "help": "ما وصل ليس الملف المتوقع. أعد المحاولة أو ابحث عن رابط آخر."
+      },
+      "unsupported": {
+        "title": "غير مدعوم",
+        "help": "الملف محمي من النسخ أو بتنسيق لا يمكن تنزيله."
+      },
+      "route": {
+        "title": "VPN أو الوكيل لا يعمل",
+        "help": "توقف التنزيل لأن الاتصال المحدد لا يعمل. تحقق منه ثم أعد المحاولة."
+      },
+      "ffmpeg": {
+        "title": "يلزم FFmpeg",
+        "help": "ثبّت FFmpeg من إعدادات الوسائط ثم أعد المحاولة."
+      }
     }
   },
   "tours": {
@@ -808,8 +863,6 @@
     "captchaAutoSolveSub": "إرسال التحديات الجديدة مباشرة إلى الحل بدلًا من انتظار النقر على الشعار",
     "captchaAutoOpenTurnstile": "فتح Cloudflare Turnstile تلقائيًا في المتصفح",
     "captchaAutoOpenTurnstileSub": "تشغيل المساعد تلقائيًا في المتصفح الافتراضي عند مواجهة تحدي Cloudflare",
-    "captchaShowAutoBanner": "إظهار شعار CAPTCHA التلقائي",
-    "captchaShowAutoBannerSub": "إبقاء الشعار ظاهرًا أثناء قيام Clearcote بالحل تلقائيًا",
     "sectionPendingChallenges": "التحديات المعلّقة",
     "noPendingChallenges": "لا توجد تحديات CAPTCHA معلّقة.",
     "captchaTransferFallback": "نقل",
@@ -848,9 +901,14 @@
     "accountStateHealthy": "سليم",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "تخطي المقاطع الدعائية",
+    "mediaSkipSponsorsSub": "يقص الأجزاء الدعائية من فيديوهات YouTube باستخدام بيانات مجتمع SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "استخدام {{host}} بدلاً من ذلك",
+    "moreHosts": "مواقع أخرى تحتوي على هذا الملف",
+    "useHostFailed": "تعذّر الانتقال إلى {{host}}.",
     "aboutAccelerationLabel": "التسريع:",
     "aboutAccelerationValue": "جالب نطاقات مقسّم بـ 32 مسارًا",
     "aboutArchitectureDesc": "مدعوم ببنية ثنائية الطبقات: واجهة سطح مكتب أصلية (Tauri v2 + React 19) مرتبطة بمحرك متعدد المسارات مسرّع يكتب مباشرة إلى القرص (خلفية Rust + Python).",
@@ -1167,7 +1225,15 @@
     "toolbarCopyUrl": "نسخ URL",
     "toolbarDedupe": "إزالة المكرر",
     "toolbarDedupeTitle": "إزالة التنزيلات المكررة",
-    "toolbarDedupeTitleCount": "إزالة التنزيلات المكررة (تم العثور على {{count}})",
+    "dupAlready": "موجود بالفعل في التنزيلات: {{name}}",
+    "dupFinished": "تم تنزيله من قبل: {{name}}",
+    "dupRetrying": "إعادة المحاولة: {{name}}",
+    "dupDownloadAgain": "تنزيل مرة أخرى",
+    "dupSameFile": "الاسم والحجم نفسهما كتنزيل من {{host}}: {{name}}",
+    "dupUseAsBackup": "استخدامه كموقع احتياطي",
+    "dupUseAsBackupFor": "استخدامه كموقع احتياطي لتنزيل {{host}}",
+    "dedupeBody": "عدد التنزيلات المكررة: {{number}}. ستبقى النسخة الأكثر تقدمًا، وتبقى الملفات المكتملة على القرص.",
+    "dedupeNone": "لا توجد تنزيلات مكررة",
     "toolbarDelete": "حذف",
     "toolbarDeleteSelected": "حذف المحدد",
     "toolbarFolder": "المجلد",
@@ -1224,6 +1290,15 @@
     "chartWaiting": "بانتظار بيانات النقل…"
   },
   "exploreExt": {
+    "pageShow": "عرض الصفحة",
+    "pageHint": "اضغط زر التنزيل في الموقع نفسه. تبقى الإعلانات محظورة، ولا يمكن كتابة شيء هنا.",
+    "pageOpening": "جارٍ فتح الصفحة…",
+    "pageChanged": "تغيّرت الصفحة قبل وصول نقرتك، لذلك لم تُستخدم. اضغط مرة أخرى.",
+    "pageAdvertClosed": "أُغلقت علامة تبويب إعلانية. إن لم يحدث شيء، فاضغط الزر مرة أخرى.",
+    "pageOwnBrowser": "لا يمكن حفظ هذا الملف إلا من متصفحك.",
+    "pageNotLoaded": "تعذّر تحميل الصفحة.",
+    "pageClosed": "أُغلقت الصفحة.",
+    "pageAdded": "أُضيف إلى التنزيلات",
     "errorBoundaryTitle": "حدث خطأ في التطبيق",
     "errorBoundaryMessage": "أوقف خطأ غير متوقع واجهة المستخدم. تم تسجيل الخطأ وتفاصيل التشخيص تلقائيًا في سجل التشخيص.",
     "errorBoundaryReload": "إعادة تحميل التطبيق",
@@ -1428,6 +1503,8 @@
     "exploreRemovedRows_other": "تمت إزالة {{count}} صفوف",
     "exploreCouldNotOpen": "تعذّر الفتح: {{error}}",
     "exploreTerminalNotice": "«{{label}}» هو العنصر النهائي — {{reason}}",
+    "asksForDrive": "يطلب الموقع الوصول إلى Google Drive الخاص بك قبل إرسال هذا الملف. لا يقوم MossDL بذلك نيابةً عنك.",
+    "asksForField": "يطلب الموقع «{{field}}» قبل إرسال هذا الملف. افتح الصفحة في متصفحك.",
     "exploreNoFurtherLinks": "لا توجد روابط إضافية لمتابعتها.",
     "exploreActionsFor": "إجراءات لـ {{label}}",
     "exploreClearedSites_one": "تم مسح {{count}} موقع سابق",
@@ -1477,6 +1554,7 @@
     "exploreAddFilesToDownloads_other": "إضافة {{count}} ملفات إلى التنزيلات",
     "exploreAddPartsToDownloads_one": "إضافة {{count}} جزء إلى التنزيلات",
     "exploreAddPartsToDownloads_other": "إضافة {{count}} أجزاء إلى التنزيلات",
+    "exploreBestHidden": "أفضل نتيجة مخفية: {{name}}",
     "exploreMatchCount": "تطابق {{found}} من {{total}}",
     "exploreSiteCount_one": "{{count}} موقع",
     "exploreSiteCount_other": "{{count}} مواقع",
@@ -1526,9 +1604,34 @@
     "devLogContextJsonLabel": "سياق JSON",
     "devLogCopyJson": "نسخ JSON",
     "devLogRawEventLabel": "الحدث الخام",
-    "devLogCopyRawEventJson": "نسخ JSON للحدث الخام"
+    "devLogCopyRawEventJson": "نسخ JSON للحدث الخام",
+    "requestChance": "احتمال {{match}}% أن يكون هذا هو الملف الذي طلبته",
+    "requestClear": "مسح ما تبحث عنه",
+    "requestLabel": "عمّ تبحث؟",
+    "requestPlaceholder": "عمّ تبحث؟ (اختياري)",
+    "requestStop": "إيقاف",
+    "requestSwitch": "صِف الملف الذي تريده (تجريبي)",
+    "requestSwitchFailed": "تعذّر حفظ هذا الإعداد: {{error}}",
+    "requestTitle": "مثال: نسخة محمولة لنظام Windows. بعد ذلك يفحص «استكشاف» بضع صفحات ويقيّم كل ملف.",
+    "why_chip_match": "نوع المعالج مناسب",
+    "why_chip_other": "نوع معالج مختلف",
+    "why_excluded_word": "يحتوي على شيء استبعدته",
+    "why_form_match": "نوع الحزمة مناسب",
+    "why_form_other": "نوع حزمة مختلف",
+    "why_name_match": "الاسم مطابق",
+    "why_newest_version": "أحدث إصدار هنا",
+    "why_older_version": "إصدار أقدم",
+    "why_same_site": "على الموقع نفسه",
+    "why_system_match": "نظام التشغيل مناسب",
+    "why_system_other": "نظام تشغيل مختلف",
+    "why_test_version": "إصدار تجريبي",
+    "why_version_match": "الإصدار الذي طلبته",
+    "why_version_other": "إصدار مختلف"
   },
   "routesExt": {
+    "clickPicture": "انقر على الموضع الذي يطلبه الموقع في الصورة.",
+    "clickPictureAgain": "لم يقبل الموقع تلك النقرة ويطلب المحاولة مرة أخرى.",
+    "clickPictureChanged": "تغيّرت الصورة قبل وصول نقرتك، لذلك لم تُستخدم. هذه هي الصورة الجديدة.",
     "otherWireGuard": "WireGuard آخر",
     "confLooksGood": "يبدو سليمًا · {{endpoint}}",
     "providerSetupPage": "صفحة إعداد {{name}}",
@@ -1625,6 +1728,7 @@
     "inUseLower": "قيد الاستخدام",
     "connectTo": "الاتصال بـ {{name}}",
     "disconnectTitle": "العودة إلى اتصالك الخاص",
+    "useDirect": "استخدام الاتصال المباشر",
     "disconnect": "قطع الاتصال",
     "nextBestTitle": "يختار المحرك الاتصال السليم التالي",
     "nextBest": "الأفضل التالي",
@@ -1648,8 +1752,8 @@
     "autoSwitchOnQuotaHint": "نقل التنزيل إلى اتصال آخر عند الوصول إلى حد المضيف",
     "autoSwitchOnQuotaHeaderTitle": "عند الوصول إلى حد التنزيل للمضيف، انقل التنزيل إلى اتصال آخر",
     "includeProxies": "تضمين البروكسيات",
-    "allowDirectFallback": "السماح بالرجوع إلى المباشر",
-    "allowDirectFallbackHint": "الإيقاف يبقي عنوان IP الحقيقي مخفيًا",
+    "allowDirectFallback": "المتابعة إذا كان VPN متوقفًا",
+    "allowDirectFallbackHint": "عند الإيقاف: تنتظر التنزيلات VPN",
     "proxyCountOne": "{{count}} بروكسي",
     "proxyCountOther": "{{count}} بروكسيات",
     "checkManyNow": "فحص {{count}} الآن",
@@ -1825,8 +1929,8 @@
     "autoSwitchQuotaLabel": "تبديل VPN / البروكسي تلقائيًا عند بلوغ حصة المضيف",
     "autoSwitchQuotaDesc": "مثل «تم بلوغ الحد اليومي» أو «انتظر ساعتين» ونحوها. ينتقل التنزيل إلى الاتصال السليم التالي ويستأنف.",
     "includeProxiesWhenSwitching": "تضمين البروكسيات عند التبديل",
-    "allowDirectFallbackLabel": "السماح بالرجوع إلى الاتصال المباشر",
-    "allowDirectFallbackDesc": "أوقفه لإبقاء عنوان IP الحقيقي مخفيًا: تنتظر التنزيلات VPN أو بروكسي بدلًا من استخدام اتصالك الخاص.",
+    "allowDirectFallbackLabel": "المتابعة عبر اتصالك العادي عندما يكون VPN متوقفًا",
+    "allowDirectFallbackDesc": "أوقفه لإبقاء عنوان IP الحقيقي مخفيًا: تتوقف التنزيلات مؤقتًا حتى يعود VPN، ولا يختار التبديل التلقائي الاتصال المباشر أبدًا.",
     "newDownloads": "التنزيلات الجديدة",
     "connectionForNewDownloads": "الاتصال للتنزيلات الجديدة",
     "connectionForNewDownloadsDesc": "يُعيّن أيضًا من أي موقع أو بروكسي عبر «استخدام للتنزيلات».",
@@ -1922,5 +2026,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "كانت قائمة التنزيلات تالفة. استعاد MossDL كل ما أمكن قراءته واحتفظ بالملف التالف.",
+    "vpnOffUsingDirect": "{{vpn}} متوقف، لذا تستخدم التنزيلات اتصالك العادي"
   }
 }

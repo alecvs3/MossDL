@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import urllib.parse
 
 from .http_client import clearance_cache
+
+if TYPE_CHECKING:
+    from .explore_session import HopSession
 
 
 @dataclass
@@ -22,6 +25,7 @@ class ExploreAuth:
     cookies: str = ""
     save_for_domain: bool = False
     use_saved: bool = True
+    visit: HopSession | None = None  # the visit this page continues; its cookies go only where a browser would send them
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> ExploreAuth:
@@ -102,10 +106,17 @@ class ExploreAuth:
         clearance = clearance_cache.get_clearance(target_url)
         if clearance and clearance.cookies:
             merged.update({k: v for k, v in clearance.cookies.items() if k})
+        if self.visit is not None:
+            ours = self.visit.cookies_for(target_url)
+            merged = {**ours, **merged} if self._clearance_is_newer(clearance) else {**merged, **ours}
         if extra_cookies:
             merged.update({k: v for k, v in extra_cookies.items() if k})
         merged.update(self.parse_cookies())
         return merged
+
+    def _clearance_is_newer(self, clearance: Any) -> bool:
+        """A check passed after the visit's last answer gave fresher cookies than the visit has."""
+        return clearance is not None and self.visit is not None and clearance.created_at > self.visit.cookies_set_at
 
     def http_headers(
         self,
@@ -163,6 +174,12 @@ class ExploreAuth:
                 entry["secure"] = True
             by_name[rec["name"]] = entry
         records = list(by_name.values())
+        if self.visit is not None:
+            ours = self.visit.browser_cookies()
+            newer = self._clearance_is_newer(clearance)
+            old = {r["name"] for r in (records if newer else ours)}
+            records = ([r for r in ours if r["name"] not in old] + records if newer
+                       else [r for r in records if r["name"] not in old] + ours)
         # A redirect may have challenged a different host. Keep its cookies scoped
         # to that host without copying the original site's login into the redirect.
         if verified_url and urllib.parse.urlsplit(verified_url).hostname != host:

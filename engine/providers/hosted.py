@@ -9,12 +9,103 @@ import urllib.parse
 import urllib.request
 from typing import Any, ClassVar
 
-from ..errors import NeedsUser, ProviderMappedError, ProviderUnavailable
+from ..errors import NeedsCaptcha, NeedsUser, ProviderMappedError, ProviderUnavailable
 from ..models import ResolvedItem
 
 
 MAX_RESPONSE = 16 * 1024 * 1024
 USER_AGENT = "transfer-manager/0.1"
+BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+
+
+def parse_size(text: str) -> int | None:
+    """"4.11 GB" as bytes. Hosts round it, so use it to describe a file, never to check one."""
+    found = re.search(r"([\d.,]+)\s*([KMGT]?)i?B", text, re.I)
+    return int(float(found[1].replace(",", "")) * 1024 ** " KMGT".index(found[2].upper() or " ")) if found else None
+
+
+def wait_seconds(text: str) -> float | None:
+    """The wait a host announces, such as "wait 1 hour, 56 minutes, 3 seconds"."""
+    notice = re.search(r"(?:wait|attendre)\b[^<\d.]{0,60}((?:\d+\s*(?:hours?|heures?|minutes?|seconds?|secondes?)[,\s]*(?:and|et)?\s*)+)", text, re.I)
+    if not notice:
+        return None
+    units = {"h": 3600, "m": 60, "s": 1}
+    return float(sum(int(n) * units[u.lower()] for n, u in re.findall(r"(\d+)\s*([hms])", notice[1], re.I)))
+
+
+def raise_for_host_status(host: str, status: int) -> None:
+    """Turn a file host's HTTP refusal into the engine's categories."""
+    if status == 404:
+        raise ProviderMappedError(f"{host}: file not found or deleted", "not_found", 404)
+    if status in {429, 509}:
+        raise ProviderMappedError(f"{host} is limiting requests (HTTP {status})", "rate_limited", status)
+    if status >= 500:
+        raise ProviderMappedError(f"{host} is unavailable (HTTP {status})", "transient_network", status)
+    if status >= 400:
+        raise ProviderUnavailable(f"{host} refused the page (HTTP {status})")
+
+
+_BLOCKED = re.compile(r"you have been blocked|you are unable to access|\berror code:? 10\d\d\b", re.I)
+
+
+def raise_if_checked(response: Any, url: str) -> None:
+    """Report a Cloudflare browser check as one, and a site that is down as down, before the status is read as a refusal."""
+    host = urllib.parse.urlsplit(url).hostname or "The site"
+    status = response.status
+    if status in {521, 522, 523}:
+        raise ProviderMappedError(f"{host} is down: Cloudflare could not reach it (HTTP {status})", "transient_network", status)
+    if status not in {401, 403, 429, 503}:
+        return
+    from ..page_state_detector import detect_bot_and_waf
+    headers = dict(response.headers.items()) if response.headers else {}
+    page = response.read(MAX_RESPONSE).decode("utf-8", "replace")
+    signals, _vendor = detect_bot_and_waf(status, headers, page)
+    if "cf_mitigated_header" in signals or ("cloudflare_challenge" in signals and not _BLOCKED.search(page)):
+        check = NeedsCaptcha(f"{host} requires a browser check", "browser_session",
+                             {"url": url, "page_url": url, "host": host})
+        check.status_code = status
+        raise check
+
+
+def response_cookies(response: Any) -> dict[str, str]:
+    """The cookies a response set, for a form whose session must outlive the plugin process."""
+    pairs = [value.split(";", 1)[0].partition("=") for key, value in response.headers.items() if key.lower() == "set-cookie"]
+    return {name.strip(): value for name, _, value in pairs if name.strip()}
+
+
+def browser_headers(
+    secrets: dict[str, Any] | None = None,
+    url: str | None = None,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build browser-like headers that adopt cached clearance UA before falling back to BROWSER_USER_AGENT."""
+    sec = secrets or {}
+    ua = str(sec.get("user_agent") or "")
+    if not ua and url:
+        try:
+            from ..http_client import clearance_cache
+            entry = clearance_cache.get_clearance(url)
+            if entry and entry.user_agent:
+                ua = entry.user_agent
+        except Exception:
+            pass
+    headers = {"User-Agent": ua or BROWSER_USER_AGENT, "Accept-Language": "en"}
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def merged_cookies(base: dict[str, str] | None, secrets: dict[str, Any] | None) -> dict[str, str]:
+    """Merge provider session cookies with clearance/login cookies from secrets."""
+    jar = dict(base or {})
+    sec = secrets or {}
+    if isinstance(sec.get("cookies"), dict):
+        for k, v in sec["cookies"].items():
+            if k and v is not None:
+                jar.setdefault(str(k), str(v))
+    if sec.get("cf_clearance") and "cf_clearance" not in jar:
+        jar["cf_clearance"] = str(sec["cf_clearance"])
+    return jar
 
 
 def _headers(secrets: dict[str, Any] | None = None, accept_json: bool = False) -> dict[str, str]:
@@ -46,6 +137,7 @@ def _fetch(url: str, secrets: dict[str, Any] | None = None, accept_json: bool = 
     timeout = float((secrets or {}).get("timeout", 20))
     try:
         response = http_client.get(url, headers=headers, timeout=timeout)
+        raise_if_checked(response, url)
         if response.status in {401, 403}:
             raise ProviderMappedError("provider authentication or access was rejected", "authentication_required", response.status)
         if response.status == 404:
@@ -60,7 +152,7 @@ def _fetch(url: str, secrets: dict[str, Any] | None = None, accept_json: bool = 
         if len(body) > MAX_RESPONSE:
             raise ProviderUnavailable("provider response exceeded the safety limit")
         return body, response.geturl() or url, response.headers
-    except (ProviderMappedError, ProviderUnavailable):
+    except (NeedsUser, ProviderUnavailable):
         raise
     except Exception as exc:
         raise ProviderUnavailable(f"provider request failed: {exc}") from exc
@@ -118,6 +210,15 @@ class HostedProvider:
     def match(cls, url: str) -> bool:
         parsed = urllib.parse.urlsplit(url)
         return parsed.scheme in {"http", "https"} and any((parsed.hostname or "").lower() == host or (parsed.hostname or "").lower().endswith("." + host) for host in cls.hosts)
+
+    @classmethod
+    def describe(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        """The file's name, and size when shown, from its page's title or heading. Requests no download."""
+        from .page_details import details_from_page
+        name, size = details_from_page(_fetch(url, secrets)[0].decode("utf-8", "replace"))
+        if not name:
+            raise ProviderUnavailable(f"{cls.id}'s page does not show a file name")
+        return [cls._item(url, urllib.parse.urlsplit(url).path, name, None, size, metadata={"type": "file"})]
 
     @classmethod
     def _item(cls, source: str, item_id: str, name: str, direct: str | None, size: int | None = None,
@@ -207,6 +308,19 @@ class MediaFireProvider(HostedProvider):
         name = direct_name or urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] or "download"
         return [cls._item(url, urllib.parse.urlsplit(final).path, name, direct, None,
                           metadata={"type": "file", "final_url": final})]
+
+    @classmethod
+    def describe(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        folder_key, file_key = cls._parse_keys(url)
+        if folder_key or not file_key:
+            return cls.enumerate(url, secrets)
+        answer = _json("https://www.mediafire.com/api/1.5/file/get_info.php?response_format=json&quick_key="
+                       + urllib.parse.quote(file_key), secrets)
+        info = (answer.get("response") or {}).get("file_info") or {}
+        if not info.get("filename"):
+            raise ProviderUnavailable("MediaFire did not name the file")
+        size = str(info.get("size") or "")
+        return [cls._item(url, file_key, info["filename"], None, int(size) if size.isdigit() else None, metadata={"type": "file"})]
 
     @classmethod
     def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
@@ -334,6 +448,16 @@ class GoogleDriveProvider(HostedProvider):
         return [item]
 
     @classmethod
+    def describe(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        if "/folders/" in url or "embeddedfolderview" in url:
+            return cls.enumerate(url, secrets)
+        file_id = cls._id(url)
+        if not file_id:
+            raise ProviderUnavailable("This Google Drive link names no file")
+        # A download link shows a warning or the file itself; the viewer page carries the name.
+        return super().describe(f"https://drive.google.com/file/d/{urllib.parse.quote(file_id)}/view", secrets)
+
+    @classmethod
     def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         parsed_path = urllib.parse.urlsplit(url).path
         if any(marker in parsed_path for marker in ("/file/d/", "/document/d/", "/spreadsheets/d/", "/presentation/d/")):
@@ -408,7 +532,7 @@ class GoogleDriveProvider(HostedProvider):
                                         None if "/folders/" in candidate else f"https://drive.usercontent.google.com/download?id={child}&export=download&confirm=t",
                                         metadata={"type": "folder" if "/folders/" in candidate else "file", "parent_id": folder_id}))
         if not result:
-            raise ProviderUnavailable("Google Drive folder contents require a public listing or API key")
+            raise NeedsUser("Google Drive folder contents require a public listing or API key", "auth_required")
         return result
 
 
@@ -448,11 +572,16 @@ class PixeldrainProvider(HostedProvider):
             item.relative_path = item.display_name
             item.size = int(info["size"]) if str(info.get("size", "")).isdigit() else item.size
             item.metadata.update({"type": "file", "checksum": info.get("hash")})
-        except ProviderMappedError:
+        except (NeedsUser, ProviderMappedError):
             raise
         except Exception:
             pass
         return [item]
+
+    @classmethod
+    def describe(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        key, is_list = cls._parts(url)
+        return cls.enumerate(url, secrets) if is_list else cls._resolve_file(cls._item(url, key, key, None), secrets)
 
     @classmethod
     def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
@@ -471,23 +600,72 @@ class PixeldrainProvider(HostedProvider):
 
 class OneFichierProvider(HostedProvider):
     id, hosts = "1fichier", ("1fichier.com",)
+    _WAIT = re.compile(r"(?:vous devez attendre|you must wait)[^<]{0,40}?\d+\s*(?:minute|heure|hour)", re.I)
+    _FILE_LINK = re.compile(r"""<a\b[^>]*href=["'](https?://(?!(?:www|img)\.)[\w-]+\.1fichier\.com/\w+)["']""", re.I)
+
+    @staticmethod
+    def _page_url(url: str) -> str:
+        """Drop affiliate tags after the file's code: with one, 1Fichier opens its welcome page instead."""
+        parts = urllib.parse.urlsplit(url)
+        return urllib.parse.urlunsplit(parts._replace(query=parts.query.split("&", 1)[0], fragment=""))
+
+    @staticmethod
+    def _name_and_size(text: str, page: str) -> tuple[str, int | None]:
+        name = re.search(r"""class=["']tier-name["'][^>]*>\s*([^<]+?)\s*<""", text)
+        size = re.search(r"""class=["']tier-feat["'][^>]*>\s*([\d.,]+)\s*([KMGT]?)o\s*<""", text)
+        # 1Fichier counts in thousands, so 10.74 Go is a 10 GiB file.
+        bytes_ = int(float(size[1].replace(",", ".")) * 1000 ** " KMGT".index(size[2] or " ")) if size else None
+        return html.unescape(name[1]) if name else urllib.parse.urlsplit(page).query or "download", bytes_
+
+    @classmethod
+    def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
+        page = cls._page_url(url)
+        name, size = cls._name_and_size(_fetch(page, secrets)[0].decode("utf-8", "replace"), page)
+        return [cls._item(url, urllib.parse.urlsplit(page).query, name, None, size, metadata={"type": "file"})]
 
     @classmethod
     def resolve(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
-        body, final, headers = _fetch(url, secrets)
+        page = cls._page_url(url)
+        body, final, headers = _fetch(page, secrets)
         text = body.decode("utf-8", "replace")
-        if re.search(r"password|mot de passe", text, re.I) and not (secrets or {}).get("password"):
-            raise NeedsUser("1Fichier link requires a password", "password")
-        direct = next((candidate for candidate in _links(body, final, ("1fichier.com",)) if "/dl/" in candidate or "download" in candidate.lower()), None)
+        name, _ = cls._name_and_size(text, page)
+        direct = next((candidate for candidate in _links(body, final, ("1fichier.com",)) if "/dl/" in candidate), None)
         if not direct:
-            match = re.search(r"(https?://[^\"']+/dl/[^\"']+)", text, re.I)
-            direct = html.unescape(match.group(1)) if match else None
-        if not direct and re.search(r"""<form\b[^>]*\bid=["']f1["']""", text, re.I):
-            raise NeedsUser("Continue the 1Fichier download form in your browser", "browser_handoff",
-                            {"url": final, "reason": "download_form"})
-        if not direct: raise ProviderUnavailable("1Fichier download link was not present")
-        name = headers.get_filename() or urllib.parse.urlsplit(final).path.rsplit("/", 1)[-1] or "download"
-        return [cls._item(url, urllib.parse.urlsplit(url).query or urllib.parse.urlsplit(url).path, name, direct, metadata={"final_url": final, "type": "file"})]
+            cls._raise_if_waiting(text)
+            direct = cls._send_free_form(text, page, secrets)
+        name = headers.get_filename() or name
+        # A second connection to a free link answers 410 Gone, so the link is neither probed nor split.
+        return [cls._item(url, urllib.parse.urlsplit(page).query, name, direct,
+                          metadata={"final_url": final, "type": "file", "max_segments": 1})]
+
+    @classmethod
+    def _raise_if_waiting(cls, text: str) -> None:
+        notice = cls._WAIT.search(text)
+        if notice:
+            wait = wait_seconds(notice[0]) or 0
+            raise ProviderMappedError(f"1Fichier's free tier allows the next download in about {round(wait / 60)} minutes",
+                                      "quota", retry_after=wait)
+
+    @classmethod
+    def _send_free_form(cls, text: str, page: str, secrets: dict[str, Any] | None) -> str:
+        from .. import http_client
+        form = re.search(r"""<form\b[^>]*\bid=["']f1["'].*?</form>""", text, re.I | re.S)
+        if not form:
+            raise ProviderUnavailable("1Fichier download link was not present")
+        password = str((secrets or {}).get("password") or "")
+        if re.search(r"""name=["']pass["']""", form[0]) and not password:
+            raise NeedsUser("1Fichier link requires a password", "password")
+        answer = http_client.request("POST", page, data={"did": "0", **({"pass": password} if password else {})},
+                                     headers={**_headers(secrets), "Referer": page}, timeout=20, allow_redirects=False)
+        if answer.headers.get("Location"):
+            return str(answer.headers["Location"])
+        reply = answer.read(MAX_RESPONSE).decode("utf-8", "replace")
+        cls._raise_if_waiting(reply)
+        link = cls._FILE_LINK.search(reply)
+        if link:
+            return html.unescape(link[1])
+        raise NeedsUser("Continue the 1Fichier download form in your browser", "browser_handoff",
+                        {"url": page, "reason": "download_form"})
 
 
 class KrakenfilesProvider(HostedProvider):

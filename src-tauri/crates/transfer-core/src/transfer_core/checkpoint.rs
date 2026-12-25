@@ -5,6 +5,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+/// The server's version tag for the file. The probe sets it, or the first
+/// response when the probe was skipped. Later responses must carry the same one.
+pub type FileVersion = std::sync::Arc<std::sync::OnceLock<Option<String>>>;
+
+/// Weak tags do not promise identical bytes, so they do not identify a partial file.
+pub fn strong(version: &Option<String>) -> Option<&String> {
+    version.as_ref().filter(|tag| !tag.starts_with("W/"))
+}
+
 /// Cloned to hand a snapshot to the flusher: the snapshot names only bytes
 /// already written, and is saved only after the data file is flushed.
 #[derive(Serialize, Deserialize, Clone)]
@@ -18,6 +27,8 @@ pub struct Journal {
     ranges: Vec<(u64, u64)>, // half-open, sorted and coalesced
     #[serde(skip)]
     path: PathBuf,
+    #[serde(skip)]
+    version: FileVersion,
 }
 
 fn creation(file: &File) -> u128 {
@@ -26,6 +37,14 @@ fn creation(file: &File) -> u128 {
 }
 
 impl Journal {
+    /// Bytes the checkpoint at `path` records as saved; 0 without a readable one.
+    pub fn saved_bytes(path: &std::path::Path) -> u64 {
+        fs::read(path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Self>(&raw).ok())
+            .map_or(0, |journal| journal.completed())
+    }
+
     pub fn open(path: PathBuf, file: &File, size: u64, identity: String) -> Self {
         let created_ns = creation(file);
         if !identity.is_empty() && created_ns != 0 {
@@ -55,7 +74,13 @@ impl Journal {
                 }
             }
         }
-        Self { schema: 1, size, identity, alt_validators: vec![], created_ns, ranges: vec![], path }
+        Self { schema: 1, size, identity, alt_validators: vec![], created_ns, ranges: vec![], path, version: FileVersion::default() }
+    }
+
+    /// Save under the version the transfer learns, which a later resume will look for.
+    pub fn follow(mut self, version: FileVersion) -> Self {
+        self.version = version;
+        self
     }
 
     /// Record an alternate verified CDN `Last-Modified` validator (after byte-sample proof).
@@ -113,7 +138,11 @@ impl Journal {
         file.sync_data().map_err(|e| format!("checkpoint data sync failed: {e}"))?;
         let temporary = self.path.with_extension("json.tmp");
         let mut out = File::create(&temporary).map_err(|e| format!("checkpoint create failed: {e}"))?;
-        out.write_all(&serde_json::to_vec(self).map_err(|e| e.to_string())?)
+        let mut saved = self.clone();
+        if let Some(tag) = self.version.get().and_then(strong) {
+            saved.identity = format!("{}:{tag}", self.size);
+        }
+        out.write_all(&serde_json::to_vec(&saved).map_err(|e| e.to_string())?)
             .map_err(|e| format!("checkpoint write failed: {e}"))?;
         out.sync_all().map_err(|e| format!("checkpoint journal sync failed: {e}"))?;
         drop(out);
@@ -222,7 +251,7 @@ mod tests {
     use super::*;
     fn empty() -> Journal {
         Journal { schema: 1, size: 100, identity: "v1".into(), alt_validators: vec![], created_ns: 1,
-                  ranges: vec![], path: PathBuf::new() }
+                  ranges: vec![], path: PathBuf::new(), version: FileVersion::default() }
     }
     #[test]
     fn coverage_not_sparse_length_proves_completion() {

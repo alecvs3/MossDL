@@ -124,7 +124,6 @@ export function ProviderLocations({ entry, provider, data, activeId, settings, o
                 aria-selected={on}
                 className={`dt-row cx-row${on ? " picked" : ""}${inUse ? " current" : ""}${r.enabled === false ? " off" : ""}`}
                 onMouseDown={() => setPickedId(r.id)}
-                onDoubleClick={() => onUse(r)}
                 onContextMenu={(e) => { e.preventDefault(); setPickedId(r.id); onMenu(e.clientX, e.clientY, rowMenu(r), t("routesExt.actionsFor", { name: r.region || r.id })); }}
               >
                 <ColumnCells

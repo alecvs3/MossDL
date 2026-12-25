@@ -5,6 +5,7 @@
 //! the first `ui_snapshot` is served, so interrupted tasks never appear stuck
 //! in active states and missing `.part` files never show phantom progress.
 
+use super::router::safe_join_rel;
 use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -23,17 +24,13 @@ const INTERRUPTED_STATES: &[&str] = &[
     "retrying",
 ];
 
-const PARTIAL_SUFFIXES: &[&str] = &[
+/// Names MossDL writes itself. Browsers own `.crdownload`; `.tmp` and `.meta` are anyone's.
+pub(crate) const PARTIAL_SUFFIXES: &[&str] = &[
     ".part",
     ".part.ranges.json",
     ".part.ranges.json.tmp",
     ".ranges.json",
     ".ranges.json.tmp",
-    ".crdownload",
-    ".tmp",
-    ".partial",
-    ".meta",
-    ".aria2",
 ];
 
 const STRAY_TEMP_SUFFIXES: &[&str] = &[".part.ranges.json.tmp", ".ranges.json.tmp"];
@@ -258,21 +255,18 @@ fn candidate_file_paths(row: &TaskBootRow) -> Vec<PathBuf> {
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty());
             for base in &bases {
-                if let Some(r) = rel {
-                    out.insert(base.join(r));
-                    if let Some(n) = name {
-                        out.insert(base.join(r).join(n));
-                    }
+                // Names come from web pages: never follow one out of the download folder.
+                if let Some(folder) = rel.and_then(|r| safe_join_rel(base, r)) {
+                    out.extend(name.and_then(|n| safe_join_rel(&folder, n)));
+                    out.insert(folder);
                 }
-                if let Some(n) = name {
-                    out.insert(base.join(n));
-                }
+                out.extend(name.and_then(|n| safe_join_rel(base, n)));
             }
         }
     }
     if let Some(name) = row.display_name.as_deref().filter(|s| !s.trim().is_empty()) {
         for base in &bases {
-            out.insert(base.join(name));
+            out.extend(safe_join_rel(base, name));
         }
     }
     out.into_iter().collect()

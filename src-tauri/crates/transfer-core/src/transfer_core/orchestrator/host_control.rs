@@ -7,6 +7,10 @@ use super::item_prober::ItemWidthProber;
 
 const MIN_BACKOFF_MS: u64 = 2_000;
 const MAX_BACKOFF_MS: u64 = 90_000;
+/// A wait the host asked for is honoured well past our own guesses.
+const MAX_RETRY_AFTER_MS: u64 = 60 * 60 * 1_000;
+/// Clean transfer time after a cooldown before a running stream reopens the host.
+const MIN_PROGRESS_PROOF_MS: u64 = 10_000;
 const MARGINAL_GAIN_THRESHOLD: f64 = 0.06;
 const GRADIENT_HEALTHY_FLOOR: f64 = 0.88;
 const GRADIENT_TRIM_FLOOR: f64 = 0.85;
@@ -44,15 +48,16 @@ impl Default for CircuitBreaker {
 }
 
 impl CircuitBreaker {
-    /// Deterministic decorrelated jitter bounded to [2s, 90s] unless Retry-After is explicit.
+    /// Deterministic decorrelated jitter bounded to [2s, 90s]; an explicit Retry-After is
+    /// honoured up to an hour.
     pub fn next_backoff_ms(&mut self, retry_after_s: Option<f64>, jitter_unit: f64) -> u64 {
         let j = jitter_unit.clamp(0.0, 1.0);
         if let Some(ra) = retry_after_s {
             if ra > 0.0 {
                 let ra_ms = (ra * 1000.0) as u64;
                 let jitter_ms = (j * 1_500.0) as u64;
-                let delay = ra_ms.saturating_add(jitter_ms).clamp(1_000, MAX_BACKOFF_MS);
-                self.prev_backoff_ms = delay;
+                let delay = ra_ms.saturating_add(jitter_ms).clamp(1_000, MAX_RETRY_AFTER_MS);
+                self.prev_backoff_ms = delay.min(MAX_BACKOFF_MS);
                 return delay;
             }
         }
@@ -95,6 +100,20 @@ impl CircuitBreaker {
         self.prev_backoff_ms = MIN_BACKOFF_MS;
         self.canary_in_flight = false;
         recovered
+    }
+
+    /// Streams kept moving after the cooldown. Files can be hours long, so waiting
+    /// for one to finish would hold the host at a single stream. The backoff is
+    /// kept, so a host that refuses again waits longer each time.
+    pub fn record_progress(&mut self, now_ms: u64) -> bool {
+        let proof_ms = self.prev_backoff_ms.max(MIN_PROGRESS_PROOF_MS);
+        if self.state == CircuitState::Closed || now_ms < self.open_until_ms.saturating_add(proof_ms) {
+            return false;
+        }
+        let backoff = self.prev_backoff_ms;
+        self.record_success();
+        self.prev_backoff_ms = backoff;
+        true
     }
 
     pub fn record_failure(
@@ -198,6 +217,9 @@ pub struct DataPlaneController {
     pub prev_goodput_bps: f64,
     pub prev_width: usize,
     pub clean_completions: u32,
+    /// Finished transfers seen. Until there is one, `limit` is only a default.
+    #[serde(default)]
+    pub samples: u32,
 }
 
 impl Default for DataPlaneController {
@@ -210,11 +232,22 @@ impl Default for DataPlaneController {
             prev_goodput_bps: 0.0,
             prev_width: 0,
             clean_completions: 0,
+            samples: 0,
         }
     }
 }
 
 impl DataPlaneController {
+    /// Start from the width the engine was already using, not the default.
+    pub fn begin_sample(&mut self, seed_width: Option<usize>) {
+        if self.samples == 0 {
+            if let Some(seed) = seed_width {
+                self.limit = (seed as f64).clamp(1.0, self.max_limit);
+            }
+        }
+        self.samples = self.samples.saturating_add(1);
+    }
+
     pub fn effective_width(&self) -> usize {
         (self.limit.floor() as usize).max(1)
     }

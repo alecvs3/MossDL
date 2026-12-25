@@ -16,6 +16,8 @@ import type {
   TaskState,
 } from "../api";
 
+import { isWaitingForUser } from "../lib/stopReason.ts";
+
 export type DownloadStatus = "downloading" | "paused" | "queued" | "error" | "completed" | "cancelled" | "needs_user";
 export type HistoryStatus = "completed" | "cancelled" | "failed";
 export type Page = AppPage;
@@ -40,6 +42,15 @@ export type Provider =
   | "mega"
   | "direct"
   | (string & {});
+
+export type CollectionSubtype =
+  | "album"
+  | "playlist"
+  | "series"
+  | "gallery"
+  | "folder"
+  | "feed"
+  | "collection";
 
 export interface Download {
   id: string;
@@ -70,6 +81,9 @@ export interface Download {
   user_challenge?: Record<string, unknown>;
   extractedDirectory?: string;
   packageKey?: string | null;
+  packageName?: string | null;
+  packageKind?: "archive" | "collection" | null;
+  collectionSubtype?: CollectionSubtype | null;
   packagePartNumber?: number | null;
   packagePartCount?: number | null;
   selectedItemIds?: string[] | null;
@@ -99,6 +113,12 @@ export interface HistoryItem {
   /** Wall time from start to finish, when both are known. */
   durationSeconds?: number | null;
   error?: string | null;
+  destination?: string;
+  packageKey?: string | null;
+  packageName?: string | null;
+  packageKind?: "archive" | "collection" | null;
+  collectionSubtype?: CollectionSubtype | null;
+  packagePartNumber?: number | null;
 }
 
 export interface Candidate {
@@ -128,6 +148,13 @@ export interface ModalData {
   deleteArchivesAfterExtract?: boolean;
 }
 
+export interface MirrorCandidate {
+  url: string;
+  host?: string;
+  found_on?: string;
+  provider_id?: string;
+}
+
 export interface ArchiveDownloadOptions {
   packageSubfolder?: boolean;
   deleteArchivesAfterExtract?: boolean;
@@ -139,10 +166,23 @@ export interface ArchiveDownloadOptions {
   packagePartNumber?: number;
   packagePartCount?: number;
   packageKind?: "archive" | "collection";
+  collectionSubtype?: CollectionSubtype;
   mirrorHost?: string;
   referrer?: string;
   pageUrl?: string;
   passwordHints?: string[];
+  /** Same file elsewhere, tried in order if the first link is dead. */
+  alternateUrls?: (string | MirrorCandidate)[];
+  /** Known byte size discovered during Explore / probing. */
+  size?: number;
+  /** Whether the host advertised HTTP byte-range support during Explore probing. */
+  acceptRanges?: boolean;
+  /** The name is only a link's or button's text: one the plugin or server reports replaces it. */
+  nameIsLinkText?: boolean;
+  /** Used in place of a missing name, or one the host only generated. */
+  releaseName?: string;
+  /** A second copy of a link that is already in Downloads. */
+  addAnyway?: boolean;
 }
 
 export interface AppSettings {
@@ -164,6 +204,8 @@ export interface AppSettings {
   retryFailed: boolean;
   retryCount: string;
   autoExtractArchives?: boolean;
+  extractPath?: string;
+  directUnpackMode?: "auto" | "always" | "never";
   autoTrySitePasswords?: boolean;
   packageSubfolder?: boolean;
   deleteArchivesAfterExtract?: boolean;
@@ -177,6 +219,7 @@ export interface AppSettings {
   mediaSubtitles?: "off" | "embed" | "sidecar";
   mediaSubtitleLang?: string;
   mediaEmbedMetadata?: boolean;
+  mediaSkipSponsors?: boolean;
   mediaPlaylist?: "single" | "all";
   mediaFfmpegPath?: string;
   mediaCookiesBrowser?: string;
@@ -197,7 +240,6 @@ export interface AppSettings {
   captchaFlare: boolean;
   captchaFlareEndpoint: string;
   captchaAutoOpenManual?: boolean;
-  captchaShowAutoBanner?: boolean;
   captchaAutoSolve?: boolean;
   captchaAutoSolveExplore?: boolean;
   captchaAudio: boolean;
@@ -247,7 +289,7 @@ export type FigmaAppProps = {
     autoExtract?: boolean,
     shouldRefresh?: boolean,
     archiveOptions?: ArchiveDownloadOptions
-  ) => void | Promise<void>;
+  ) => void | Promise<unknown>;
   onTaskAction?: (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => void;
   onBulkAction?: (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => void;
   onRemoveTask?: (id: string | string[], deleteFiles?: boolean) => void;
@@ -260,7 +302,8 @@ export type FigmaAppProps = {
   onLinkBulkDelete?: (ids: string[]) => Promise<void>;
   onLinkInspect?: (id: string, resolve: boolean) => Promise<Record<string, unknown>>;
   onLinkRetry?: (ids: string[]) => Promise<void>;
-  onLinkEnqueue?: (ids: string[]) => Promise<void>;
+  /** Resolves to how many were new. */
+  onLinkEnqueue?: (ids: string[], destination?: string) => Promise<number | void>;
   onLinkClear?: () => Promise<void>;
   onHistoryRetry?: (id: string) => void;
   onHistoryClear?: () => void;
@@ -472,8 +515,8 @@ export function stageProgressBytes(d: Pick<Download, "stage" | "stageDetail">): 
 
 // A scheduler stop can precede the last lifecycle update. Only the separate
 // archive pipeline can keep a completed transfer active.
-export function isStoppedTransfer(d: Pick<Download, "status" | "stage" | "stageDetail">): boolean {
-  return d.status === "paused" || d.status === "cancelled" || d.status === "error" ||
+export function isStoppedTransfer(d: Pick<Download, "status" | "stage" | "stageDetail" | "user_action" | "user_challenge">): boolean {
+  return isWaitingForUser(d) || d.status === "paused" || d.status === "cancelled" || d.status === "error" ||
     (d.status === "completed" && !isArchiveDrivenStage(d));
 }
 
@@ -529,10 +572,13 @@ export function aggregatePackageStatus(tasks: Download[]): DownloadStatus {
  * Preferring the transfer meant that as soon as part 1 began downloading, every
  * sibling's countdown became invisible unless the package happened to be
  * expanded.
+ *
+ * A part that waits for the user comes next: a working sibling must not hide it.
  */
 export function packageStageCarrier(tasks: Download[]): Download | undefined {
   return (
     tasks.find((task) => task.stage === "hoster_wait_timer") ||
+    tasks.find((task) => isWaitingForUser(task)) ||
     tasks.find((task) => isGenuinelyDownloading(task)) ||
     tasks.find((task) => task.rawState === "resolving" || task.rawState === "preflight") ||
     tasks.find((task) => task.rawState === "needs_user") ||
@@ -660,6 +706,7 @@ export function quotaSignal(d: Download): string | null {
     const value = detail[key];
     if (typeof value === "string" && value.toLowerCase().includes("quota")) return value;
   }
+  if (d.user_action === "quota" && d.status === "needs_user") return d.error || "quota";
   const paused = (d.pausedReason || "").toLowerCase();
   if (paused.includes("quota")) return d.pausedReason || "quota";
   const error = (d.error || "").trim().toLowerCase();
@@ -681,18 +728,19 @@ export function collectPendingChallenges(
   for (const challenge of captchaPending ?? []) {
     // Same rule as below: a challenge Clearcote is already working on is not a
     // prompt. The engine marks it on the challenge params when it arms a solve.
-    if (challenge?.params?.coordinator_state === "clearcote_active") continue;
+    if (["clearcote_pending", "clearcote_active"].includes(challenge?.params?.coordinator_state)) continue;
     if (challenge?.id) byId.set(challenge.id, challenge);
   }
   for (const task of tasks) {
     if (!(task.status === "needs_user" || task.rawState === "needs_user")) continue;
+    if (task.user_action === "disk_space" || task.user_action === "destination_conflict") continue;
     const challenge = (task.user_challenge || {}) as Record<string, unknown>;
     // A challenge the engine is already solving needs nothing from the user.
     // Once one click arms a package, every sibling raises its own challenge and
     // auto-solves; surfacing those as prompts produced a burst of banners for
     // work nobody had to do. The row's own status badge still shows the solve in
     // progress, which is where that belongs.
-    if (challenge.solver_active === true) continue;
+    if (challenge.solver_active === true || challenge.verifying === true) continue;
     const id =
       typeof challenge.id === "string"
         ? challenge.id

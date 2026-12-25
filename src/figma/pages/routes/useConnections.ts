@@ -182,7 +182,8 @@ export function useConnections(initial: RouteProfile[]) {
         tunnel: res.tunnel ?? null,
       });
       if (!res.connected && res.health?.error) {
-        toast(`Could not connect to ${route.region || route.id}: ${res.health.error}`, { tone: "danger" });
+        // The engine keeps the choice even when its check fails, so do not say nothing changed.
+        toast(`${route.region || route.id} is selected, but its check failed: ${res.health.error}`, { tone: "danger" });
       } else if (res.connected) {
         const ip = res.health?.public_ip ? ` · ${res.health.public_ip}` : "";
         const label = route.region || route.id;

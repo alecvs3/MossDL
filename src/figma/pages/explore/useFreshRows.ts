@@ -36,6 +36,7 @@ export function useFreshRows(tree: ExploreNode[]) {
   const now = Date.now();
   const isNew = (id: string) => now - (roots.current.get(id) ?? 0) < NEW_FOR_MS;
   let count = 0;
-  roots.current.forEach((at) => { if (now - at < NEW_FOR_MS) count++; });
+  // Only rows still in the tree: one that was cleared is no longer "new" to anyone.
+  if ([...roots.current.keys()].some(isNew)) walk(tree, (n) => { if (isNew(n.id)) count++; });
   return { isNew, count };
 }

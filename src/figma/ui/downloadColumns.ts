@@ -29,10 +29,10 @@ export const EXPLORE_COLUMNS: ColumnDef[] = [
   { id: "kind", title: "Type", titleKey: "explore.columns.kind", size: 64, minSize: 54, maxSize: 120, sortKey: "kind", description: "File type" },
   { id: "size", title: "Size", titleKey: "explore.columns.size", size: 76, minSize: 62, maxSize: 160, align: "right", sortKey: "size" },
   { id: "host", dropOrder: 3, title: "Host", titleKey: "explore.columns.host", size: 124, minSize: 80, maxSize: 320, sortKey: "host", description: "Where the file is hosted" },
-  { id: "match", dropOrder: 4, title: "Match", size: 82, minSize: 68, maxSize: 160, sortKey: "match", description: "How likely this is the download you want" },
+  { id: "match", dropOrder: 4, title: "Match", size: 96, minSize: 68, maxSize: 160, sortKey: "match", description: "How likely this is the download you want" },
   { id: "added", dropOrder: 2, title: "Added", titleKey: "explore.columns.added", size: 82, minSize: 66, maxSize: 140, align: "right", sortKey: "added", hiddenByDefault: true, description: "When it was found" },
   { id: "url", dropOrder: 1, title: "Address", size: 240, minSize: 120, maxSize: 700, hiddenByDefault: true, description: "Full link" },
-  { id: "actions", title: "", size: 56, minSize: 56, maxSize: 56, align: "right", locked: true, pinEnd: true, description: "Row actions" },
+  { id: "actions", title: "", size: 78, minSize: 78, maxSize: 78, align: "right", locked: true, pinEnd: true, description: "Row actions" },
 ];
 
 export const LOCATION_COLUMNS_KEY = "nexload.columns.vpn-locations.v2";

@@ -100,8 +100,8 @@
       "Sí. MossDL guarda el progreso para continuar después de un corte de red o un reinicio si el servidor lo permite."
     ],
     [
-      "¿MossDownloader, MossDL y MDL son lo mismo?",
-      "Sí. MossDownloader es el nombre completo del proyecto, MossDL es el nombre corto y MDL es la abreviatura."
+      "¿MossDL y MossDownloader son lo mismo?",
+      "Sí. MossDL es la abreviatura de MossDownloader, y mossdownloader.com es el sitio web oficial."
     ]
   ],
   "data": "La aplicación no requiere cuenta ni envía estadísticas de uso o informes de fallos. Los registros se guardan en el equipo y los secretos en el almacén de credenciales del sistema. Las listas de filtros, los iconos de sitios, las comprobaciones de actualizaciones y los servicios CAPTCHA opcionales pueden realizar solicitudes externas.",

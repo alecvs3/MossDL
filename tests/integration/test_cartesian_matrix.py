@@ -70,7 +70,8 @@ class TestCartesianMatrix(unittest.TestCase):
                     self.assertEqual(res['state'], 'queued')
                 elif st in ('queued', 'paused', 'needs_user'):
                     res = self.service.dispatch('resume_task', {'id': task.id})
-                    self.assertEqual(res['state'], 'queued')
+                    # A free worker may already have picked the task up.
+                    self.assertIn(res['state'], ('queued', 'resolving'))
                 else:
                     with self.assertRaises(ValueError):
                         self.service.dispatch('resume_task', {'id': task.id})

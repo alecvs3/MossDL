@@ -96,6 +96,7 @@
     "titleSandbox": "Kurulum Sihirbazı (Temiz Korumalı Alan)",
     "closeAria": "Kurulum sihirbazını kapat",
     "stepsAria": "Kurulum adımları",
+    "folderError": "Bu klasör kullanılamadı. Klasörün var olduğundan ve içine dosya kaydedebildiğinizden emin olun. Geçerli klasörünüz değişmedi.",
     "steps": {
       "solver": {
         "label": "Gizli Tarayıcılar",
@@ -110,8 +111,8 @@
         "description": "Tarayıcınızı MossDL'e bağlayın."
       },
       "protection": {
-        "label": "Koruma",
-        "description": "MossDL'in CAPTCHA'ları ve yanıltıcı reklamları nasıl işleyeceğini seçin."
+        "label": "Genel",
+        "description": "İndirmelerin nereye kaydedileceğini ve MossDL'in CAPTCHA'ları ve yanıltıcı reklamları nasıl işleyeceğini seçin."
       },
       "media": {
         "label": "Optional tools",
@@ -199,6 +200,7 @@
       "failed": "Başarısız"
     },
     "status": {
+      "needsYou": "Sizi bekliyor",
       "downloading": "İndiriliyor",
       "queued": "Kuyrukta",
       "paused": "Duraklatıldı",
@@ -215,7 +217,9 @@
       "waitingPart1": "1. parça bekleniyor",
       "gettingMetadata": "Üst veriler alınıyor",
       "pausedOnClose": "MossDL kapatılırken duraklatıldı; devam etmek için Devam ettir'e basın",
-      "partialMissing": "Kısmi dosya diskte eksik; baştan başlatmak için Devam ettir'e basın"
+      "vpnOff": "{{vpn}} kapalı. Yeniden bağlayın, ardından Devam ettir'e basın",
+      "partialMissing": "Kısmi dosya diskte eksik; baştan başlatmak için Devam ettir'e basın",
+      "repairing": "Onarılıyor"
     },
     "actions": {
       "pause": "Duraklat",
@@ -421,7 +425,58 @@
       "queue_paused": "Kuyruk duraklatıldı",
       "queue_window": "Zamanlanmış aralık dışında",
       "scheduled": "Daha sonrası için zamanlandı",
+      "free_limit": "Ücretsiz sınırın bitmesi bekleniyor",
       "host_cooldown": "Sunucu bekleme süresi"
+    },
+    "failure": {
+      "removed": {
+        "title": "Dosya artık yok",
+        "help": "Site bu dosyayı silmiş veya taşımış. Başka bir bağlantı arayın."
+      },
+      "login": {
+        "title": "Oturum açmak gerekiyor",
+        "help": "Bu site hesap istiyor. Hesabı Ayarlar'dan ekleyip yeniden deneyin."
+      },
+      "denied": {
+        "title": "Site erişimi reddetti",
+        "help": "Dosya özel olabilir veya bölgenizde engellenmiş olabilir. Kontrol etmek için sayfayı tarayıcıda açın."
+      },
+      "busy": {
+        "title": "İndirme sınırına ulaşıldı",
+        "help": "Site indirmeleri sınırlıyor. Biraz bekleyip yeniden deneyin."
+      },
+      "expired": {
+        "title": "Bağlantının süresi doldu",
+        "help": "Siteden yeni bir bağlantı kopyalayıp yeniden ekleyin."
+      },
+      "network": {
+        "title": "Siteye ulaşılamıyor",
+        "help": "Bağlantınızı kontrol edip yeniden deneyin. Site de çalışmıyor olabilir."
+      },
+      "disk": {
+        "title": "Disk dolu",
+        "help": "Yer açıp yeniden deneyin."
+      },
+      "folder": {
+        "title": "Klasöre kaydedilemiyor",
+        "help": "Dosyayı kullanan programları kapatın veya başka bir klasöre indirin."
+      },
+      "content": {
+        "title": "Hasarlı veya yanlış dosya",
+        "help": "Gelen dosya beklenen dosya değil. Yeniden deneyin veya başka bir bağlantı arayın."
+      },
+      "unsupported": {
+        "title": "Desteklenmiyor",
+        "help": "Dosya kopya korumalı veya indirilemeyen bir biçimde."
+      },
+      "route": {
+        "title": "VPN veya proxy çalışmıyor",
+        "help": "Seçilen bağlantı çalışmadığı için indirme durdu. Bağlantıyı kontrol edip yeniden deneyin."
+      },
+      "ffmpeg": {
+        "title": "FFmpeg gerekli",
+        "help": "Medya ayarlarından FFmpeg'i yükleyip yeniden deneyin."
+      }
     }
   },
   "settingsExt": {
@@ -697,8 +752,6 @@
     "captchaAutoSolveSub": "Başlık çubuğuna tıklanmasını beklemek yerine yeni doğrulamaları doğrudan çözücüye gönder",
     "captchaAutoOpenTurnstile": "Cloudflare Turnstile'ı tarayıcıda otomatik aç",
     "captchaAutoOpenTurnstileSub": "Cloudflare doğrulamasıyla karşılaşıldığında varsayılan tarayıcıda yardımcıyı otomatik başlat",
-    "captchaShowAutoBanner": "Otomatik CAPTCHA başlığını göster",
-    "captchaShowAutoBannerSub": "Clearcote otomatik çözerken başlığı görünür tut",
     "sectionPendingChallenges": "Bekleyen Doğrulamalar",
     "noPendingChallenges": "Bekleyen CAPTCHA doğrulaması yok.",
     "captchaTransferFallback": "aktarım",
@@ -737,9 +790,14 @@
     "accountStateHealthy": "sağlıklı",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Sponsorlu bölümleri atla",
+    "mediaSkipSponsorsSub": "SponsorBlock topluluk verileriyle YouTube videolarındaki sponsorlu bölümleri keser"
   },
   "shellExt": {
+    "useHostInstead": "Bunun yerine {{host}} kullan",
+    "moreHosts": "Bu dosyanın bulunduğu diğer siteler",
+    "useHostFailed": "{{host}} sitesine geçilemedi.",
     "aboutAccelerationLabel": "Hızlandırma:",
     "aboutAccelerationValue": "32 akışlı parçalı aralık indiricisi",
     "aboutArchitectureDesc": "Çift katmanlı mimariyle güçlendirildi: Doğrudan diske yazan hızlandırılmış çok akışlı motorla (Rust + Python arka ucu) birleştirilmiş yerel masaüstü kabuğu (Tauri v2 + React 19).",
@@ -1056,7 +1114,15 @@
     "toolbarCopyUrl": "URL Kopyala",
     "toolbarDedupe": "Yinelenenleri Kaldır",
     "toolbarDedupeTitle": "Yinelenen indirmeleri kaldır",
-    "toolbarDedupeTitleCount": "Yinelenen indirmeleri kaldır ({{count}} bulundu)",
+    "dupAlready": "Zaten İndirilenler'de: {{name}}",
+    "dupFinished": "Zaten indirildi: {{name}}",
+    "dupRetrying": "Yeniden deneniyor: {{name}}",
+    "dupDownloadAgain": "Yeniden indir",
+    "dupSameFile": "{{host}} indirmesiyle aynı ad ve boyut: {{name}}",
+    "dupUseAsBackup": "Yedek site olarak kullan",
+    "dupUseAsBackupFor": "{{host}} indirmesi için yedek site olarak kullan",
+    "dedupeBody": "Bulunan kopya: {{number}}. En çok ilerleyen kalır. Tamamlanan dosyalar diskte kalır.",
+    "dedupeNone": "Yinelenen indirme bulunamadı",
     "toolbarDelete": "Sil",
     "toolbarDeleteSelected": "Seçilenleri Sil",
     "toolbarFolder": "Klasör",
@@ -1113,6 +1179,15 @@
     "chartWaiting": "Aktarım verileri bekleniyor…"
   },
   "exploreExt": {
+    "pageShow": "Sayfayı göster",
+    "pageHint": "Sitenin kendi indirme düğmesine basın. Reklamlar engelli kalır ve buraya hiçbir şey yazılamaz.",
+    "pageOpening": "Sayfa açılıyor…",
+    "pageChanged": "Tıklamanız ulaşmadan sayfa değişti, bu yüzden kullanılmadı. Yeniden basın.",
+    "pageAdvertClosed": "Bir reklam sekmesi kapatıldı. Bir şey olmadıysa düğmeye yeniden basın.",
+    "pageOwnBrowser": "Bu dosyayı yalnızca kendi tarayıcınız kaydedebilir.",
+    "pageNotLoaded": "Sayfa yüklenemedi.",
+    "pageClosed": "Sayfa kapatıldı.",
+    "pageAdded": "İndirilenlere eklendi",
     "errorBoundaryTitle": "Uygulama Hatası Oluştu",
     "errorBoundaryMessage": "Beklenmeyen bir hata kullanıcı arayüzünü kesintiye uğrattı. Hata ve tanılama ayrıntıları otomatik olarak tanılama günlüğüne kaydedildi.",
     "errorBoundaryReload": "Uygulamayı Yeniden Yükle",
@@ -1317,6 +1392,8 @@
     "exploreRemovedRows_other": "{{count}} satır kaldırıldı",
     "exploreCouldNotOpen": "Açılamadı: {{error}}",
     "exploreTerminalNotice": "“{{label}}” son öğedir — {{reason}}",
+    "asksForDrive": "Site, bu dosyayı göndermeden önce Google Drive’ınıza erişmek istiyor. MossDL bunu sizin yerinize yapmaz.",
+    "asksForField": "Site, bu dosyayı göndermeden önce “{{field}}” istiyor. Sayfayı tarayıcınızda açın.",
     "exploreNoFurtherLinks": "takip edilecek başka bağlantı yok.",
     "exploreActionsFor": "{{label}} için eylemler",
     "exploreClearedSites_one": "{{count}} önceki site temizlendi",
@@ -1366,6 +1443,7 @@
     "exploreAddFilesToDownloads_other": "{{count}} dosyayı İndirmelere ekle",
     "exploreAddPartsToDownloads_one": "{{count}} parçayı İndirmelere ekle",
     "exploreAddPartsToDownloads_other": "{{count}} parçayı İndirmelere ekle",
+    "exploreBestHidden": "En iyi eşleşme gizli: {{name}}",
     "exploreMatchCount": "{{total}} içinden {{found}} eşleşme",
     "exploreSiteCount_one": "{{count}} site",
     "exploreSiteCount_other": "{{count}} site",
@@ -1415,9 +1493,34 @@
     "devLogContextJsonLabel": "Bağlam JSON",
     "devLogCopyJson": "JSON Kopyala",
     "devLogRawEventLabel": "Ham Olay",
-    "devLogCopyRawEventJson": "Ham Olay JSON'unu Kopyala"
+    "devLogCopyRawEventJson": "Ham Olay JSON'unu Kopyala",
+    "requestChance": "İstediğiniz dosya olma olasılığı %{{match}}",
+    "requestClear": "Aradığınız şeyi temizle",
+    "requestLabel": "Ne arıyorsunuz?",
+    "requestPlaceholder": "Ne arıyorsunuz? (isteğe bağlı)",
+    "requestStop": "Durdur",
+    "requestSwitch": "İstediğiniz dosyayı tarif edin (deneme)",
+    "requestSwitchFailed": "Bu ayar kaydedilemedi: {{error}}",
+    "requestTitle": "Örnek: Windows için taşınabilir sürüm. Keşfet ardından birkaç sayfayı kontrol eder ve her dosyayı puanlar.",
+    "why_chip_match": "Doğru işlemci türü",
+    "why_chip_other": "Farklı işlemci türü",
+    "why_excluded_word": "Hariç tuttuğunuz bir şey içeriyor",
+    "why_form_match": "Doğru paket türü",
+    "why_form_other": "Farklı paket türü",
+    "why_name_match": "Ad eşleşiyor",
+    "why_newest_version": "Buradaki en yeni sürüm",
+    "why_older_version": "Daha eski sürüm",
+    "why_same_site": "Aynı sitede",
+    "why_system_match": "Doğru işletim sistemi",
+    "why_system_other": "Farklı işletim sistemi",
+    "why_test_version": "Test sürümü",
+    "why_version_match": "İstediğiniz sürüm",
+    "why_version_other": "Farklı sürüm"
   },
   "routesExt": {
+    "clickPicture": "Resimde sitenin istediği yere tıklayın.",
+    "clickPictureAgain": "Site bu tıklamayı kabul etmedi ve yeniden soruyor.",
+    "clickPictureChanged": "Tıklamanız ulaşmadan resim değişti, bu yüzden kullanılmadı. Yeni resim bu.",
     "otherWireGuard": "Diğer WireGuard",
     "confLooksGood": "İyi görünüyor · {{endpoint}}",
     "providerSetupPage": "{{name}} kurulum sayfası",
@@ -1514,6 +1617,7 @@
     "inUseLower": "kullanımda",
     "connectTo": "{{name}} bağlantısına bağlan",
     "disconnectTitle": "Kendi bağlantınıza geri dönün",
+    "useDirect": "Doğrudan kullan",
     "disconnect": "Bağlantıyı kes",
     "nextBestTitle": "Motor bir sonraki sağlıklı bağlantıyı seçer",
     "nextBest": "Sonraki en iyi",
@@ -1537,8 +1641,8 @@
     "autoSwitchOnQuotaHint": "Bir sunucunun sınırına ulaşıldığında indirmeyi başka bir bağlantıya taşı",
     "autoSwitchOnQuotaHeaderTitle": "Bir sunucunun indirme sınırına ulaşıldığında indirmeyi başka bir bağlantıya taşı",
     "includeProxies": "Proxy'leri dahil et",
-    "allowDirectFallback": "Doğrudan bağlantıya dönmeye izin ver",
-    "allowDirectFallbackHint": "Kapalı olması gerçek IP'nizi gizli tutar",
+    "allowDirectFallback": "VPN kapalıysa devam et",
+    "allowDirectFallbackHint": "Kapalı: indirmeler VPN'i bekler",
     "proxyCountOne": "{{count}} proxy",
     "proxyCountOther": "{{count}} proxy",
     "checkManyNow": "{{count}} tanesini şimdi denetle",
@@ -1714,8 +1818,8 @@
     "autoSwitchQuotaLabel": "Sunucu kotasına ulaşıldığında VPN / proxy'yi otomatik değiştir",
     "autoSwitchQuotaDesc": "“Günlük sınıra ulaşıldı”, “2 saat bekleyin” ve benzeri. İndirme bir sonraki sağlıklı bağlantıya taşınır ve devam eder.",
     "includeProxiesWhenSwitching": "Değiştirirken proxy'leri dahil et",
-    "allowDirectFallbackLabel": "Doğrudan bağlantıya dönmeye izin ver",
-    "allowDirectFallbackDesc": "Gerçek IP'nizi gizli tutmak için kapatın: indirmeler kendi bağlantınız yerine bir VPN veya proxy bekler.",
+    "allowDirectFallbackLabel": "VPN kapalıyken normal bağlantınızla devam et",
+    "allowDirectFallbackDesc": "Gerçek IP'nizi gizli tutmak için kapatın: VPN geri gelene kadar indirmeler duraklar ve otomatik geçiş hiçbir zaman Doğrudan'ı seçmez.",
     "newDownloads": "Yeni indirmeler",
     "connectionForNewDownloads": "Yeni indirmeler için bağlantı",
     "connectionForNewDownloadsDesc": "Herhangi bir konum veya proxy'den “İndirmeler için kullan” ile de ayarlanabilir.",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "İndirme listeniz bozulmuştu. MossDL hâlâ okunabilen her şeyi geri yükledi ve bozuk dosyayı sakladı.",
+    "vpnOffUsingDirect": "{{vpn}} kapalı, bu yüzden indirmeler normal bağlantınızı kullanıyor"
   }
 }

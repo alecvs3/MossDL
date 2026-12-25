@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import ctypes
 import re
 import threading
@@ -141,6 +142,32 @@ class ClipboardWatcher:
             except Exception:
                 # Clipboard contention and unsupported platforms are non-fatal.
                 continue
+
+
+def batch_details(source_context: str | None) -> dict[str, Any] | None:
+    """What a Click'N'Load page sent along with a link: package, origin, referrer, passwords."""
+    if not source_context or not source_context.startswith("{"):
+        return None
+    try:
+        details = json.loads(source_context)
+    except ValueError:
+        return None
+    return details if isinstance(details, dict) and "package" in details else None
+
+
+def with_label(row: dict[str, Any]) -> dict[str, Any]:
+    """The row as people see it: "Package (site)" and never the passwords.
+
+    Older rows also used the package as every file's title, which is dropped.
+    The desktop shell does the same in `store.rs::link_label`.
+    """
+    details = batch_details(row.get("source_context"))
+    if details is None:
+        return row
+    package = details.get("package")
+    site = details.get("origin") or details.get("source_url") or "Click'N'Load"
+    return row | {"source_context": f"{package} ({site})" if package else site,
+                  "title": None if row.get("title") == package else row.get("title")}
 
 
 def new_link(url: str, source: str = "clipboard", source_context: str | None = None) -> dict[str, Any]:

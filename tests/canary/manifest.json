@@ -5,7 +5,7 @@
     "keep_alive",
     "discovery_fallback"
   ],
-  "plugin_count": 87,
+  "plugin_count": 93,
   "plugins": [
     {
       "plugin_id": "1fichier",
@@ -19,6 +19,20 @@
         "1fichier.com"
       ],
       "notes": "Parity fixture 1fichier link (may rate-limit or require browser form)"
+    },
+    {
+      "plugin_id": "akirabox",
+      "bucket": "discovery_fallback",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://akirabox.to/abc123DEF456/file",
+      "supports_ranges": false,
+      "demoted_to_media": false,
+      "hosts": [
+        "akirabox.to",
+        "akirabox.com"
+      ],
+      "notes": "Name and size from the page; the free link needs a Turnstile check"
     },
     {
       "plugin_id": "anontransfer",
@@ -216,6 +230,20 @@
       "notes": "Live archive (Cloudflare Turnstile gate)"
     },
     {
+      "plugin_id": "ddownload",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://ddownload.com/abc123def456/sample.rar",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "ddownload.com",
+        "ddl.to"
+      ],
+      "notes": "Needs a Turnstile answer and a 30 second wait per file"
+    },
+    {
       "plugin_id": "discourse",
       "bucket": "permanent_public",
       "live_status": "active",
@@ -277,6 +305,19 @@
         "theditch.st"
       ],
       "notes": "Parity fixture Fileditch file expired/removed"
+    },
+    {
+      "plugin_id": "filekeeper",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://filekeeper.net/abc123def456/sample.rar",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "filekeeper.net"
+      ],
+      "notes": "Free download: 5 second wait, then a form; no CAPTCHA"
     },
     {
       "plugin_id": "filemail",
@@ -604,6 +645,19 @@
       "notes": "meganz/android precompiled WebRTC dependency (verified live mega-ctr RESUME_PROOF)"
     },
     {
+      "plugin_id": "megaup",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://megaup.net/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sample.rar",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "megaup.net"
+      ],
+      "notes": "Needs a browser check per host; files are deleted after 30 days without downloads"
+    },
+    {
       "plugin_id": "mixdrop",
       "bucket": "keep_alive",
       "live_status": "active",
@@ -676,6 +730,20 @@
         "www.modsfire.com"
       ],
       "notes": "SCS Software ETS2 rtxmap.scs (verified live RESUME_PROOF)"
+    },
+    {
+      "plugin_id": "nitroflare",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://nitroflare.com/view/ABC123DEF456789/sample.zip",
+      "supports_ranges": false,
+      "demoted_to_media": false,
+      "hosts": [
+        "nitroflare.com",
+        "nitro.download"
+      ],
+      "notes": "Free downloads need a 120 second wait and an hCaptcha answer; many files are premium only"
     },
     {
       "plugin_id": "nova_storage",
@@ -838,6 +906,20 @@
       "notes": "Parity fixture Postimg image"
     },
     {
+      "plugin_id": "rapidgator",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://rapidgator.net/file/0123456789abcdef0123456789abcdef/sample.rar.html",
+      "supports_ranges": false,
+      "demoted_to_media": false,
+      "hosts": [
+        "rapidgator.net",
+        "rg.to"
+      ],
+      "notes": "Reads name and size only; free downloads are handed to the browser"
+    },
+    {
       "plugin_id": "rootz",
       "bucket": "discovery_fallback",
       "live_status": "DEAD_FIXTURE",
@@ -873,7 +955,8 @@
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
-        "send.now"
+        "send.now",
+        "send.cm"
       ],
       "notes": "Official Send.now Demo.zip (verified live RESUME_PROOF)"
     },
@@ -1054,6 +1137,23 @@
         "www.transfernow.net"
       ],
       "notes": "Ephemeral transfer host (7-day expiry)"
+    },
+    {
+      "plugin_id": "turbobit",
+      "bucket": "discovery_fallback",
+      "live_status": "DEAD_FIXTURE",
+      "operation": "resolve",
+      "url": "https://turbobit.net/abc123def456/sample.rar.html",
+      "supports_ranges": false,
+      "demoted_to_media": false,
+      "hosts": [
+        "turbobit.net",
+        "trbt.cc",
+        "tbit.to",
+        "hitfile.net",
+        "hil.to"
+      ],
+      "notes": "Free downloads require a countdown and CAPTCHA with per-IP cooldowns between files"
     },
     {
       "plugin_id": "twitch",

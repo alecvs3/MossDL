@@ -1,0 +1,22 @@
+[
+  ["HTTP 404", "removed"],
+  ["HTTP:410:0.000", "removed"],
+  ["HTTP/1.1 401 Unauthorized", "login"],
+  ["HTTP 403", "denied"],
+  ["HTTP 429: too many requests", "busy"],
+  ["HTTP 503 for https://cdn.example/file", "network"],
+  ["HTTP 404 while the network is unreachable", "removed"],
+  ["error sending request for url (http://a.example/x): connection refused", "network"],
+  ["cannot write: There is not enough space on the disk. (os error 112)", "disk"],
+  ["Permission denied (os error 13)", "folder"],
+  ["destination path escapes root", "folder"],
+  ["download checksum mismatch", "content"],
+  ["FFmpeg is required to finalize this media download", "ffmpeg"],
+  ["route 'wg-1' is unavailable: connecting the WireGuard tunnel", "route"],
+  ["route profile 'settings-proxy' is no longer configured", "route"],
+  ["This stream uses DRM", "unsupported"],
+  ["session expired", "expired"],
+  ["https://example.com/http/12", "unknown"],
+  ["something nobody has seen before", "unknown"],
+  ["", "unknown"]
+]

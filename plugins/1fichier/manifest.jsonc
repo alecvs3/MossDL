@@ -8,6 +8,8 @@
   },
   "display_name": "1fichier",
   "hooks": {
+    "describe": "enumerate",
+    "enumerate": "enumerate",
     "refresh": "refresh",
     "resolve": "resolve"
   },
@@ -16,6 +18,12 @@
   ],
   "id": "1fichier",
   "implementation": "python",
+  "free_download": {
+    "quota": "limited",
+    "asks": [],
+    "note": "A pause between free downloads, 56 minutes when seen",
+    "source": "engine/providers/hosted.py (OneFichierProvider._WAIT)"
+  },
   "limits": {
     "max_concurrent_items": 1,
     "requests_per_second": 2

@@ -158,7 +158,7 @@ class _LocalFileServer:
                 """Answer a range request with 429/403 + Retry-After when scripted."""
                 if fault is None or span[1] - span[0] < 1:
                     return False  # the bytes 0-0 capability probe stays clean
-                verdict = fault.next_range_response()
+                verdict = fault.next_range_response(self.path, span[0])
                 if verdict is None:
                     return False
                 status, retry_after = verdict
@@ -246,7 +246,7 @@ class _HosterSim:
         self.solved_names: set[str] = set()
         self.solve_count = 0
 
-    def resolve(self, url: str, secrets: dict[str, Any], *_args: Any) -> list[ResolvedItem]:
+    def resolve(self, url: str, secrets: dict[str, Any], *_args: Any, **_options) -> list[ResolvedItem]:
         name = Path(url).name
         host = (urllib.parse.urlsplit(url).hostname or "").lower()
         payload = self.payloads.get(name, b"")
@@ -625,11 +625,6 @@ def run_scenario(scenario: Scenario, workdir: Path, artifact_root: Path | None =
     if watcher is not None:
         result.fault["watcher"] = watcher.summary()
         result.fault["part_deletions"] = watcher.part_deletions
-        result.fault["permits_released_during_backoff"] = [
-            {"at": round(at, 4), "retry_after": retry,
-             "released": watcher.permits_released_during(at, retry)}
-            for at, retry in (throttle.windows if throttle is not None else [])
-        ]
     result.telemetry = list(capture.events)
     if tracks_breaker:
         result.fault["breaker_events"] = breaker_events(capture.events, HARNESS_HOST)
@@ -705,18 +700,15 @@ def _throttle_failures(scenario: Scenario, result: ScenarioResult) -> list[str]:
     if int(throttle.get("faults_injected", 0)) != scenario.throttle_requests:
         failures.append(
             f"throttle never fired as scripted: {throttle}; the scenario proves nothing")
+    # Connections that still work may take over a refused range at once; a lone one has to wait.
+    if scenario.throttle_after_requests == 0 and throttle.get("early_retries"):
+        failures.append(f"asked again before Retry-After had passed: {throttle['early_retries']}")
     watcher = result.fault.get("watcher", {})
-    if not any(int(size) > 0 for size in (watcher.get("max_part_bytes") or {}).values()):
+    if scenario.throttle_after_requests and not any(int(size) > 0 for size in (watcher.get("max_part_bytes") or {}).values()):
         failures.append(f"no .part file was ever observed with bytes: {watcher}")
     deletions = result.fault.get("part_deletions") or []
     if deletions:
         failures.append(f".part file deleted during throttling (progress lost): {deletions}")
-    held = [w for w in result.fault.get("permits_released_during_backoff", []) if not w["released"]]
-    if held:
-        failures.append(f"transfer permits were held across the Retry-After backoff: {held}")
-    events = result.fault.get("breaker_events") or []
-    if "BREAKER_TRIPPED" not in events:
-        failures.append(f"host pressure breaker never tripped on 429/Retry-After: {events}")
     expected_bytes = scenario.payload_bytes
     landed = [name for name, size in (result.fault.get("destination_sizes") or {}).items()
               if size == expected_bytes and not name.endswith(".part")]
@@ -729,18 +721,15 @@ def _throttle_failures(scenario: Scenario, result: ScenarioResult) -> list[str]:
 
 def _breaker_recovery_failures(result: ScenarioResult) -> list[str]:
     recovery = result.fault.get("breaker_recovery") or {}
-    after = recovery.get("after") or {}
     failures: list[str] = []
     unfinished = {tid: state for tid, state in (recovery.get("recovery_task_states") or {}).items()
                   if state != "completed"}
     if unfinished:
         failures.append(f"recovery downloads did not complete: {unfinished}")
-    if after.get("state") != "closed":
-        failures.append(
-            f"breaker did not walk FROZEN -> PROBATION -> CLOSED after the cooldown; "
-            f"state={after.get('state')} snapshot={after}")
-    if int(after.get("verified_ceiling", 0) or 0) <= 1:
-        failures.append(f"host ceiling stayed pinned at {after.get('verified_ceiling')} after recovery")
+    narrow = {path: count for path, count in result.fault["throttle"]["ranges_by_file"].items()
+              if "Recovery_" in path and count < 2}
+    if narrow:
+        failures.append(f"downloads after the refusals stayed on one connection: {narrow}")
     return failures
 
 
@@ -823,11 +812,19 @@ def fault_scenarios() -> list[Scenario]:
         Scenario(
             name="throttle_429_retry_after",
             parts=1, require_captcha=False, timer_seconds=0, auto_extract=False,
-            ranged=True, payload_bytes=2 * 1024 * 1024, segment_bytes=256 * 1024,
+            ranged=True, payload_bytes=48 * 1024 * 1024, segment_bytes=256 * 1024,
             throttle_after_requests=1, throttle_requests=2,
             throttle_status=429, throttle_retry_after=1.0,
             breaker_recovery_tasks=3, timeout_seconds=60.0,
-            force_backend="custom",
+            force_backend="rust",
+        ),
+        Scenario(
+            name="throttle_lone_connection",
+            parts=1, require_captcha=False, timer_seconds=0, auto_extract=False,
+            ranged=True, payload_bytes=2 * 1024 * 1024, segment_bytes=256 * 1024,
+            throttle_after_requests=0, throttle_requests=2,
+            throttle_status=429, throttle_retry_after=1.0,
+            timeout_seconds=60.0, force_backend="rust",
         ),
         # 2. A package volume that never lands; extraction must refuse loudly
         #    and delete nothing.
@@ -858,7 +855,7 @@ def fault_scenarios() -> list[Scenario]:
             ranged=True, payload_bytes=2 * 1024 * 1024, segment_bytes=256 * 1024,
             throttle_after_requests=1, throttle_requests=1,
             throttle_status=403, throttle_retry_after=1.0,
-            timeout_seconds=60.0, deep=True, force_backend="custom",
+            timeout_seconds=60.0, deep=True, force_backend="rust",
         ),
     ]
 

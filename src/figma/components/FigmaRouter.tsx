@@ -22,6 +22,33 @@ const ConnectionsPage = loadOnVisit(() =>
   import("../pages/routes/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage }))
 );
 
+const PAGE_PRELOADERS: Partial<Record<Page, () => Promise<void>>> = {
+  explore: ExplorePage.preload,
+  collections: CollectionPlanReview.preload,
+  history: HistoryPage.preload,
+  settings: SettingsPage.preload,
+  captchas: CaptchasPage.preload,
+  routes: ConnectionsPage.preload,
+};
+
+const IDLE_PRELOAD_ORDER: Page[] = [
+  "explore",
+  "settings",
+  "history",
+  "captchas",
+  "routes",
+  "collections",
+];
+
+/** Warm a lazy page chunk without mounting it so the next tab switch renders immediately. */
+export function preloadPage(target: Page): void {
+  const preload = PAGE_PRELOADERS[target];
+  if (!preload) return;
+  void preload().catch((err) => {
+    console.debug(`Could not preload page "${target}"`, err);
+  });
+}
+
 // Keep only Downloads (default landing) and Explore (active crawl state) alive
 // across tab switches; secondary pages unmount when inactive so their timers
 // and DOM subtrees don't linger in the background.
@@ -119,6 +146,36 @@ export function FigmaRouter(props: FigmaRouterProps) {
     setVisited((prev) => (prev.has(page) ? prev : new Set([...prev, page])));
   }, [page]);
 
+  // Quietly warm page chunks one per idle slice after first paint (no mounting, no RPCs).
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.requestIdleCallback !== "function") return;
+    let cancelled = false;
+    let handle = 0;
+    let index = 0;
+
+    const scheduleNext = () => {
+      if (cancelled || index >= IDLE_PRELOAD_ORDER.length) return;
+      const target = IDLE_PRELOAD_ORDER[index++];
+      handle = window.requestIdleCallback(() => {
+        if (cancelled) return;
+        const preload = PAGE_PRELOADERS[target];
+        if (!preload) {
+          scheduleNext();
+          return;
+        }
+        void preload()
+          .catch((err) => console.debug(`Could not idle-preload page "${target}"`, err))
+          .finally(() => scheduleNext());
+      }, { timeout: 2000 });
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      window.cancelIdleCallback(handle);
+    };
+  }, []);
+
   const shouldRender = (target: Page) =>
     page === target || (KEEP_ALIVE_PAGES.has(target) && visited.has(target));
   const onProfilerRender: React.ProfilerOnRenderCallback = (id, phase, actualDuration, baseDuration) => {
@@ -177,7 +234,6 @@ export function FigmaRouter(props: FigmaRouterProps) {
           onOpenAdd={openAddWindow}
           captchaPending={captchaPending}
           packageSubfolder={settings.packageSubfolder ?? true}
-          captchaShowAutoBanner={settings.captchaShowAutoBanner ?? true}
           captchaAutoSolve={settings.captchaAutoSolve ?? false}
           onCaptchaAutoSolveChange={(enabled) => changeSetting("captcha", "captchaAutoSolve", enabled)}
           onCaptchaSolve={onCaptchaSolve}

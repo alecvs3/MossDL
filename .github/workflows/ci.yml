@@ -203,7 +203,6 @@ jobs:
   rust-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     permissions:
       contents: read
     steps:

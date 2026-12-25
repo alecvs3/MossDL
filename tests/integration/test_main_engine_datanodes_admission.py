@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from engine.limits import ResourceManager, SchedulerPolicy
 from engine.models import DownloadTask, ResolvedItem
@@ -43,6 +44,7 @@ class _ConcurrentRustBackend:
 class MainEngineDataNodesAdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_four_package_parts_reach_rust_together_with_one_segment_each(self) -> None:
         service = EngineService.__new__(EngineService)
+        service.vpn_guard = Mock()
         policy = SchedulerPolicy(per_host_transfers=4, max_active_segments=8)
         policy.provider_limits["datanodes"] = 4
         service.resources = ResourceManager(policy)

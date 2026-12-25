@@ -79,6 +79,8 @@ def main() -> None:
     parser.add_argument("--archive-worker-output", type=Path, default=ROOT / "src-tauri/resources/archive-worker")
     parser.add_argument("--native-host-output", type=Path, default=ROOT / "src-tauri/resources/native-host")
     parser.add_argument("--rust-target", default="", help="Optional Cargo --target triple (e.g. aarch64-apple-darwin)")
+    parser.add_argument("--parallel", action="store_true", help="Run PyInstaller and Cargo helper builds concurrently")
+    parser.add_argument("--locked", action="store_true", help="Pass --locked to Cargo builds")
     args = parser.parse_args()
 
     env = dict(os.environ)
@@ -98,6 +100,7 @@ def main() -> None:
     challenge_rules = str((ROOT / "engine" / "challenge_rules.json").resolve())
     tlds = str((ROOT / "engine" / "tlds.txt").resolve())
     settings_schema = str((ROOT / "engine" / "settings_schema.json").resolve())
+    file_types = str((ROOT / "engine" / "file_types.json").resolve())
 
     pyi_cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -105,6 +108,9 @@ def main() -> None:
         "--add-data", f"{challenge_rules}{sep}engine",
         "--add-data", f"{tlds}{sep}engine",
         "--add-data", f"{settings_schema}{sep}engine",
+        "--add-data", f"{ROOT / 'engine' / 'schema.sql'}{sep}engine",
+        "--add-data", f"{ROOT / 'engine' / 'failure_reasons.json'}{sep}engine",
+        "--add-data", f"{file_types}{sep}engine",
         "--collect-all", "gallery_dl",
         "--collect-all", "yt_dlp",
         "--collect-all", "yt_dlp_ejs",
@@ -141,7 +147,48 @@ def main() -> None:
         "--specpath", str(pyi_root),
         str(ROOT / "engine_entrypoint.py"),
     ])
-    _run(pyi_cmd, env=env)
+    cargo_base = [
+        "cargo", "build",
+        "--manifest-path", str(ROOT / "src-tauri" / "Cargo.toml"),
+        "--release",
+    ]
+    if args.locked:
+        cargo_base.append("--locked")
+    cargo_base.extend([
+        "-p", "transfer-core",
+        "-p", "archive-worker",
+        "-p", "mossdl-native-host",
+    ])
+    if args.rust_target:
+        cargo_base.extend(["--target", args.rust_target])
+    target_dir = (
+        ROOT / "src-tauri" / "target" / args.rust_target / "release"
+        if args.rust_target
+        else ROOT / "src-tauri" / "target" / "release"
+    )
+
+    bins = (
+        ("transfer-core", args.transfer_core_output),
+        ("archive-worker", args.archive_worker_output),
+        ("mossdl-native-host", args.native_host_output),
+    )
+    cargo_cmd = [*cargo_base]
+    for bin_name, _ in bins:
+        cargo_cmd.extend(["--bin", bin_name])
+
+    if args.parallel:
+        print("+", " ".join(pyi_cmd), flush=True)
+        print("+", " ".join(cargo_cmd), flush=True)
+        pyi_proc = subprocess.Popen(pyi_cmd, cwd=ROOT, env=env)
+        cargo_proc = subprocess.Popen(cargo_cmd, cwd=ROOT, env=env)
+        pyi_rc = pyi_proc.wait()
+        cargo_rc = cargo_proc.wait()
+        if pyi_rc != 0:
+            raise subprocess.CalledProcessError(pyi_rc, pyi_cmd)
+        if cargo_rc != 0:
+            raise subprocess.CalledProcessError(cargo_rc, cargo_cmd)
+    else:
+        _run(pyi_cmd, env=env)
 
     # Trim unused Patchright/Playwright dev/test tooling and BOTH ~88 MB bundled node
     # binaries: engine/node_driver_manager.py reuses system Node >= 20 or downloads
@@ -180,31 +227,8 @@ def main() -> None:
         else:
             shutil.copy2(item, dest, follow_symlinks=False)
 
-    cargo_base = [
-        "cargo", "build",
-        "--manifest-path", str(ROOT / "src-tauri" / "Cargo.toml"),
-        "--release",
-        "-p", "transfer-core",
-        "-p", "archive-worker",
-        "-p", "mossdl-native-host",
-    ]
-    if args.rust_target:
-        cargo_base.extend(["--target", args.rust_target])
-    target_dir = (
-        ROOT / "src-tauri" / "target" / args.rust_target / "release"
-        if args.rust_target
-        else ROOT / "src-tauri" / "target" / "release"
-    )
-
-    bins = (
-        ("transfer-core", args.transfer_core_output),
-        ("archive-worker", args.archive_worker_output),
-        ("mossdl-native-host", args.native_host_output),
-    )
-    cargo_cmd = [*cargo_base]
-    for bin_name, _ in bins:
-        cargo_cmd.extend(["--bin", bin_name])
-    _run(cargo_cmd, env=env)
+    if not args.parallel:
+        _run(cargo_cmd, env=env)
 
     for bin_name, out_dir in bins:
         out_dir.mkdir(parents=True, exist_ok=True)

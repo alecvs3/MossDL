@@ -100,6 +100,7 @@
     "titleSandbox": "Průvodce nastavením (Čistý sandbox)",
     "closeAria": "Zavřít průvodce nastavením",
     "stepsAria": "Kroky nastavení",
+    "folderError": "Tuto složku nelze použít. Zkontrolujte, že existuje a že do ní můžete ukládat soubory. Vaše současná složka se nezměnila.",
     "steps": {
       "solver": {
         "label": "Skryté prohlížeče",
@@ -114,8 +115,8 @@
         "description": "Propojte svůj prohlížeč s MossDL."
       },
       "protection": {
-        "label": "Ochrana",
-        "description": "Vyberte, jak má MossDL zpracovávat CAPTCHA a klamavé reklamy."
+        "label": "Obecné",
+        "description": "Vyberte, kam se mají stahované soubory ukládat a jak má MossDL zpracovávat CAPTCHA a klamavé reklamy."
       },
       "media": {
         "label": "Optional tools",
@@ -203,6 +204,7 @@
       "failed": "Chyba"
     },
     "status": {
+      "needsYou": "Vyžaduje vás",
       "downloading": "Stahování",
       "queued": "Ve frontě",
       "paused": "Pozastaveno",
@@ -219,7 +221,9 @@
       "waitingPart1": "Čekání na část 1",
       "gettingMetadata": "Získávání metadat",
       "pausedOnClose": "Pozastaveno při zavření MossDL; stiskněte Pokračovat pro obnovení",
-      "partialMissing": "Částečný soubor na disku chybí; stiskněte Pokračovat pro nový start"
+      "vpnOff": "{{vpn}} je vypnutá. Znovu ji připojte a stiskněte Pokračovat",
+      "partialMissing": "Částečný soubor na disku chybí; stiskněte Pokračovat pro nový start",
+      "repairing": "Opravuje se"
     },
     "actions": {
       "pause": "Pozastavit",
@@ -425,7 +429,58 @@
       "queue_paused": "Fronta pozastavena",
       "queue_window": "Mimo naplánovaný čas",
       "scheduled": "Naplánováno na později",
+      "free_limit": "Čeká se na konec bezplatného limitu",
       "host_cooldown": "Čekání na hostitele"
+    },
+    "failure": {
+      "removed": {
+        "title": "Soubor už neexistuje",
+        "help": "Web tento soubor smazal nebo přesunul. Najděte jiný odkaz."
+      },
+      "login": {
+        "title": "Je nutné přihlášení",
+        "help": "Tento web vyžaduje účet. Přidejte ho v Nastavení a zkuste to znovu."
+      },
+      "denied": {
+        "title": "Web odmítl přístup",
+        "help": "Soubor může být soukromý nebo ve vaší oblasti blokovaný. Ověřte to otevřením stránky v prohlížeči."
+      },
+      "busy": {
+        "title": "Dosažen limit stahování",
+        "help": "Web omezuje stahování. Chvíli počkejte a zkuste to znovu."
+      },
+      "expired": {
+        "title": "Platnost odkazu vypršela",
+        "help": "Zkopírujte z webu nový odkaz a přidejte ho znovu."
+      },
+      "network": {
+        "title": "Web není dostupný",
+        "help": "Zkontrolujte připojení a zkuste to znovu. Web může být také mimo provoz."
+      },
+      "disk": {
+        "title": "Disk je plný",
+        "help": "Uvolněte místo a zkuste to znovu."
+      },
+      "folder": {
+        "title": "Do složky nelze ukládat",
+        "help": "Zavřete programy, které soubor používají, nebo stahujte do jiné složky."
+      },
+      "content": {
+        "title": "Poškozený nebo nesprávný soubor",
+        "help": "Stažený soubor není ten očekávaný. Zkuste to znovu nebo najděte jiný odkaz."
+      },
+      "unsupported": {
+        "title": "Není podporováno",
+        "help": "Soubor je chráněn proti kopírování nebo je ve formátu, který nelze stáhnout."
+      },
+      "route": {
+        "title": "VPN nebo proxy nefunguje",
+        "help": "Stahování se zastavilo, protože zvolené připojení nefunguje. Zkontrolujte ho a zkuste to znovu."
+      },
+      "ffmpeg": {
+        "title": "Je potřeba FFmpeg",
+        "help": "Nainstalujte FFmpeg v nastavení médií a zkuste to znovu."
+      }
     }
   },
   "settingsExt": {
@@ -701,8 +756,6 @@
     "captchaAutoSolveSub": "Posílat nové výzvy rovnou řešiči místo čekání na kliknutí na banner",
     "captchaAutoOpenTurnstile": "Automaticky otevřít Cloudflare Turnstile v prohlížeči",
     "captchaAutoOpenTurnstileSub": "Automaticky spustit pomocníka ve výchozím prohlížeči při výzvě Cloudflare",
-    "captchaShowAutoBanner": "Zobrazovat banner automatického řešení captch",
-    "captchaShowAutoBannerSub": "Ponechat banner viditelný, zatímco Clearcote řeší automaticky",
     "sectionPendingChallenges": "Čekající výzvy",
     "noPendingChallenges": "Žádné čekající captchy.",
     "captchaTransferFallback": "přenos",
@@ -741,9 +794,14 @@
     "accountStateHealthy": "v pořádku",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Přeskočit sponzorované části",
+    "mediaSkipSponsorsSub": "Vystřihne sponzorované části z videí YouTube podle komunitních dat SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "Použít místo toho {{host}}",
+    "moreHosts": "Další servery s tímto souborem",
+    "useHostFailed": "Na {{host}} se nepodařilo přepnout.",
     "aboutAccelerationLabel": "Akcelerace:",
     "aboutAccelerationValue": "32-proudový segmentový stahovač",
     "aboutArchitectureDesc": "Poháněno dvouvrstvou architekturou: nativní desktopový shell (Tauri v2 + React 19) propojený se zrychleným víceproudovým enginem přímého zápisu na disk (Rust + Python).",
@@ -1060,7 +1118,15 @@
     "toolbarCopyUrl": "Kopírovat URL",
     "toolbarDedupe": "Duplicity",
     "toolbarDedupeTitle": "Odebrat duplicitní stahování",
-    "toolbarDedupeTitleCount": "Odebrat duplicitní stahování (nalezeno: {{count}})",
+    "dupAlready": "Už je ve stahování: {{name}}",
+    "dupFinished": "Už staženo: {{name}}",
+    "dupRetrying": "Nový pokus: {{name}}",
+    "dupDownloadAgain": "Stáhnout znovu",
+    "dupSameFile": "Stejný název a velikost jako stahování z {{host}}: {{name}}",
+    "dupUseAsBackup": "Použít jako záložní server",
+    "dupUseAsBackupFor": "Použít jako záložní server pro stahování z {{host}}",
+    "dedupeBody": "Nalezené duplicity: {{number}}. Zůstane kopie, která je nejdál. Dokončené soubory zůstanou na disku.",
+    "dedupeNone": "Žádná duplicitní stahování",
     "toolbarDelete": "Smazat",
     "toolbarDeleteSelected": "Smazat vybrané",
     "toolbarFolder": "Složka",
@@ -1117,6 +1183,15 @@
     "chartWaiting": "Čekání na data přenosu…"
   },
   "exploreExt": {
+    "pageShow": "Zobrazit stránku",
+    "pageHint": "Stiskněte tlačítko stahování přímo na webu. Reklamy zůstávají blokované a nic se tu nedá psát.",
+    "pageOpening": "Otevírání stránky…",
+    "pageChanged": "Stránka se změnila dřív, než kliknutí dorazilo, proto nebylo použito. Klikněte znovu.",
+    "pageAdvertClosed": "Reklamní karta byla zavřena. Pokud se nic nestalo, stiskněte tlačítko znovu.",
+    "pageOwnBrowser": "Tento soubor dokáže uložit jen váš vlastní prohlížeč.",
+    "pageNotLoaded": "Stránku se nepodařilo načíst.",
+    "pageClosed": "Stránka byla zavřena.",
+    "pageAdded": "Přidáno do stahování",
     "errorBoundaryTitle": "Došlo k chybě aplikace",
     "errorBoundaryMessage": "Neočekávaná chyba přerušila uživatelské rozhraní. Podrobnosti o chybě a diagnostice byly automaticky zaznamenány do diagnostického protokolu.",
     "errorBoundaryReload": "Znovu načíst aplikaci",
@@ -1321,6 +1396,8 @@
     "exploreRemovedRows_other": "Odebráno řádků: {{count}}",
     "exploreCouldNotOpen": "Nepodařilo se otevřít: {{error}}",
     "exploreTerminalNotice": "„{{label}}“ je koncová položka — {{reason}}",
+    "asksForDrive": "Než stránka tento soubor odešle, chce přístup k vašemu Disku Google. MossDL to za vás neudělá.",
+    "asksForField": "Než stránka tento soubor odešle, požaduje „{{field}}“. Otevřete stránku v prohlížeči.",
     "exploreNoFurtherLinks": "nejsou žádné další odkazy k následování.",
     "exploreActionsFor": "Akce pro {{label}}",
     "exploreClearedSites_one": "Vyčištěn {{count}} dřívější web",
@@ -1370,6 +1447,7 @@
     "exploreAddFilesToDownloads_other": "Přidat soubory ({{count}}) do Stahování",
     "exploreAddPartsToDownloads_one": "Přidat {{count}} část do Stahování",
     "exploreAddPartsToDownloads_other": "Přidat části ({{count}}) do Stahování",
+    "exploreBestHidden": "Nejlepší shoda je skrytá: {{name}}",
     "exploreMatchCount": "Odpovídá {{found}} z {{total}}",
     "exploreSiteCount_one": "{{count}} web",
     "exploreSiteCount_other": "Webů: {{count}}",
@@ -1419,9 +1497,34 @@
     "devLogContextJsonLabel": "Kontext JSON",
     "devLogCopyJson": "Kopírovat JSON",
     "devLogRawEventLabel": "Surová událost",
-    "devLogCopyRawEventJson": "Kopírovat JSON události"
+    "devLogCopyRawEventJson": "Kopírovat JSON události",
+    "requestChance": "{{match}}% pravděpodobnost, že jde o požadovaný soubor",
+    "requestClear": "Vymazat, co hledáte",
+    "requestLabel": "Co hledáte?",
+    "requestPlaceholder": "Co hledáte? (nepovinné)",
+    "requestStop": "Zastavit",
+    "requestSwitch": "Popsat požadovaný soubor (zkušební funkce)",
+    "requestSwitchFailed": "Toto nastavení se nepodařilo uložit: {{error}}",
+    "requestTitle": "Příklad: přenosná verze pro Windows. Prozkoumání pak projde několik stránek a ohodnotí každý soubor.",
+    "why_chip_match": "Správný typ procesoru",
+    "why_chip_other": "Jiný typ procesoru",
+    "why_excluded_word": "Obsahuje něco, co jste vyloučili",
+    "why_form_match": "Správný druh balíčku",
+    "why_form_other": "Jiný druh balíčku",
+    "why_name_match": "Název odpovídá",
+    "why_newest_version": "Nejnovější verze zde",
+    "why_older_version": "Starší verze",
+    "why_same_site": "Na stejném webu",
+    "why_system_match": "Správný systém",
+    "why_system_other": "Jiný systém",
+    "why_test_version": "Testovací verze",
+    "why_version_match": "Požadovaná verze",
+    "why_version_other": "Jiná verze"
   },
   "routesExt": {
+    "clickPicture": "Klikněte na místo v obrázku, které web požaduje.",
+    "clickPictureAgain": "Web toto kliknutí nepřijal a ptá se znovu.",
+    "clickPictureChanged": "Obrázek se změnil dřív, než kliknutí dorazilo, proto nebylo použito. Toto je nový.",
     "otherWireGuard": "Jiný WireGuard",
     "confLooksGood": "Vypadá dobře · {{endpoint}}",
     "providerSetupPage": "Stránka nastavení {{name}}",
@@ -1518,6 +1621,7 @@
     "inUseLower": "používá se",
     "connectTo": "Připojit k {{name}}",
     "disconnectTitle": "Vrátit se k vlastnímu připojení",
+    "useDirect": "Použít přímé",
     "disconnect": "Odpojit",
     "nextBestTitle": "Engine vybere další funkční připojení",
     "nextBest": "Další nejlepší",
@@ -1541,8 +1645,8 @@
     "autoSwitchOnQuotaHint": "Přesunout stahování na jiné připojení při dosažení limitu hostitele",
     "autoSwitchOnQuotaHeaderTitle": "Při dosažení limitu hostitele přesunout stahování na jiné připojení",
     "includeProxies": "Zahrnout proxy",
-    "allowDirectFallback": "Povolit přechod na přímé připojení",
-    "allowDirectFallbackHint": "Vypnutím zůstane vaše skutečná IP skrytá",
+    "allowDirectFallback": "Pokračovat, když je VPN vypnutá",
+    "allowDirectFallbackHint": "Vypnuto: stahování čeká na VPN",
     "proxyCountOne": "{{count}} proxy",
     "proxyCountOther": "Proxy: {{count}}",
     "checkManyNow": "Zkontrolovat nyní ({{count}})",
@@ -1718,8 +1822,8 @@
     "autoSwitchQuotaLabel": "Automaticky přepnout VPN / proxy při dosažení kvóty hostitele",
     "autoSwitchQuotaDesc": "„Dosažen denní limit“, „počkejte 2 hodiny“ a podobně. Stahování se přesune na další funkční připojení a pokračuje.",
     "includeProxiesWhenSwitching": "Zahrnout proxy při přepínání",
-    "allowDirectFallbackLabel": "Povolit přechod na přímé připojení",
-    "allowDirectFallbackDesc": "Vypněte pro skrytí skutečné IP: stahování bude čekat na VPN nebo proxy místo použití vašeho připojení.",
+    "allowDirectFallbackLabel": "Pokračovat přes běžné připojení, když je VPN vypnutá",
+    "allowDirectFallbackDesc": "Vypnutím zůstane vaše skutečná IP skrytá: stahování se pozastaví, dokud se VPN neobnoví, a automatické přepínání nikdy nezvolí přímé připojení.",
     "newDownloads": "Nová stahování",
     "connectionForNewDownloads": "Připojení pro nová stahování",
     "connectionForNewDownloadsDesc": "Lze nastavit také u jakékoli lokality nebo proxy pomocí „Použít pro stahování“.",
@@ -1918,5 +2022,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Seznam stahování byl poškozený. MossDL obnovil vše, co se dalo přečíst, a poškozený soubor uchoval.",
+    "vpnOffUsingDirect": "{{vpn}} je vypnutá, stahování proto používá vaše běžné připojení"
   }
 }

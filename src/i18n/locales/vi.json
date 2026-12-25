@@ -96,6 +96,7 @@
     "titleSandbox": "Trình hướng dẫn thiết lập (Hộp cát sạch)",
     "closeAria": "Đóng trình hướng dẫn thiết lập",
     "stepsAria": "Các bước thiết lập",
+    "folderError": "Không thể dùng thư mục này. Hãy kiểm tra xem thư mục có tồn tại và bạn có thể lưu tệp vào đó không. Thư mục hiện tại của bạn không thay đổi.",
     "steps": {
       "solver": {
         "label": "Trình duyệt ẩn danh",
@@ -110,8 +111,8 @@
         "description": "Kết nối trình duyệt của bạn với MossDL."
       },
       "protection": {
-        "label": "Bảo vệ",
-        "description": "Chọn cách MossDL xử lý CAPTCHA và quảng cáo gây hiểu lầm."
+        "label": "Chung",
+        "description": "Chọn nơi lưu tệp tải xuống và cách MossDL xử lý CAPTCHA và quảng cáo gây hiểu lầm."
       },
       "media": {
         "label": "Optional tools",
@@ -199,6 +200,7 @@
       "failed": "Thất bại"
     },
     "status": {
+      "needsYou": "Cần bạn xử lý",
       "downloading": "Đang tải",
       "queued": "Trong hàng đợi",
       "paused": "Đã tạm dừng",
@@ -215,7 +217,9 @@
       "waitingPart1": "Đang chờ Phần 1",
       "gettingMetadata": "Đang lấy siêu dữ liệu",
       "pausedOnClose": "Đã tạm dừng khi đóng MossDL; nhấn Tiếp tục để tải tiếp",
-      "partialMissing": "Tệp đang tải dở không còn trên đĩa; nhấn Tiếp tục để tải lại từ đầu"
+      "vpnOff": "{{vpn}} đang tắt. Kết nối lại, rồi nhấn Tiếp tục",
+      "partialMissing": "Tệp đang tải dở không còn trên đĩa; nhấn Tiếp tục để tải lại từ đầu",
+      "repairing": "Đang sửa chữa"
     },
     "actions": {
       "pause": "Tạm dừng",
@@ -421,7 +425,58 @@
       "queue_paused": "Hàng đợi đang tạm dừng",
       "queue_window": "Ngoài khung giờ đã lên lịch",
       "scheduled": "Đã lên lịch sau",
+      "free_limit": "Đang chờ hết giới hạn miễn phí",
       "host_cooldown": "Máy chủ đang chờ hồi"
+    },
+    "failure": {
+      "removed": {
+        "title": "Tệp không còn nữa",
+        "help": "Trang web đã xóa hoặc di chuyển tệp này. Hãy tìm liên kết khác."
+      },
+      "login": {
+        "title": "Cần đăng nhập",
+        "help": "Trang web này yêu cầu tài khoản. Hãy thêm tài khoản trong Cài đặt rồi thử lại."
+      },
+      "denied": {
+        "title": "Trang web từ chối truy cập",
+        "help": "Tệp có thể ở chế độ riêng tư hoặc bị chặn ở khu vực của bạn. Mở trang trong trình duyệt để kiểm tra."
+      },
+      "busy": {
+        "title": "Đã đạt giới hạn tải xuống",
+        "help": "Trang web đang giới hạn lượt tải. Hãy đợi một lúc rồi thử lại."
+      },
+      "expired": {
+        "title": "Liên kết đã hết hạn",
+        "help": "Sao chép liên kết mới từ trang web rồi thêm lại."
+      },
+      "network": {
+        "title": "Không thể kết nối tới trang web",
+        "help": "Kiểm tra kết nối rồi thử lại. Cũng có thể trang web đang ngừng hoạt động."
+      },
+      "disk": {
+        "title": "Ổ đĩa đầy",
+        "help": "Giải phóng dung lượng rồi thử lại."
+      },
+      "folder": {
+        "title": "Không thể lưu vào thư mục",
+        "help": "Đóng chương trình đang dùng tệp hoặc tải xuống thư mục khác."
+      },
+      "content": {
+        "title": "Tệp hỏng hoặc sai",
+        "help": "Tệp nhận được không phải tệp mong đợi. Hãy thử lại hoặc tìm liên kết khác."
+      },
+      "unsupported": {
+        "title": "Không được hỗ trợ",
+        "help": "Tệp được bảo vệ chống sao chép hoặc có định dạng không thể tải xuống."
+      },
+      "route": {
+        "title": "VPN hoặc proxy không hoạt động",
+        "help": "Quá trình tải đã dừng vì kết nối đã chọn không hoạt động. Kiểm tra kết nối rồi thử lại."
+      },
+      "ffmpeg": {
+        "title": "Cần có FFmpeg",
+        "help": "Cài đặt FFmpeg trong phần cài đặt Phương tiện rồi thử lại."
+      }
     }
   },
   "settingsExt": {
@@ -697,8 +752,6 @@
     "captchaAutoSolveSub": "Gửi thử thách mới thẳng tới trình giải thay vì chờ bạn nhấn biểu ngữ",
     "captchaAutoOpenTurnstile": "Tự động mở Cloudflare Turnstile trong trình duyệt",
     "captchaAutoOpenTurnstileSub": "Tự động mở trang hỗ trợ trong trình duyệt mặc định khi gặp thử thách Cloudflare",
-    "captchaShowAutoBanner": "Hiển thị biểu ngữ CAPTCHA tự động",
-    "captchaShowAutoBannerSub": "Giữ biểu ngữ hiển thị trong khi Clearcote đang tự động giải",
     "sectionPendingChallenges": "Thử thách đang chờ",
     "noPendingChallenges": "Không có thử thách CAPTCHA nào đang chờ.",
     "captchaTransferFallback": "tác vụ truyền",
@@ -737,9 +790,14 @@
     "accountStateHealthy": "ổn định",
     "discordCommunity": "Ask for help, share feedback or report a broken site.",
     "autoExtractArchives": "Automatically extract archives",
-    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished"
+    "autoExtractArchivesSub": "Unpack downloaded ZIP, 7z, TAR, and RAR archives automatically when finished",
+    "mediaSkipSponsors": "Bỏ qua đoạn tài trợ",
+    "mediaSkipSponsorsSub": "Cắt các đoạn được tài trợ khỏi video YouTube bằng dữ liệu cộng đồng của SponsorBlock"
   },
   "shellExt": {
+    "useHostInstead": "Dùng {{host}} thay thế",
+    "moreHosts": "Các máy chủ khác có tệp này",
+    "useHostFailed": "Không thể chuyển sang {{host}}.",
     "aboutAccelerationLabel": "Tăng tốc:",
     "aboutAccelerationValue": "Trình tải phân đoạn 32 luồng",
     "aboutArchitectureDesc": "Xây dựng trên kiến trúc hai tầng: Giao diện desktop gốc (Tauri v2 + React 19) kết hợp động cơ đa luồng ghi trực tiếp ra đĩa tốc độ cao (Rust + Python backend).",
@@ -1056,7 +1114,15 @@
     "toolbarCopyUrl": "Sao chép URL",
     "toolbarDedupe": "Lọc trùng",
     "toolbarDedupeTitle": "Gỡ bỏ các lượt tải trùng lặp",
-    "toolbarDedupeTitleCount": "Gỡ bỏ các lượt tải trùng lặp (tìm thấy {{count}})",
+    "dupAlready": "Đã có trong Tải xuống: {{name}}",
+    "dupFinished": "Đã tải xuống: {{name}}",
+    "dupRetrying": "Đang thử lại: {{name}}",
+    "dupDownloadAgain": "Tải lại",
+    "dupSameFile": "Cùng tên và kích thước với một mục tải từ {{host}}: {{name}}",
+    "dupUseAsBackup": "Dùng làm máy chủ dự phòng",
+    "dupUseAsBackupFor": "Dùng làm máy chủ dự phòng cho mục tải từ {{host}}",
+    "dedupeBody": "Số mục trùng: {{number}}. Bản tải được nhiều nhất sẽ được giữ lại. Các tệp đã hoàn tất vẫn còn trên ổ đĩa.",
+    "dedupeNone": "Không có mục tải trùng lặp",
     "toolbarDelete": "Xóa",
     "toolbarDeleteSelected": "Xóa mục đã chọn",
     "toolbarFolder": "Thư mục",
@@ -1113,6 +1179,15 @@
     "chartWaiting": "Đang chờ dữ liệu truyền…"
   },
   "exploreExt": {
+    "pageShow": "Hiện trang",
+    "pageHint": "Nhấn nút tải xuống của chính trang web. Quảng cáo vẫn bị chặn và không thể nhập gì ở đây.",
+    "pageOpening": "Đang mở trang…",
+    "pageChanged": "Trang đã thay đổi trước khi cú nhấp của bạn đến nơi nên không được dùng. Hãy nhấn lại.",
+    "pageAdvertClosed": "Đã đóng một thẻ quảng cáo. Nếu không có gì xảy ra, hãy nhấn lại nút.",
+    "pageOwnBrowser": "Chỉ trình duyệt của bạn mới lưu được tệp này.",
+    "pageNotLoaded": "Không thể tải trang.",
+    "pageClosed": "Trang đã đóng.",
+    "pageAdded": "Đã thêm vào Tải xuống",
     "errorBoundaryTitle": "Ứng dụng gặp lỗi",
     "errorBoundaryMessage": "Một lỗi không mong muốn đã làm gián đoạn giao diện người dùng. Chi tiết lỗi và chẩn đoán đã được tự động ghi vào nhật ký chẩn đoán.",
     "errorBoundaryReload": "Tải lại ứng dụng",
@@ -1317,6 +1392,8 @@
     "exploreRemovedRows_other": "Đã gỡ bỏ {{count}} hàng",
     "exploreCouldNotOpen": "Không thể mở: {{error}}",
     "exploreTerminalNotice": "“{{label}}” là mục cuối cùng — {{reason}}",
+    "asksForDrive": "Trang web yêu cầu quyền truy cập Google Drive của bạn trước khi gửi tệp này. MossDL không làm việc đó thay bạn.",
+    "asksForField": "Trang web yêu cầu “{{field}}” trước khi gửi tệp này. Hãy mở trang trong trình duyệt của bạn.",
     "exploreNoFurtherLinks": "không còn liên kết nào để đi tiếp.",
     "exploreActionsFor": "Thao tác cho {{label}}",
     "exploreClearedSites_one": "Đã dọn {{count}} trang web trước đó",
@@ -1366,6 +1443,7 @@
     "exploreAddFilesToDownloads_other": "Thêm {{count}} tệp vào Tải xuống",
     "exploreAddPartsToDownloads_one": "Thêm {{count}} phần vào Tải xuống",
     "exploreAddPartsToDownloads_other": "Thêm {{count}} phần vào Tải xuống",
+    "exploreBestHidden": "Kết quả phù hợp nhất đang bị ẩn: {{name}}",
     "exploreMatchCount": "Khớp {{found}} / {{total}}",
     "exploreSiteCount_one": "{{count}} trang web",
     "exploreSiteCount_other": "{{count}} trang web",
@@ -1415,9 +1493,34 @@
     "devLogContextJsonLabel": "JSON ngữ cảnh",
     "devLogCopyJson": "Sao chép JSON",
     "devLogRawEventLabel": "Sự kiện thô",
-    "devLogCopyRawEventJson": "Sao chép JSON sự kiện thô"
+    "devLogCopyRawEventJson": "Sao chép JSON sự kiện thô",
+    "requestChance": "{{match}}% khả năng là tệp bạn yêu cầu",
+    "requestClear": "Xóa nội dung bạn đang tìm",
+    "requestLabel": "Bạn đang tìm gì?",
+    "requestPlaceholder": "Bạn đang tìm gì? (không bắt buộc)",
+    "requestStop": "Dừng",
+    "requestSwitch": "Mô tả tệp bạn muốn (dùng thử)",
+    "requestSwitchFailed": "Không thể lưu cài đặt này: {{error}}",
+    "requestTitle": "Ví dụ: bản portable cho Windows. Sau đó Khám phá sẽ kiểm tra vài trang và đánh giá từng tệp.",
+    "why_chip_match": "Đúng loại bộ xử lý",
+    "why_chip_other": "Khác loại bộ xử lý",
+    "why_excluded_word": "Có chứa nội dung bạn đã loại trừ",
+    "why_form_match": "Đúng kiểu gói",
+    "why_form_other": "Khác kiểu gói",
+    "why_name_match": "Tên khớp",
+    "why_newest_version": "Phiên bản mới nhất ở đây",
+    "why_older_version": "Phiên bản cũ hơn",
+    "why_same_site": "Trên cùng trang web",
+    "why_system_match": "Đúng hệ điều hành",
+    "why_system_other": "Khác hệ điều hành",
+    "why_test_version": "Phiên bản thử nghiệm",
+    "why_version_match": "Đúng phiên bản bạn yêu cầu",
+    "why_version_other": "Khác phiên bản"
   },
   "routesExt": {
+    "clickPicture": "Nhấp vào vị trí trong ảnh mà trang web yêu cầu.",
+    "clickPictureAgain": "Trang web không chấp nhận cú nhấp đó và hỏi lại.",
+    "clickPictureChanged": "Ảnh đã thay đổi trước khi cú nhấp của bạn đến nơi nên không được dùng. Đây là ảnh mới.",
     "otherWireGuard": "WireGuard khác",
     "confLooksGood": "Hợp lệ · {{endpoint}}",
     "providerSetupPage": "Trang thiết lập {{name}}",
@@ -1514,6 +1617,7 @@
     "inUseLower": "đang dùng",
     "connectTo": "Kết nối tới {{name}}",
     "disconnectTitle": "Quay lại kết nối mạng gốc của bạn",
+    "useDirect": "Dùng Trực tiếp",
     "disconnect": "Ngắt kết nối",
     "nextBestTitle": "Động cơ sẽ chọn kết nối ổn định tiếp theo",
     "nextBest": "Tốt tiếp theo",
@@ -1537,8 +1641,8 @@
     "autoSwitchOnQuotaHint": "Chuyển lượt tải sang kết nối khác khi chạm giới hạn của máy chủ",
     "autoSwitchOnQuotaHeaderTitle": "Khi chạm giới hạn tải xuống của máy chủ, chuyển lượt tải sang kết nối khác",
     "includeProxies": "Bao gồm proxy",
-    "allowDirectFallback": "Cho phép quay về Trực tiếp",
-    "allowDirectFallbackHint": "Tắt để luôn ẩn IP thật của bạn",
+    "allowDirectFallback": "Tiếp tục nếu VPN đang tắt",
+    "allowDirectFallbackHint": "Tắt: các lượt tải chờ VPN",
     "proxyCountOne": "{{count}} proxy",
     "proxyCountOther": "{{count}} proxy",
     "checkManyNow": "Kiểm tra {{count}} ngay",
@@ -1714,8 +1818,8 @@
     "autoSwitchQuotaLabel": "Tự động đổi VPN / proxy khi chạm hạn mức máy chủ",
     "autoSwitchQuotaDesc": "Như “Đã đạt giới hạn ngày”, “chờ 2 giờ” và tương tự. Lượt tải sẽ chuyển sang kết nối ổn định tiếp theo và tiếp tục.",
     "includeProxiesWhenSwitching": "Bao gồm proxy khi chuyển đổi",
-    "allowDirectFallbackLabel": "Cho phép quay về kết nối Trực tiếp",
-    "allowDirectFallbackDesc": "Tắt để giữ kín IP thật: lượt tải sẽ chờ VPN hoặc proxy thay vì dùng kết nối gốc của bạn.",
+    "allowDirectFallbackLabel": "Tiếp tục qua kết nối thông thường khi VPN đang tắt",
+    "allowDirectFallbackDesc": "Tắt để giữ kín IP thật của bạn: các lượt tải tạm dừng cho đến khi VPN trở lại và việc tự động chuyển không bao giờ chọn Trực tiếp.",
     "newDownloads": "Lượt tải mới",
     "connectionForNewDownloads": "Kết nối cho các lượt tải mới",
     "connectionForNewDownloadsDesc": "Cũng có thể đặt từ bất kỳ vị trí hoặc proxy nào bằng nút “Dùng cho tải xuống”.",
@@ -1914,5 +2018,9 @@
     "confirmDeleteMissing": "Remove {{count}} missing",
     "noneMissing": "All {{checked}} completed files are present (or on offline drives).",
     "removedMissing": "Removed {{count}} missing entries from the list."
+  },
+  "notices": {
+    "databaseRescued": "Danh sách tải xuống của bạn đã bị hỏng. MossDL đã khôi phục mọi dữ liệu còn đọc được và giữ lại tệp bị hỏng.",
+    "vpnOffUsingDirect": "{{vpn}} đang tắt nên các lượt tải dùng kết nối thông thường của bạn"
   }
 }

@@ -8,6 +8,7 @@
   },
   "display_name": "FuckingFast",
   "hooks": {
+    "describe": "describe",
     "refresh": "refresh",
     "resolve": "resolve"
   },
@@ -16,6 +17,11 @@
   ],
   "id": "fuckingfast",
   "implementation": "python",
+  "free_download": {
+    "quota": "unknown",
+    "note": "No statement found. A Turnstile can appear; how often is not known",
+    "source": "engine/providers/cyberdrop_hosts.py (FuckingFastProvider)"
+  },
   "limits": {
     "max_concurrent_items": 2,
     "requests_per_second": 3

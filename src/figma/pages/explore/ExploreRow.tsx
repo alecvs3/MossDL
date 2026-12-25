@@ -9,7 +9,11 @@ import { Icon, ic } from "../../icons";
 import { SiteIcon } from "../../ui/SiteIcon";
 import { KindTile, SiteTile } from "../../ui/KindTile";
 import { ColumnCells, type ColumnLayout } from "../../ui/ColumnHeader";
+import type { LinkProbeOutcome } from "../../../api";
 import type { ExploreNode } from "./exploreModel";
+import { reasonText } from "./exploreAsks";
+import { knownReasons, REASON_KEY } from "./exploreRated";
+import { REFUSING_KEY } from "./exploreRefusing";
 import type { CheckState, Row, summarize } from "./exploreView";
 
 const TYPE_ICON: Partial<Record<ExploreNode["type"], string>> = {
@@ -41,7 +45,7 @@ export function ago(ms?: number): string {
 }
 
 export const ExploreRow = React.memo(function ExploreRow({
-  row, columns, check, directlySelected, open, focused, fresh, queued, summary, onToggleOpen, onCheck, onPrimary, onMenu,
+  row, columns, check, directlySelected, open, focused, fresh, queued, refusing, probe, summary, onToggleOpen, onCheck, onPrimary, onMenu, onShowPage,
   canDownloadFolder, onRowMouseDown, onRowDoubleClick, onRowContextMenu,
 }: {
   row: Row;
@@ -51,6 +55,10 @@ export const ExploreRow = React.memo(function ExploreRow({
   open: boolean;
   focused: boolean;
   queued: boolean;
+  /** What this mirror's host wants right now. */
+  refusing?: keyof typeof REFUSING_KEY;
+  /** Optional live HEAD/Range probe result from transfer-core `probe_links`. */
+  probe?: LinkProbeOutcome;
   /** Appeared while the page was open. */
   fresh: boolean;
   /** Totals for header rows (site, page, group). */
@@ -60,6 +68,7 @@ export const ExploreRow = React.memo(function ExploreRow({
   onCheck: (n: ExploreNode, e: React.MouseEvent) => void;
   onPrimary: (n: ExploreNode) => void;
   onMenu: (n: ExploreNode, e: React.MouseEvent) => void;
+  onShowPage: (n: ExploreNode) => void;
   onRowMouseDown?: (n: ExploreNode, e: React.MouseEvent) => void;
   onRowDoubleClick?: (n: ExploreNode, e: React.MouseEvent) => void;
   onRowContextMenu?: (n: ExploreNode, e: React.MouseEvent) => void;
@@ -84,7 +93,7 @@ export const ExploreRow = React.memo(function ExploreRow({
       : n.type === "folder"
         ? t("exploreExt.rowDownloadAllParts")
         : t("exploreExt.rowAddToDownloads");
-  const size = n.size ?? (header && summary?.size ? summary.size : null);
+  const size = n.size ?? probe?.size_bytes ?? (header && summary?.size ? summary.size : null);
   const match = n.match ?? (header ? summary?.best : undefined);
   const label = [
     t(TYPE_WORD_KEY[n.type]),
@@ -93,6 +102,7 @@ export const ExploreRow = React.memo(function ExploreRow({
     n.host,
     match ? t("exploreExt.rowMatchPercent", { match }) : "",
     queued ? t("exploreExt.rowInDownloadsLower") : "",
+    refusing ? t(REFUSING_KEY[refusing]) : "",
   ]
     .filter(Boolean).join(", ");
 
@@ -107,7 +117,7 @@ export const ExploreRow = React.memo(function ExploreRow({
   return (
     <div
       id={`xr-${n.id}`}
-      className={`dt-row xp-row xp-${n.type}${rowSelected ? " selected" : ""}${focused ? " focused" : ""}${n.low ? " low" : ""}${n.best ? " best" : ""}${fresh ? " fresh" : ""}${open ? " open" : ""}${row.depth ? " nested" : ""}`}
+      className={`dt-row xp-row xp-${n.type}${rowSelected ? " selected" : ""}${focused ? " focused" : ""}${n.low ? " low" : ""}${n.best ? " best" : ""}${fresh ? " fresh" : ""}${refusing ? " refusing" : ""}${open ? " open" : ""}${row.depth ? " nested" : ""}`}
       role="row"
       aria-level={row.depth + 1}
       aria-expanded={hasKids ? open : undefined}
@@ -141,7 +151,7 @@ export const ExploreRow = React.memo(function ExploreRow({
                 <Icon d={ic.chevronRight} size={10} />
               </span>
               {icon}
-              <span className="xp-label" title={n.url ? `${title}\n${n.url}` : title}>{title}</span>
+              <span className="xp-label" title={[title, n.hostName, n.url].filter(Boolean).join("\n")}>{title}</span>
               {fresh && <span className="xp-new">{t("exploreExt.rowNew")}</span>}
               {n.best && <span className="xp-star" title={t("exploreExt.rowBestMatch")} aria-label={t("exploreExt.rowBestMatch")}>★</span>}
               {header && summary && (
@@ -152,11 +162,23 @@ export const ExploreRow = React.memo(function ExploreRow({
               {n.type === "group" && <span className="xp-count-chip">{n.children.length}</span>}
               {n.via && n.type === "source" && <span className={`xp-tag${n.via === "Captured" ? " info" : ""}`}>{n.via}</span>}
               {queued && <span className="xp-tag ok"><Icon d={ic.check} size={9} /> {t("exploreExt.rowInDownloads")}</span>}
+              {probe?.is_trap_exe && (
+                <span className="xp-tag danger" title="Tiny executable stub — possible ad trap">Trap .exe</span>
+              )}
+              {probe && !probe.is_trap_exe && !probe.alive && (
+                <span className="xp-tag danger" title={probe.error || (probe.status ? `HTTP ${probe.status}` : "Unreachable")}>Dead</span>
+              )}
+              {probe && !probe.is_trap_exe && probe.alive && (
+                <span className="xp-tag ok" title={`${probe.latency_ms} ms${probe.accept_ranges ? " · Resumable" : ""}`}>
+                  Live · {probe.latency_ms}ms
+                </span>
+              )}
+              {refusing && <span className="xp-tag">{t(REFUSING_KEY[refusing])}</span>}
               {n.tag && <span className={`xp-tag ${n.tag.tone}`} title={n.tag.text}>{n.tag.text}</span>}
               {n.sub && title !== pathLabel && <span className="xp-sub" title={n.sub}>{n.sub}</span>}
               {n.busy && <><span className="xp-spin" aria-hidden="true" /><span className="xp-sub">{n.busy}</span></>}
               {!n.busy && n.followable && n.type !== "file" && <span className="xp-hint">{t("exploreExt.rowDoubleClickFollow")}</span>}
-              {!n.busy && !n.followable && n.terminalReason && n.type !== "file" && !header && <span className="xp-hint">{n.terminalReason}</span>}
+              {!n.busy && !n.followable && n.terminalReason && n.type !== "file" && !header && <span className="xp-hint">{reasonText(n.terminalReason, t)}</span>}
               {!n.busy && n.type === "file" && !queued && <span className="xp-hint">{t("exploreExt.rowDoubleClickDownload")}</span>}
             </div>
           ),
@@ -166,7 +188,8 @@ export const ExploreRow = React.memo(function ExploreRow({
             <span className="xp-host"><HostIcon host={n.host} /><span className="truncate">{n.host}</span></span>
           ) : null,
           match: match ? (
-            <span className={`xp-match${match >= 85 ? " hi" : ""}`} title={t("exploreExt.rowMatchPercent", { match })}>
+            <span className={`xp-match${match >= 85 ? " hi" : ""}`} title={n.chance == null ? t("exploreExt.rowMatchPercent", { match })
+              : [t("exploreExt.requestChance", { match }), ...knownReasons(n.reasons).map((r) => t(REASON_KEY[r]))].join("\n")}>
               <span className="xp-bar" aria-hidden="true"><span style={{ width: `${match}%` }} /></span>
               <b>{match}%</b>
             </span>
@@ -179,6 +202,12 @@ export const ExploreRow = React.memo(function ExploreRow({
                 <button type="button" className="xp-act-primary" tabIndex={-1} title={primaryLabel} aria-label={primaryLabel}
                   onClick={(e) => { e.stopPropagation(); onPrimary(n); }}>
                   <Icon d={canFollow ? ic.play : ic.download} size={12} />
+                </button>
+              )}
+              {n.stuck && !n.busy && (
+                <button type="button" tabIndex={-1} title={t("exploreExt.pageShow")} aria-label={t("exploreExt.pageShow")}
+                  onClick={(e) => { e.stopPropagation(); onShowPage(n); }}>
+                  <Icon d={ic.eye} size={12} />
                 </button>
               )}
               <button type="button" className="xp-act-menu" tabIndex={-1} title={t("exploreExt.rowMoreActionsTitle")} aria-label={t("exploreExt.rowMoreActionsAria")}

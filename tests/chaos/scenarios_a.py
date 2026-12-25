@@ -94,7 +94,11 @@ def run_vpn_quota_failover(test: unittest.TestCase) -> None:
                 "activeLocation": "route_a", "autoSwitchOnQuota": True,
                 "switchIncludesProxies": True, "allowDirectFallback": False,
             }}})
-            t_b = service.dispatch("add_task", {"url": f"{hoster.base_url}/quota_file.bin", "destination": str(dest_dir), "display_name": "quota_only.bin"})
+            # Use a distinct URL (avoiding add_task dedup against t_a) and omit Retry-After
+            # so exhausted routes transition straight to needs_user(action="quota").
+            hoster.set_route("/quota_only.bin", ChaosRouteSpec(body=payload))
+            proxy_a.retry_after = 0
+            t_b = service.dispatch("add_task", {"url": f"{hoster.base_url}/quota_only.bin", "destination": str(dest_dir), "display_name": "quota_only.bin"})
             service.dispatch("download_task", {"id": t_b["id"]})
             done_b = wait_task_states(service, t_b["id"], {"needs_user", "failed", "completed"}, timeout=15.0)
             test.assertEqual(done_b.state, "needs_user", done_b.error)

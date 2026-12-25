@@ -73,6 +73,60 @@ class CrossTierSettingsParityTests(unittest.TestCase):
         self.assertIn("$schema", caps)
         self.assertNotIn("", caps)
 
+    def test_canonical_sqlite_schema_matches_python_and_rust_embed(self) -> None:
+        import sqlite3
+        from engine.db import TaskStore
+
+        schema_path = ROOT / "engine" / "schema.sql"
+        schema_sql = schema_path.read_text(encoding="utf-8")
+        self.assertIn("-- Indexes", schema_sql)
+
+        rust_store = (
+            ROOT / "src-tauri" / "crates" / "control-plane" / "src" / "control_plane" / "store.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn('include_str!("../../../../../engine/schema.sql")', rust_store)
+
+        py_builder = (ROOT / "scripts" / "build_engine.py").read_text(encoding="utf-8")
+        self.assertIn("schema.sql", py_builder)
+
+        raw = sqlite3.connect(":memory:")
+        store = TaskStore(":memory:")
+        try:
+            raw.executescript(schema_sql)
+            raw_tables = {
+                r[0]
+                for r in raw.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )
+            }
+            py_tables = {
+                r[0]
+                for r in store.db.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )
+            }
+            self.assertEqual(raw_tables, py_tables)
+            for table in sorted(py_tables):
+                raw_cols = [tuple(r) for r in raw.execute(f"PRAGMA table_info({table})")]
+                py_cols = [tuple(r) for r in store.db.execute(f"PRAGMA table_info({table})")]
+                self.assertEqual(raw_cols, py_cols, f"column mismatch in table {table}")
+            raw_indexes = {
+                r[0]
+                for r in raw.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+                )
+            }
+            py_indexes = {
+                r[0]
+                for r in store.db.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+                )
+            }
+            self.assertEqual(raw_indexes, py_indexes)
+        finally:
+            raw.close()
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()
