@@ -65,7 +65,10 @@ class QuotaSignals(unittest.TestCase):
     def test_exhausted_routes_do_not_cycle(self):
         routes = self.service.routes
         routes.save({"id": "proxy", "kind": "socks5", "endpoint": "socks5://198.51.100.9:1080"})
-        with patch.object(routes, "health", return_value={"healthy": True}):
+        def _fake_health(profile_id, *_a, **_kw):
+            pid = profile_id["id"] if isinstance(profile_id, dict) else str(profile_id)
+            return {"healthy": True, "public_ip": "198.51.100.9" if pid == "proxy" else "203.0.113.1"}
+        with patch.object(routes, "health", side_effect=_fake_health):
             self.run_worker(QuotaExceeded("limit reached", provider_id="fixture"))
             self.assertEqual(self.service.store.get(self.task.id).route_profile_id, "proxy")
             self.run_worker(RuntimeError("HTTP 509"))

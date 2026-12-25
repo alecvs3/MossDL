@@ -60,7 +60,7 @@ class FormButton(unittest.TestCase):
         captcha.request_solution = AsyncMock(side_effect=AssertionError("there is no check to solve"))
         resolver = RecursiveShortlinkResolver(captcha, flaresolverr=MagicMock(is_available=lambda: False))
         with patch.object(RecursiveShortlinkResolver, "_is_terminal_target", return_value=False), \
-                patch("engine.shortlink_resolver.is_safe_external_url", side_effect=lambda url: url.startswith("http")):  # this PC is refused
+                patch("engine.shortlink_resolver.is_safe_external_url", side_effect=lambda url, *_a, **_kw: url.startswith("http")):  # this PC is refused
             return asyncio.run(resolver.resolve_chain(f"{self.site}/download", method="POST", form_data={"id": "1"},
                                                       source_url=f"{self.site}/game", session=session))
 

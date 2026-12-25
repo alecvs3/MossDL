@@ -24,7 +24,7 @@ def example_path(path_regex: str, path: str) -> str:
     """`path` when the provider's rule accepts it, else one spelled out from the rule: "^/[0-9a-z]{12}(?:/|$)" gives "/000000000000"."""
     if not path_regex or re.search(path_regex, path):
         return path
-    spelled = re.sub(r"\(\?:/\|\$\)|[\^$]", "", path_regex)
+    spelled = re.sub(r"\(\?:[^)]+\)\?|\(\?:/[^)]*\|\$\)|[\^$]", "", path_regex)
     spelled = re.sub(r"\[(\w)[^\]]*\](?:\{(\d+)[^}]*\}|[+*])?", lambda m: m[1] * int(m[2] or 1), spelled)
     return spelled if re.search(path_regex, spelled) else path
 

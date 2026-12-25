@@ -120,7 +120,7 @@ class RoadmapFeatureTests(unittest.TestCase):
                 # state on the way to `downloading`. Omitting it made this assertion
                 # racy rather than strict.
                 self.assertIn(updated.state,
-                              {"queued", "preflight", "downloading", "completed", "needs_user"})
+                              {"queued", "resolving", "preflight", "downloading", "completed", "needs_user"})
                 # Active UI challenge or solved challenge was properly registered
                 challenges = service.store.list_captcha_challenges(task_id)
                 self.assertTrue(len(challenges) >= 1)

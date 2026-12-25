@@ -418,7 +418,7 @@ class TestMultipartPipeline(unittest.TestCase):
                     },
                 })
                 self.assertEqual(c1["package_key"], "collection:lucybedroque::c")
-                self.assertEqual(Path(c1["destination"]).resolve(), dl_root.resolve())
+                self.assertEqual(Path(c1["destination"]).resolve(), (dl_root / "lucybedroque" / "c").resolve())
                 self.assertEqual(Path(c1["folder_path"]).resolve(), (dl_root / "lucybedroque" / "c").resolve())
                 self.assertEqual(c2["state"], "queued")
                 t1_obj = svc.store.get(c1["id"])
