@@ -1279,7 +1279,16 @@
     "chartNow": "Nyt",
     "chartPeak": "Huippu",
     "chartVsAvg": "vs ka",
-    "chartWaiting": "Odotetaan siirtotietoja…"
+    "chartWaiting": "Odotetaan siirtotietoja…",
+    "collapseItems": "Tiivistä kohteet",
+    "deselectAllItems": "Poista kaikkien kohteiden valinta",
+    "episodesCountBadge": "{{count}} jaksoa",
+    "expandItems": "Laajenna kohteet",
+    "itemsCountBadge": "{{count}} kohdetta",
+    "pkgAllItemsCompleted": "Kaikki kohteet valmiit",
+    "pkgErrorInItem": "Virhe kohteessa",
+    "selectAllItems": "Valitse kaikki kohteet",
+    "tracksCountBadge": "{{count}} kappaletta"
   },
   "exploreExt": {
     "pageShow": "Näytä sivu",

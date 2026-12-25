@@ -1180,7 +1180,16 @@
     "chartNow": "Зараз",
     "chartPeak": "Пік",
     "chartVsAvg": "до серед.",
-    "chartWaiting": "Очікування даних передачі…"
+    "chartWaiting": "Очікування даних передачі…",
+    "collapseItems": "Згорнути елементи",
+    "deselectAllItems": "Зняти виділення з усіх елементів",
+    "episodesCountBadge": "{{count}} еп.",
+    "expandItems": "Розгорнути елементи",
+    "itemsCountBadge": "{{count}} ел.",
+    "pkgAllItemsCompleted": "Усі елементи завершено",
+    "pkgErrorInItem": "Помилка в елементі",
+    "selectAllItems": "Вибрати всі елементи",
+    "tracksCountBadge": "{{count}} треків"
   },
   "exploreExt": {
     "pageShow": "Показати сторінку",

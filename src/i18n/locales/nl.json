@@ -1279,7 +1279,16 @@
     "chartNow": "Nu",
     "chartPeak": "Piek",
     "chartVsAvg": "vs gem.",
-    "chartWaiting": "Wachten op overdrachtsgegevens…"
+    "chartWaiting": "Wachten op overdrachtsgegevens…",
+    "collapseItems": "Items samenvouwen",
+    "deselectAllItems": "Alle items deselecteren",
+    "episodesCountBadge": "{{count}} afleveringen",
+    "expandItems": "Items uitvouwen",
+    "itemsCountBadge": "{{count}} items",
+    "pkgAllItemsCompleted": "Alle items voltooid",
+    "pkgErrorInItem": "Fout in item",
+    "selectAllItems": "Alle items selecteren",
+    "tracksCountBadge": "{{count}} nummers"
   },
   "exploreExt": {
     "pageShow": "Pagina tonen",

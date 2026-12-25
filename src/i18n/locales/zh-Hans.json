@@ -1176,7 +1176,16 @@
     "chartNow": "当前",
     "chartPeak": "峰值",
     "chartVsAvg": "较平均",
-    "chartWaiting": "正在等待传输数据…"
+    "chartWaiting": "正在等待传输数据…",
+    "collapseItems": "折叠项目",
+    "deselectAllItems": "取消全选项目",
+    "episodesCountBadge": "{{count}} 集",
+    "expandItems": "展开项目",
+    "itemsCountBadge": "{{count}} 项",
+    "pkgAllItemsCompleted": "所有项目已完成",
+    "pkgErrorInItem": "项目出错",
+    "selectAllItems": "全选项目",
+    "tracksCountBadge": "{{count}} 首"
   },
   "exploreExt": {
     "pageShow": "显示页面",

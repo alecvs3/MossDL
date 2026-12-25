@@ -1287,7 +1287,16 @@
     "chartNow": "الآن",
     "chartPeak": "الذروة",
     "chartVsAvg": "مقارنة بالمتوسط",
-    "chartWaiting": "بانتظار بيانات النقل…"
+    "chartWaiting": "بانتظار بيانات النقل…",
+    "collapseItems": "طي العناصر",
+    "deselectAllItems": "إلغاء تحديد جميع العناصر",
+    "episodesCountBadge": "{{count}} حلقات",
+    "expandItems": "توسيع العناصر",
+    "itemsCountBadge": "{{count}} عناصر",
+    "pkgAllItemsCompleted": "اكتملت جميع العناصر",
+    "pkgErrorInItem": "خطأ في عنصر",
+    "selectAllItems": "تحديد جميع العناصر",
+    "tracksCountBadge": "{{count}} مقاطع"
   },
   "exploreExt": {
     "pageShow": "عرض الصفحة",

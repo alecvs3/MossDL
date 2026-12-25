@@ -1180,7 +1180,16 @@
     "chartNow": "Nyní",
     "chartPeak": "Špička",
     "chartVsAvg": "vs prům.",
-    "chartWaiting": "Čekání na data přenosu…"
+    "chartWaiting": "Čekání na data přenosu…",
+    "collapseItems": "Sbalit položky",
+    "deselectAllItems": "Zrušit výběr všech položek",
+    "episodesCountBadge": "{{count}} epizod",
+    "expandItems": "Rozbalit položky",
+    "itemsCountBadge": "{{count}} položek",
+    "pkgAllItemsCompleted": "Všechny položky dokončeny",
+    "pkgErrorInItem": "Chyba v položce",
+    "selectAllItems": "Vybrat všechny položky",
+    "tracksCountBadge": "{{count}} skladeb"
   },
   "exploreExt": {
     "pageShow": "Zobrazit stránku",

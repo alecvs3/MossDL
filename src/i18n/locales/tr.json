@@ -1176,7 +1176,16 @@
     "chartNow": "Şimdi",
     "chartPeak": "Zirve",
     "chartVsAvg": "ort. göre",
-    "chartWaiting": "Aktarım verileri bekleniyor…"
+    "chartWaiting": "Aktarım verileri bekleniyor…",
+    "collapseItems": "Öğeleri daralt",
+    "deselectAllItems": "Tüm öğelerin seçimini kaldır",
+    "episodesCountBadge": "{{count}} Bölüm",
+    "expandItems": "Öğeleri genişlet",
+    "itemsCountBadge": "{{count}} Öğe",
+    "pkgAllItemsCompleted": "Tüm Öğeler Tamamlandı",
+    "pkgErrorInItem": "Öğede Hata",
+    "selectAllItems": "Tüm öğeleri seç",
+    "tracksCountBadge": "{{count}} Parça"
   },
   "exploreExt": {
     "pageShow": "Sayfayı göster",

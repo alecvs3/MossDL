@@ -1180,7 +1180,16 @@
     "chartNow": "Сейчас",
     "chartPeak": "Пик",
     "chartVsAvg": "к сред.",
-    "chartWaiting": "Ожидание данных передачи…"
+    "chartWaiting": "Ожидание данных передачи…",
+    "collapseItems": "Свернуть элементы",
+    "deselectAllItems": "Снять выделение со всех элементов",
+    "episodesCountBadge": "{{count}} эп.",
+    "expandItems": "Развернуть элементы",
+    "itemsCountBadge": "{{count}} эл.",
+    "pkgAllItemsCompleted": "Все элементы завершены",
+    "pkgErrorInItem": "Ошибка в элементе",
+    "selectAllItems": "Выбрать все элементы",
+    "tracksCountBadge": "{{count}} треков"
   },
   "exploreExt": {
     "pageShow": "Показать страницу",

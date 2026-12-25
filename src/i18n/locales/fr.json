@@ -1176,7 +1176,16 @@
     "chartNow": "Actuel",
     "chartPeak": "Pic",
     "chartVsAvg": "vs moy.",
-    "chartWaiting": "En attente des données de transfert…"
+    "chartWaiting": "En attente des données de transfert…",
+    "collapseItems": "Réduire les éléments",
+    "deselectAllItems": "Tout désélectionner",
+    "episodesCountBadge": "{{count}} épisodes",
+    "expandItems": "Développer les éléments",
+    "itemsCountBadge": "{{count}} éléments",
+    "pkgAllItemsCompleted": "Tous les éléments terminés",
+    "pkgErrorInItem": "Erreur sur un élément",
+    "selectAllItems": "Tout sélectionner",
+    "tracksCountBadge": "{{count}} pistes"
   },
   "exploreExt": {
     "pageShow": "Afficher la page",

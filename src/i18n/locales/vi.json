@@ -1176,7 +1176,16 @@
     "chartNow": "Hiện tại",
     "chartPeak": "Đỉnh",
     "chartVsAvg": "so với TB",
-    "chartWaiting": "Đang chờ dữ liệu truyền…"
+    "chartWaiting": "Đang chờ dữ liệu truyền…",
+    "collapseItems": "Thu gọn mục",
+    "deselectAllItems": "Bỏ chọn tất cả mục",
+    "episodesCountBadge": "{{count}} tập",
+    "expandItems": "Mở rộng mục",
+    "itemsCountBadge": "{{count}} mục",
+    "pkgAllItemsCompleted": "Đã hoàn tất tất cả mục",
+    "pkgErrorInItem": "Lỗi ở mục",
+    "selectAllItems": "Chọn tất cả mục",
+    "tracksCountBadge": "{{count}} bài"
   },
   "exploreExt": {
     "pageShow": "Hiện trang",

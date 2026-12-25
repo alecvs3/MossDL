@@ -1279,7 +1279,16 @@
     "chartNow": "अभी",
     "chartPeak": "शिखर",
     "chartVsAvg": "बनाम औसत",
-    "chartWaiting": "ट्रांसफ़र डेटा की प्रतीक्षा है…"
+    "chartWaiting": "ट्रांसफ़र डेटा की प्रतीक्षा है…",
+    "collapseItems": "आइटम संक्षिप्त करें",
+    "deselectAllItems": "सभी आइटम का चयन हटाएं",
+    "episodesCountBadge": "{{count}} एपिसोड",
+    "expandItems": "आइटम विस्तृत करें",
+    "itemsCountBadge": "{{count}} आइटम",
+    "pkgAllItemsCompleted": "सभी आइटम पूर्ण हुए",
+    "pkgErrorInItem": "आइटम में त्रुटि",
+    "selectAllItems": "सभी आइटम चुनें",
+    "tracksCountBadge": "{{count}} ट्रैक"
   },
   "exploreExt": {
     "pageShow": "पेज दिखाएँ",

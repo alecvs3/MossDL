@@ -1279,7 +1279,16 @@
     "chartNow": "ตอนนี้",
     "chartPeak": "สูงสุด",
     "chartVsAvg": "เทียบเฉลี่ย",
-    "chartWaiting": "กำลังรอข้อมูลการถ่ายโอน…"
+    "chartWaiting": "กำลังรอข้อมูลการถ่ายโอน…",
+    "collapseItems": "ยุบรายการ",
+    "deselectAllItems": "ยกเลิกการเลือกรายการทั้งหมด",
+    "episodesCountBadge": "{{count}} ตอน",
+    "expandItems": "ขยายรายการ",
+    "itemsCountBadge": "{{count}} รายการ",
+    "pkgAllItemsCompleted": "เสร็จสมบูรณ์ทุกรายการ",
+    "pkgErrorInItem": "เกิดข้อผิดพลาดในรายการ",
+    "selectAllItems": "เลือกรายการทั้งหมด",
+    "tracksCountBadge": "{{count}} แทร็ก"
   },
   "exploreExt": {
     "pageShow": "แสดงหน้าเว็บ",

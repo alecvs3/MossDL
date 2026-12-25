@@ -1281,7 +1281,16 @@
     "chartNow": "כעת",
     "chartPeak": "שיא",
     "chartVsAvg": "מול ממוצע",
-    "chartWaiting": "ממתין לנתוני העברה…"
+    "chartWaiting": "ממתין לנתוני העברה…",
+    "collapseItems": "כווץ פריטים",
+    "deselectAllItems": "בטל בחירת כל הפריטים",
+    "episodesCountBadge": "{{count}} פרקים",
+    "expandItems": "הרחב פריטים",
+    "itemsCountBadge": "{{count}} פריטים",
+    "pkgAllItemsCompleted": "כל הפריטים הושלמו",
+    "pkgErrorInItem": "שגיאה בפריט",
+    "selectAllItems": "בחר את כל הפריטים",
+    "tracksCountBadge": "{{count}} רצועות"
   },
   "exploreExt": {
     "pageShow": "הצגת הדף",

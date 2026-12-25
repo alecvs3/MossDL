@@ -1279,7 +1279,16 @@
     "chartNow": "اکنون",
     "chartPeak": "اوج",
     "chartVsAvg": "نسبت به میانگین",
-    "chartWaiting": "در انتظار داده‌های انتقال…"
+    "chartWaiting": "در انتظار داده‌های انتقال…",
+    "collapseItems": "جمع کردن موارد",
+    "deselectAllItems": "لغو انتخاب همه موارد",
+    "episodesCountBadge": "{{count}} قسمت",
+    "expandItems": "باز کردن موارد",
+    "itemsCountBadge": "{{count}} مورد",
+    "pkgAllItemsCompleted": "همه موارد تکمیل شد",
+    "pkgErrorInItem": "خطا در مورد",
+    "selectAllItems": "انتخاب همه موارد",
+    "tracksCountBadge": "{{count}} قطعه"
   },
   "exploreExt": {
     "pageShow": "نمایش صفحه",

@@ -1176,7 +1176,16 @@
     "chartNow": "현재",
     "chartPeak": "최고",
     "chartVsAvg": "평균 대비",
-    "chartWaiting": "전송 데이터 대기 중…"
+    "chartWaiting": "전송 데이터 대기 중…",
+    "collapseItems": "항목 접기",
+    "deselectAllItems": "모든 항목 선택 해제",
+    "episodesCountBadge": "{{count}}개 에피소드",
+    "expandItems": "항목 펼치기",
+    "itemsCountBadge": "{{count}}개 항목",
+    "pkgAllItemsCompleted": "모든 항목 완료됨",
+    "pkgErrorInItem": "항목 오류",
+    "selectAllItems": "모든 항목 선택",
+    "tracksCountBadge": "{{count}}개 트랙"
   },
   "exploreExt": {
     "pageShow": "페이지 보기",

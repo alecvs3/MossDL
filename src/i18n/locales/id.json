@@ -1279,7 +1279,16 @@
     "chartNow": "Kini",
     "chartPeak": "Puncak",
     "chartVsAvg": "vs rata²",
-    "chartWaiting": "Menunggu data transfer…"
+    "chartWaiting": "Menunggu data transfer…",
+    "collapseItems": "Ciutkan item",
+    "deselectAllItems": "Batalkan pilihan semua item",
+    "episodesCountBadge": "{{count}} Episode",
+    "expandItems": "Luaskan item",
+    "itemsCountBadge": "{{count}} Item",
+    "pkgAllItemsCompleted": "Semua Item Selesai",
+    "pkgErrorInItem": "Kesalahan pada Item",
+    "selectAllItems": "Pilih semua item",
+    "tracksCountBadge": "{{count}} Trek"
   },
   "exploreExt": {
     "pageShow": "Tampilkan halaman",

@@ -1176,7 +1176,16 @@
     "chartNow": "目前",
     "chartPeak": "峰值",
     "chartVsAvg": "較平均",
-    "chartWaiting": "正在等待傳輸資料…"
+    "chartWaiting": "正在等待傳輸資料…",
+    "collapseItems": "摺疊項目",
+    "deselectAllItems": "取消全選項目",
+    "episodesCountBadge": "{{count}} 集",
+    "expandItems": "展開項目",
+    "itemsCountBadge": "{{count}} 項",
+    "pkgAllItemsCompleted": "所有項目已完成",
+    "pkgErrorInItem": "項目發生錯誤",
+    "selectAllItems": "全選項目",
+    "tracksCountBadge": "{{count}} 首"
   },
   "exploreExt": {
     "pageShow": "顯示頁面",

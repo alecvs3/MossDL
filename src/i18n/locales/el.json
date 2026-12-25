@@ -1279,7 +1279,16 @@
     "chartNow": "Τώρα",
     "chartPeak": "Αιχμή",
     "chartVsAvg": "έναντι μ.ό.",
-    "chartWaiting": "Αναμονή για δεδομένα μεταφοράς…"
+    "chartWaiting": "Αναμονή για δεδομένα μεταφοράς…",
+    "collapseItems": "Σύμπτυξη στοιχείων",
+    "deselectAllItems": "Αποεπιλογή όλων των στοιχείων",
+    "episodesCountBadge": "{{count}} επεισόδια",
+    "expandItems": "Ανάπτυξη στοιχείων",
+    "itemsCountBadge": "{{count}} στοιχεία",
+    "pkgAllItemsCompleted": "Όλα τα στοιχεία ολοκληρώθηκαν",
+    "pkgErrorInItem": "Σφάλμα σε στοιχείο",
+    "selectAllItems": "Επιλογή όλων των στοιχείων",
+    "tracksCountBadge": "{{count}} κομμάτια"
   },
   "exploreExt": {
     "pageShow": "Εμφάνιση της σελίδας",

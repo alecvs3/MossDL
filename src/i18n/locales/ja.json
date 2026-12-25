@@ -1176,7 +1176,16 @@
     "chartNow": "現在",
     "chartPeak": "ピーク",
     "chartVsAvg": "平均比",
-    "chartWaiting": "転送データを待機中…"
+    "chartWaiting": "転送データを待機中…",
+    "collapseItems": "項目を折りたたむ",
+    "deselectAllItems": "すべての項目の選択を解除",
+    "episodesCountBadge": "{{count}} エピソード",
+    "expandItems": "項目を展開",
+    "itemsCountBadge": "{{count}} 項目",
+    "pkgAllItemsCompleted": "すべての項目が完了しました",
+    "pkgErrorInItem": "項目でエラー",
+    "selectAllItems": "すべての項目を選択",
+    "tracksCountBadge": "{{count}} トラック"
   },
   "exploreExt": {
     "pageShow": "ページを表示",

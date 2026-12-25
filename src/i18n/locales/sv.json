@@ -1279,7 +1279,16 @@
     "chartNow": "Nu",
     "chartPeak": "Topp",
     "chartVsAvg": "vs snitt",
-    "chartWaiting": "Väntar på överföringsdata…"
+    "chartWaiting": "Väntar på överföringsdata…",
+    "collapseItems": "Fäll ihop objekt",
+    "deselectAllItems": "Avmarkera alla objekt",
+    "episodesCountBadge": "{{count}} avsnitt",
+    "expandItems": "Expandera objekt",
+    "itemsCountBadge": "{{count}} objekt",
+    "pkgAllItemsCompleted": "Alla objekt slutförda",
+    "pkgErrorInItem": "Fel i objekt",
+    "selectAllItems": "Markera alla objekt",
+    "tracksCountBadge": "{{count}} spår"
   },
   "exploreExt": {
     "pageShow": "Visa sidan",
