@@ -5,6 +5,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+import asyncio
 import json
 import shutil
 import threading
@@ -237,11 +238,21 @@ class EngineTests(unittest.TestCase):
             service.close()
 
     def test_cancel_stops_active_task(self):
-        service = EngineService(self.artifacts / "cancel-active")
+        # A folder left from an earlier run would hold this download already, and adding it again retries it.
+        temp = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        service = EngineService(root / "data")
         try:
+            # The control below stands in for a running download, so the scheduler must not start a real one.
+            async def stop_scheduler() -> None:
+                service._pump_task.cancel()
+                await asyncio.gather(service._pump_task, return_exceptions=True)
+
+            asyncio.run_coroutine_threadsafe(stop_scheduler(), service._loop).result(timeout=10)
             task = service.dispatch("add_task", {
                 "url": "https://example.test/slow.bin",
-                "destination": str(self.artifacts / "cancel-active-download"),
+                "destination": str(root / "download"),
             })
             active = service.store.get(task["id"])
             self.assertIsNotNone(active)

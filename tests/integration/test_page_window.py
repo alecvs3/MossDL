@@ -117,6 +117,7 @@ class PageWindowTests(unittest.TestCase):
         for path in ("/form", "/blob"):
             with self.subTest(path):
                 self.show(path)
+                self.quiet()
                 self.press(250, 330)
                 self.assertEqual(self.until(lambda view: view["state"] != pw.OPEN)["reason"], "own_browser_only")
                 self.assertIsNone(self.view["found"])

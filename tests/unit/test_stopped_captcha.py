@@ -142,6 +142,8 @@ class BrowserCancelTests(unittest.TestCase):
         solve = threading.Thread(target=lambda: results.append(daemon.solve_challenge_sync(URL, 30, None, "t1")))
         solve.start()
         self.assertTrue(started.wait(10))
+        # The work can start before the waiting thread has recorded it; the engine covers that with its stopped callback.
+        wait_until(lambda: daemon._jobs.get("t1"), msg="the browser work was never recorded")
         self.assertEqual((daemon.cancel_task("other"), daemon.cancel_task("t1")), (0, 1))
         solve.join(5)
         self.assertTrue(closed.wait(5), "the page was left open")

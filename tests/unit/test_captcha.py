@@ -22,6 +22,7 @@ class OptionalBrowserHealthTests(unittest.TestCase):
         from engine.challenge_routing import Health
 
         with patch("engine.clearcote_manager.get_clearcote_executable", return_value=None), \
+                patch("engine.camoufox_manager.get_camoufox_executable", return_value=None), \
                 patch("os.path.exists", return_value=False), \
                 patch("importlib.util.find_spec", return_value=None):
             result = AutomatedBrowserSolver().health()

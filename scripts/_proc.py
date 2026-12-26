@@ -211,7 +211,10 @@ def python_watchdog_command(unittest_args: list[str], timeout: int) -> list[str]
     """Wrap `unittest` with C-level faulthandler stack dump + exit before timeout."""
     dump_after = max(5, timeout - 2)
     bootstrap = (
-        "import faulthandler, sys, unittest; "
+        "import faulthandler, socket, sys, unittest; "
+        # http.server looks up its own name on every start, which takes seconds on a Mac without reverse DNS.
+        "lookup = socket.getfqdn; "
+        "socket.getfqdn = lambda name='': name if name in ('127.0.0.1', '::1', 'localhost') else lookup(name); "
         "faulthandler.enable(); "
         f"faulthandler.dump_traceback_later({dump_after}, exit=True); "
         "unittest.main(module=None, argv=['unittest', *sys.argv[1:]])"

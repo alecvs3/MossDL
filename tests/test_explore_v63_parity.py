@@ -1,24 +1,34 @@
 """Unit & parity tests for Explore V6.3: manifest isolation, 3-state supervision, F6+S1/S2, and ISAB."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import tempfile
 import unittest
 from pathlib import Path
 
-import numpy as np
-import torch
-
-from benchmark.explore_corpus.v6_isab import ISABSetRanker, export_isab_to_rust_json
-from benchmark.explore_corpus.v6_manifest import (
-    MANIFEST_PATH,
-    compute_3state_supervision,
-    etld_plus_one,
-    partition_entity,
-    verify_manifest,
-)
 from engine.explore_features_v2 import V2_FEATURE_NAMES, extract_v2_features
+
+# Training tools, not in requirements.txt: CI skips this file, a training machine runs it.
+MISSING = [name for name in ("numpy", "torch") if importlib.util.find_spec(name) is None]
+if not MISSING:
+    import numpy as np
+    import torch
+
+    from benchmark.explore_corpus.v6_isab import ISABSetRanker, export_isab_to_rust_json
+    from benchmark.explore_corpus.v6_manifest import (
+        MANIFEST_PATH,
+        compute_3state_supervision,
+        etld_plus_one,
+        partition_entity,
+        verify_manifest,
+    )
+
+
+def setUpModule() -> None:
+    if MISSING:
+        raise unittest.SkipTest(f"needs the Explore training packages: {', '.join(MISSING)}")
 
 
 class TestV63ManifestAndSupervision(unittest.TestCase):
