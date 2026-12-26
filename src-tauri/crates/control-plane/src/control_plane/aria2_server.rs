@@ -391,7 +391,21 @@ fn write_http(stream: &mut TcpStream, status: &str, body: &str, cors: bool) -> s
         body.len()
     );
     stream.write_all(resp.as_bytes())?;
-    stream.flush()
+    stream.flush()?;
+    // Half-close and briefly drain any unread request bytes (e.g. early
+    // 403/404/429 before reading the body) so kernels do not emit TCP RST
+    // and truncate the response before the client finishes reading it.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let deadline = Instant::now() + Duration::from_millis(50);
+    let mut drain = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < 64 * 1024 {
+        match read_before(stream, &mut drain, deadline) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => drained += n,
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
