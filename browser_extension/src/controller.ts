@@ -45,11 +45,15 @@ export class CaptureController {
       const port=this.adapter.connectNative(this.hostName);
       this.port=port;
       this.adapter.addListener(port.onMessage,(message:any)=>this.receive(message));
-      this.adapter.addListener(port.onDisconnect,()=> {
-        const error=this.adapter.runtime?.lastError;
+      this.adapter.addListener(port.onDisconnect,(disconnectedPort?:any)=> {
+        const error=disconnectedPort?.error || port?.error || this.adapter.runtime?.lastError;
         if(this.port!==port) return;
         const raw=error?.message || 'MossDL disconnected. Open the app and try again.';
-        const code=/forbidden/i.test(raw) ? 'host_forbidden' : /not found/i.test(raw) ? 'host_not_found' : 'disconnected';
+        const code=/forbidden/i.test(raw)
+          ? 'host_forbidden'
+          : /not found|no such native application/i.test(raw)
+            ? 'host_not_found'
+            : 'disconnected';
         this.disconnect(raw,code);
       });
       await this.request(frameHello(this.adapter.extensionOrigin(),'',this.sessionRef),'hello_ack');

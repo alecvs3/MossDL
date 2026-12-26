@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from typing import Any
 
+from .tls import default_ssl_context
+
 
 def _validate_endpoint(endpoint: str) -> None:
     if urlsplit(endpoint).scheme not in {"http", "https"}:
@@ -39,6 +41,6 @@ def deliver(sink: dict[str, Any], event: dict[str, Any], timeout: float = 10.0) 
         "created_at": event["created_at"], "payload": event.get("payload", {}),
     }).encode("utf-8")
     request = Request(sink["endpoint"], data=body, headers={"Content-Type": "application/json"}, method="POST")
-    with urlopen(request, timeout=timeout) as response:
+    with urlopen(request, timeout=timeout, context=default_ssl_context()) as response:
         if response.status >= 300:
             raise ValueError(f"notification endpoint returned HTTP {response.status}")

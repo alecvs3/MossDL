@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+import json
 import logging
 from .. import captcha_turn
 from .. import challenge_lifecycle
@@ -119,10 +120,26 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         return [self._account_public(item) for item in self.store.list_accounts(params.get("provider_id"))]
     if method in {"account_create", "account_update"}:
         account = dict(params)
+        verify_live = bool(account.pop("verify", False))
         secret_value = account.pop("secret_value", None)
         if secret_value is not None:
             if not str(secret_value).strip():
                 raise ValueError("secret_value must not be empty")
+            if verify_live and account.get("provider_id"):
+                raw_secret = str(secret_value).strip()
+                auth_secrets: dict[str, Any] = {}
+                if raw_secret.startswith("{") and raw_secret.endswith("}"):
+                    try:
+                        parsed_secret = json.loads(raw_secret)
+                        if isinstance(parsed_secret, dict):
+                            auth_secrets = parsed_secret
+                    except Exception:
+                        auth_secrets = {"api_token": raw_secret}
+                else:
+                    auth_secrets = {"api_token": raw_secret}
+                auth_info = self.plugins.authenticate(account["provider_id"], {"account": account, "secrets": auth_secrets})
+                account["state"] = "verified"
+                account["health"] = {**(account.get("health") or {}), **(auth_info if isinstance(auth_info, dict) else {})}
             account["credential_ref"] = self.secrets.put(str(secret_value), kind=account.get("account_type", "credential"))
         if not account.get("id"):
             account["id"] = str(uuid4())

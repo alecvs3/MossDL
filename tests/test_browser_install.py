@@ -57,8 +57,16 @@ class BrowserInstallTests(unittest.TestCase):
                 self.assertEqual(browser_config["passive_capture"], False)
                 if browser == "firefox":
                     self.assertIn("allowed_extensions", host_manifest)
+                    self.assertEqual(
+                        set(host_manifest),
+                        {"name", "description", "path", "type", "allowed_extensions"},
+                    )
                 else:
                     self.assertIn("allowed_origins", host_manifest)
+                    self.assertEqual(
+                        set(host_manifest),
+                        {"name", "description", "path", "type", "allowed_origins"},
+                    )
 
     def test_engine_cli_and_entrypoint_expose_lifecycle_without_creating_a_browser_queue(self):
         with tempfile.TemporaryDirectory() as raw:

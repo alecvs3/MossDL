@@ -18,6 +18,7 @@ import urllib.request
 from typing import Any, Awaitable, Callable, Iterator
 
 from .telemetry import telemetry_bus
+from .tls import default_ssl_context
 
 # Routes the operating system already carries: the kernel sends the socket the
 # right way, and a proxy would be a second, wrong hop.
@@ -172,15 +173,23 @@ def _resolve(proxy: Any) -> str | None:
 def _socks_handler(proxy: str) -> urllib.request.BaseHandler:
     try:
         import socks  # PySocks
-        from sockshandler import SocksiPyHandler
+        from sockshandler import SocksiPyConnectionS, SocksiPyHandler
     except ImportError as exc:  # pragma: no cover - PySocks is a declared requirement
         raise RouteUnavailable("SOCKS routes need PySocks, which is not installed") from exc
+
+    class _RoutedSocksHandler(SocksiPyHandler):
+        def https_open(self, req):
+            def build(host, port=None, timeout=0, **kwargs):
+                kw = {**self.kw, **kwargs, "context": default_ssl_context()}
+                return SocksiPyConnectionS(*self.args, host=host, port=port, timeout=timeout, **kw)
+            return self.do_open(build, req)
+
     parts = urllib.parse.urlsplit(proxy)
     kind = socks.SOCKS4 if parts.scheme.startswith("socks4") else socks.SOCKS5
     # rdns: the proxy resolves hostnames, so DNS never leaves on the local link.
-    return SocksiPyHandler(kind, parts.hostname, parts.port or 1080, rdns=True,
-                           username=urllib.parse.unquote(parts.username) if parts.username else None,
-                           password=urllib.parse.unquote(parts.password) if parts.password else None)
+    return _RoutedSocksHandler(kind, parts.hostname, parts.port or 1080, rdns=True,
+                               username=urllib.parse.unquote(parts.username) if parts.username else None,
+                               password=urllib.parse.unquote(parts.password) if parts.password else None)
 
 
 def same_site(first: str, second: str) -> bool:
@@ -250,14 +259,23 @@ def opener(*handlers: urllib.request.BaseHandler, proxy: Any = ACTIVE) -> urllib
         route_handlers: tuple[Any, ...] = (*handlers, _CredentialSafeRedirects())
     else:
         route_handlers = handlers
+    has_https_handler = any(
+        isinstance(h, urllib.request.HTTPSHandler)
+        or (isinstance(h, type) and issubclass(h, urllib.request.HTTPSHandler))
+        for h in route_handlers
+    )
     if not url:
         # An empty ProxyHandler also ignores HTTP(S)_PROXY from the environment:
         # the route the user picked is the only route.
-        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), *route_handlers)
+        extra = () if has_https_handler else (urllib.request.HTTPSHandler(context=default_ssl_context()),)
+        built = urllib.request.build_opener(urllib.request.ProxyHandler({}), *extra, *route_handlers)
     elif url.startswith("socks"):
         built = urllib.request.build_opener(urllib.request.ProxyHandler({}), _socks_handler(url), *route_handlers)
     else:
-        built = urllib.request.build_opener(urllib.request.ProxyHandler({"http": url, "https": url}), *route_handlers)
+        extra = () if has_https_handler else (urllib.request.HTTPSHandler(context=default_ssl_context()),)
+        built = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": url, "https": url}), *extra, *route_handlers
+        )
     if not handlers:
         with _opener_lock:
             _opener_cache[url] = built

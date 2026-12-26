@@ -9,6 +9,7 @@ from __future__ import annotations
 import http.cookiejar
 import importlib.util
 import logging
+import re
 import shutil
 import time
 import urllib.parse
@@ -114,6 +115,24 @@ def _fast_media_host_match(url: str) -> bool:
     if is_bandcamp:
         return "/album/" in path or "/track/" in path
     return len(path.strip("/")) > 0
+
+
+# yt-dlp's StripchatIE matches `stripchat.com/<id>` only, rejecting localized
+# subdomains such as `fr.stripchat.com/<id>` or `www.stripchat.com/<id>` (#20).
+_STRIPCHAT_LOCALIZED_RE = re.compile(
+    r"^(https?://)(?:[a-z]{2,3}|www)\.stripchat\.com(/[^/?#]+.*)$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_extractor_url(url: str) -> str:
+    """Normalize localized media URLs whose yt-dlp extractor only matches the apex domain."""
+    if not url:
+        return url
+    match = _STRIPCHAT_LOCALIZED_RE.match(url.strip())
+    if match:
+        return f"{match.group(1)}stripchat.com{match.group(2)}"
+    return url
 
 
 def _ytdlp() -> Any:
@@ -246,6 +265,7 @@ class MediaExtractor:
         """Quick check if yt-dlp has a matching non-generic extractor for the URL."""
         if not self.available or not url:
             return False
+        url = _normalize_extractor_url(url)
         from .shortlinks import is_path_scoped_shortlink
         if is_path_scoped_shortlink(url):
             return False
@@ -317,6 +337,7 @@ class MediaExtractor:
         cookies: dict[str, str] | None = None,
         user_agent: str | None = None,
     ) -> dict[str, Any] | None:
+        url = _normalize_extractor_url(url)
         cache_key = (url, opts.get("mediaPlaylist") == "all", str(opts.get("mediaCookiesBrowser") or ""))
         now = time.monotonic()
         if not extra_opts and not cookies:

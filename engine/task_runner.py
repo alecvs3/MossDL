@@ -150,6 +150,13 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
     if not acc_ref:
         host_lower = (urlsplit(task.source_url).hostname or "").lower()
         prov_cand = "google-drive" if any(h in host_lower for h in ("drive.google.com", "docs.google.com")) else (task.provider or "")
+        if not prov_cand:
+            try:
+                matched_plugin = self.plugins.provider_for(task.source_url)
+                if matched_plugin and matched_plugin not in ("generic", "page", "media", "shortlink"):
+                    prov_cand = matched_plugin
+            except Exception:
+                pass
         if prov_cand:
             matched_acc = self.dispatch("select_account", {"provider_id": prov_cand})
             if matched_acc:

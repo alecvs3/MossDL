@@ -1,22 +1,40 @@
 name: VirusTotal
 
-# Scans a published release's installers/packages on VirusTotal and appends the
-# report links at the end of the GitHub Release notes under `<!-- virustotal -->`
-# (idempotently replaced on re-runs). Called automatically by release.yml after a
-# release is published, or run manually for any tag. Requires VIRUSTOTAL_API_KEY
-# (free tier: 4 requests/minute); without it the workflow exits cleanly.
+# Scans release installers on VirusTotal v3, waits for verdicts, writes the full
+# detection table to the job summary, and appends stable report links to the
+# GitHub Release notes under `<!-- virustotal -->` (idempotently replaced on
+# re-runs). Works on both draft releases (pre-publish review gate called from
+# release.yml) and published releases (manual workflow_dispatch or fallback).
+# Requires VIRUSTOTAL_API_KEY (free tier: 4 requests/minute); without it the
+# workflow exits cleanly.
 on:
   workflow_call:
     inputs:
       tag:
         type: string
         required: true
+      from_artifacts:
+        description: "Download installers from current workflow run artifacts (for pre-publish draft review)"
+        type: boolean
+        default: false
+      fail_on_detection:
+        description: "Fail the job when any vendor flags an installer"
+        type: boolean
+        default: false
+      skip_if_present:
+        description: "Skip scanning if the release notes already contain <!-- virustotal --> links"
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, e.g. v0.4.0"
+        description: "Release tag (draft or published), e.g. v0.5.0"
         type: string
         required: true
+      fail_on_detection:
+        description: "Fail the job when any vendor flags an installer"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -28,7 +46,7 @@ jobs:
     # Shows the latest Windows installer report link under repository Deployments.
     environment:
       name: VirusTotal
-      url: ${{ steps.report.outputs.url }}
+      url: ${{ steps.vt.outputs.url }}
     env:
       VT_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY || secrets.VT_API_KEY }}
       GH_TOKEN: ${{ github.token }}
@@ -38,8 +56,38 @@ jobs:
         if: ${{ env.VT_API_KEY == '' }}
         run: echo "::notice::VIRUSTOTAL_API_KEY is not set; skipping VirusTotal release scan."
 
-      - name: Download release installers
+      - uses: actions/checkout@v4
         if: ${{ env.VT_API_KEY != '' }}
+
+      - name: Check whether release notes already include VirusTotal links
+        id: precheck
+        if: ${{ env.VT_API_KEY != '' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          raw = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/releases?per_page=30"], text=True
+          )
+          releases = json.loads(raw)
+          match = next((r for r in releases if r.get("tag_name") == tag), None)
+          has_vt = bool(match and "<!-- virustotal -->" in (match.get("body") or ""))
+          print(f"has_vt={'true' if has_vt else 'false'}")
+          print(f"release_id={match['id'] if match else ''}")
+          PY
+
+      - name: Download release installers from workflow artifacts (draft review)
+        if: ${{ env.VT_API_KEY != '' && inputs.from_artifacts && !(inputs.skip_if_present && steps.precheck.outputs.has_vt == 'true') }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: vt
+          merge-multiple: true
+
+      - name: Download release installers from GitHub Release
+        if: ${{ env.VT_API_KEY != '' && !inputs.from_artifacts && !(inputs.skip_if_present && steps.precheck.outputs.has_vt == 'true') }}
         run: |
           mkdir -p vt
           gh release download "$TAG" --repo "${{ github.repository }}" --dir vt \
@@ -50,118 +98,68 @@ jobs:
             --pattern '*.deb' \
             --pattern '*.rpm'
 
-      - name: Scan on VirusTotal
+      - name: Scan on VirusTotal and wait for verdicts
         id: vt
-        if: ${{ env.VT_API_KEY != '' }}
-        # Looks up each file by SHA-256 first so already-known files reuse their
-        # existing report and only unknown files are uploaded (using /files/upload_url
-        # when >32 MB). Handles HTTP 409 (already queued) safely. Rate-limited to
-        # 4 requests/minute for the VirusTotal public API.
+        if: ${{ env.VT_API_KEY != '' && !(inputs.skip_if_present && steps.precheck.outputs.has_vt == 'true') }}
         run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import glob, hashlib, json, os, time, urllib.error, urllib.request, uuid
+          set +e
+          extra_args=()
+          if [ "${{ inputs.fail_on_detection }}" = "true" ]; then
+            extra_args+=(--fail-on-detection)
+          fi
+          python3 scripts/virustotal_scan.py \
+            --dir vt \
+            --tag "$TAG" \
+            --wait-seconds 900 \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            --notes-section-out vt-section.md \
+            "${extra_args[@]}"
+          rc=$?
+          echo "scan_rc=$rc" >> "$GITHUB_OUTPUT"
+          exit 0
 
-          # Windows credential files may contain a UTF-8 BOM or trailing newline.
-          KEY = os.environ["VT_API_KEY"].strip().lstrip("\ufeff").strip()
-          if not KEY.isascii() or not KEY or any(c.isspace() for c in KEY):
-              raise SystemExit("VirusTotal API key contains invalid characters")
-          API = "https://www.virustotal.com/api/v3"
-          first_call = True
-
-          def call(url, data=None, headers=None):
-              global first_call
-              if not first_call:
-                  time.sleep(16)  # 4 requests a minute
-              first_call = False
-              req = urllib.request.Request(url, data=data, headers={"x-apikey": KEY, **(headers or {})})
-              try:
-                  with urllib.request.urlopen(req, timeout=600) as r:
-                      return r.status, json.load(r)
-              except urllib.error.HTTPError as e:
-                  return e.code, None
-
-          def upload(path):
-              size = os.path.getsize(path)
-              url = f"{API}/files"
-              if size > 32 << 20:
-                  code, j = call(f"{API}/files/upload_url")
-                  if code != 200 or not j or "data" not in j:
-                      return code, None
-                  url = j["data"]
-              boundary = uuid.uuid4().hex
-              head = (
-                  f'--{boundary}\r\n'
-                  f'Content-Disposition: form-data; name="file"; filename="{os.path.basename(path)}"\r\n'
-                  f'Content-Type: application/octet-stream\r\n\r\n'
-              ).encode("utf-8")
-              with open(path, "rb") as fh:
-                  payload = fh.read()
-              body = head + payload + f"\r\n--{boundary}--\r\n".encode("utf-8")
-              return call(url, body, {"Content-Type": f"multipart/form-data; boundary={boundary}"})
-
-          links = []
-          failures = []
-          for path in sorted(glob.glob("vt/*")):
-              if not os.path.isfile(path):
-                  continue
-              with open(path, "rb") as fh:
-                  sha = hashlib.sha256(fh.read()).hexdigest()
-              code, _ = call(f"{API}/files/{sha}")
-              if code == 200:
-                  links.append(f"{path}=https://www.virustotal.com/gui/file/{sha}/detection")
-                  continue
-              if code != 404:
-                  failures.append(f"{path}: VirusTotal lookup answered {code}")
-                  continue
-              code, j = upload(path)
-              if code == 200 and j and "data" in j and "id" in j["data"]:
-                  links.append(f"{path}=https://www.virustotal.com/gui/file-analysis/{j['data']['id']}/detection")
-              elif code == 409:
-                  links.append(f"{path}=https://www.virustotal.com/gui/file/{sha}/detection")
-              else:
-                  failures.append(f"{path}: VirusTotal upload answered {code}")
-          if failures:
-              raise SystemExit("\n".join(failures))
-          print("analysis=" + ",".join(links))
-          PY
-
-      - name: Select Windows installer report for Deployments link
-        id: report
+      - name: Append VirusTotal links to release notes (draft or published)
         if: ${{ env.VT_API_KEY != '' && steps.vt.outputs.analysis != '' }}
         env:
-          ANALYSIS: ${{ steps.vt.outputs.analysis }}
+          RELEASE_ID: ${{ steps.precheck.outputs.release_id }}
         run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import os
-          items = dict(i.split("=", 1) for i in os.environ["ANALYSIS"].split(",") if "=" in i)
-          pick = (
-              next((u for p, u in sorted(items.items()) if p.endswith("-setup.exe")), None)
-              or next((u for p, u in sorted(items.items()) if p.endswith(".exe")), None)
-              or next((u for p, u in sorted(items.items()) if p.endswith(".msi")), None)
-              or next(iter(items.values()))
-          )
-          print(f"url={pick}")
-          PY
-
-      - name: Append VirusTotal links to release notes
-        if: ${{ env.VT_API_KEY != '' && steps.vt.outputs.analysis != '' }}
-        env:
-          ANALYSIS: ${{ steps.vt.outputs.analysis }}
-        run: |
-          gh release view "$TAG" --repo "${{ github.repository }}" --json body --jq .body > body.md
           python3 - <<'PY'
-          import os
-          with open("body.md", encoding="utf-8") as fh:
-              body = fh.read()
+          import json, os, subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          release_id = os.environ.get("RELEASE_ID", "").strip()
+          if not release_id:
+              raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/releases?per_page=30"], text=True
+              )
+              match = next((r for r in json.loads(raw) if r.get("tag_name") == tag), None)
+              if not match:
+                  raise SystemExit(f"Release not found for tag {tag}")
+              release_id = str(match["id"])
+              body = match.get("body") or ""
+          else:
+              rel = json.loads(
+                  subprocess.check_output(["gh", "api", f"repos/{repo}/releases/{release_id}"], text=True)
+              )
+              body = rel.get("body") or ""
+
           body = body.split("<!-- virustotal -->")[0].rstrip()
-          rows = []
-          for item in sorted(os.environ["ANALYSIS"].split(",")):
-              if "=" not in item:
-                  continue
-              path, url = item.split("=", 1)
-              rows.append(f"- [`{os.path.basename(path)}`]({url})")
-          section = "<!-- virustotal -->\n\n**VirusTotal scans**\n\n" + "\n".join(rows) + "\n"
-          with open("notes.md", "w", encoding="utf-8") as fh:
-              fh.write((body + "\n\n" if body else "") + section)
+          with open("vt-section.md", encoding="utf-8") as fh:
+              section = fh.read()
+          new_body = (body + "\n\n" if body else "") + section
+          payload = json.dumps({"body": new_body})
+          subprocess.run(
+              ["gh", "api", "-X", "PATCH", f"repos/{repo}/releases/{release_id}", "--input", "-"],
+              input=payload,
+              text=True,
+              check=True,
+          )
           PY
-          gh release edit "$TAG" --repo "${{ github.repository }}" --notes-file notes.md
+
+      - name: Enforce VirusTotal pre-release gate
+        if: ${{ env.VT_API_KEY != '' && steps.vt.outputs.scan_rc != '' && steps.vt.outputs.scan_rc != '0' }}
+        run: |
+          echo "::error::VirusTotal scan exited with status ${{ steps.vt.outputs.scan_rc }} (flagged=${{ steps.vt.outputs.flagged_count }}). Review the job summary above before publishing the release."
+          exit "${{ steps.vt.outputs.scan_rc }}"

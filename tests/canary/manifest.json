@@ -1294,6 +1294,19 @@
       "notes": "yt-dlp WhypIE official example track (verified live RESUME_PROOF)"
     },
     {
+      "plugin_id": "webshare",
+      "bucket": "keep_alive",
+      "live_status": "active",
+      "operation": "resolve",
+      "url": "https://webshare.cz/#/file/k7VxLM4zK5/vostrej-kralik-jpg",
+      "supports_ranges": true,
+      "demoted_to_media": false,
+      "hosts": [
+        "webshare.cz"
+      ],
+      "notes": "Webshare.cz XML API (anonymous free link or VIP account)"
+    },
+    {
       "plugin_id": "wordpress_media",
       "bucket": "permanent_public",
       "live_status": "active",

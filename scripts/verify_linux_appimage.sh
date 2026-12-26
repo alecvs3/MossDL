@@ -23,6 +23,8 @@ for launcher in AppRun AppRun.wrapped usr/bin/MossDL; do
     fi
 done
 
+"$python_bin" "$script_dir/finalize_appimage.py" --verify "$image" --appdir "$work/AppDir"
+
 # Retain loopback for desktop IPC but isolate the process from external networking.
 # The positional arguments belong to the shell inside the namespace.
 # shellcheck disable=SC2016

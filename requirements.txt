@@ -1,4 +1,5 @@
 PyCryptodome>=3.20
+certifi>=2024.8.30  # Bundled Mozilla CA roots for frozen macOS/Linux TLS verification
 keyring>=25.0
 httpx[socks]>=0.27
 PySocks>=1.7  # SOCKS routes for urllib callers (engine/route_http.py)

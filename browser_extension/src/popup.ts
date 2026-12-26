@@ -21,7 +21,7 @@ export function friendlyConnectionError(rawError?:string,code?:string):string {
   if(code==='host_forbidden' || /forbidden/i.test(raw)) {
     return 'Browser bridge needs repair: open MossDL (v0.3.2+) or Settings → Repair browser connection.';
   }
-  if(code==='host_not_found' || /not found/i.test(raw)) {
+  if(code==='host_not_found' || /not found|no such native application/i.test(raw)) {
     return 'MossDL bridge is not registered yet. Open MossDL to connect automatically.';
   }
   if(code==='engine_offline' || /not running/i.test(raw)) {
@@ -63,7 +63,7 @@ function connection(state:string,lastError?:string,lastErrorCode?:string):void {
   } else if(state==='reconnecting') {
     bridgeStat.textContent='Connecting…';
   } else {
-    const code=lastErrorCode || (/forbidden/i.test(String(lastError)) ? 'host_forbidden' : /not found/i.test(String(lastError)) ? 'host_not_found' : '');
+    const code=lastErrorCode || (/forbidden/i.test(String(lastError)) ? 'host_forbidden' : /not found|no such native application/i.test(String(lastError)) ? 'host_not_found' : '');
     bridgeStat.textContent=code==='host_forbidden' ? 'Bridge needs repair' : code==='host_not_found' ? 'Not registered' : 'Open MossDL to connect';
     openBtn.textContent=lastError ? 'Reconnect' : 'Connect to MossDL';
     if(lastError) showNotice(friendlyConnectionError(lastError,lastErrorCode));

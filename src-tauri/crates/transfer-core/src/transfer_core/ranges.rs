@@ -4,7 +4,7 @@ use super::{
     pace::{self, Meter, Track},
     planner::{self, Mode},
     range_budget,
-    range_policy::{decision, Policy, TICK},
+    range_policy::{decision, Policy, TICK, TICK_JITTER},
     refusals::{explicit_wait, host_limit_signal, retry_after_refusal, Allowance},
     scheduler::RangeScheduler,
     session::TransferControl,
@@ -247,7 +247,8 @@ impl Run<'_> {
                     .count();
                 if adaptive
                     && active.len() - retiring > width
-                    && (target_observed_at.elapsed() >= TICK || refusal.is_some())
+                    && (target_observed_at.elapsed() >= TICK.saturating_sub(TICK_JITTER)
+                        || refusal.is_some())
                 {
                     for worker in active
                         .values()

@@ -39,8 +39,20 @@ PROBE_MANIFEST = {
     "match": {"schemes": ["https"]}, "capabilities": {"http": True}, "limits": {"max_concurrent_items": 1},
     "hooks": {"health": "health"},
 }
-PROBE_HOOK = '''import importlib.util, os, sys
+PROBE_HOOK = '''import importlib.util, os, ssl, sys
 def health(params):
+    import certifi
+    from engine.tls import ca_bundle_path, default_ssl_context
+    ca_path = ca_bundle_path()
+    ctx = default_ssl_context()
+    ca_count = int(ctx.cert_store_stats().get("x509_ca", 0))
+    tls_info = {
+        "ssl_cert_file": os.environ.get("SSL_CERT_FILE"),
+        "certifi_where": certifi.where(),
+        "ca_bundle_path": ca_path,
+        "ca_exists": bool(ca_path and os.path.isfile(ca_path)),
+        "x509_ca_count": ca_count,
+    }
     failures = []
     for index, path in enumerate(params["hook_files"]):
         folder = os.path.dirname(path)
@@ -53,7 +65,7 @@ def health(params):
             failures.append({"hook": path, "error": f"{type(exc).__name__}: {exc}"})
         finally:
             sys.path.remove(folder)
-    return {"checked": len(params["hook_files"]), "failures": failures}
+    return {"checked": len(params["hook_files"]), "failures": failures, "tls": tls_info}
 '''
 
 
@@ -204,7 +216,13 @@ def verify_hook_imports(engine_cmd: list[str], plugins: Path, env: dict[str, str
         worker.close()
     if report["checked"] != len(hooks) or report["failures"]:
         raise RuntimeError(f"Shipped provider hooks failed to import: {json.dumps(report['failures'], indent=2)}")
-    print(f"All {len(hooks)} shipped provider hooks import inside the packaged engine")
+    tls_info = report.get("tls") or {}
+    if not tls_info.get("ca_exists") or int(tls_info.get("x509_ca_count") or 0) < 50:
+        raise RuntimeError(f"Packaged engine TLS CA store check failed: {json.dumps(tls_info, indent=2)}")
+    print(
+        f"All {len(hooks)} shipped provider hooks import inside the packaged engine "
+        f"(TLS CA bundle verified: {tls_info['x509_ca_count']} roots)"
+    )
 
 
 def verify_transfer(engine: LineRpc, url: str, digest: str, destination: Path) -> None:

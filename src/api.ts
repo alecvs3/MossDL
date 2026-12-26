@@ -1575,6 +1575,7 @@ export async function createAccount(params: {
   account_type?: string;
   secret_value: string;
   quota_bytes?: number;
+  verify?: boolean;
 }): Promise<ProviderAccount> {
   return engine<ProviderAccount>("account_create", params);
 }

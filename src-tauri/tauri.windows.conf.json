@@ -1,0 +1,25 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MossDL",
+        "decorations": false,
+        "resizable": true,
+        "visible": false,
+        "focus": true,
+        "width": 1180,
+        "height": 780,
+        "minWidth": 720,
+        "minHeight": 600,
+        "transparent": true,
+        "windowEffects": {
+          "effects": [
+            "mica"
+          ],
+          "state": "active"
+        }
+      }
+    ]
+  }
+}

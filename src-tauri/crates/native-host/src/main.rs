@@ -107,6 +107,33 @@ fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> io::Result<()> {
     writer.flush()
 }
 
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn pick_unix_data_dir(xdg_data_home: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    };
+    if let Some(dir) = xdg_data_home.filter(|p| !p.as_os_str().is_empty()) {
+        push_unique(dir.join("ai.transfer.manager"));
+    }
+    if let Some(h) = home.filter(|p| !p.as_os_str().is_empty()) {
+        push_unique(h.join(".local").join("share").join("ai.transfer.manager"));
+        push_unique(h.join(".config").join("ai.transfer.manager"));
+    }
+    if let Some(active) = candidates
+        .iter()
+        .find(|dir| dir.join(BRIDGE_INFO_FILENAME).is_file())
+    {
+        return Some(active.clone());
+    }
+    if let Some(existing) = candidates.iter().find(|dir| dir.exists()) {
+        return Some(existing.clone());
+    }
+    candidates.into_iter().next()
+}
+
 fn resolve_data_dir(args: &[String]) -> PathBuf {
     for pair in args.windows(2) {
         if pair[0] == "--data-dir" && !pair[1].is_empty() {
@@ -136,27 +163,12 @@ fn resolve_data_dir(args: &[String]) -> PathBuf {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let home = env::var("HOME").ok().map(PathBuf::from);
-        let xdg = env::var("XDG_DATA_HOME")
-            .ok()
+        let home = env::var_os("HOME").map(PathBuf::from);
+        let xdg = env::var_os("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
-        if let Some(dir) = xdg {
-            let candidate = dir.join("ai.transfer.manager");
-            if candidate.exists() {
-                return candidate;
-            }
-            if let Some(ref h) = home {
-                let legacy = h.join(".config").join("ai.transfer.manager");
-                if legacy.exists() {
-                    return legacy;
-                }
-            }
-            return candidate;
-        }
-        if let Some(h) = home {
-            return h.join(".config").join("ai.transfer.manager");
+            .map(PathBuf::from);
+        if let Some(dir) = pick_unix_data_dir(xdg.as_deref(), home.as_deref()) {
+            return dir;
         }
     }
     env::current_dir()
@@ -468,5 +480,24 @@ mod tests {
         assert_eq!(parsed["error"]["code"], "engine_offline");
         assert_eq!(parsed["error"]["message"], "MossDL is not running");
         assert_eq!(parsed["request_id"], "req-42");
+    }
+
+    #[test]
+    fn pick_unix_data_dir_finds_active_bridge_when_xdg_is_overridden() {
+        let root = env::temp_dir().join(format!(
+            "mossdl-native-host-unix-dir-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let sandbox_xdg = root.join("snap-firefox-xdg");
+        let home = root.join("home");
+        let real_data = home.join(".local").join("share").join("ai.transfer.manager");
+        fs::create_dir_all(&sandbox_xdg).unwrap();
+        fs::create_dir_all(&real_data).unwrap();
+        fs::write(real_data.join(BRIDGE_INFO_FILENAME), b"{}").unwrap();
+
+        let chosen = pick_unix_data_dir(Some(&sandbox_xdg), Some(&home)).unwrap();
+        assert_eq!(chosen, real_data);
+        let _ = fs::remove_dir_all(&root);
     }
 }

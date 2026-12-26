@@ -183,7 +183,6 @@ def _host_manifest(browser: str, config: dict[str, Any], host_path: Path) -> dic
         "description": "MossDL browser capture native host",
         "path": str(host_path),
         "type": "stdio",
-        "x-transfer-protocol-version": str(config["protocol_version"]),
     }
     if browser == "firefox":
         result["allowed_extensions"] = [extension_id]
@@ -365,6 +364,10 @@ def _posix_native_host_dirs(browser: str) -> list[Path]:
         }
         return mapping.get(browser, [])
     xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+    firefox_dirs = [home / ".mozilla" / "native-messaging-hosts"]
+    xdg_mozilla = xdg_config / "mozilla"
+    if xdg_mozilla.exists():
+        firefox_dirs.append(xdg_mozilla / "native-messaging-hosts")
     mapping = {
         "chrome": [
             xdg_config / "google-chrome" / "NativeMessagingHosts",
@@ -373,7 +376,7 @@ def _posix_native_host_dirs(browser: str) -> list[Path]:
             xdg_config / "vivaldi" / "NativeMessagingHosts",
         ],
         "edge": [xdg_config / "microsoft-edge" / "NativeMessagingHosts"],
-        "firefox": [home / ".mozilla" / "native-messaging-hosts"],
+        "firefox": firefox_dirs,
     }
     return mapping.get(browser, [])
 

@@ -1294,6 +1294,18 @@ fn set_window_material(window: tauri::WebviewWindow, material: String) -> Result
     apply_window_material(&window, &material)
 }
 
+#[cfg(not(target_os = "windows"))]
+fn apply_opaque_window_background(window: &tauri::WebviewWindow, dark: bool) {
+    // Keep Linux WebKitGTK and macOS WKWebView strictly opaque so disabling the
+    // DMABUF renderer on Wayland/Plasma never collapses the root surface to black (#23).
+    let color = if dark {
+        tauri::window::Color(13, 13, 20, 255)
+    } else {
+        tauri::window::Color(244, 247, 251, 255)
+    };
+    let _ = window.set_background_color(Some(color));
+}
+
 #[tauri::command]
 fn set_window_theme_dark(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
     WINDOW_DARK_MODE.store(dark, Ordering::Release);
@@ -1301,6 +1313,8 @@ fn set_window_theme_dark(window: tauri::WebviewWindow, dark: bool) -> Result<(),
     if let Some(hwnd) = win_dwm::window_hwnd(&window) {
         win_dwm::set_immersive_dark_mode(hwnd, dark);
     }
+    #[cfg(not(target_os = "windows"))]
+    apply_opaque_window_background(&window, dark);
     Ok(())
 }
 
@@ -1891,7 +1905,7 @@ pub fn run() {
                     .center()
                     .visible(false)
                     .focused(true);
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "windows")]
                 let builder = builder.transparent(true);
                 builder
                     .build()
@@ -1965,6 +1979,8 @@ pub fn run() {
             window.set_title("MossDL").map_err(|e| format!("could not set main window title: {e}"))?;
             // Match persisted material preference immediately on boot to prevent a mica->acrylic flash.
             let _ = apply_window_material(&window, if initial_acrylic { "acrylic" } else { "mica" });
+            #[cfg(not(target_os = "windows"))]
+            apply_opaque_window_background(&window, initial_dark);
             if let Ok(raw_url) = std::env::var("TRANSFER_DEV_URL") {
                 let parsed = Url::parse(&raw_url)
                     .map_err(|_| "TRANSFER_DEV_URL is malformed".to_string())?;

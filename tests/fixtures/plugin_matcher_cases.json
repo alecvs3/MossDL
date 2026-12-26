@@ -9486,5 +9486,17 @@
   {
     "url": "https://hil.to/abc123def456.html",
     "python": "turbobit"
+  },
+  {
+    "url": "https://webshare.cz/#/file/abc123def4/sample-archive-zip",
+    "python": "webshare"
+  },
+  {
+    "url": "https://webshare.cz/#/folder/fld1234567/my-folder",
+    "python": "webshare"
+  },
+  {
+    "url": "https://en.webshare.cz/file/abc123def4/sample-archive-zip",
+    "python": "webshare"
   }
 ]

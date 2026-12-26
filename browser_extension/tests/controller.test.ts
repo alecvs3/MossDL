@@ -88,6 +88,14 @@ test('session sharing waits for readiness and acknowledgement and returns backen
 test('disconnect rejects pending work',async()=> {
   const f=fixture({autoHello:false});const connecting=f.controller.connect();f.disconnect.emit();await assert.rejects(connecting,/disconnected/);
 });
+test('firefox port.error on disconnect surfaces No such native application as host_not_found',async()=> {
+  const f=fixture({autoHello:false});
+  const connecting=f.controller.connect();
+  f.disconnect.emit({error:new Error('No such native application ai.transfer.manager.browser')});
+  await assert.rejects(connecting,/No such native application/);
+  assert.equal(f.controller.lastErrorCode,'host_not_found');
+  assert.match(friendlyConnectionError(f.controller.lastError,f.controller.lastErrorCode),/not registered yet/);
+});
 test('download capture is opt-in',async()=> {
   const f=fixture();installBackgroundCapture(f.controller);await tick();f.api.downloads.onCreated.emit({id:1,url:'https://example.com/a.zip'});await tick();
   assert.equal(f.frames.filter(x=>x.type==='candidate_batch').length,0);assert.deepEqual(f.order,[]);

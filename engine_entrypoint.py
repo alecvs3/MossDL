@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from engine.plugin_worker import FROZEN_WORKER_FLAG
+from engine.tls import ensure_ssl_env
 
 
 def run_provider_worker(argv: list[str]) -> int | None:
@@ -21,6 +22,7 @@ def run_provider_worker(argv: list[str]) -> int | None:
 
 
 def main() -> None:
+    ensure_ssl_env()
     worker_exit = run_provider_worker(sys.argv)
     if worker_exit is not None:
         raise SystemExit(worker_exit)

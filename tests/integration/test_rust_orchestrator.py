@@ -30,6 +30,8 @@ class Origin(ThreadingHTTPServer):
         self.peak = 0
         self.requests = 0
         self.overload = False
+        self.normal_rate = 8.0
+        self.overload_rate = 1.5
         self.shared_rate = None
         self.next_send = 0.0
 
@@ -53,7 +55,9 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             for offset in range(first, last + 1, 64 * 1024):
                 with origin.lock:
-                    rate = 1.5 if origin.overload and origin.active >= 3 else 8.0
+                    rate = (origin.overload_rate
+                            if origin.overload and origin.active >= 3
+                            else origin.normal_rate)
                     delay = (64 * 1024) / (rate * MIB)
                     if origin.shared_rate:
                         now = monotonic()
@@ -96,16 +100,40 @@ class RustOrchestratorTests(unittest.TestCase):
 
     def test_adaptive_reassigns_ranges_when_four_connections_slow_the_origin(self):
         self.server.overload = True
+        # Give each post-retirement range ample runway under CI scheduling jitter
+        # while keeping the same 2.5x overload penalty (12 MiB/s vs 4.8 MiB/s).
+        self.server.normal_rate = 6.0
+        self.server.overload_rate = 1.2
+        prior_ids = {
+            row.get("transfer_id")
+            for row in self._range_events()
+            if row.get("event") == "range_plan_finished"
+        }
         with TemporaryDirectory() as root:
             self.transfer(root, "overload.bin")
-        events = [json.loads(line) for line in session().stderr_tail().splitlines()
-                  if line.startswith('{"details":')]
+        transfer_id = self._wait_for_finished_transfer_id(prior_ids)
+        events = [row for row in self._range_events() if row.get("transfer_id") == transfer_id]
         reasons = [row["details"]["reason"] for row in events
                    if row["event"] == "range_probe_decision"]
         self.assertIn("upshift_trial", reasons)
         self.assertIn("downshift_trial", reasons)
         self.assertIn("downshift_improved_goodput", reasons)
         self.assertEqual(self.server.peak, 4)
+
+    @staticmethod
+    def _range_events():
+        return [json.loads(line) for line in session().stderr_tail().splitlines()
+                if line.startswith('{"details":')]
+
+    def _wait_for_finished_transfer_id(self, prior_ids, timeout=2.0):
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            for row in reversed(self._range_events()):
+                tid = row.get("transfer_id")
+                if row.get("event") == "range_plan_finished" and tid and tid not in prior_ids:
+                    return tid
+            sleep(0.01)
+        self.fail("range_plan_finished event did not arrive on transfer-core stderr")
 
     def test_two_files_share_the_same_origin_cap_and_both_complete(self):
         with TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=2) as pool:

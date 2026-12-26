@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import route_http
+from .tls import default_ssl_context
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ class FlareSolverrClient:
             try:
                 url = f"{self.endpoint}/health"
                 req = urllib.request.Request(url, headers={"User-Agent": "TransferManager/1.0"})
-                with urllib.request.urlopen(req, timeout=2.0) as resp:
+                with urllib.request.urlopen(req, timeout=2.0, context=default_ssl_context()) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except Exception:
                 return None
@@ -178,7 +179,7 @@ class FlareSolverrClient:
                 headers={"Content-Type": "application/json", "User-Agent": "TransferManager/1.0"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=default_ssl_context()) as resp:
                 return json.loads(resp.read().decode("utf-8"))
 
         try:

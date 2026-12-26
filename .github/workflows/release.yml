@@ -240,7 +240,7 @@ jobs:
           "dir=dist/release/$version" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
 
-      # Stage 1 SignPath signing (.signpath/binaries.xml): sign MossDL's own four
+      # Stage 1 SignPath signing (.signpath/binaries.xml): sign MossDL's own five
       # Windows executables before re-bundling the NSIS/MSI installers so that every
       # installed MossDL binary carries a verified Authenticode signature.
       - name: Stage binaries for SignPath
@@ -253,7 +253,8 @@ jobs:
             src-tauri/target/release/MossDL.exe, `
             src-tauri/resources/transfer-core/transfer-core.exe, `
             src-tauri/resources/archive-worker/archive-worker.exe, `
-            src-tauri/resources/native-host/mossdl-native-host.exe `
+            src-tauri/resources/native-host/mossdl-native-host.exe, `
+            src-tauri/resources/transfer-engine/transfer-engine.exe `
             unsigned-binaries/
 
       - name: Upload unsigned binaries
@@ -291,11 +292,13 @@ jobs:
           Copy-Item signed-binaries/transfer-core.exe src-tauri/resources/transfer-core/transfer-core.exe -Force
           Copy-Item signed-binaries/archive-worker.exe src-tauri/resources/archive-worker/archive-worker.exe -Force
           Copy-Item signed-binaries/mossdl-native-host.exe src-tauri/resources/native-host/mossdl-native-host.exe -Force
+          Copy-Item signed-binaries/transfer-engine.exe src-tauri/resources/transfer-engine/transfer-engine.exe -Force
           foreach ($f in @(
             "src-tauri/target/release/MossDL.exe",
             "src-tauri/resources/transfer-core/transfer-core.exe",
             "src-tauri/resources/archive-worker/archive-worker.exe",
-            "src-tauri/resources/native-host/mossdl-native-host.exe"
+            "src-tauri/resources/native-host/mossdl-native-host.exe",
+            "src-tauri/resources/transfer-engine/transfer-engine.exe"
           )) {
             $s = Get-AuthenticodeSignature $f
             Write-Host ("{0}: {1} ({2})" -f $f, $s.Status, $s.SignerCertificate.Subject)
@@ -413,7 +416,7 @@ jobs:
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev patchelf libgtk-3-dev libssl-dev build-essential rpm libfuse2 \
-            squashfs-tools xvfb xdotool dbus-x11 iproute2 libarchive-tools
+            squashfs-tools xvfb xdotool dbus-x11 iproute2 libarchive-tools zsync
 
       - uses: actions/setup-node@v4
         with:
@@ -449,11 +452,23 @@ jobs:
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
 
+      - name: Embed AppImage update metadata and generate .zsync
+        run: |
+          appimagetool_bin=$(find "$HOME/.cache/tauri" -maxdepth 2 -type f -name 'appimagetool*' -print -quit 2>/dev/null || true)
+          if [ -z "$appimagetool_bin" ]; then
+            appimagetool_bin="/tmp/appimagetool-x86_64.AppImage"
+            curl -fsSL -o "$appimagetool_bin" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+            chmod +x "$appimagetool_bin"
+          fi
+          for image in src-tauri/target/release/bundle/appimage/MossDL_*.AppImage; do
+            python scripts/finalize_appimage.py "$image" --version "${{ needs.preflight.outputs.version }}" --appimagetool "$appimagetool_bin"
+          done
+
       - name: Collect Linux artifacts
         run: |
           mkdir -p upload-linux
-          find src-tauri/target/release/bundle -type f \( -name "MossDL_*.AppImage" -o -name "MossDL_*.AppImage.sig" -o -name "MossDL_*.deb" -o -name "MossDL-*.rpm" \) -exec cp {} upload-linux/ \;
-          for extension in AppImage deb rpm; do
+          find src-tauri/target/release/bundle -type f \( -name "MossDL_*.AppImage" -o -name "MossDL_*.AppImage.sig" -o -name "MossDL_*.AppImage.zsync" -o -name "MossDL_*.deb" -o -name "MossDL-*.rpm" \) -exec cp {} upload-linux/ \;
+          for extension in AppImage AppImage.zsync deb rpm; do
             if ! compgen -G "upload-linux/*.$extension" > /dev/null; then
               echo "::error::Missing Linux $extension installer"
               exit 1
@@ -590,8 +605,15 @@ jobs:
     if: github.event_name != 'release' && !inputs.publish_extensions_only && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          echo "tag=${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.preflight.outputs.version) }}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v4
         with:
@@ -610,11 +632,26 @@ jobs:
         with:
           draft: true
           name: MossDL ${{ needs.preflight.outputs.version }}
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.preflight.outputs.version) }}
+          tag_name: ${{ steps.meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: artifacts/*
           body_path: ${{ needs.preflight.outputs.notes_path }}
           generate_release_notes: ${{ needs.preflight.outputs.notes_path == '' }}
+
+  virustotal-draft:
+    # Pre-release gate: scans draft release installers right after `publish`
+    # creates the draft, BEFORE the release is published. Logs the full vendor
+    # verdict table in the job summary, attaches VT links to the draft release
+    # notes, and fails if any vendor flags an installer so false positives can
+    # be reviewed and cleared before publishing.
+    needs: [preflight, publish]
+    if: github.event_name != 'release' && !inputs.publish_extensions_only && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
+    uses: ./.github/workflows/virustotal.yml
+    with:
+      tag: ${{ needs.publish.outputs.tag }}
+      from_artifacts: true
+      fail_on_detection: true
+    secrets: inherit
 
   winget:
     if: github.event_name == 'release' && !github.event.release.prerelease
@@ -663,12 +700,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "wingetcreate update failed" }
 
   virustotal:
-    # Scans published release installers on VirusTotal and appends report links
-    # to the GitHub Release notes (skips cleanly when VIRUSTOTAL_API_KEY is unset).
+    # Post-publish fallback: skips when `virustotal-draft` already scanned and
+    # attached VirusTotal links to the draft release before publication.
     if: github.event_name == 'release'
     uses: ./.github/workflows/virustotal.yml
     with:
       tag: ${{ github.event.release.tag_name }}
+      skip_if_present: true
     secrets: inherit
 
   publish-extensions:
@@ -775,8 +813,9 @@ jobs:
 
       - name: Deploy website to Cloudflare Pages
         if: steps.cf.outputs.enabled == 'true'
+        working-directory: website
         run: |
-          npx --prefix website wrangler pages deploy website/dist --project-name mossdl-website --branch main --commit-hash "${{ github.sha }}"
+          npx wrangler pages deploy dist --project-name mossdl-website --branch main --commit-hash "${{ github.sha }}"
 
       - name: Ping IndexNow for updated release pages
         if: steps.cf.outputs.enabled == 'true'

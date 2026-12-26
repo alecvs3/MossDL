@@ -103,6 +103,7 @@ export function SettingsPage({
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [newAccProvider, setNewAccProvider] = useState("google-drive");
   const [newAccLabel, setNewAccLabel] = useState("");
+  const [newAccUsername, setNewAccUsername] = useState("");
   const [newAccSecret, setNewAccSecret] = useState("");
   const [newAccType, setNewAccType] = useState<string>("oauth");
   const [googleAuthUrl, setGoogleAuthUrl] = useState<string | null>(null);
@@ -178,7 +179,7 @@ export function SettingsPage({
       if (target.openAdd) setShowAddAccount(true);
       const supported = new Set([
         "google-drive", "mega", "real-debrid", "alldebrid", "premiumize",
-        "torbox", "mega-debrid", "1fichier", "rapidgator", "mediafire", "generic",
+        "torbox", "mega-debrid", "1fichier", "rapidgator", "mediafire", "webshare", "generic",
       ]);
       if (target.provider && supported.has(target.provider)) {
         setNewAccProvider(target.provider);
@@ -194,23 +195,30 @@ export function SettingsPage({
 
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAccLabel.trim() || !newAccSecret.trim()) return;
+    const isWebshare = newAccProvider === "webshare";
+    if (!newAccLabel.trim() || !newAccSecret.trim() || (isWebshare && !newAccUsername.trim())) return;
     setAccountError(null);
     setAccountSuccess(null);
     try {
       const inferredType =
         newAccProvider === "google-drive"
           ? (newAccSecret.includes("=") ? "cookie" : newAccType)
-          : ["real-debrid", "alldebrid", "premiumize", "torbox", "mega-debrid", "1fichier"].includes(newAccProvider)
-            ? "api_key"
-            : newAccProvider === "mega"
-              ? "session"
-              : "cookie";
+          : isWebshare
+            ? "credentials"
+            : ["real-debrid", "alldebrid", "premiumize", "torbox", "mega-debrid", "1fichier"].includes(newAccProvider)
+              ? "api_key"
+              : newAccProvider === "mega"
+                ? "session"
+                : "cookie";
+      const secretPayload = isWebshare
+        ? JSON.stringify({ username: newAccUsername.trim(), password: newAccSecret })
+        : newAccSecret.trim();
       const created = await createAccount({
         provider_id: newAccProvider,
         label: newAccLabel.trim(),
         account_type: inferredType,
-        secret_value: newAccSecret.trim(),
+        secret_value: secretPayload,
+        verify: isWebshare,
       });
       const state = created.state || "unverified";
       const label = newAccLabel.trim();
@@ -220,6 +228,7 @@ export function SettingsPage({
           : `Saved '${label}' (unverified — credentials are stored locally and not yet validated against ${newAccProvider}).`
       );
       setNewAccLabel("");
+      setNewAccUsername("");
       setNewAccSecret("");
       setShowAddAccount(false);
       void refreshAccounts();
@@ -1649,6 +1658,7 @@ export function SettingsPage({
                       <option value="1fichier">1Fichier</option>
                       <option value="rapidgator">Rapidgator</option>
                       <option value="mediafire">MediaFire</option>
+                      <option value="webshare">Webshare.cz</option>
                       <option value="generic">{t("settingsExt.providerGeneric")}</option>
                     </select>
                   </div>
@@ -1697,9 +1707,31 @@ export function SettingsPage({
                   </div>
                 )}
 
+                {newAccProvider === "webshare" && (
+                  <div>
+                    <label className="text-[10px] text-[var(--ink-50)] block mb-1">
+                      Webshare.cz Username or Email
+                    </label>
+                    <input
+                      type="text"
+                      value={newAccUsername}
+                      onChange={(e) => setNewAccUsername(e.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="username or email"
+                      className="win-input w-full text-xs"
+                      required
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label className="text-[10px] text-[var(--ink-50)] block mb-1">
-                    {newAccProvider === "google-drive" ? t("settingsExt.secretLabelGoogle") : t("settingsExt.secretLabelGeneric")}
+                    {newAccProvider === "google-drive"
+                      ? t("settingsExt.secretLabelGoogle")
+                      : newAccProvider === "webshare"
+                        ? "Webshare.cz Password"
+                        : t("settingsExt.secretLabelGeneric")}
                   </label>
                   {newAccProvider === "google-drive" || newAccProvider === "generic" ? (
                     <textarea

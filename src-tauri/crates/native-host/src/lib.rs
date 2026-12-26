@@ -63,7 +63,6 @@ pub fn chromium_manifest(host_path: &Path, extra_extension_ids: &[String]) -> Va
         "path": host_path.to_string_lossy(),
         "type": "stdio",
         "allowed_origins": collect_allowed_origins(extra_extension_ids),
-        "x-transfer-protocol-version": PROTOCOL_VERSION,
     })
 }
 
@@ -74,7 +73,6 @@ pub fn firefox_manifest(host_path: &Path) -> Value {
         "path": host_path.to_string_lossy(),
         "type": "stdio",
         "allowed_extensions": [FIREFOX_EXT_ID],
-        "x-transfer-protocol-version": PROTOCOL_VERSION,
     })
 }
 
@@ -386,6 +384,8 @@ mod platform {
                 PosixTarget { name: "vivaldi", kind: BrowserKind::Chromium, dir: xdg.join("vivaldi").join("NativeMessagingHosts"), always: false },
                 PosixTarget { name: "opera", kind: BrowserKind::Chromium, dir: xdg.join("opera").join("NativeMessagingHosts"), always: false },
                 PosixTarget { name: "firefox", kind: BrowserKind::Firefox, dir: home.join(".mozilla").join("native-messaging-hosts"), always: true },
+                // Firefox 147+ on Linux checks $XDG_CONFIG_HOME/mozilla before ~/.mozilla.
+                PosixTarget { name: "firefox", kind: BrowserKind::Firefox, dir: xdg.join("mozilla").join("native-messaging-hosts"), always: false },
                 PosixTarget { name: "librewolf", kind: BrowserKind::Firefox, dir: home.join(".librewolf").join("native-messaging-hosts"), always: false },
             ]
         }
@@ -405,7 +405,10 @@ mod platform {
             let ok = fs::create_dir_all(&target.dir)
                 .and_then(|()| fs::copy(src, &dest).map(|_| ()))
                 .is_ok();
-            results.insert(target.name.to_string(), ok);
+            results
+                .entry(target.name.to_string())
+                .and_modify(|prev| *prev = *prev && ok)
+                .or_insert(ok);
         }
         results
     }
@@ -511,6 +514,23 @@ fn validate_registered_manifest(
         issues.push(format!("{browser}: invalid manifest JSON {}", manifest_path.display()));
         return false;
     };
+    let Some(obj) = parsed.as_object() else {
+        issues.push(format!("{browser}: manifest must be a JSON object {}", manifest_path.display()));
+        return false;
+    };
+    let allowed_keys: &[&str] = match kind {
+        BrowserKind::Chromium => &["name", "description", "path", "type", "allowed_origins"],
+        BrowserKind::Firefox => &["name", "description", "path", "type", "allowed_extensions"],
+    };
+    for key in obj.keys() {
+        if !allowed_keys.contains(&key.as_str()) {
+            issues.push(format!(
+                "{browser}: manifest contains unexpected key {key} ({})",
+                manifest_path.display()
+            ));
+            return false;
+        }
+    }
     let Some(path_str) = parsed.get("path").and_then(Value::as_str) else {
         issues.push(format!("{browser}: manifest missing path"));
         return false;
@@ -642,7 +662,12 @@ pub fn status(
                 false
             }
         };
-        browsers.insert(name.to_string(), Value::Bool(ok));
+        match browsers.get_mut(name) {
+            Some(Value::Bool(prev)) => *prev = *prev && ok,
+            _ => {
+                browsers.insert(name.to_string(), Value::Bool(ok));
+            }
+        }
     }
 
     // Check registration_root fallback for environments with register_system = false
@@ -750,6 +775,52 @@ mod tests {
 
         let ff = firefox_manifest(host);
         assert_eq!(ff["allowed_extensions"], json!(["capture@mossdl.com"]));
+
+        // Firefox's native_manifest.json schema rejects any unrecognized top-level keys.
+        let mut chrome_keys: Vec<&str> = chrome.as_object().unwrap().keys().map(String::as_str).collect();
+        chrome_keys.sort();
+        assert_eq!(chrome_keys, vec!["allowed_origins", "description", "name", "path", "type"]);
+
+        let mut ff_keys: Vec<&str> = ff.as_object().unwrap().keys().map(String::as_str).collect();
+        ff_keys.sort();
+        assert_eq!(ff_keys, vec!["allowed_extensions", "description", "name", "path", "type"]);
+    }
+
+    #[test]
+    fn validator_rejects_unexpected_keys_in_firefox_manifest() {
+        let root = temp_dir("unexpected-key");
+        let fake_host = root.join("mossdl-native-host");
+        fs::write(&fake_host, b"stub").unwrap();
+        let manifest_path = root.join(format!("{HOST_NAME}.json"));
+
+        let mut bad = firefox_manifest(&fake_host);
+        bad.as_object_mut()
+            .unwrap()
+            .insert("x-transfer-protocol-version".into(), json!(PROTOCOL_VERSION));
+        write_json_pretty(&manifest_path, &bad).unwrap();
+
+        let mut issues = Vec::new();
+        assert!(!validate_registered_manifest(
+            "firefox",
+            BrowserKind::Firefox,
+            &manifest_path,
+            Some(&fake_host),
+            &mut issues,
+        ));
+        assert!(issues.iter().any(|i| i.contains("unexpected key x-transfer-protocol-version")));
+
+        let clean = firefox_manifest(&fake_host);
+        write_json_pretty(&manifest_path, &clean).unwrap();
+        issues.clear();
+        assert!(validate_registered_manifest(
+            "firefox",
+            BrowserKind::Firefox,
+            &manifest_path,
+            Some(&fake_host),
+            &mut issues,
+        ));
+        assert!(issues.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

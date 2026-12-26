@@ -1,0 +1,55 @@
+{
+  "category": "file-host",
+  "capabilities": {
+    "accounts": true,
+    "folders": true,
+    "http": true,
+    "passwords": true,
+    "ranges": true,
+    "refresh": true
+  },
+  "display_name": "Webshare.cz",
+  "free_download": {
+    "quota": "limited",
+    "asks": [],
+    "note": "Anonymous downloads use speed-limited free.* mirrors; a Webshare VIP account unlocks full-speed links",
+    "source": "https://webshare.cz/apidoc/"
+  },
+  "hooks": {
+    "authenticate": "authenticate",
+    "describe": "describe",
+    "enumerate": "enumerate",
+    "refresh": "refresh",
+    "resolve": "resolve"
+  },
+  "hosts": [
+    "webshare.cz"
+  ],
+  "id": "webshare",
+  "implementation": "python",
+  "limits": {
+    "max_concurrent_items": 4,
+    "requests_per_second": 4
+  },
+  "match": {
+    "path_regex": ".*",
+    "schemes": [
+      "https",
+      "http"
+    ]
+  },
+  "permissions": {
+    "hosts": [
+      "webshare.cz"
+    ],
+    "secrets": [
+      "password",
+      "account_ref"
+    ]
+  },
+  "roles": [
+    "resolver"
+  ],
+  "schema_version": 2,
+  "version": "1.0.0"
+}

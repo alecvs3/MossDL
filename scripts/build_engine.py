@@ -10,6 +10,7 @@ Works identically on Windows, Linux, and macOS CI/release builds:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -61,6 +62,60 @@ def _clean_directory_keep_gitkeep(path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
+def _read_app_version() -> str:
+    conf = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+    return str(conf.get("version") or "0.0.0").strip()
+
+
+def _version_quad(version: str) -> tuple[int, int, int, int]:
+    parts = [int(p) if p.isdigit() else 0 for p in re.split(r"[.\-+]", version)[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2], 0)
+
+
+def _write_windows_version_file(dest: Path, version: str) -> Path:
+    """Write a PyInstaller VSVersionInfo file matching our Rust PE metadata."""
+    quad = _version_quad(version)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    text = f"""# UTF-8
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={quad},
+    prodvers={quad},
+    mask=0x3F,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0),
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          "040904B0",
+          [
+            StringStruct("CompanyName", "MossDL"),
+            StringStruct("FileDescription", "MossDL Transfer Engine"),
+            StringStruct("FileVersion", {version!r}),
+            StringStruct("InternalName", "transfer-engine"),
+            StringStruct("LegalCopyright", "GPL-3.0-or-later"),
+            StringStruct("OriginalFilename", "transfer-engine.exe"),
+            StringStruct("ProductName", "MossDL"),
+            StringStruct("ProductVersion", {version!r}),
+          ],
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+  ],
+)
+"""
+    dest.write_text(text, encoding="utf-8")
+    return dest
+
+
 def verify_media_bundle(executable: Path) -> None:
     """Check the actual frozen archive, including dynamically discovered site modules."""
     from PyInstaller.archive.readers import CArchiveReader
@@ -86,7 +141,7 @@ def main() -> None:
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    _run([sys.executable, "-c", "import curl_cffi, yt_dlp, gallery_dl, yt_dlp_ejs, patchright, playwright, keyring, Crypto"], env=env)
+    _run([sys.executable, "-c", "import certifi, curl_cffi, yt_dlp, gallery_dl, yt_dlp_ejs, patchright, playwright, keyring, Crypto"], env=env)
 
     hook_imports = _discover_hook_imports()
     print(f"Bundling {len(hook_imports)} engine modules imported by provider hooks")
@@ -104,7 +159,7 @@ def main() -> None:
 
     pyi_cmd = [
         sys.executable, "-m", "PyInstaller",
-        "--clean", "--onedir", "--name", "transfer-engine",
+        "--clean", "--onedir", "--noupx", "--name", "transfer-engine",
         "--add-data", f"{challenge_rules}{sep}engine",
         "--add-data", f"{tlds}{sep}engine",
         "--add-data", f"{settings_schema}{sep}engine",
@@ -121,6 +176,8 @@ def main() -> None:
         "--collect-all", "playwright",
         "--collect-all", "keyring",
         "--copy-metadata", "keyring",
+        "--collect-data", "certifi",
+        "--hidden-import", "certifi",
         "--hidden-import", "engine.plugin_worker",
         "--collect-submodules", "engine.providers",
     ]
@@ -141,6 +198,15 @@ def main() -> None:
         excluded_modules.append("cryptography")
     for excluded in excluded_modules:
         pyi_cmd.extend(["--exclude-module", excluded])
+    if sys.platform == "win32":
+        version_file = _write_windows_version_file(
+            pyi_root / "transfer-engine-version.txt",
+            _read_app_version(),
+        )
+        pyi_cmd.extend(["--version-file", str(version_file)])
+        icon_path = ROOT / "src-tauri" / "icons" / "icon.ico"
+        if icon_path.is_file():
+            pyi_cmd.extend(["--icon", str(icon_path)])
     pyi_cmd.extend([
         "--distpath", str(pyi_dist),
         "--workpath", str(pyi_root),
@@ -195,6 +261,9 @@ def main() -> None:
     # only the single pinned Node binary on demand during stealth-browser setup.
     built_engine_dir = pyi_dist / "transfer-engine"
     verify_media_bundle(built_engine_dir / f"transfer-engine{_EXE}")
+    bundled_ca = built_engine_dir / "_internal" / "certifi" / "cacert.pem"
+    if not bundled_ca.is_file() or bundled_ca.stat().st_size < 10_000:
+        raise RuntimeError(f"Missing or truncated certifi CA bundle in frozen engine: {bundled_ca}")
     for driver_name in ("patchright", "playwright"):
         driver_pkg = built_engine_dir / "_internal" / driver_name / "driver" / "package"
         if driver_pkg.is_dir():

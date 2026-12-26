@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 pub const TICK: Duration = Duration::from_millis(250);
+/// Minor timer wakeup jitter tolerance so 1-tick / 2-tick checks do not slip an extra tick.
+pub const TICK_JITTER: Duration = Duration::from_millis(25);
 const WINDOW: Duration = Duration::from_millis(500);
 
 pub fn decision(transfer: Option<&str>, event: &str, details: Value) {
@@ -93,7 +95,7 @@ impl Policy {
             return None;
         }
         let elapsed = time.saturating_sub(since);
-        if elapsed < WINDOW {
+        if elapsed < WINDOW.saturating_sub(TICK_JITTER) {
             return None;
         }
         self.last = (time, bytes, width);
@@ -177,5 +179,26 @@ mod tests {
         assert_eq!(sample(1750, 13, 2), None);
         assert_eq!(sample(2250, 21, 2), Some("downshift_improved_goodput"));
         assert_eq!(sample(2750, 29, 2), None);
+    }
+
+    #[test]
+    fn two_tick_window_tolerates_minor_timer_jitter() {
+        let mut policy = Policy::new(64 * MIB, Duration::from_millis(40), 4, false);
+        assert_eq!(
+            policy.sample(Duration::from_millis(255), 0, 2, true, true, 32 * MIB),
+            None
+        );
+        // One tick (~250 ms) is still below the 2-tick measurement window.
+        assert_eq!(
+            policy.sample(Duration::from_millis(505), 4 * MIB, 2, true, true, 28 * MIB),
+            None
+        );
+        // Two ticks minus minor wakeup jitter (495 ms) completes the window instead of slipping to 750 ms.
+        assert_eq!(
+            policy
+                .sample(Duration::from_millis(750), 8 * MIB, 2, true, true, 24 * MIB)
+                .map(|(why, _)| why),
+            Some("upshift_trial")
+        );
     }
 }

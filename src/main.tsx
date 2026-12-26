@@ -8,6 +8,10 @@ import { emitLog } from "./lib/telemetry";
 import { initLiveWireTracker, noteLiveWireError } from "./lib/livewire/tracker";
 import { DevHud } from "./lib/livewire/DevHud";
 
+if (typeof navigator !== "undefined" && /\blinux\b/i.test(navigator.userAgent || navigator.platform || "")) {
+  document.documentElement.classList.add("platform-linux");
+}
+
 if (import.meta.env.DEV) {
   initLiveWireTracker();
 }
