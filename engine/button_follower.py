@@ -1082,7 +1082,8 @@ async def _safe_candidates(page: Any, candidate_script: str = _CANDIDATES) -> li
     # Also inspect cross-origin child iframes (which main-document contentDocument cannot access).
     main_frame = getattr(page, "main_frame", None)
     main_origin = urllib.parse.urlsplit(str(getattr(page, "url", "") or ""))[:2]
-    child_frames = [f for f in getattr(page, "frames", []) if f != main_frame]
+    raw_frames = getattr(page, "frames", ())
+    child_frames = [f for f in (raw_frames if isinstance(raw_frames, (list, tuple)) else ()) if f != main_frame]
     if child_frames:
         next_idx = max((int(c.get("index", -1)) for c in items), default=-1) + 1
         already_frame_indices = {int(c.get("frame_index", -1)) for c in items if int(c.get("frame_index", -1)) >= 0}
@@ -1582,7 +1583,8 @@ async def _click_candidate(page: Any, cand: dict[str, Any], *, timeout: int = 50
 
     if frame_idx >= 0:
         main_frame = getattr(page, "main_frame", None)
-        child_frames = [f for f in getattr(page, "frames", []) if f != main_frame]
+        raw_frames = getattr(page, "frames", ())
+        child_frames = [f for f in (raw_frames if isinstance(raw_frames, (list, tuple)) else ()) if f != main_frame]
         frame_local_idx = cand.get("frame_candidate_index", idx)
         frame_selector = f'[data-tm-candidate="{frame_local_idx}"]'
         if frame_idx < len(child_frames) and not in_shadow and hasattr(child_frames[frame_idx], "locator"):

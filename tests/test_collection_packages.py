@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -214,3 +216,25 @@ def test_archive_service_reconcile_skips_collection_packages(tmp_path: Path):
     asyncio.run(on_download_completed(fake_svc, t1))
     assert len(enqueued_jobs) == 1
     assert enqueued_jobs[0].package_key.startswith("single:")
+
+
+class CollectionPackagesTests(unittest.TestCase):
+    def test_make_collection_key_collision_safety_and_determinism(self) -> None:
+        test_make_collection_key_collision_safety_and_determinism()
+
+    def test_task_multipart_info_excludes_all_collections(self) -> None:
+        test_task_multipart_info_excludes_all_collections()
+
+    def test_detect_series_item_and_multipart_non_collision(self) -> None:
+        test_detect_series_item_and_multipart_non_collision()
+
+    def test_apply_collection_grouping_groups_series_and_skips_multipart_and_singletons(self) -> None:
+        test_apply_collection_grouping_groups_series_and_skips_multipart_and_singletons()
+
+    def test_archive_service_reconcile_skips_collection_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            test_archive_service_reconcile_skips_collection_packages(Path(tmp))
+
+
+if __name__ == "__main__":
+    unittest.main()

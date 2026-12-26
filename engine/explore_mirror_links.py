@@ -257,8 +257,9 @@ def group_mirror_links(raw: list[CleanedElement], items: list[MatrixElement], ev
             continue
         host, name = _host_and_name(item, el, here)
         if host:
-            same_size = bool(item.size_hint and name != host and item.size_hint in item.text)
-            groups[el.section_heading, _without_host(item.text.lower(), host, name)].append((item, host, name, same_size))
+            same_size = bool(item.size_hint and item.size_hint in item.text)
+            heading_key = _without_host(el.section_heading.lower(), host, name) if el.section_heading else ""
+            groups[heading_key, _without_host(item.text.lower(), host, name)].append((item, host, name, same_size))
     for (heading, label), links in groups.items():
         if len(links) >= 2 and (_SAYS_MIRRORS.search(heading) or all(same_size for *_, same_size in links)):
             grouped += len(links) * _join([link[:3] for link in links], items, f"{heading}:{label}")

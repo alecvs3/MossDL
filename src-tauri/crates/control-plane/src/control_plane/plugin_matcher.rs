@@ -206,6 +206,11 @@ fn path_matches(pattern: &str, path: &str) -> bool {
         "^/(file|folder)/" => path.starts_with("/file/") || path.starts_with("/folder/"),
         "^/[0-9a-fA-F]{32}(?:/|$)" => id_segment(path, 32, |b| b.is_ascii_hexdigit()),
         "^/[0-9a-z]{12}(?:/|$)" => id_segment(path, 12, |b| b.is_ascii_digit() || b.is_ascii_lowercase()),
+        "^/(?:download/free/)?[0-9a-z]{12}(?:/|\\.|$)" => {
+            let trimmed = path.strip_prefix("/download/free").unwrap_or(path);
+            trimmed.strip_prefix('/').and_then(|r| r.split(['/', '.']).next())
+                .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()))
+        }
         "^/[A-Za-z0-9]{4,40}/file(?:/|$)" => path.strip_prefix('/').and_then(|r| r.split_once('/')).is_some_and(|(id, rest)| {
             (4..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric()) && (rest == "file" || rest.starts_with("file/"))
         }),

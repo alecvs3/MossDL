@@ -32,6 +32,7 @@ class TestDirectUrlFastpath(unittest.TestCase):
             "^/(file|folder)/",
             "^/[0-9a-fA-F]{32}(?:/|$)",
             "^/[0-9a-z]{12}(?:/|$)",
+            "^/(?:download/free/)?[0-9a-z]{12}(?:/|\\.|$)",
             "^/[A-Za-z0-9]{4,40}/file(?:/|$)",
             "^/(?:d/|t/|[^/]+)",
             "^/(mod|plugin|datapack|shader|resourcepack|modpack|project)/[^/]+",

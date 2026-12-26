@@ -140,7 +140,8 @@ class HostRowTests(unittest.TestCase):
         with self.subTest("one known host is not enough for a link that does not name its own"):
             self.assertLess(parted((KNOWN, new), control)[new], 70)
         with self.subTest("the same label under another heading"):
-            self.assertLess(parted((KNOWN, NODES[1], new), control, before_last="<h3>Tools we like</h3>")[new], 70)
+            html = page("Among Us", f"<main><h1>Among Us</h1><div><span>Server</span><a href='{KNOWN}' class='mirror'>Download \u2197</a>{control}</div><div><span>Server</span><a href='{NODES[1]}' class='mirror'>Download \u2197</a>{control}</div><h3>Tools we like</h3><div><span>Server</span><a href='{new}' class='mirror'>Download \u2197</a>{control}</div></main>")
+            self.assertNotIn("newhost.example.test", self.mirrors(html))
         with self.subTest("a link the site does not repeat still ends the row"):
             self.assertLess(parted((KNOWN, NODES[1], new), "", before_last='<a href="/more">More</a>')[new], 70)
 

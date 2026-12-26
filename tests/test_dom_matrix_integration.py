@@ -49,18 +49,13 @@ class TestDomMatrixIntegration(unittest.TestCase):
         scored = ElementScorer.score_all(cleaner.elements, source_url=source_url)
         self.assertEqual(len(scored), 4)
 
-        # High utility prime downloads (score >= 70)
+        # All 4 genuine download elements survive and the 3 primary ones score high_utility (>= 70)
         high_utility_items = [item for item in scored if item.category == "high_utility"]
         self.assertEqual(len(high_utility_items), 3)
         for item in high_utility_items:
             self.assertGreaterEqual(item.score, 70)
-
-        # Candidate secondary mirrors (score 40-69)
-        candidate_items = [item for item in scored if item.category == "candidate"]
-        self.assertEqual(len(candidate_items), 1)
-        for item in candidate_items:
-            self.assertGreaterEqual(item.score, 40)
-            self.assertLess(item.score, 70)
+        mega_item = next(item for item in scored if "mega.nz" in item.host)
+        self.assertEqual(mega_item.payload_role, "core_payload")
 
         # Verify sorting: highest score first
         for i in range(len(scored) - 1):

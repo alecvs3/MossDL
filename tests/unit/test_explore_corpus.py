@@ -179,7 +179,7 @@ class TestPluginGapAnalyzer(unittest.TestCase):
             {"site_id": "s1", "domain": "hub1.test", "terminal_host": "katfile.com", "terminal_url": "https://katfile.com/f/1", "outcome": "stopped_interstitial", "resolution_succeeded": False},
             {"site_id": "s2", "domain": "hub2.test", "terminal_host": "katfile.com", "terminal_url": "https://katfile.com/f/2", "outcome": "stopped_interstitial", "resolution_succeeded": False},
             {"site_id": "s3", "domain": "hub3.test", "terminal_host": "katfile.com", "terminal_url": "https://katfile.com/f/3", "outcome": "stopped_interstitial", "resolution_succeeded": False},
-            {"site_id": "s4", "domain": "hub4.test", "terminal_host": "turbobit.net", "terminal_url": "https://turbobit.net/v/4", "outcome": "captcha_gate", "resolution_succeeded": False},
+            {"site_id": "s4", "domain": "hub4.test", "terminal_host": "up-4ever.net", "terminal_url": "https://up-4ever.net/v/4", "outcome": "captcha_gate", "resolution_succeeded": False},
             {"site_id": "s5", "domain": "hub5.test", "terminal_host": "mega.nz", "terminal_url": "https://mega.nz/file/5", "outcome": "provider_handoff", "resolution_succeeded": True},
             {"site_id": "s6", "domain": "hub6.test", "terminal_host": "gofile.io", "terminal_url": "https://gofile.io/d/6", "outcome": "hop_error:TimeoutError", "resolution_succeeded": False, "error": "timeout"},
             {"site_id": "s7", "domain": "hub7.test", "terminal_host": "customhost.example", "terminal_url": "https://customhost.example/d/7", "outcome": "provider_handoff", "resolution_succeeded": True},
@@ -189,7 +189,7 @@ class TestPluginGapAnalyzer(unittest.TestCase):
         self.assertEqual(report["missing_hosts"][0]["host"], "katfile.com")
         self.assertEqual(report["missing_hosts"][0]["count"], 3)
         self.assertEqual(report["missing_hosts"][0]["suggested_priority"], "P1")
-        self.assertEqual(report["missing_hosts"][1]["host"], "turbobit.net")
+        self.assertEqual(report["missing_hosts"][1]["host"], "up-4ever.net")
 
         self.assertEqual(len(report["broken_supported_hosts"]), 1)
         self.assertEqual(report["broken_supported_hosts"][0]["plugin_id"], "gofile")

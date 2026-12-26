@@ -544,6 +544,9 @@ class DomCleaner(HTMLParser):
                 "is_ad": self._ad_depth > 0,
                 "reason": reason or ("ad_container_child" if self._ad_depth > 0 else ""),
                 "context_hint": self._line_context,
+                "dom_region": self._effective_region(),
+                "section_heading": self._current_heading,
+                "spoiler_depth": self._spoiler_depth,
             }
             return
 
@@ -646,6 +649,9 @@ class DomCleaner(HTMLParser):
                 "is_ad": self._ad_depth > 0,
                 "reason": reason or ("ad_container_child" if self._ad_depth > 0 else ""),
                 "context_hint": self._line_context,
+                "dom_region": self._effective_region(),
+                "section_heading": self._current_heading,
+                "spoiler_depth": self._spoiler_depth,
             }
             return
 

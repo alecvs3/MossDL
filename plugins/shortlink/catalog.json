@@ -3498,14 +3498,6 @@
       "status": "inventory"
     },
     {
-      "host": "hitfile.net",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
       "host": "hondachat.com",
       "sources": [
         "fastforward-rules"
@@ -7775,14 +7767,6 @@
     },
     {
       "host": "tumangasdd.com",
-      "sources": [
-        "basd"
-      ],
-      "definitions": [],
-      "status": "inventory"
-    },
-    {
-      "host": "turbobit.net",
       "sources": [
         "basd"
       ],

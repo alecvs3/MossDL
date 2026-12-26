@@ -410,6 +410,11 @@ def _offers_download(item: MatrixElement) -> bool:
     """A download, or a link to a file host, that is there without signing in."""
     if item.is_chrome or item.payload_role == "page_media" or item.file_kind in {"pictures", "checksums"}:
         return False
+    # A login <form> or "Sign in to unlock this download" button must never dismiss login_gate.
+    if item.tag == "form" and item.payload_role != "core_payload":
+        return False
+    if re.search(r"\b(?:log ?(?:me )?in|sign ?in|log ?out|sign ?up|register)\b", item.text or "", re.I):
+        return False
     hosted = item.followable and ElementScorer.is_storage_host(item.host) and not item.host.endswith(_CODE_HOSTS)
     return item.score >= 70 or (hosted and item.score >= _KEEP_BEHIND_GATE_SCORE)
 

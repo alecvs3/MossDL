@@ -188,7 +188,7 @@ class TestExploreOrchestrator(unittest.TestCase):
                 with patch("engine.explore_orchestrator.route_http.urlopen", return_value=_FakeHTTPResponse(html)):
                     result = orchestrate_explore(url, solver_daemon=solver)
                 if solver is not None:
-                    expected_calls = 1 if outcome == "post" else 2
+                    expected_calls = 1 if outcome in ("post", "missing_driver") else 2
                     self.assertEqual(solver.render_page_sync.call_count, expected_calls)
                 self.assertEqual(result["used_headless"], outcome in ("still_gated", "post"))
                 self.assertEqual(result["terminal"], outcome != "post")

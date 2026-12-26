@@ -512,9 +512,9 @@ class TestBacktrackingLoopDetectionAndCaptchaResume(unittest.TestCase):
         dl = _MockDownload("https://cdn.example/real.zip", "real.zip")
         pages_map = {
             "https://hub.example/start": [
-                _cand(0, "Fast Download", "https://hub.example/decoy1", area=9000.0),
-                _cand(1, "Direct Download", "https://hub.example/decoy2", area=7000.0),
-                _cand(2, "Free Download", "https://hub.example/real", area=5000.0),
+                _cand(0, "High Speed Download", "https://hub.example/decoy1", area=9000.0),
+                _cand(1, "Mirror 1", "https://hub.example/decoy2", area=7000.0),
+                _cand(2, "Mirror 2", "https://hub.example/real", area=5000.0),
             ],
             "https://hub.example/decoy1": [],
             "https://hub.example/decoy2": [],

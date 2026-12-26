@@ -127,7 +127,7 @@ def star_likely(items: list[MatrixElement], url: str, ask: Ask = ask_rust, *, li
                 why = "auth_page"
             elif page and winner.score <= RULED_OUT:
                 why = "ruled_out"
-            elif page and is_help_page(winner):
+            elif page and is_help_page(winner) and (best >= SHOWN_SCORE or any(i.is_best for i in items)):
                 why = "help_page"
             elif winner.file_kind in _NOT_PROGRAMS:
                 why = "not_a_program"
