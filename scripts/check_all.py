@@ -304,7 +304,7 @@ def _run_check(spec: CheckSpec, timeout_override: int | None, temp_dir: Path, he
             "status": "failed",
             "error": f"timeout after {timeout}s",
             "seconds": res.seconds,
-            "output_tail": output[-2000:],
+            "output_tail": _failure_text(output),
         }
     if res.error:
         return {
@@ -318,8 +318,14 @@ def _run_check(spec: CheckSpec, timeout_override: int | None, temp_dir: Path, he
         "status": "passed" if res.returncode == 0 else "failed",
         "returncode": res.returncode,
         "seconds": res.seconds,
-        "output_tail": output[-2000:],
+        "output_tail": _failure_text(output),
     }
+
+
+def _failure_text(output: str) -> str:
+    """Every failure the Python runner summed up, or else the end of the output."""
+    start = output.find("=== FAILED")
+    return output[start:start + 20000] if start >= 0 else output[-2000:]
 
 
 def main() -> int:

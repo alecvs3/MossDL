@@ -8,6 +8,7 @@ members = [
     "crates/stealth-cdp",
 ]
 default-members = ["."]
+exclude = ["vendor/rarchive"]
 resolver = "2"
 
 [workspace.package]
@@ -169,3 +170,7 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+# 0.1.2 plus the kind and target of RAR links, which upstream reads past. See vendor/rarchive/PATCH.md.
+[patch.crates-io]
+rarchive = { path = "vendor/rarchive" }

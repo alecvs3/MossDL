@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urldefrag, urljoin, urlsplit
 
 from .element_scorer import MatrixElement
 from .explore_session import is_locker_navigation
-from .explore_format_links import format_link_label, star_best_format
+from .explore_format_links import _MIRROR_WORD, format_link_label, star_best_format
 from .explore_mirror_links import group_mirror_links, opens_one_file
 from .explore_other_product import hold_back_help, is_other_program_article, is_site_file, marks_main_content, prefer_own_hosted_files
 from .explore_intent import creator_post, creator_shop, free_download_button, post_attachment, release_child
@@ -273,12 +273,17 @@ def rank_download_controls(
     star_best_format(formats, elements)
     group_mirror_links(raw, elements, evidence, source_url)
     if promoted:
+        format_ids = {item.id for item in formats}
         for item in elements:
             if item.payload_role == "page_media" or item.file_kind == "pictures":
                 item.score = min(35, item.score)
                 item.category = "secondary"
                 item.is_best = False
-        elements.sort(key=lambda item: (not item.is_best, -item.score))
+        elements.sort(key=lambda item: (
+            not item.is_best,
+            -item.score,
+            item.id in format_ids and bool(_MIRROR_WORD.search(item.text)),
+        ))
 
 
 class _Rows(HTMLParser):

@@ -121,7 +121,9 @@ class ChoicePresses:
             if inner:
                 return await route.fallback()
             self._left.append(request.url)
-            await route.fulfill(status=204, body="")  # the browser stays where it is
+            # The browser stays where it is. An empty 204 answer does too, but Patchright 1.64 then
+            # takes the page for still loading and every later press times out.
+            await route.abort("aborted")
 
         opened: list[Any] = []
 

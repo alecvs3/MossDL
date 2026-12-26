@@ -301,6 +301,40 @@ class ExploreMegaAndShortlinkFixesTests(unittest.TestCase):
             "https://files.example.org/real.mkv",
         )
 
+    def test_embedded_shortlink_target_unwraps_ouo_qs_and_blocks_same_host_loop(self):
+        from engine.explore_orchestrator import _embedded_shortlink_target
+
+        self.assertEqual(
+            _embedded_shortlink_target("https://ouo.io/qs/RfFOqTB9?s=https://s.coreradio.online/63dmwov?407Q"),
+            "https://s.coreradio.online/63dmwov?407Q",
+        )
+        self.assertIsNone(
+            _embedded_shortlink_target("https://ouo.io/qs/abc?s=https://ouo.io/other"),
+        )
+
+    def test_format_mirror_stays_behind_primary_on_score_tie(self):
+        from engine.explore_orchestrator import _parse_html, rank_page_links
+
+        url = "https://coreradio.online/singles/123-demo"
+        html = (
+            "<html><head><title>Band - Song (2026)</title></head><body><article>"
+            "<a href='https://get.coreradio.online/?hash=aHR0cHM6Ly9leGFtcGxlLmNvbS9tcDM=' "
+            "title='DOWNLOAD MP3, 320 KBPS'>MP3, 320 KBPS</a>"
+            "<a href='https://coreradio.online/engine/go.php?url=aHR0cHM6Ly9vdW8uaW8vcXMvYWJjP3M9aHR0cHM6Ly9zLmNvcmVyYWRpby5vbmxpbmUvMQ==' "
+            "title='DOWNLOAD MP3, 320 KBPS (MIRROR #2)'>#2</a>"
+            "<a href='https://get.coreradio.online/?hash=aHR0cHM6Ly9leGFtcGxlLmNvbS9mbGFj' "
+            "title='DOWNLOAD FLAC'>FLAC</a>"
+            "</article></body></html>"
+        )
+        items, _ = rank_page_links(_parse_html(html, url), html, url, contextual=True)
+        shown = [item.text for item in items if item.category == "high_utility" and not item.is_chrome]
+        self.assertEqual(shown[0], "FLAC")
+        self.assertLess(
+            shown.index("MP3, 320 KBPS"),
+            shown.index("DOWNLOAD MP3, 320 KBPS (MIRROR #2)"),
+            f"mirror sorted ahead of primary: {shown}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

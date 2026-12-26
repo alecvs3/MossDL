@@ -49,6 +49,7 @@ SLOW_FOR_FAST = {
 
 RESOURCE_INTENSIVE = {
     "tests/e2e/test_lifecycle_matrix.py",
+    "tests/integration/test_button_follower.py",
     "tests/integration/test_cyberdrop_import.py",
     "tests/integration/test_high_performance_downloader.py",
     "tests/integration/test_multipart_download_hardening.py",
@@ -59,6 +60,7 @@ RESOURCE_INTENSIVE = {
     "tests/integration/test_wireguard_tunnel.py",
     "tests/test_direct_to_disk.py",
     "tests/test_release_hardening.py",
+    "tests/test_resume_after_fast_start.py",
     "tests/test_segment_stealer.py",
     "tests/unit/test_custom_engine.py",
     "tests/unit/test_datanodes_multipart_fix.py",

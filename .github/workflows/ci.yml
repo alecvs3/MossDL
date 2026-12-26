@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
 
 jobs:
   frontend-and-static:
@@ -75,7 +78,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, macos-15-intel]
+        # Intel Macs take over 20 minutes, so they run weekly and on request. Releases still build and check that installer.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-22.04", "macos-latest", "macos-15-intel"]' || '["ubuntu-22.04", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -115,7 +119,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, macos-15-intel]
+        # Intel Macs take over 20 minutes, so they run weekly and on request. Releases still build and check that installer.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-22.04", "macos-latest", "macos-15-intel"]' || '["ubuntu-22.04", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

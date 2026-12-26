@@ -6,6 +6,8 @@ node_modules/
 __pycache__/
 *.pyc
 src-tauri/target/
+src-tauri/crates/*/target/
+failed_httptoolkit/
 src-tauri/resources/transfer-engine/transfer-engine*
 src-tauri/resources/transfer-engine/_internal/
 

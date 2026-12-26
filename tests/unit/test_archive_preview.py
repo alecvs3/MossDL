@@ -181,7 +181,8 @@ class PreviewTests(unittest.TestCase):
         with zipfile.ZipFile(self.root / "a.zip", "w") as archive:
             archive.writestr("x", b"x")
         url = f"http://127.0.0.1:{self.server.server_port}/a.zip"
-        self.service.store.save(DownloadTask(url, str(self.root), id="t", display_name="a.zip", state="queued"))
+        # Paused, so that the scheduler does not start the download and ask the server as well.
+        self.service.store.save(DownloadTask(url, str(self.root), id="t", display_name="a.zip", state="paused"))
         used = []
         real = archive_preview._open
         archive_preview._open = lambda *a: (used.append(route_http._task_route.get()), real(*a))[1]

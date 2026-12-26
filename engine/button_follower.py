@@ -819,6 +819,8 @@ def pick(
                 score += STEP_BONUS
             elif is_mirror_control or is_mirror_cta_label(text):
                 score += STEP_BONUS
+            elif ElementScorer.is_storage_host(host) and _REVEALED_PART_NUM_RE.search(text):
+                score += STEP_BONUS  # "Part 1" on a file host: too few words for the ranker to go by
             if score >= MIN_SCORE:
                 choices.append((score, cand))
                 continue

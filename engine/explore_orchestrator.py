@@ -71,7 +71,7 @@ from .explore_locked import has_known_section, is_locked_section, locked_rows, o
 from .explore_row_names import name_rows_by_section
 from .generated_link import generated_link
 from .outgoing_links import is_outgoing_script, led_back, outgoing_target, redirect_target
-from .shortlink_resolver import FILE_PAGE_HOSTS, is_cloudflare_utility_url
+from .shortlink_resolver import FILE_PAGE_HOSTS, RecursiveShortlinkResolver, is_cloudflare_utility_url
 from .explore_trace import ExploreTraceSession
 
 _DEFAULT_UA = (
@@ -79,6 +79,30 @@ _DEFAULT_UA = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/128.0.0.0 Safari/537.36"
 )
+
+
+def _embedded_shortlink_target(url: str) -> str | None:
+    """Return a catalogued shortener's openly embedded target URL (e.g. ouo.io/qs/...?s=https://...)."""
+    target = RecursiveShortlinkResolver()._extract_embedded_param_url(url)
+    if not target:
+        return None
+    if ElementScorer.extract_host(target) == ElementScorer.extract_host(url):
+        return None
+    return target
+
+
+def _merge_cookie_header(existing: str, fresh: dict[str, str]) -> str:
+    """Merge fresh clearance cookies onto an existing Cookie header without duplicating names."""
+    jar: dict[str, str] = {}
+    for part in existing.split(";"):
+        if "=" in part:
+            name, value = part.split("=", 1)
+            if name.strip():
+                jar[name.strip()] = value.strip()
+    for name, value in fresh.items():
+        if name and value is not None:
+            jar[str(name).strip()] = str(value)
+    return "; ".join(f"{k}={v}" for k, v in jar.items())
 
 _INCLUDE_FRAGMENT_RE = re.compile(
     r'<include-fragment\b[^>]*\bsrc=["\']([^"\']*expanded_assets[^"\']*)["\'][^>]*>',
@@ -892,6 +916,8 @@ def orchestrate_explore(
             return _open_target(target)
 
     if not force_headless and is_monetized_gate_host(url):
+        if unwrapped < 4 and (embedded := _embedded_shortlink_target(url)):
+            return _open_target(embedded)
         return _manual_gate(url)
     if is_cloudflare_utility_url(url):
         _log("cloudflare_utility_rejected", {"target_host": ElementScorer.extract_host(url)})
@@ -1479,6 +1505,8 @@ def orchestrate_explore(
             _log("tier2_parse_error", {"error": str(exc)})
 
     if is_monetized_gate_host(static_final_url) and not force_headless:
+        if unwrapped < 4 and (embedded := _embedded_shortlink_target(static_final_url)):
+            return _open_target(embedded)
         return _manual_gate(static_final_url)
     if unwrapped < 4 and (target := carried_address(html_content, static_final_url, url)
                           or generated_link(cleaner.elements, cleaner.page_title or "", static_final_url)):
@@ -2070,52 +2098,87 @@ def orchestrate_explore(
                         or "server error" in str(solved.get("error") or "").lower()
                     ):
                         solver_site_down = True
-                    if isinstance(solved, dict) and solved.get("success") and solved.get("html"):
+                    if isinstance(solved, dict) and solved.get("success"):
                         solved_url = str(solved.get("url") or url)
-                        solved_html = str(solved["html"])
-                        try:
-                            solved_cleaner = _parse_html(solved_html, solved_url)
-                            solved_gate, _ = _evaluate_page_gate(
-                                solved_cleaner,
-                                solved_html,
+                        solved_html = str(solved.get("html") or "")
+                        solved_status = 200
+                        solved_headers: dict[str, str] = {}
+                        reused_html = bool(solved_html)
+                        cookies_dict = solved.get("cookies") or {}
+                        solved_ua = str(solved.get("user_agent") or "")
+                        # If the solver returned clearance cookies without HTML (e.g. page.content() failed),
+                        # retry once over HTTP with those cookies instead of dropping them and blocking retry.
+                        if not solved_html and cookies_dict and urllib.parse.urlsplit(solved_url).scheme in ("http", "https"):
+                            retry_headers = eff_auth.http_headers(
                                 solved_url,
-                                200,
-                                used_headless=True,
-                                static_signals=bot_signals,
-                                render_headers={},
+                                base_headers={
+                                    "User-Agent": solved_ua or _DEFAULT_UA,
+                                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                                    "Accept-Language": "en-US,en;q=0.9",
+                                },
                             )
-                        except Exception as exc:
-                            solved_cleaner = None
-                            solved_gate = f"parse_error:{type(exc).__name__}"
-                        if solved_cleaner is not None and solved_gate is None:
-                            cleaner = solved_cleaner
-                            final_html = solved_html
-                            final_url = solved_url
-                            render_status = 200
-                            used_headless = True
-                            solved_engine = str(solved.get("engine") or "clearcote")
-                            tier_used = f"clearcote:{solved_engine}"
-                            got_through = True
-                            cookies_dict = solved.get("cookies") or {}
-                            if cookies_dict:
-                                try:
-                                    clearance_cache.set_clearance(
-                                        solved_url,
-                                        cookies_dict,
-                                        str(solved.get("user_agent") or ""),
-                                    )
-                                except Exception:
-                                    pass
-                            host_capability_cache.remember(
-                                url,
-                                preferred_engine="camoufox" if solved_engine == "camoufox" else "clearcote",
-                                requires_headless=True,
-                            )
-                            _log("tier3_clearcote_solver_hit", {
-                                "engine": solved_engine,
-                                "elements": len(cleaner.elements),
-                                "reused_html": True,
-                            })
+                            merged_cookie = _merge_cookie_header(retry_headers.get("Cookie", ""), cookies_dict)
+                            if merged_cookie:
+                                retry_headers["Cookie"] = merged_cookie
+                            try:
+                                retry_req = urllib.request.Request(solved_url, headers=retry_headers)
+                                with route_http.urlopen(retry_req, timeout=12.0) as retry_resp:
+                                    raw_st = getattr(retry_resp, "status", 200)
+                                    solved_status = raw_st if isinstance(raw_st, int) else 200
+                                    solved_headers = dict(retry_resp.headers.items())
+                                    raw_final = getattr(retry_resp, "geturl", lambda: solved_url)()
+                                    if isinstance(raw_final, str) and raw_final:
+                                        solved_url = raw_final
+                                    solved_html = retry_resp.read().decode("utf-8", errors="replace")
+                            except Exception as exc:
+                                _log("tier3_clearcote_cookie_retry_error", {"error": f"{type(exc).__name__}: {exc}"[:160]})
+                        if solved_html:
+                            try:
+                                solved_cleaner = _parse_html(solved_html, solved_url)
+                                solved_signals = (
+                                    bot_signals
+                                    if reused_html
+                                    else detect_bot_protection(solved_status, solved_headers, solved_html, solved_cleaner)
+                                )
+                                solved_gate, _ = _evaluate_page_gate(
+                                    solved_cleaner,
+                                    solved_html,
+                                    solved_url,
+                                    solved_status,
+                                    used_headless=reused_html,
+                                    static_signals=solved_signals,
+                                    render_headers=solved_headers,
+                                )
+                            except Exception as exc:
+                                solved_cleaner = None
+                                solved_signals = bot_signals
+                                solved_gate = f"parse_error:{type(exc).__name__}"
+                            if solved_cleaner is not None and solved_gate is None:
+                                cleaner = solved_cleaner
+                                final_html = solved_html
+                                final_url = solved_url
+                                render_status = solved_status
+                                render_headers = solved_headers
+                                bot_signals = solved_signals
+                                used_headless = reused_html
+                                solved_engine = str(solved.get("engine") or "clearcote")
+                                tier_used = f"clearcote:{solved_engine}"
+                                got_through = True
+                                if cookies_dict:
+                                    try:
+                                        clearance_cache.set_clearance(solved_url, cookies_dict, solved_ua)
+                                    except Exception:
+                                        pass
+                                host_capability_cache.remember(
+                                    url,
+                                    preferred_engine="camoufox" if solved_engine == "camoufox" else "clearcote",
+                                    requires_headless=True,
+                                )
+                                _log("tier3_clearcote_solver_hit", {
+                                    "engine": solved_engine,
+                                    "elements": len(cleaner.elements),
+                                    "reused_html": reused_html,
+                                })
                 if not got_through and clearcote_gate not in ("login_gate", "direct_download") and primary_engine_name != "camoufox":
                     # Only escalate to Camoufox on genuine bot/WAF/challenge blocks or Clearcote launch
                     # failures — never burn an 8s cold start on 404s, timeouts, or plain empty renders.

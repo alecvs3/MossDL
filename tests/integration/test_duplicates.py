@@ -87,7 +87,8 @@ class AddingTests(Case):
         self.put(first["id"], "completed", completed_bytes=4, size=4)
         again = self.add()
         self.assertEqual((again["id"], again["duplicate"]["status"]), (first["id"], "finished"))
-        self.assertEqual(Path(again["duplicate"]["path"]), self.out / "tool.zip")
+        # Windows can spell one folder two ways (RUNNER~1, runneradmin).
+        self.assertTrue(Path(again["duplicate"]["path"]).samefile(self.out / "tool.zip"), again["duplicate"])
         (self.out / "tool.zip").unlink()
         new = self.add()
         self.assertNotIn("duplicate", new)

@@ -11,7 +11,7 @@
 //!   extra channel/memcpy overhead.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -26,11 +26,13 @@ use super::parwrite::{
 };
 use super::sanitize::{long_path, safe_relative, REPARSE_POINT};
 use super::staging::{
-    prepare_staging, promote, remove_staging, ArchiveEntrySummary, ArchiveParams, ArchiveSummary,
+    copy_limited, prepare_staging, promote, remove_staging, ArchiveEntrySummary, ArchiveParams, ArchiveSummary,
     Budget, ExtractResult, ProgressReporter, PASSWORD_REQUIRED, WRONG_PASSWORD,
 };
 
 const LARGE_WRITE_BUF: usize = 1 << 20;
+/// How many links may lie between a repeated file and its content.
+const MAX_LINK_CHAIN: usize = 1000;
 #[cfg(not(windows))]
 const NON_WINDOWS_DEFAULT_MEM_BUDGET: u64 = 512 << 20;
 
@@ -59,12 +61,44 @@ fn is_rejected_link(e: &rarchive::Entry, format: ArchiveFormat) -> bool {
         || (format == ArchiveFormat::SevenZ && (e.attributes & u64::from(REPARSE_POINT)) != 0)
 }
 
-fn is_rar(path: &Path) -> Result<bool, String> {
-    use std::io::Read;
-    let mut magic = [0u8; 4];
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    file.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    Ok(&magic == b"Rar!")
+/// The files WinRAR stored once and repeats elsewhere (hard links and file copies),
+/// each with the member that holds the content. Every other link is refused, and so is
+/// one whose original is not in the archive.
+fn duplicates<'a>(
+    archive: &'a rarchive::Archive,
+) -> Result<Vec<(&'a rarchive::Entry, &'a rarchive::Entry)>, String> {
+    let links: Vec<_> = archive.entries().iter().filter(|e| e.redirect.is_some()).collect();
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    let members: HashMap<&[u8], &rarchive::Entry> = archive
+        .entries()
+        .iter()
+        .filter(|e| !e.is_dir)
+        .map(|e| (e.raw_name.as_slice(), e))
+        .collect();
+    // A copy may name another copy. A chain longer than the number of links is a loop.
+    let original = |link: &'a rarchive::Entry| {
+        let mut at = link;
+        for _ in 0..=links.len().min(MAX_LINK_CHAIN) {
+            let Some(to) = &at.redirect else {
+                return (!at.is_link).then_some(at);
+            };
+            if at.is_dir || !matches!(to.kind, 4 | 5) {
+                return None;
+            }
+            at = members.get(to.target.as_slice()).copied()?;
+        }
+        None
+    };
+    links
+        .iter()
+        .map(|e| {
+            original(e)
+                .map(|found| (*e, found))
+                .ok_or_else(|| format!("symlink archive entry rejected: {}", entry_display_name(e)))
+        })
+        .collect()
 }
 
 /// Attempts to open `path` with `rarchive`.
@@ -86,15 +120,6 @@ pub fn open_rarchive(
                 Some(_) => return Ok(None),
                 None => {}
             }
-            // WinRAR can store equal files once and link the rest. rarchive reports
-            // those like symbolic links and has no data for them; 7-Zip restores
-            // them, and its listing still tells the real symbolic links apart.
-                        if archive.entries().iter().any(|entry| entry.is_link) && is_rar(path)? {
-                if super::rar_external::seven_zip().is_none() {
-                    return Err(format!("this archive stores some files as links to others. {}", super::rar_external::MISSING));
-                }
-                return Ok(None);
-            }
             Ok(Some(archive))
         }
         Err(rarchive::Error::OldFormat | rarchive::Error::Unsupported(_)) => Ok(None),
@@ -109,19 +134,24 @@ pub fn list_entries(
     format: ArchiveFormat,
 ) -> Result<Vec<ArchiveEntrySummary>, String> {
     let raw = archive.entries();
+    let sizes: HashMap<&[u8], u64> = duplicates(archive)?
+        .into_iter()
+        .map(|(copy, original)| (copy.raw_name.as_slice(), original.size))
+        .collect();
     let mut entries = Vec::with_capacity(raw.len());
     for e in raw {
         let name = entry_display_name(e);
         if is_root_dir_entry(e, &name) {
             continue;
         }
-        if is_rejected_link(e, format) {
+        let copied = e.redirect.as_ref().and_then(|_| sizes.get(e.raw_name.as_slice()));
+        if copied.is_none() && is_rejected_link(e, format) {
             return Err(format!("symlink archive entry rejected: {name}"));
         }
         entries.push(ArchiveEntrySummary {
             path: name,
             directory: e.is_dir,
-            size: if e.is_dir { 0 } else { e.size },
+            size: if e.is_dir { 0 } else { copied.copied().unwrap_or(e.size) },
             compressed_size: e.packed_size,
             encrypted: e.encrypted && !e.is_dir,
         });
@@ -360,6 +390,39 @@ impl rarchive::Sink for StagedSink {
     }
 }
 
+/// Copies each repeated file from its extracted original.
+fn write_duplicates(
+    archive: &rarchive::Archive,
+    staging: &Path,
+    max_depth: u32,
+    budget: &mut Budget,
+    progress: Option<&ProgressReporter>,
+) -> Result<(), String> {
+    for (copy, original) in duplicates(archive)? {
+        let name = entry_display_name(copy);
+        let source = staging.join(safe_relative(&entry_display_name(original), max_depth)?);
+        let target = staging.join(safe_relative(&name, max_depth)?);
+        let failed = |e: io::Error| format!("copy repeated file {name}: {e}");
+        budget.add_file().map_err(|e| e.to_string())?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(long_path(parent)).map_err(failed)?;
+        }
+        let mut input = File::open(long_path(&source)).map_err(failed)?;
+        let mut file = open_staged_file(&target, original.size).map_err(failed)?;
+        let copied = copy_limited(&mut input, &mut file, budget).map_err(|e| e.to_string())?;
+        if copied != original.size {
+            return Err(format!("copy repeated file {name}: the original is incomplete"));
+        }
+        if let Some(t) = copy.mtime {
+            let _ = file.set_modified(t);
+        }
+        if let Some(rep) = progress {
+            rep.report(budget.bytes, budget.files, false);
+        }
+    }
+    Ok(())
+}
+
 /// Extracts `archive` into a staging directory using `rarchive` + MossDL's conditional
 /// drive-aware `ParWriter` pipeline, then atomically promotes into `output`.
 pub fn extract(
@@ -454,17 +517,17 @@ pub fn extract(
         if let Some(err) = recorded_err {
             return Err(err);
         }
-        if let Some(rep) = &progress {
-            rep.report_phase("finalizing", bytes, files);
-        }
-
-        let budget = Budget {
+        let mut budget = Budget {
             bytes,
             files,
             max_bytes: summary.expanded_bytes.min(params.policy.max_output_bytes),
             max_files: params.policy.max_file_count,
             cancel,
         };
+        write_duplicates(archive, &staging, params.policy.max_nesting_depth, &mut budget, progress.as_deref())?;
+        if let Some(rep) = &progress {
+            rep.report_phase("finalizing", budget.bytes, budget.files);
+        }
         let outcome = promote(Path::new(&params.path), &staging, output)?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();

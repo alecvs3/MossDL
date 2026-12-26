@@ -187,6 +187,99 @@ class ExploreCamoufoxFallbackTests(unittest.TestCase):
         self.assertEqual(result["tier_used"], "camoufox:gecko")
         self.assertGreaterEqual(result["total_elements"], 2)
 
+    def test_solver_cookies_without_html_retries_http_and_caches_clearance(self) -> None:
+        from engine.http_client import clearance_cache
+
+        seen_headers: list[dict[str, str]] = []
+
+        def fake_urlopen(req, timeout=12.0):
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            seen_headers.append(hdrs)
+            if "cf_clearance=ok-tok" in hdrs.get("cookie", ""):
+                resp = MagicMock()
+                resp.status = 200
+                resp.headers = MagicMock(items=lambda: [("Content-Type", "text/html")], get_all=lambda _k: [])
+                resp.geturl.return_value = "https://files.example.org/page"
+                resp.read.return_value = _CLEAN_HTML.encode("utf-8")
+                resp.__enter__.return_value = resp
+                resp.__exit__.return_value = False
+                return resp
+            return _mock_403_static()
+
+        class _CookieOnlySolver(_StubSolverDaemon):
+            def solve_challenge_sync(self, url: str, **kwargs) -> dict:
+                self.calls.append("solve")
+                return {
+                    "success": True,
+                    "engine": "clearcote",
+                    "url": url,
+                    "cookies": {"cf_clearance": "ok-tok"},
+                    "user_agent": "SolverUA/1.0",
+                }
+
+        solver = _CookieOnlySolver({
+            "auto": {
+                "html": _GATED_HTML,
+                "status": 403,
+                "final_url": "https://files.example.org/page",
+                "title": "Just a moment...",
+                "engine": "clearcote",
+            },
+        })
+        clearance_cache.clear()
+        with patch("engine.explore_orchestrator.route_http.urlopen", side_effect=fake_urlopen):
+            result = orchestrate_explore(
+                "https://files.example.org/page",
+                solver_daemon=solver,
+                flaresolverr=None,
+                pass_check=True,
+            )
+        self.assertEqual(solver.calls, ["auto", "solve"])
+        self.assertFalse(result.get("gated", False))
+        self.assertEqual(result["tier_used"], "clearcote:clearcote")
+        self.assertTrue(any("cf_clearance=ok-tok" in h.get("cookie", "") for h in seen_headers))
+        self.assertTrue(any(h.get("user-agent") == "SolverUA/1.0" for h in seen_headers))
+        cached = clearance_cache.get_clearance("https://files.example.org/page")
+        self.assertIsNotNone(cached)
+        self.assertEqual(cached.cookies.get("cf_clearance"), "ok-tok")
+        clearance_cache.clear()
+
+    def test_solver_cookies_still_gated_does_not_cache_bad_clearance(self) -> None:
+        from engine.http_client import clearance_cache
+
+        class _BadCookieSolver(_StubSolverDaemon):
+            def solve_challenge_sync(self, url: str, **kwargs) -> dict:
+                self.calls.append("solve")
+                return {
+                    "success": True,
+                    "engine": "clearcote",
+                    "url": url,
+                    "cookies": {"cf_clearance": "bad-tok"},
+                    "user_agent": "SolverUA/1.0",
+                }
+
+        solver = _BadCookieSolver({
+            "auto": {
+                "html": _GATED_HTML,
+                "status": 403,
+                "final_url": "https://files.example.org/page",
+                "title": "Just a moment...",
+                "engine": "clearcote",
+            },
+            "camoufox": RuntimeError("Camoufox executable is not installed"),
+        })
+        clearance_cache.clear()
+        with patch("engine.explore_orchestrator.route_http.urlopen", side_effect=_mock_403_static):
+            result = orchestrate_explore(
+                "https://files.example.org/page",
+                solver_daemon=solver,
+                flaresolverr=None,
+                pass_check=True,
+            )
+        self.assertEqual(solver.calls, ["auto", "solve", "camoufox"])
+        self.assertTrue(result.get("gated", False))
+        self.assertIsNone(clearance_cache.get_clearance("https://files.example.org/page"))
+
 
 if __name__ == "__main__":
     unittest.main()

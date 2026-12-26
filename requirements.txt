@@ -10,5 +10,5 @@ mutagen>=1.47.0  # Audio metadata tagging
 beautifulsoup4>=4.12  # HTML parsing for link protectors, locked sections, and providers (megaup)
 lxml>=5.0  # Fast HTML parser backend for BeautifulSoup
 Pillow>=10.0  # Optional: cover art normalization (excluded from frozen bundles; media_tagger skips gracefully)
-patchright  # Chromium browser transport used by the desktop Explore renderer (Clearcote)
-playwright  # Firefox/Juggler transport used by the secondary slim Camoufox renderer
+patchright==1.64.4  # Chromium browser transport used by the desktop Explore renderer (Clearcote)
+playwright==1.66.1  # Firefox/Juggler transport used by the secondary slim Camoufox renderer
