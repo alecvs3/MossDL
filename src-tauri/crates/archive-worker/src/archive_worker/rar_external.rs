@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::sanitize::{long_path, safe_relative};
 use super::staging::{PASSWORD_REQUIRED, WRONG_PASSWORD};
 
 #[cfg(windows)]
@@ -260,6 +261,55 @@ pub fn parse_listing(text: &str) -> Vec<Entry> {
     entries
 }
 
+/// The duplicates that 7-Zip failed on, each with the file it repeats.
+///
+/// 7-Zip 16 cannot write a duplicate from an encrypted RAR5 and guesses at a
+/// wrong password. `None` when anything else failed, so real errors stay errors.
+fn failed_duplicates<'a>(stderr: &str, entries: &'a [Entry]) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut failed = Vec::new();
+    for line in stderr.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let message = line.strip_prefix("ERROR: ")?;
+        let entry = entries
+            .iter()
+            .filter(|entry| {
+                message.replace('\\', "/").strip_suffix(&entry.path).is_some_and(|rest| rest.ends_with(" : "))
+            })
+            .max_by_key(|entry| entry.path.len())?;
+        let original = entry.hard_link.as_deref()?;
+        entries.iter().find(|e| e.path == original && !e.directory && !e.is_link && e.hard_link.is_none())?;
+        failed.push((entry.path.as_str(), original));
+    }
+    (!failed.is_empty()).then_some(failed)
+}
+
+/// Fill in the duplicates 7-Zip failed on. `Ok(false)` when that is not what went wrong.
+fn restore_duplicates(
+    archive: &Path,
+    staging: &Path,
+    password: Option<&str>,
+    stderr: &str,
+) -> Result<bool, String> {
+    let entries = list(archive, password)?;
+    let Some(failed) = failed_duplicates(stderr, &entries) else {
+        return Ok(false);
+    };
+    for (name, original) in &failed {
+        let source = long_path(&staging.join(safe_relative(original, u32::MAX)?));
+        let target = long_path(&staging.join(safe_relative(name, u32::MAX)?));
+        let wanted = entries.iter().find(|e| e.path == *original).map(|e| e.size);
+        if std::fs::metadata(&source).ok().map(|m| m.len()) != wanted {
+            return Ok(false);
+        }
+        // Removed first: writing through a shared name would empty the original too.
+        if target.exists() {
+            std::fs::remove_file(&target).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(&source, &target).map_err(|e| e.to_string())?;
+    }
+    eprintln!("[SEVENZIP_DUPLICATES_RESTORED] {} file(s)", failed.len());
+    Ok(true)
+}
+
 /// Extract everything into `staging` (which must exist and be empty).
 pub fn extract(
     archive: &Path,
@@ -291,6 +341,11 @@ pub fn extract(
                     use std::io::Read;
                     let _ = stderr.read_to_string(&mut detail);
                 }
+                match restore_duplicates(archive, staging, password, &detail) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(error) => eprintln!("[SEVENZIP_DUPLICATES_FAILED] {error}"),
+                }
                 return Err(classify_error(
                     &detail,
                     password,
@@ -319,6 +374,18 @@ mod tests {
         assert!(entries[1].directory);
         assert!(entries[2].encrypted);
         assert!(!entries[0].is_link);
+    }
+
+    #[test]
+    fn only_failed_duplicates_are_restorable() {
+        let listing = "Path = one.txt\nSize = 9\n\nPath = three.txt\nSize = 9\nHard Link = one.txt\n\nPath = two.txt\nSize = 9\n";
+        let entries = parse_listing(listing);
+        let failed = |name: &str| format!("ERROR: Data Error in encrypted file. Wrong password? : {name}\n");
+        assert_eq!(failed_duplicates(&failed("three.txt"), &entries), Some(vec![("three.txt", "one.txt")]));
+        // A wrong password fails the ordinary files as well.
+        assert_eq!(failed_duplicates(&(failed("one.txt") + &failed("three.txt")), &entries), None);
+        assert_eq!(failed_duplicates("ERROR: a.rar\nCan not open encrypted archive. Wrong password?\n", &entries), None);
+        assert_eq!(failed_duplicates("", &entries), None);
     }
 
     #[test]
