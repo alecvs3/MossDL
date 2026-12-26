@@ -89,7 +89,8 @@ _LOCALE_PATH_PREFIX_RE = re.compile(
 )
 _PREMIUM_UPSELL_RE = re.compile(
     r"\b(?:upgrade\s+to\s+premium|buy\s+premium|get\s+premium|go\s+premium|go\s+pro|"
-    r"premium\s+(?:download|account|access|membership)|high[- ]speed\s+premium|unlock\s+fast\s+download)\b",
+    r"premium\s+(?:download|account|access|membership)|high[- ]speed\s+premium|unlock\s+fast\s+download|"
+    r"get\s+allhosters|allhosters)\b",
     re.I,
 )
 _NON_DOWNLOAD_FORM_RE = re.compile(

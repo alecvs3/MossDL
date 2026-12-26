@@ -291,7 +291,10 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
             || lower_url.ends_with(".ts")
             || (lower_url.contains(".b-cdn.net/") && (lower_url.contains("playlist") || lower_url.contains("video")));
         let in_aside_dl = el.dom_region.eq_ignore_ascii_case("aside") && is_dl_button_fn(el);
-        let is_chrome = (is_chrome_region(&el.dom_region) && !in_aside_dl) || is_theme_icon || is_related_nav(el);
+        let is_chrome = (is_chrome_region(&el.dom_region) && !in_aside_dl)
+            || is_theme_icon
+            || is_related_nav(el)
+            || is_submit_link(&el.text, &lower_url);
         let filename = effective_filename(el);
         let (raw_stem, part_num) = split_multipart_filename(&filename);
         let role = if is_hls_preview {
@@ -664,8 +667,15 @@ pub fn rank_explore(req: &ExploreRankRequest) -> ExploreRankResponse {
                         && !is_ext_payload
                     {
                         // Deterministic non-download traps penalized to base_score=0 (e.g. GitHub
-                        // /issues, /reactions POST forms, UI chrome) never outrank real downloads.
-                        score = vp.min(35);
+                        // /issues, /reactions POST forms, premium upsells, UI chrome) never outrank real downloads.
+                        score = vp.min(20);
+                    } else if is_self_get_url(&req.source_url, &p.el.url, &p.el.method)
+                        && !p.el.is_known_hoster
+                        && !p.el.is_shortlink
+                        && !is_ext_payload
+                    {
+                        // Self-referential GET anchors reload the current page and never outrank downloads.
+                        score = (p.el.base_score as u32).min(20);
                     } else if p.role == PayloadRole::PageMedia {
                         score = if !page_has_real_downloads && v2_role_str == Some("payload") {
                             vp
@@ -879,6 +889,55 @@ fn effective_filename(el: &ExploreElementInput) -> String {
     el.text.trim().to_string()
 }
 
+fn contains_word_token(haystack: &str, needle: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| tok == needle)
+}
+
+fn is_self_get_url(source_url: &str, target_url: &str, method: &str) -> bool {
+    if source_url.is_empty() || target_url.is_empty() || method.eq_ignore_ascii_case("POST") {
+        return false;
+    }
+    fn norm(u: &str) -> &str {
+        u.split('#').next().unwrap_or(u).trim_end_matches('/')
+    }
+    norm(source_url) == norm(target_url)
+}
+
+fn is_submit_link(text: &str, lower_url: &str) -> bool {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect();
+    if words.len() >= 2 {
+        let verbs = ["send", "submit", "upload", "share", "suggest", "add", "request"];
+        let fillers = ["us", "a", "an", "the", "your", "new", "my"];
+        let nouns = [
+            "release", "releases", "album", "albums", "music", "track", "tracks",
+            "demo", "demos", "file", "files", "mod", "mods", "app", "apps",
+            "game", "games", "link", "links", "torrent", "torrents", "program", "software",
+        ];
+        if verbs.contains(&words[0].as_str()) {
+            let mut idx = 1;
+            while idx < words.len() && fillers.contains(&words[idx].as_str()) {
+                idx += 1;
+            }
+            if idx == words.len() - 1 && nouns.contains(&words[idx].as_str()) {
+                return true;
+            }
+        }
+    }
+    contains_any(
+        lower_url,
+        &[
+            "/send-a-release", "/submit-a-release", "/submit-release",
+            "/upload-a-file", "/submit-link", "/request-a-",
+        ],
+    )
+}
+
 fn has_download_extension(name: &str) -> bool {
     let lower = name.to_lowercase();
     [".rar", ".zip", ".7z", ".bin", ".iso", ".exe", ".msi", ".tar", ".gz", ".xz", ".001", ".r00", ".apk", ".dmg", ".deb", ".rpm"]
@@ -909,8 +968,9 @@ fn classify_role(el: &ExploreElementInput, filename: &str, is_chrome: bool) -> P
     }
     if contains_any(
         &combined,
-        &["fg-optional-", "optional-", "bonus-content", "bonus content", "credits.bin", "soundtrack", "ost", "artbook", "4k-videos"],
-    ) {
+        &["fg-optional-", "optional-", "bonus-content", "bonus content", "credits.bin", "soundtrack", "artbook", "4k-videos"],
+    ) || contains_word_token(&combined, "ost")
+    {
         return PayloadRole::OptionalBonus;
     }
     if contains_any(&combined, &["hotfix", "crackfix", "update-only", "patch-only", "_hotfix", "update_v", "v2.5_hotfix"]) {

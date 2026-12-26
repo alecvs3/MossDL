@@ -210,14 +210,23 @@ fn route_policy_blocks_invalid_or_disabled_routes() {
         )
         .unwrap_err()
         .contains("scheme"));
-    assert!(cp
-        .try_handle_native(
-            "intake_analyze",
-            &json!({"url":"https://example.com/a.bin","route_profile_id":"missing-vpn"}),
-            true,
-        )
-        .unwrap_err()
-        .contains("Nowhere is off. Reconnect it, then press Resume"));
+    let missing_vpn = cp.try_handle_native(
+        "intake_analyze",
+        &json!({"url":"https://example.com/a.bin","route_profile_id":"missing-vpn"}),
+        true,
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            missing_vpn.unwrap(),
+            RouteDecision::ForwardToPython {
+                reason: "macos_vpn_check_requires_python"
+            }
+        );
+    } else {
+        assert!(missing_vpn
+            .unwrap_err()
+            .contains("Nowhere is off. Reconnect it, then press Resume"));
+    }
     assert_eq!(
         cp.try_handle_native(
             "intake_analyze",

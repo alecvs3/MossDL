@@ -305,6 +305,7 @@ const PREMIUM_UPSELL_PHRASES: &[&str] = &[
     "upgrade to premium", "buy premium", "get premium", "go premium", "go pro",
     "premium download", "premium account", "premium access", "premium membership",
     "high-speed premium", "high speed premium", "unlock fast download",
+    "get allhosters", "allhosters",
 ];
 const NON_DOWNLOAD_FORM_PATH_TOKENS: &[&str] = &[
     "/reactions", "/subscribe", "/newsletter", "/contact", "/report",
@@ -2607,6 +2608,7 @@ pub fn score_single_element(elem: &CleanedElementDto, source_url: &str) -> Matri
     let is_premium_upsell = PREMIUM_UPSELL_PHRASES.iter().any(|p| text_lower.contains(p));
 
     let is_storage = !is_captcha_form
+        && !is_premium_upsell
         && ((is_storage_host(&host)
             && !is_git_non_download
             && !is_google_form
