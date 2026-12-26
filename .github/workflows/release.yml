@@ -21,8 +21,8 @@
 #                               Chrome Web Store OAuth credentials to auto-publish on release, optional
 #   WEB_EXT_API_KEY, WEB_EXT_API_SECRET
 #                               Firefox AMO API credentials to auto-publish on release, optional
-#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
-#                               Cloudflare Pages deploy credentials to auto-update mossdownloader.com on release, optional
+#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, WEBSITE_DEPLOY_KEY
+#                               Cloudflare Pages deploy credentials + read-only deploy key for alecvs3/mossdl-website, optional
 # Repository variables:
 #   SIGNPATH_PROJECT_SLUG       set once the SignPath project is approved; signing is skipped without it
 #   SIGNPATH_POLICY_SLUG        default: release-signing
@@ -735,9 +735,11 @@ jobs:
     steps:
       - name: Check whether Cloudflare deployment secrets are configured
         id: cf
+        env:
+          WEBSITE_DEPLOY_KEY: ${{ secrets.WEBSITE_DEPLOY_KEY }}
         run: |
-          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-            echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not configured; skipping website deploy."
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ] || [ -z "${WEBSITE_DEPLOY_KEY:-}" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / WEBSITE_DEPLOY_KEY not configured; skipping website deploy."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -754,6 +756,7 @@ jobs:
         with:
           repository: alecvs3/mossdl-website
           path: website
+          ssh-key: ${{ secrets.WEBSITE_DEPLOY_KEY }}
 
       - uses: actions/setup-node@v4
         if: steps.cf.outputs.enabled == 'true'
