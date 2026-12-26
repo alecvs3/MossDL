@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from engine import explore_orchestrator as explore
+from engine import explore_systems
 
 URL = "https://softsite.example/software/322-fancontrol.html"
 OWN = '<a href="https://dl.softsite.example/f/FanControl.v290.rar">Download 14 MB</a>'
@@ -37,7 +39,11 @@ class OtherProductTests(unittest.TestCase):
         self.assertIn("Sensible-1.0.7.zip", shown("FanControl v290", OWN + other))
 
     def test_related_article_is_not_an_installer(self) -> None:
-        self.assertNotIn("881-picview.html", shown("FanControl v290 + Portable", OWN, RELATED))
+        # The ranker favours links that name the reader's own system, so check each one on every machine.
+        for system in ("windows", "macos", "linux"):
+            with self.subTest(system=system), mock.patch.object(
+                    explore_systems, "this_computer", return_value=(system, "x86_64")):
+                self.assertNotIn("881-picview.html", shown("FanControl v290 + Portable", OWN, RELATED))
 
 
 if __name__ == "__main__":

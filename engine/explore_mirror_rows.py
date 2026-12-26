@@ -212,9 +212,10 @@ def rank_download_controls(
         is_dispatch_link = bool(el) and bool(_DISPATCH_ENDPOINT_RE.search(item.target_url or ""))
         is_gate_brand_control = in_content and bool(_GATE_BRAND_LABEL_RE.search(label)) and len(label) <= 120
         # "PicView 5.3 Win/Mac/Linux + Portable" in a side list is a related article, not this page's installer.
+        is_related_article = (has_main and not in_content and item.file_kind == "other"
+                              and is_other_program_article(label, page_title))
         is_platform_installer = (bool(el) and bool(_PLATFORM_INSTALLER_RE.search(label)) and len(label) <= 100
-                                 and not (has_main and not in_content and item.file_kind == "other"
-                                          and is_other_program_article(label, page_title)))
+                                 and not is_related_article)
         is_interstitial_control = bool(
             _INTERSTITIAL_ACTION.fullmatch(label)
             and (
@@ -263,7 +264,7 @@ def rank_download_controls(
 
         # Boost subject-matching downloads (e.g. "AstraLex_V93.0" on "AstraLex Shaders")
         # over generic/prerequisite downloads on the same page.
-        if shares_subject and (item.category == "high_utility" or item.score >= 55):
+        if shares_subject and not is_related_article and (item.category == "high_utility" or item.score >= 55):
             item.score = min(100, item.score + 12)
             item.category = "high_utility"
             promoted = True
