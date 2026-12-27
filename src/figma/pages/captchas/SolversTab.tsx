@@ -194,15 +194,23 @@ export function SolversTab() {
       ? batch.items.camoufox
       : camoufoxInstall;
 
+  const clearcoteSupported = clearcote?.supported !== false;
   const installBoth = () => {
-    if (!batch.running) void startBatch(["node", "clearcote", "camoufox"]);
+    if (!batch.running) {
+      const targets: Array<"node" | "clearcote" | "camoufox"> = clearcoteSupported
+        ? ["node", "clearcote", "camoufox"]
+        : ["node", "camoufox"];
+      void startBatch(targets);
+    }
   };
   const saveEndpoint = async () => {
     try { setFlare(await configureFlareSolverr(endpoint.trim())); }
     catch (e) { toast(`FlareSolverr: ${message(e)}`, { tone: "danger" }); }
   };
 
-  const canInstallBoth = Boolean(clearcote && camoufox && (!clearcote.installed || !camoufox.installed));
+  const canInstallBoth = Boolean(
+    camoufox && ((!camoufox.installed) || (clearcoteSupported && clearcote && !clearcote.installed)),
+  );
   const anyInstalling = batch.running || clearcoteInstall.running || camoufoxInstall.running;
 
   return (
@@ -227,15 +235,17 @@ export function SolversTab() {
             </button>
           )}
         </div>
-        <BrowserSolverCard
-          title={t("routesExt.clearcoteTitle")}
-          emptyHint={t("routesExt.clearcoteHint")}
-          status={clearcote}
-          install={effectiveClearcoteInstall}
-          busy={uninstallingClearcote}
-          onInstall={() => void startClearcote()}
-          onUninstall={() => void handleUninstallClearcote()}
-        />
+        {(clearcoteSupported || clearcote?.installed) && (
+          <BrowserSolverCard
+            title={t("routesExt.clearcoteTitle")}
+            emptyHint={t("routesExt.clearcoteHint")}
+            status={clearcote}
+            install={effectiveClearcoteInstall}
+            busy={uninstallingClearcote}
+            onInstall={() => void startClearcote()}
+            onUninstall={() => void handleUninstallClearcote()}
+          />
+        )}
         <BrowserSolverCard
           title={t("routesExt.camoufoxTitle")}
           emptyHint={t("routesExt.camoufoxHint")}

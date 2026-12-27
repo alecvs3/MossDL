@@ -80,7 +80,18 @@ def default_ssl_context() -> ssl.SSLContext:
         if _ctx_cache is not None and _ctx_cache[0] == cache_key:
             return _ctx_cache[1]
         ctx = ssl.create_default_context()
-        if bundle:
+        loaded: set[str] = set()
+        # Preserve OS/enterprise roots on Linux/macOS even when ensure_ssl_env()
+        # populates SSL_CERT_FILE with certifi for third-party HTTP libraries.
+        for system_path in _SYSTEM_CA_FALLBACKS:
+            existing = _existing_file(system_path)
+            if existing and existing not in loaded:
+                try:
+                    ctx.load_verify_locations(cafile=existing)
+                    loaded.add(existing)
+                except (OSError, ssl.SSLError):
+                    pass
+        if bundle and bundle not in loaded:
             ctx.load_verify_locations(cafile=bundle)
         _ctx_cache = (cache_key, ctx)
         return ctx

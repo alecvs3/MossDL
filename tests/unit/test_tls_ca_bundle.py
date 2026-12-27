@@ -81,6 +81,29 @@ class TestTlsCaBundle(unittest.TestCase):
         self.assertEqual(len(https_handlers), 1)
         self.assertEqual(type(https_handlers[0]).__name__, "_RoutedSocksHandler")
 
+    def test_default_ssl_context_loads_system_ca_fallback_in_addition_to_certifi(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_sys_ca = Path(tmp) / "ca-certificates.crt"
+            fake_sys_ca.write_text(Path(certifi.where()).read_text(encoding="utf-8"), encoding="utf-8")
+            loaded_files: list[str] = []
+            real_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            orig_load = real_ctx.load_verify_locations
+
+            def spy_load(*args, **kwargs):
+                if kwargs.get("cafile"):
+                    loaded_files.append(str(kwargs["cafile"]))
+                return orig_load(*args, **kwargs)
+
+            with (
+                mock.patch.object(tls, "_SYSTEM_CA_FALLBACKS", (str(fake_sys_ca),)),
+                mock.patch("engine.tls.ssl.create_default_context", return_value=real_ctx),
+                mock.patch.object(real_ctx, "load_verify_locations", side_effect=spy_load),
+            ):
+                tls.reset_ssl_context_cache()
+                tls.default_ssl_context()
+            self.assertIn(str(fake_sys_ca), loaded_files)
+            self.assertIn(certifi.where(), loaded_files)
+
 
 if __name__ == "__main__":
     unittest.main()

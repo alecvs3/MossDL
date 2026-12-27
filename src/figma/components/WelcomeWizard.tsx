@@ -202,9 +202,10 @@ export function WelcomeWizard({
 
   const anyInstalling = starting || batch.running;
   const locked = saving || folderBusy;
+  const clearcoteSupported = clearcote?.supported !== false;
   const checkingBrowsers = (!clearcote && !clearcoteError) || (!camoufox && !camoufoxError);
   const targets: Array<"clearcote" | "camoufox"> = [];
-  if (clearcoteSelected && clearcote && !clearcote.installed) targets.push("clearcote");
+  if (clearcoteSupported && clearcoteSelected && clearcote && !clearcote.installed) targets.push("clearcote");
   if (camoufoxSelected && camoufox && !camoufox.installed) targets.push("camoufox");
   const nodeItem = batch.items.node;
   const clearcoteInstall = batch.items.clearcote;
@@ -363,14 +364,16 @@ export function WelcomeWizard({
                 {nodeItem.error && <p className="setup-error" role="alert">{nodeItem.error}</p>}
               </section>
             )}
-            <StealthBrowserCard
-              title={t("wizard.stealth.clearcoteTitle")}
-              subtitle={t("wizard.stealth.clearcoteSubtitle")}
-              size={210} selected={clearcoteSelected} onChange={setClearcoteSelected} disabled={anyInstalling}
-              status={clearcote}
-              install={clearcoteInstall}
-              statusError={clearcoteError}
-            />
+            {clearcoteSupported && (
+              <StealthBrowserCard
+                title={t("wizard.stealth.clearcoteTitle")}
+                subtitle={t("wizard.stealth.clearcoteSubtitle")}
+                size={210} selected={clearcoteSelected} onChange={setClearcoteSelected} disabled={anyInstalling}
+                status={clearcote}
+                install={clearcoteInstall}
+                statusError={clearcoteError}
+              />
+            )}
             <StealthBrowserCard
               title={t("wizard.stealth.camoufoxTitle")}
               subtitle={t("wizard.stealth.camoufoxSubtitle")}

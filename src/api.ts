@@ -1354,6 +1354,8 @@ export type ClearcoteStatus = {
   version?: string | null;
   size_mb: number;
   can_run: boolean;
+  supported?: boolean;
+  unsupported_reason?: string;
 };
 
 export type CamoufoxStatus = ClearcoteStatus;
