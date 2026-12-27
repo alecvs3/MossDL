@@ -44,7 +44,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev patchelf libgtk-3-dev libssl-dev build-essential rpm libfuse2 \
-            squashfs-tools xvfb xdotool dbus-x11 iproute2 libarchive-tools webkit2gtk-driver imagemagick
+            squashfs-tools xvfb xdotool dbus-x11 iproute2 libarchive-tools zsync webkit2gtk-driver imagemagick
 
       - uses: actions/setup-node@v4
         with:
@@ -98,10 +98,23 @@ jobs:
           find engine plugins scripts -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
           npx tauri bundle
 
+      - name: Embed AppImage update metadata and generate .zsync (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          appimagetool_bin=$(find "$HOME/.cache/tauri" -maxdepth 2 -type f -name 'appimagetool*' -print -quit 2>/dev/null || true)
+          if [ -z "$appimagetool_bin" ]; then
+            appimagetool_bin="/tmp/appimagetool-x86_64.AppImage"
+            curl -fsSL -o "$appimagetool_bin" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+            chmod +x "$appimagetool_bin"
+          fi
+          for image in src-tauri/target/release/bundle/appimage/MossDL_*.AppImage; do
+            python scripts/finalize_appimage.py "$image" --version "$CANDIDATE_VERSION" --appimagetool "$appimagetool_bin"
+          done
+
       - name: Collect the installers
         run: |
           mkdir -p new old
-          find src-tauri/target/release/bundle -type f \( -name "MossDL*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "MossDL*.AppImage" -o -name "*.dmg" \) -exec cp {} new/ \;
+          find src-tauri/target/release/bundle -type f \( -name "MossDL*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "MossDL*.AppImage" -o -name "MossDL*.AppImage.zsync" -o -name "*.dmg" \) -exec cp {} new/ \;
           ls -la new
 
       - uses: actions/upload-artifact@v4
