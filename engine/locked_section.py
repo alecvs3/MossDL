@@ -64,7 +64,7 @@ def _is_other_form(form: Tag) -> bool:
 def locked_sections(html: str) -> list[LockedSection]:
     if not _WORTH_PARSING.search(html):
         return []
-    soup = BeautifulSoup(html, "lxml")
+    soup = BeautifulSoup(html, "html.parser")
     found: list[LockedSection] = []
     for form in soup.find_all("form"):
         words = _words(form)
@@ -175,7 +175,7 @@ def new_links_only(html: str, url: str, before: list[str]) -> str:
     def plain(address: str) -> str:
         return urldefrag(address)[0].rstrip("/")
 
-    known, soup, rows = {plain(address) for address in (url, *before)}, BeautifulSoup(html, "lxml"), []
+    known, soup, rows = {plain(address) for address in (url, *before)}, BeautifulSoup(html, "html.parser"), []
     for anchor in soup.find_all("a", href=True):
         if plain(urljoin(url, str(anchor["href"]).strip())) not in known:
             rows.append(f"<p>{anchor}</p>")

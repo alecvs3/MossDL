@@ -95,7 +95,7 @@ def name_rows_by_section(html: str, url: str, items: list[MatrixElement], raw: l
     groups = _candidates(items)
     if not groups:
         return 0
-    soup = BeautifulSoup(html, "lxml")
+    soup = BeautifulSoup(html, "html.parser")
     anchors: dict[str, list[Tag]] = defaultdict(list)
     for anchor in soup.find_all("a", href=True):
         anchors[urljoin(url, str(anchor["href"]).strip())].append(anchor)

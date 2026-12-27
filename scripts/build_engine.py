@@ -188,7 +188,7 @@ def main() -> None:
         "onnxruntime", "ddddocr", "scipy", "torch", "tkinter",
         "pygments", "rich", "werkzeug", "trio",
         "setuptools", "pkg_resources", "click",
-        "OpenSSL",
+        "OpenSSL", "lxml",
     ]
     # On Windows and macOS, keyring uses native OS APIs and none of engine/,
     # plugins/, yt_dlp, gallery_dl, playwright, patchright, or curl_cffi import
@@ -287,6 +287,36 @@ def main() -> None:
         bundled_node = built_engine_dir / "_internal" / driver_name / "driver" / f"node{_EXE}"
         if bundled_node.exists():
             bundled_node.unlink()
+
+    # `--collect-all` compiles every module into PYZ.pyz inside transfer-engine.exe
+    # AND copies raw .py sources into `_internal/<pkg>/` (~16.6 MiB of pure duplicate
+    # source files across yt_dlp, gallery_dl, patchright, and playwright). Drop the
+    # duplicate .py sources while keeping every non-.py runtime asset (JS solvers,
+    # driver bundles, dist-info metadata).
+    pruned_py_bytes = 0
+    pruned_py_files = 0
+    for pkg_name in ("yt_dlp", "gallery_dl", "patchright", "playwright"):
+        pkg_dir = built_engine_dir / "_internal" / pkg_name
+        if not pkg_dir.is_dir():
+            continue
+        for py_file in pkg_dir.rglob("*.py"):
+            if py_file.is_file():
+                pruned_py_bytes += py_file.stat().st_size
+                pruned_py_files += 1
+                py_file.unlink()
+        for folder in sorted((d for d in pkg_dir.rglob("*") if d.is_dir()), reverse=True):
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+        try:
+            pkg_dir.rmdir()
+        except OSError:
+            pass
+    if pruned_py_files:
+        print(
+            f"Pruned {pruned_py_files} duplicate .py files ({pruned_py_bytes / (1 << 20):.2f} MiB) from _internal"
+        )
 
     _clean_directory_keep_gitkeep(args.output)
     for item in built_engine_dir.iterdir():

@@ -27,6 +27,13 @@ class PackagingAVHardeningTests(unittest.TestCase):
         self.assertIn('"--noupx"', src)
         self.assertIn('"--version-file"', src)
         self.assertIn('"--icon"', src)
+        self.assertIn('"lxml"', src)
+        self.assertIn("Pruned ", src)
+
+    def test_tauri_resources_do_not_duplicate_engine_sources(self) -> None:
+        conf = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+        self.assertNotIn("../engine", conf["bundle"]["resources"])
+        self.assertIn("../plugins", conf["bundle"]["resources"])
 
     def test_windows_version_file_is_valid_pyinstaller_vsversioninfo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
