@@ -23,14 +23,9 @@ class StoppedCaptchaTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = folder.name
         self.addCleanup(folder.cleanup)
-        self.service = EngineService(self.root)
-        self.addCleanup(self.service.close)
-        self.service.dispatch("ui_settings_update", {"settings": {"captcha": {
-            "captchaMaster": True, "captchaAutoSolve": True}}})
         self.resolves: list[bool] = []
         self.solves: list[str] = []
         self.solving, self.answer = threading.Event(), threading.Event()
-        self.addCleanup(self.answer.set)
 
         def resolve(_url, *_args, **_kwargs):
             self.resolves.append(True)
@@ -42,11 +37,19 @@ class StoppedCaptchaTests(unittest.TestCase):
             self.answer.wait(20)
             return dict(ANSWER)
 
-        set_direct_resolver(self.service, resolve)
+        # Register solver patches BEFORE EngineService so LIFO cleanup closes the
+        # service and drains workers while solve_challenge_sync is still mocked.
         for patch in (mock.patch.object(solver_daemon, "solve_challenge_sync", side_effect=solve),
                       mock.patch("engine.captcha.AutomatedBrowserSolver.health", return_value=Health(True))):
             patch.start()
             self.addCleanup(patch.stop)
+
+        self.service = EngineService(self.root)
+        self.addCleanup(self.service.close)
+        self.addCleanup(self.answer.set)
+        self.service.dispatch("ui_settings_update", {"settings": {"captcha": {
+            "captchaMaster": True, "captchaAutoSolve": True}}})
+        set_direct_resolver(self.service, resolve)
 
     def start(self) -> str:
         task = DownloadTask(URL, self.root, state="paused")
