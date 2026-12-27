@@ -217,7 +217,15 @@ class FaviconCache:
             done.set()
 
     def _ensure_started(self, host: str) -> threading.Event:
+        now = time.time()
         with self._lock:
+            mem = self._mem.get(host)
+            if mem is not None:
+                checked_at, data_url = mem
+                if data_url is not None or (now - checked_at) < MISS_TTL_SECONDS:
+                    already_done = threading.Event()
+                    already_done.set()
+                    return already_done
             waiter = self._inflight.get(host)
             if waiter is not None:
                 return waiter
