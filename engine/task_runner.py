@@ -170,7 +170,10 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
                     try:
                         cred_dict = json.loads(resolved_cred)
                         if isinstance(cred_dict, dict):
-                            secrets = {**secrets, **cred_dict}
+                            merged = {**secrets, **cred_dict}
+                            if secrets.get("password") and "password" in cred_dict and not secrets.get("file_password"):
+                                merged["file_password"] = secrets["password"]
+                            secrets = merged
                     except Exception:
                         secrets = {**secrets, "api_token": resolved_cred}
                 elif "=" in resolved_cred and ";" in resolved_cred:

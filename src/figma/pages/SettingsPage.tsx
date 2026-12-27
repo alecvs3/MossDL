@@ -211,7 +211,7 @@ export function SettingsPage({
                 ? "session"
                 : "cookie";
       const secretPayload = isWebshare
-        ? JSON.stringify({ username: newAccUsername.trim(), password: newAccSecret })
+        ? JSON.stringify({ username: newAccUsername.trim(), account_password: newAccSecret })
         : newAccSecret.trim();
       const created = await createAccount({
         provider_id: newAccProvider,

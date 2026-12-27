@@ -198,6 +198,41 @@ class TestWebsharePlugin(unittest.TestCase):
         self.assertTrue(auth["vip"])
         self.assertEqual(auth["vip_days"], 14)
 
+    def test_password_protected_file_hashes_via_file_password_salt_with_vip_account(self) -> None:
+        seen_file_link_pw: list[str] = []
+
+        def fake_urlopen(req, timeout=20.0):
+            params = urllib.parse.parse_qs((req.data or b"").decode("utf-8"))
+            url = req.full_url
+            if url.endswith("/salt/"):
+                return _FakeResp("<response><status>OK</status><salt>acctsalt</salt></response>")
+            if url.endswith("/login/"):
+                expected_hash, expected_digest = self.ws.hash_password("alice", "acct-secret", "acctsalt")
+                self.assertEqual(params["password"][0], expected_hash)
+                self.assertEqual(params["digest"][0], expected_digest)
+                return _FakeResp("<response><status>OK</status><token>tok_vip</token></response>")
+            if url.endswith("/user_data/"):
+                return _FakeResp("<response><status>OK</status><id>1</id><username>alice</username><vip>1</vip><vip_days>10</vip_days></response>")
+            if url.endswith("/file_info/"):
+                return _FakeResp("<response><status>OK</status><name>locked.zip</name><size>50</size><available>1</available><removed>0</removed><password>1</password></response>")
+            if url.endswith("/file_password_salt/"):
+                self.assertEqual(params["ident"][0], "LOCK123")
+                return _FakeResp("<response><status>OK</status><salt>filesalt</salt></response>")
+            if url.endswith("/file_link/"):
+                seen_file_link_pw.append(params["password"][0])
+                return _FakeResp("<response><status>OK</status><link>https://vip01.webshare.cz/fast/locked.zip</link></response>")
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch("engine.route_http.urlopen", side_effect=fake_urlopen):
+            items = self.ws.resolve(
+                "https://webshare.cz/#/file/LOCK123",
+                {"username": "alice", "account_password": "acct-secret", "password": "file-unlock-pw"},
+            )
+
+        expected_file_hash = self.ws.hash_file_password("file-unlock-pw", "filesalt")
+        self.assertEqual(seen_file_link_pw, [expected_file_hash])
+        self.assertEqual(items[0].direct_url, "https://vip01.webshare.cz/fast/locked.zip")
+
 
 if __name__ == "__main__":
     unittest.main()

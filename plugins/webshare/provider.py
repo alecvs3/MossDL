@@ -76,9 +76,14 @@ def md5crypt(password: str, salt: str) -> str:
     return f"{_MD5CRYPT_MAGIC}{salt_str}${digest}"
 
 
+def hash_file_password(file_password: str, salt: str) -> str:
+    """Return sha1(md5crypt(file_password, salt)) for Webshare password-protected files."""
+    return hashlib.sha1(md5crypt(file_password, salt).encode("ascii")).hexdigest()
+
+
 def hash_password(username: str, password: str, salt: str) -> tuple[str, str]:
     """Return (sha1(md5crypt(password, salt)), md5(username:Webshare:hashed))."""
-    hashed = hashlib.sha1(md5crypt(password, salt).encode("ascii")).hexdigest()
+    hashed = hash_file_password(password, salt)
     digest = hashlib.md5(f"{username}:Webshare:{hashed}".encode("utf-8")).hexdigest()
     return hashed, digest
 
@@ -201,9 +206,14 @@ def _extract_credentials(secrets: dict[str, Any] | None) -> tuple[str, str, str,
     s = secrets or {}
     username = str(s.get("username") or s.get("webshare_username") or "").strip()
     wst = str(s.get("wst") or "").strip()
+    explicit_account_pw = str(s.get("account_password") or s.get("webshare_password") or "")
     if username:
-        account_password = str(s.get("account_password") or s.get("webshare_password") or s.get("password") or "")
-        file_password = str(s.get("file_password") or "")
+        if explicit_account_pw:
+            account_password = explicit_account_pw
+            file_password = str(s.get("file_password") or s.get("password") or "")
+        else:
+            account_password = str(s.get("password") or "")
+            file_password = str(s.get("file_password") or "")
     else:
         account_password = ""
         file_password = str(s.get("file_password") or s.get("password") or "")
@@ -289,6 +299,16 @@ def authenticate(secrets: dict[str, Any] | None, *, api_base: str = API_BASE) ->
     }
 
 
+def _file_password_hash(ident: str, wst: str, file_password: str, *, api_base: str = API_BASE) -> str:
+    if not file_password:
+        return ""
+    salt_xml = _call_api("file_password_salt", {"ident": ident, "wst": wst}, api_base=api_base)
+    salt = _xml_text(salt_xml, "salt")
+    if not salt:
+        raise ProviderMappedError("Webshare did not return a file password salt.", "provider_broken")
+    return hash_file_password(file_password, salt)
+
+
 def _file_info(ident: str, wst: str, file_password: str, *, api_base: str = API_BASE) -> dict[str, Any]:
     xml = _call_api("file_info", {"ident": ident, "wst": wst, "password": file_password}, api_base=api_base)
     return {
@@ -326,7 +346,7 @@ def _resolve_file(
     username, password, wst_in, file_password = _extract_credentials(secrets)
     try:
         wst, user = _ensure_session(username, password, wst_in, api_base=api_base)
-        info = _file_info(ident, wst, file_password, api_base=api_base)
+        info = _file_info(ident, wst, "", api_base=api_base)
         if info["removed"]:
             reason = f" ({info['removal_reason']})" if info["removal_reason"] else ""
             raise ProviderMappedError(f"Webshare file has been removed{reason}.", "file_not_found", 404)
@@ -341,14 +361,19 @@ def _resolve_file(
 
         direct_url: str | None = None
         if include_link:
-            direct_url = _file_link(ident, wst, file_password, api_base=api_base)
+            hashed_file_pw = (
+                _file_password_hash(ident, wst, file_password, api_base=api_base)
+                if info["password_protected"] and file_password
+                else ""
+            )
+            direct_url = _file_link(ident, wst, hashed_file_pw, api_base=api_base)
             # If the account has active VIP but Webshare returned an anonymous free.*
             # mirror, drop the cached token and re-authenticate once.
             if user and user.get("vip") and is_free_link(direct_url) and username and password:
                 with _TOKEN_CACHE_LOCK:
                     _TOKEN_CACHE.pop(_cache_key(username, password), None)
                 wst, user = _ensure_session(username, password, "", force_refresh=True, api_base=api_base)
-                direct_url = _file_link(ident, wst, file_password, api_base=api_base)
+                direct_url = _file_link(ident, wst, hashed_file_pw, api_base=api_base)
                 if user and user.get("vip") and is_free_link(direct_url):
                     raise ProviderMappedError(
                         "Webshare returned a free download mirror despite active VIP.",
@@ -379,34 +404,45 @@ def _enumerate_folder(
     url: str, ident: str, secrets: dict[str, Any] | None, *, api_base: str = API_BASE
 ) -> list[ResolvedItem]:
     username, password, wst_in, file_password = _extract_credentials(secrets)
+    page_size = 500
+    max_pages = 20
+    items: list[ResolvedItem] = []
+    seen_idents: set[str] = set()
     try:
         wst, _user = _ensure_session(username, password, wst_in, api_base=api_base)
-        xml = _call_api(
-            "folder",
-            {"ident": ident, "wst": wst, "password": file_password, "offset": 0, "limit": 500},
-            api_base=api_base,
-        )
+        for page in range(max_pages):
+            offset = page * page_size
+            xml = _call_api(
+                "folder",
+                {"ident": ident, "wst": wst, "password": file_password, "offset": offset, "limit": page_size},
+                api_base=api_base,
+            )
+            nodes = xml.findall(".//file")
+            added = 0
+            for node in nodes:
+                child_ident = _xml_text(node, "ident")
+                if not child_ident or child_ident in seen_idents:
+                    continue
+                seen_idents.add(child_ident)
+                name = _xml_text(node, "name") or child_ident
+                size = _xml_int(node, "size") or None
+                child_url = f"https://webshare.cz/#/file/{child_ident}"
+                items.append(
+                    ResolvedItem(
+                        provider="webshare",
+                        source_url=child_url,
+                        display_name=name,
+                        direct_url=None,
+                        size=size,
+                        metadata={"ident": child_ident, "folder_ident": ident},
+                    )
+                )
+                added += 1
+            if len(nodes) < page_size or added == 0:
+                break
     except WebshareApiError as exc:
         raise _map_api_error(exc, source_url=url, has_account=bool((username and password) or wst_in)) from exc
 
-    items: list[ResolvedItem] = []
-    for node in xml.findall(".//file"):
-        child_ident = _xml_text(node, "ident")
-        if not child_ident:
-            continue
-        name = _xml_text(node, "name") or child_ident
-        size = _xml_int(node, "size") or None
-        child_url = f"https://webshare.cz/#/file/{child_ident}"
-        items.append(
-            ResolvedItem(
-                provider="webshare",
-                source_url=child_url,
-                display_name=name,
-                direct_url=None,
-                size=size,
-                metadata={"ident": child_ident, "folder_ident": ident},
-            )
-        )
     if not items:
         raise ProviderMappedError("Webshare folder contains no downloadable files.", "file_not_found", 404)
     return items
