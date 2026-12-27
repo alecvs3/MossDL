@@ -44,7 +44,7 @@ oem_cp = "2"
 crc32fast = "1"
 embed-resource = "3"
 fs2 = "0.4.3"
-rfd = "0.15.4"
+rfd = "0.18.0"
 url = "2"
 boringtun = { version = "0.7.1", default-features = false }
 smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-tcp-cubic", "socket-udp", "socket-dns", "proto-dns"] }
