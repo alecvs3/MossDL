@@ -20,6 +20,12 @@ class CaptchaTurnTests(unittest.TestCase):
         """Every (solver_active, verifying) saved while the task waited, the events, and the final task."""
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
+        # Register solver patches BEFORE EngineService so LIFO cleanup closes the
+        # service and drains workers while solve_challenge_sync is still mocked.
+        for patcher in (mock.patch.object(solver_daemon, "solve_challenge_sync", side_effect=lambda *_a, **_k: dict(answer)),
+                        mock.patch("engine.captcha.AutomatedBrowserSolver.health", return_value=Health(healthy))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         service = EngineService(folder.name)
         self.addCleanup(service.close)
         service.dispatch("ui_settings_update", {"settings": {"captcha": captcha}})
@@ -43,10 +49,6 @@ class CaptchaTurnTests(unittest.TestCase):
                 return _original(task, *args, **kwargs)
 
             patcher = mock.patch.object(service.store, name, side_effect=record)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        for patcher in (mock.patch.object(solver_daemon, "solve_challenge_sync", side_effect=lambda *_a, **_k: dict(answer)),
-                        mock.patch("engine.captcha.AutomatedBrowserSolver.health", return_value=Health(healthy))):
             patcher.start()
             self.addCleanup(patcher.stop)
         task = DownloadTask(url, folder.name, state="paused")

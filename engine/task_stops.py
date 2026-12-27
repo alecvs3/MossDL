@@ -6,6 +6,7 @@ still arrives is dropped: only Resume or Retry may start the download again.
 """
 from __future__ import annotations
 
+import sqlite3
 import sys
 from typing import Any
 
@@ -36,7 +37,10 @@ def why_stopped(service: Any, task_id: str | None, challenge: Any = None, contro
             return "download canceled"
         if held is not None and held.pause.is_set():
             return "download paused"
-    task = service.store.get(task_id)
+    try:
+        task = service.store.get(task_id)
+    except sqlite3.ProgrammingError:
+        return "engine closed"
     state = getattr(task, "state", None)
     return f"download {state}" if state in ("paused", "canceled") else None
 
