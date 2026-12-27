@@ -15,6 +15,14 @@ class TestStripchatUrlNormalization(unittest.TestCase):
             _normalize_extractor_url("https://www.stripchat.com/ExampleModel?ref=1"),
             "https://stripchat.com/ExampleModel?ref=1",
         )
+        self.assertEqual(
+            _normalize_extractor_url("https://m.stripchat.com/ExampleModel"),
+            "https://stripchat.com/ExampleModel",
+        )
+        self.assertEqual(
+            _normalize_extractor_url("https://pt-br.stripchat.com/ExampleModel"),
+            "https://stripchat.com/ExampleModel",
+        )
         # Bare homepage without a performer path is left unchanged so it does not falsely match.
         self.assertEqual(
             _normalize_extractor_url("https://fr.stripchat.com/"),

@@ -118,9 +118,10 @@ def _fast_media_host_match(url: str) -> bool:
 
 
 # yt-dlp's StripchatIE matches `stripchat.com/<id>` only, rejecting localized
-# subdomains such as `fr.stripchat.com/<id>` or `www.stripchat.com/<id>` (#20).
+# subdomains such as `fr.stripchat.com/<id>`, `pt-br.stripchat.com/<id>`,
+# `m.stripchat.com/<id>`, or `www.stripchat.com/<id>` (#20).
 _STRIPCHAT_LOCALIZED_RE = re.compile(
-    r"^(https?://)(?:[a-z]{2,3}|www)\.stripchat\.com(/[^/?#]+.*)$",
+    r"^(https?://)(?:www|m|[a-z]{2,3}(?:-[a-z]{2})?)\.stripchat\.com(/[^/?#]+.*)$",
     re.IGNORECASE,
 )
 
