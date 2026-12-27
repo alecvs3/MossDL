@@ -16,11 +16,27 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PackagingAVHardeningTests(unittest.TestCase):
-    def test_nsis_uses_zlib_instead_of_solid_lzma(self) -> None:
+    def test_nsis_uses_zlib_and_stock_stub_without_custom_hooks(self) -> None:
         conf = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
         nsis = conf["bundle"]["windows"]["nsis"]
         self.assertEqual(nsis.get("compression"), "zlib")
-        self.assertEqual(nsis.get("installerHooks"), "installer-hooks.nsh")
+        # Custom NSIS installerHooks (RMDir /r + Sleep loops) trigger Defender Wacatac.!ml
+        # on unsigned stubs; upgrade straggler cleanup is handled by Rust bundle_prune.rs.
+        self.assertIsNone(nsis.get("installerHooks"))
+
+    def test_write_bundle_manifest_records_sorted_relative_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "_internal" / "pkg").mkdir(parents=True)
+            (root / "transfer-engine.exe").write_bytes(b"exe")
+            (root / "_internal" / "pkg" / "mod.pyd").write_bytes(b"pyd")
+            (root / ".gitkeep").write_bytes(b"")
+            manifest = build_engine.write_bundle_manifest(root, "transfer-engine", "0.5.1")
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(data["schema"], 1)
+            self.assertEqual(data["component"], "transfer-engine")
+            self.assertEqual(data["app_version"], "0.5.1")
+            self.assertEqual(data["files"], ["_internal/pkg/mod.pyd", "transfer-engine.exe"])
 
     def test_build_engine_passes_noupx_version_file_and_icon(self) -> None:
         src = (ROOT / "scripts" / "build_engine.py").read_text(encoding="utf-8")

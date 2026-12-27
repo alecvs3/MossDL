@@ -67,6 +67,28 @@ def _read_app_version() -> str:
     return str(conf.get("version") or "0.0.0").strip()
 
 
+def write_bundle_manifest(component_dir: Path, component: str, app_version: str) -> Path:
+    """Write bundle-manifest.json listing all shipped files for safe upgrade pruning."""
+    files: list[str] = []
+    for item in component_dir.rglob("*"):
+        if item.is_dir() and not item.is_symlink():
+            continue
+        rel = item.relative_to(component_dir).as_posix()
+        if rel in ("bundle-manifest.json", ".gitkeep"):
+            continue
+        files.append(rel)
+    files.sort()
+    manifest_path = component_dir / "bundle-manifest.json"
+    payload = {
+        "schema": 1,
+        "component": component,
+        "app_version": app_version,
+        "files": files,
+    }
+    manifest_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return manifest_path
+
+
 def _version_quad(version: str) -> tuple[int, int, int, int]:
     parts = [int(p) if p.isdigit() else 0 for p in re.split(r"[.\-+]", version)[:3]]
     while len(parts) < 3:
@@ -318,6 +340,7 @@ def main() -> None:
             f"Pruned {pruned_py_files} duplicate .py files ({pruned_py_bytes / (1 << 20):.2f} MiB) from _internal"
         )
 
+    app_version = _read_app_version()
     _clean_directory_keep_gitkeep(args.output)
     for item in built_engine_dir.iterdir():
         dest = args.output / item.name
@@ -325,6 +348,7 @@ def main() -> None:
             shutil.copytree(item, dest, symlinks=True)
         else:
             shutil.copy2(item, dest, follow_symlinks=False)
+    write_bundle_manifest(args.output, "transfer-engine", app_version)
 
     if not args.parallel:
         _run(cargo_cmd, env=env)
@@ -333,6 +357,7 @@ def main() -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
         src = target_dir / f"{bin_name}{_EXE}"
         shutil.copy2(src, out_dir / f"{bin_name}{_EXE}")
+        write_bundle_manifest(out_dir, bin_name, app_version)
 
     print("Engine and Rust helpers staged successfully.")
 

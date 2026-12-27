@@ -15,6 +15,7 @@ use tauri::{path::BaseDirectory, Emitter, Manager, WebviewUrl, WebviewWindowBuil
 use url::Url;
 
 mod browser_bridge;
+mod bundle_prune;
 mod rpc_bridge;
 mod shell_open;
 mod tray;
@@ -1751,6 +1752,28 @@ pub fn run() {
                 .map_err(|e| format!("could not resolve data_dir: {e}"))?;
             std::fs::create_dir_all(&cp_data_dir)
                 .map_err(|e| format!("could not create data_dir: {e}"))?;
+            // Prune leftover files from previous versions in any manifest-managed
+            // resource directory before helper binaries or Python are spawned.
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                let prune_report = bundle_prune::prune_managed_bundles(
+                    &resource_dir,
+                    &cp_data_dir,
+                    env!("CARGO_PKG_VERSION"),
+                );
+                if prune_report.files_removed > 0
+                    || prune_report.dirs_removed > 0
+                    || !prune_report.errors.is_empty()
+                {
+                    eprintln!(
+                        "[BundlePrune] checked={} pruned={} files_removed={} dirs_removed={} errors={:?}",
+                        prune_report.components_checked,
+                        prune_report.components_pruned,
+                        prune_report.files_removed,
+                        prune_report.dirs_removed,
+                        prune_report.errors,
+                    );
+                }
+            }
             let emit_handle = app.handle().clone();
             let emitter: EventEmitter = Arc::new(move |event, payload| {
                 let _ = emit_handle.emit(event, payload);
