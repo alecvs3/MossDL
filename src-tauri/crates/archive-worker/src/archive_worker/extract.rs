@@ -1,5 +1,5 @@
 //! Archive extractors: single-pass TAR/compressed-TAR, single compressed files, and
-//! external 7-Zip fallback for legacy formats (RAR 1.3/1.4, custom RarVM, >4 GiB RAR 7).
+//! external 7-Zip fallback for legacy formats (RAR 1.3/1.4, custom RarVM, RAR 1.5/2.0 encryption).
 //!
 //! Primary RAR 1.5–5/7, 7z, and ZIP extraction runs through `native_backend` (`mossdl-archive`).
 
@@ -309,7 +309,7 @@ pub fn extract_single_compressed(
 }
 
 /// External 7-Zip fallback for legacy/unsupported RAR/7z/ZIP edge cases (RAR 1.3/1.4,
-/// custom RarVM programs, RAR 7 dictionaries > 4 GiB, PKWARE strong encryption).
+/// custom RarVM programs, RAR 1.5/2.0 encryption, or dictionaries exceeding local RAM).
 pub fn extract_external(
     params: &ArchiveParams,
     summary: &ArchiveSummary,

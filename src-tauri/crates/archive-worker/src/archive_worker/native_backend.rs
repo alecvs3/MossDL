@@ -97,7 +97,7 @@ fn duplicates<'a>(archive: &'a Archive) -> Result<Vec<(&'a Entry, &'a Entry)>, S
 /// Attempts to open `path` with `mossdl-archive`.
 /// Returns:
 /// - `Ok(Some(archive))` when `mossdl-archive` supports every member.
-/// - `Ok(None)` when the archive needs external 7-Zip fallback (RAR 1.3/1.4, custom RarVM, >4 GiB dict).
+/// - `Ok(None)` when the archive needs external 7-Zip fallback (RAR 1.3/1.4, custom RarVM, old encryption).
 /// - `Err(...)` for missing volumes, password errors, cancellation, I/O errors, or corrupt archives.
 pub fn open_native(
     path: &Path,

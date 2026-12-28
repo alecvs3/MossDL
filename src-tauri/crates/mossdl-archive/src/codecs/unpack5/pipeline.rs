@@ -63,6 +63,8 @@ const MAX_LITS: usize = 0xFFFF;
 const NONE: u64 = 0;
 /// Repeat distance `REP + i`, i in 0..4.
 const REP: u64 = (1 << 35) - 8;
+/// Largest literal distance representable in the 35-bit packed `Cmd` slot (32 GiB - 8).
+pub(super) const MAX_DIST: u64 = REP;
 /// Symbol 257: repeat the last length at the last distance.
 const LAST: u64 = (1 << 35) - 2;
 const FILTER: u64 = (1 << 35) - 1;
@@ -151,7 +153,15 @@ fn parse_impl(payload: &[u8], start: usize, end: usize, t: &Tables, p: &mut Pars
                 let nb = (ds - 2) >> 1;
                 let base = ((2 | (ds as usize & 1)) << nb) + 1;
                 if nb >= 4 && t.align_mode {
-                    let hi = if nb > 4 { b.read(nb - 4) as usize } else { 0 };
+                    let hi = if nb > 36 {
+                        let top = b.read(nb - 36) as usize;
+                        b.refill();
+                        (top << 32) | b.read(32) as usize
+                    } else if nb > 4 {
+                        b.read(nb - 4) as usize
+                    } else {
+                        0
+                    };
                     let lo = t.align.decode(&mut b);
                     if lo >= 16 {
                         break Err(Error::Corrupt("invalid align code"));

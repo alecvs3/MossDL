@@ -32,6 +32,11 @@ const SLACK: usize = MAX_MATCH + 64 + 4096;
 /// Output is handed to the sink about this often.
 const CHUNK: u64 = 256 << 10;
 const MAX_FILTERS: usize = 8192;
+/// RAR 7 format maximum dictionary size (64 GiB).
+pub(crate) const MAX_DICT: u64 = 64 << 30;
+/// Largest distance handled by the 35-bit packed parallel pipeline (32 GiB - 8).
+/// Larger RAR 7 dictionaries (32 GiB..=64 GiB) run on the 64-bit single-threaded path.
+pub(crate) const PIPELINE_MAX_DIST: u64 = pipeline::MAX_DIST;
 
 pub(crate) struct Tables {
     main: Huffman,
@@ -64,6 +69,8 @@ pub(crate) struct Unpack5 {
     next_stop: u64,
     /// Total output of the group being decoded (bounds filter blocks).
     group_size: u64,
+    /// Dynamic RAM ceiling for the ring window (defaults to `platform::max_dictionary_bytes()`).
+    max_window: u64,
 }
 
 pub(crate) struct Block {
@@ -91,6 +98,7 @@ impl Unpack5 {
             file_end: 0,
             next_stop: 0,
             group_size: u64::MAX,
+            max_window: crate::platform::max_dictionary_bytes(),
         }
     }
 
@@ -129,14 +137,26 @@ impl Unpack5 {
     /// Makes room for `reach` bytes of history (the dictionary, capped by how much the
     /// stream can produce). `solid` keeps the history; otherwise the ring restarts.
     fn ensure_window(&mut self, reach: u64, solid: bool) -> Result<()> {
-        if reach > 1 << 32 {
-            return Err(Error::Unsupported("dictionary larger than 4 GB"));
+        if reach > MAX_DICT {
+            return Err(Error::Unsupported("dictionary larger than 64 GB"));
         }
         // Room for the history, plus everything that may be decoded but not yet flushed
         // (a chunk, a filter block, a match) without overwriting either. A filter can't
         // cover more than the group's output, so small groups get small windows.
-        let filter_room = (filter::MAX_LEN as u64).min(self.group_size) as usize;
-        let want = reach as usize + CHUNK as usize + filter_room + (64 << 10);
+        let filter_room = (filter::MAX_LEN as u64).min(self.group_size);
+        let want_u64 = reach
+            .checked_add(CHUNK + filter_room + (64 << 10))
+            .ok_or(Error::Unsupported("dictionary exceeds available memory"))?;
+        let total_u64 = want_u64
+            .checked_add(SLACK as u64)
+            .ok_or(Error::Unsupported("dictionary exceeds available memory"))?;
+        if reach > self.max_window {
+            return Err(Error::Unsupported("dictionary exceeds available memory"));
+        }
+        let want = usize::try_from(want_u64)
+            .map_err(|_| Error::Unsupported("dictionary exceeds address space"))?;
+        let total = usize::try_from(total_u64)
+            .map_err(|_| Error::Unsupported("dictionary exceeds address space"))?;
         let pos = self.pos();
         if want <= self.w {
             if !solid {
@@ -145,7 +165,10 @@ impl Unpack5 {
             }
             return Ok(());
         }
-        let mut win = vec![0u8; want + SLACK];
+        let mut win = Vec::new();
+        win.try_reserve_exact(total)
+            .map_err(|_| Error::Unsupported("dictionary exceeds available memory"))?;
+        win.resize(total, 0);
         let mut keep = 0usize;
         if solid && self.w != 0 {
             // carry the history over into the bigger ring
@@ -318,7 +341,15 @@ impl Unpack5 {
                     let nb = (ds - 2) >> 1;
                     let base = ((2 | (ds as usize & 1)) << nb) + 1;
                     if nb >= 4 && t.align_mode {
-                        let hi = if nb > 4 { b.read(nb - 4) as usize } else { 0 };
+                        let hi = if nb > 36 {
+                            let top = b.read(nb - 36) as usize;
+                            b.refill();
+                            (top << 32) | b.read(32) as usize
+                        } else if nb > 4 {
+                            b.read(nb - 4) as usize
+                        } else {
+                            0
+                        };
                         let lo = t.align.decode(b);
                         if lo >= 16 {
                             break Err(Error::Corrupt("invalid align code"));
@@ -676,5 +707,28 @@ mod tests {
         assert_eq!(LEN_BASE[7], 9);
         assert_eq!((LEN_BASE[8], LEN_BITS[8]), (10, 1));
         assert_eq!(LEN_BASE[43] as usize + (1 << LEN_BITS[43]) - 1 + 3, MAX_MATCH);
+    }
+
+    #[test]
+    fn rar7_dictionary_bounds_respect_spec_and_ram_budget() {
+        let mut dec = Unpack5::new();
+        dec.set_group_size(1 << 20);
+        // Above RAR 7's 64 GiB spec limit is always rejected cleanly.
+        assert!(matches!(
+            dec.ensure_window(MAX_DICT + 1, false),
+            Err(Error::Unsupported("dictionary larger than 64 GB"))
+        ));
+        // Dictionaries larger than the machine's RAM cap fail cleanly without OOM/panic.
+        dec.max_window = 2 << 20;
+        assert!(matches!(
+            dec.ensure_window(4 << 20, false),
+            Err(Error::Unsupported("dictionary exceeds available memory"))
+        ));
+        // Dictionaries within the cap succeed and allocate the ring window.
+        dec.ensure_window(1 << 20, false).expect("1 MiB window within 2 MiB cap");
+        assert!(dec.w >= 1 << 20);
+        // >4 GiB window_bytes math does not overflow on 64-bit.
+        assert!(Unpack5::window_bytes(8 << 30, 16 << 30) > 8 << 30);
+        assert!(PIPELINE_MAX_DIST < MAX_DICT);
     }
 }

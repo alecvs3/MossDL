@@ -803,6 +803,7 @@ impl Archive {
             .set_group_size(entries.iter().filter(|e| !e.is_dir).map(|e| e.size).sum());
         let packed: u64 = entries.iter().map(|e| e.packed_size).sum();
         if parsers > 1
+            && reach < unpack5::PIPELINE_MAX_DIST
             && packed >= pipe_min()
             && entries.iter().any(|e| e.has_data() && e.method != 0)
         {

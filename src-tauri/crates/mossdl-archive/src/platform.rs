@@ -483,6 +483,25 @@ pub fn memory_budget() -> u64 {
     available_memory().map_or(MIN, |a| (a / 8).clamp(MIN, MAX))
 }
 
+/// Maximum single-archive dictionary window allowed on this machine: up to 75% of currently
+/// available physical RAM, capped at RAR 7's 64 GiB format ceiling on 64-bit targets (and
+/// 1 GiB on 32-bit targets).
+pub fn max_dictionary_bytes() -> u64 {
+    #[cfg(target_pointer_width = "64")]
+    {
+        const FALLBACK: u64 = 4 << 30;
+        const SPEC_MAX: u64 = 64 << 30;
+        const FLOOR: u64 = 256 << 20;
+        available_memory().map_or(FALLBACK, |a| ((a / 4) * 3).clamp(FLOOR, SPEC_MAX))
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        const MAX_32: u64 = 1 << 30;
+        const FLOOR: u64 = 128 << 20;
+        available_memory().map_or(MAX_32, |a| ((a / 4) * 3).clamp(FLOOR, MAX_32))
+    }
+}
+
 /// Physical memory currently available on Windows, Linux, and macOS.
 pub fn available_memory() -> Option<u64> {
     #[cfg(windows)]
@@ -872,6 +891,8 @@ mod tests {
         assert!(mem > 64 << 20, "unexpectedly tiny RAM report: {mem}");
         let budget = memory_budget();
         assert!((256 << 20..=2 << 30).contains(&budget));
+        let max_dict = max_dictionary_bytes();
+        assert!(max_dict >= 256 << 20 && max_dict <= 64 << 30);
     }
 
     #[test]
