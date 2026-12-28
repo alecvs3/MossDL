@@ -5,8 +5,8 @@
 
 use mossdl_archive::volume::source_len;
 use mossdl_archive::{
-    IoPriority, ParWriter, SMALL_FILE_THRESHOLD, apply_unix_permissions, long_path,
-    open_staged_file, threads_for_path,
+    IoPriority, ParWriter, SMALL_FILE_THRESHOLD, finalize_staged_file, long_path, open_staged_file,
+    read_origin_mark, threads_for_path,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -21,8 +21,8 @@ use super::rar_external;
 use super::sanitize::{PathConflictTracker, entry_key, safe_relative};
 use super::staging::{
     ArchiveParams, ArchiveSummary, Budget, ExtractResult, PASSWORD_REQUIRED, ProgressReporter,
-    check_output_budget, copy_limited, fs2_free, prepare_staging, promote, remove_staging,
-    space_root,
+    PromoteMode, check_output_budget, copy_limited, fs2_free, prepare_staging, promote,
+    remove_staging, space_root,
 };
 
 fn read_small_or_stream<R: Read + ?Sized>(
@@ -33,6 +33,8 @@ fn read_small_or_stream<R: Read + ?Sized>(
     pool: &ParWriter,
     mtime: Option<SystemTime>,
     unix_mode: Option<u32>,
+    origin_mark: Option<&[u8]>,
+    mark_disabled: &AtomicBool,
     progress: Option<&ProgressReporter>,
 ) -> Result<(), String> {
     if size_hint <= SMALL_FILE_THRESHOLD {
@@ -68,10 +70,7 @@ fn read_small_or_stream<R: Read + ?Sized>(
         file.write_all(&data).map_err(|e| e.to_string())?;
         drop(data);
         copy_limited_stream(reader, &mut file, budget, progress)?;
-        apply_unix_permissions(&file, unix_mode);
-        if let Some(t) = mtime {
-            let _ = file.set_modified(t);
-        }
+        finalize_staged_file(target, &file, mtime, unix_mode, origin_mark, mark_disabled);
         return Ok(());
     }
 
@@ -81,10 +80,7 @@ fn read_small_or_stream<R: Read + ?Sized>(
     }
     let mut file = open_staged_file(target, size_hint).map_err(|e| e.to_string())?;
     copy_limited_stream(reader, &mut file, budget, progress)?;
-    apply_unix_permissions(&file, unix_mode);
-    if let Some(t) = mtime {
-        let _ = file.set_modified(t);
-    }
+    finalize_staged_file(target, &file, mtime, unix_mode, origin_mark, mark_disabled);
     Ok(())
 }
 
@@ -144,7 +140,14 @@ pub fn extract_tar(
         let mut seen_paths = HashSet::new();
         let mut conflicts = PathConflictTracker::default();
         let mut last_space_check = 0u64;
-        let pool = ParWriter::new(threads_for_path(&staging), cancel);
+        let origin_mark = read_origin_mark(path);
+        let mark_disabled = Arc::new(AtomicBool::new(false));
+        let pool = ParWriter::with_origin_mark(
+            threads_for_path(&staging),
+            cancel,
+            origin_mark.clone(),
+            mark_disabled.clone(),
+        );
 
         let loop_res = (|| -> Result<(), String> {
             for item in archive.entries().map_err(|e| e.to_string())? {
@@ -195,6 +198,8 @@ pub fn extract_tar(
                     &pool,
                     mtime,
                     unix_mode,
+                    origin_mark.as_deref(),
+                    &mark_disabled,
                     progress.as_deref(),
                 )?;
 
@@ -218,7 +223,14 @@ pub fn extract_tar(
         pool.finish()?;
         let effective_free = fs2_free(&root).ok().map(|f| f.saturating_add(budget.bytes));
         check_output_budget(budget.bytes, effective_free, &params.policy, &root)?;
-        let outcome = promote(Path::new(&params.path), &staging, output)?;
+        let outcome = promote(
+            path,
+            &staging,
+            output,
+            PromoteMode::Native {
+                file_count: budget.files,
+            },
+        )?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
     if result.is_err() {
@@ -262,15 +274,32 @@ pub fn extract_single_compressed(
             cancel,
         };
         budget.add_file().map_err(|e| e.to_string())?;
+        let origin_mark = read_origin_mark(path);
+        let mark_disabled = AtomicBool::new(false);
         copy_limited(&mut *input, &mut file, &mut budget)
             .map_err(|e| format!("read {}: {e}", format.as_str()))?;
+        finalize_staged_file(
+            &target,
+            &file,
+            None,
+            None,
+            origin_mark.as_deref(),
+            &mark_disabled,
+        );
         {
             let _io = IoPriority::raise();
             drop(file);
         }
         let effective_free = fs2_free(&root).ok().map(|f| f.saturating_add(budget.bytes));
         check_output_budget(budget.bytes, effective_free, &params.policy, &root)?;
-        let outcome = promote(Path::new(&params.path), &staging, output)?;
+        let outcome = promote(
+            path,
+            &staging,
+            output,
+            PromoteMode::Native {
+                file_count: budget.files,
+            },
+        )?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
     if result.is_err() {
@@ -312,7 +341,7 @@ pub fn extract_external(
         if budget.bytes > budget.max_bytes {
             return Err("archive output-size limit exceeded".into());
         }
-        let outcome = promote(Path::new(&params.path), &staging, output)?;
+        let outcome = promote(path, &staging, output, PromoteMode::External)?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
     if result.is_err() {

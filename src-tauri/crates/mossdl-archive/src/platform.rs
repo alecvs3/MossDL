@@ -230,6 +230,140 @@ pub fn try_cow_clone(src: &Path, dst: &Path) -> io::Result<bool> {
     }
 }
 
+/// Reads an archive's download-origin mark (Windows `:Zone.Identifier` ADS or macOS
+/// `com.apple.quarantine` xattr) once up front so writers can stamp extracted files inline.
+pub fn read_origin_mark(archive: &Path) -> Option<std::sync::Arc<[u8]>> {
+    #[cfg(windows)]
+    {
+        let mut name = long_path(archive).into_os_string();
+        name.push(":Zone.Identifier");
+        std::fs::read(name)
+            .ok()
+            .filter(|m| !m.is_empty())
+            .map(std::sync::Arc::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, CString, c_char, c_int, c_void};
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn getxattr(
+                path: *const c_char,
+                name: *const c_char,
+                value: *mut c_void,
+                size: usize,
+                position: u32,
+                options: c_int,
+            ) -> isize;
+        }
+        const NAME: &CStr = c"com.apple.quarantine";
+        let c_path = CString::new(archive.as_os_str().as_bytes()).ok()?;
+        let mut value = vec![0u8; 1024];
+        // SAFETY: valid NUL-terminated path and writable stack/heap buffer.
+        let size = unsafe {
+            getxattr(
+                c_path.as_ptr(),
+                NAME.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        let n = usize::try_from(size).ok()?;
+        if n == 0 {
+            return None;
+        }
+        value.truncate(n);
+        Some(std::sync::Arc::from(value))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = archive;
+        None
+    }
+}
+
+/// Stamps the archive's download-origin mark onto an **already open** extracted file before
+/// setting `mtime` and closing it — eliminating post-extraction tree walks and extra opens.
+/// Returns `Ok(())` on success or no-op platforms; returns `Err` when the target filesystem
+/// rejects marks (e.g. FAT/exFAT/network shares) so callers can stop retrying on that drive.
+pub fn apply_origin_mark_open(path: &Path, file: &File, mark: &[u8]) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = file;
+        let mut ads = long_path(path).into_os_string();
+        ads.push(":Zone.Identifier");
+        std::fs::write(ads, mark)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, c_char, c_int, c_void};
+        use std::os::fd::AsRawFd;
+        let _ = path;
+        unsafe extern "C" {
+            fn fsetxattr(
+                fd: c_int,
+                name: *const c_char,
+                value: *const c_void,
+                size: usize,
+                position: u32,
+                options: c_int,
+            ) -> c_int;
+        }
+        const NAME: &CStr = c"com.apple.quarantine";
+        // SAFETY: valid open fd and NUL-terminated xattr name.
+        let rc = unsafe {
+            fsetxattr(
+                file.as_raw_fd(),
+                NAME.as_ptr(),
+                mark.as_ptr().cast(),
+                mark.len(),
+                0,
+                0,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (path, file, mark);
+        Ok(())
+    }
+}
+
+/// Finalizes a freshly written staged file: stamps optional download-origin mark, applies safe
+/// Unix permissions, and sets `mtime` once (after the ADS write so Windows keeps the timestamp).
+pub fn finalize_staged_file(
+    path: &Path,
+    file: &File,
+    mtime: Option<std::time::SystemTime>,
+    unix_mode: Option<u32>,
+    origin_mark: Option<&[u8]>,
+    mark_disabled: &std::sync::atomic::AtomicBool,
+) {
+    if let Some(mark) = origin_mark {
+        if !mark_disabled.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Err(error) = apply_origin_mark_open(path, file, mark) {
+                if !mark_disabled.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!(
+                        "archive-worker: could not mark {} as downloaded: {error}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    apply_unix_permissions(file, unix_mode);
+    if let Some(t) = mtime {
+        let _ = file.set_modified(t);
+    }
+}
+
 /// Worker thread priority policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Priority {
@@ -751,5 +885,28 @@ mod tests {
         assert!(DriveClass::Hdd.is_seek_sensitive());
         assert!(DriveClass::Usb.is_seek_sensitive());
         assert!(!DriveClass::Nvme.is_seek_sensitive());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn inline_origin_mark_preserves_mark_and_mtime_on_open_handle() {
+        use std::io::Write;
+        use std::sync::atomic::AtomicBool;
+        let dir = std::env::temp_dir().join(format!("mossdl-inline-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("setup.exe");
+        let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        let disabled = AtomicBool::new(false);
+        {
+            let mut file = open_staged_file(&target, 16).unwrap();
+            file.write_all(b"payload bytes").unwrap();
+            finalize_staged_file(&target, &file, Some(date), None, Some(mark), &disabled);
+        }
+        assert!(!disabled.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(read_origin_mark(&target).as_deref(), Some(&mark[..]));
+        assert_eq!(std::fs::metadata(&target).unwrap().modified().unwrap(), date);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

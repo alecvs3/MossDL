@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use mossdl_archive::{
-    Archive, Entry, Error as ArchiveError, ExtractOptions, IoPriority, ParWriter, Priority,
-    SMALL_FILE_THRESHOLD, Sink, apply_unix_permissions, detect_drive_class, long_path,
-    memory_budget, open_staged_file, threads, try_cow_clone,
+    Archive, AsyncFileWriter, Entry, Error as ArchiveError, ExtractOptions, IoPriority, ParWriter,
+    Priority, SMALL_FILE_THRESHOLD, Sink, detect_drive_class, finalize_staged_file, long_path,
+    memory_budget, open_staged_file, read_origin_mark, threads, try_cow_clone,
 };
 
 use super::formats::ArchiveFormat;
@@ -25,7 +25,8 @@ use super::names;
 use super::sanitize::{PathConflictTracker, safe_relative};
 use super::staging::{
     ArchiveEntrySummary, ArchiveParams, ArchiveSummary, Budget, ExtractResult, PASSWORD_REQUIRED,
-    ProgressReporter, WRONG_PASSWORD, copy_limited, prepare_staging, promote, remove_staging,
+    ProgressReporter, PromoteMode, WRONG_PASSWORD, copy_limited, prepare_staging, promote,
+    remove_staging,
 };
 
 const LARGE_WRITE_BUF: usize = 1 << 20;
@@ -167,6 +168,9 @@ struct SharedExtractState {
     first_error: Mutex<Option<String>>,
     par_writer: Option<Arc<ParWriter>>,
     progress: Option<Arc<ProgressReporter>>,
+    origin_mark: Option<Arc<[u8]>>,
+    mark_disabled: Arc<AtomicBool>,
+    async_large_writes: bool,
 }
 
 impl SharedExtractState {
@@ -218,6 +222,30 @@ impl SharedExtractState {
     }
 }
 
+enum LargeWriter {
+    Sync(BufWriter<File>),
+    Async(AsyncFileWriter),
+}
+
+impl LargeWriter {
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Sync(w) => w.write_all(bytes),
+            Self::Async(w) => w.write_all(bytes),
+        }
+    }
+
+    fn finish(self) -> io::Result<File> {
+        match self {
+            Self::Sync(mut w) => {
+                w.flush()?;
+                w.into_inner().map_err(|e| e.into_error())
+            }
+            Self::Async(w) => w.finish(),
+        }
+    }
+}
+
 struct StagedSink {
     sh: Arc<SharedExtractState>,
     cur_path: Option<PathBuf>,
@@ -225,7 +253,7 @@ struct StagedSink {
     cur_mode: Option<u32>,
     cur_size: u64,
     small_buf: Vec<u8>,
-    large_writer: Option<BufWriter<File>>,
+    large_writer: Option<LargeWriter>,
     is_large: bool,
 }
 
@@ -250,7 +278,14 @@ impl StagedSink {
             self.sh
                 .record_error(format!("create staged file {}: {e}", target.display()))
         })?;
-        self.large_writer = Some(BufWriter::with_capacity(LARGE_WRITE_BUF, file));
+        self.large_writer = Some(if self.sh.async_large_writes {
+            LargeWriter::Async(AsyncFileWriter::new(file).map_err(|e| {
+                self.sh
+                    .record_error(format!("start async writer {}: {e}", target.display()))
+            })?)
+        } else {
+            LargeWriter::Sync(BufWriter::with_capacity(LARGE_WRITE_BUF, file))
+        });
         self.is_large = true;
         Ok(())
     }
@@ -363,22 +398,19 @@ impl Sink for StagedSink {
         };
         if self.is_large {
             let _io = IoPriority::raise();
-            if let Some(mut w) = self.large_writer.take() {
-                w.flush().map_err(|e| {
+            if let Some(w) = self.large_writer.take() {
+                let file = w.finish().map_err(|e| {
                     self.sh
-                        .record_error(format!("flush staged file {}: {e}", path.display()))
+                        .record_error(format!("finish staged file {}: {e}", path.display()))
                 })?;
-                let file = w.into_inner().map_err(|e| {
-                    self.sh.record_error(format!(
-                        "finish staged file {}: {}",
-                        path.display(),
-                        e.error()
-                    ))
-                })?;
-                apply_unix_permissions(&file, self.cur_mode);
-                if let Some(t) = self.cur_mtime {
-                    let _ = file.set_modified(t);
-                }
+                finalize_staged_file(
+                    &path,
+                    &file,
+                    self.cur_mtime,
+                    self.cur_mode,
+                    self.sh.origin_mark.as_deref(),
+                    &self.sh.mark_disabled,
+                );
                 drop(file);
             }
             return Ok(());
@@ -399,10 +431,14 @@ impl Sink for StagedSink {
             self.sh
                 .record_error(format!("write staged file {}: {e}", path.display()))
         })?;
-        apply_unix_permissions(&file, self.cur_mode);
-        if let Some(t) = self.cur_mtime {
-            let _ = file.set_modified(t);
-        }
+        finalize_staged_file(
+            &path,
+            &file,
+            self.cur_mtime,
+            self.cur_mode,
+            self.sh.origin_mark.as_deref(),
+            &self.sh.mark_disabled,
+        );
         drop(file);
         Ok(())
     }
@@ -415,6 +451,8 @@ fn write_duplicates(
     staging: &Path,
     max_depth: u32,
     budget: &mut Budget,
+    origin_mark: Option<&[u8]>,
+    mark_disabled: &AtomicBool,
     progress: Option<&ProgressReporter>,
 ) -> Result<(), String> {
     for (copy, original) in duplicates(archive)? {
@@ -432,10 +470,14 @@ fn write_duplicates(
         {
             budget.add_bytes(original.size).map_err(|e| e.to_string())?;
             if let Ok(file) = fs::OpenOptions::new().write(true).open(long_path(&target)) {
-                apply_unix_permissions(&file, copy.unix_mode.or(original.unix_mode));
-                if let Some(t) = copy.mtime {
-                    let _ = file.set_modified(t);
-                }
+                finalize_staged_file(
+                    &target,
+                    &file,
+                    copy.mtime,
+                    copy.unix_mode.or(original.unix_mode),
+                    origin_mark,
+                    mark_disabled,
+                );
             }
             true
         } else {
@@ -448,10 +490,14 @@ fn write_duplicates(
             if copied != original.size {
                 return Err(format!("copy repeated file {name}: the original is incomplete"));
             }
-            apply_unix_permissions(&file, copy.unix_mode.or(original.unix_mode));
-            if let Some(t) = copy.mtime {
-                let _ = file.set_modified(t);
-            }
+            finalize_staged_file(
+                &target,
+                &file,
+                copy.mtime,
+                copy.unix_mode.or(original.unix_mode),
+                origin_mark,
+                mark_disabled,
+            );
         }
         if let Some(rep) = progress {
             rep.report(budget.bytes, budget.files, false);
@@ -486,12 +532,21 @@ pub fn extract(
 
     let staging = prepare_staging(output, params.job_id.as_deref().unwrap_or("job"))?;
     let result = (|| {
+        let archive_path = Path::new(&params.path);
+        let origin_mark = read_origin_mark(archive_path);
+        let mark_disabled = Arc::new(AtomicBool::new(false));
         let drive = detect_drive_class(&staging);
         let cores = threads();
         let writer_threads = drive.writer_threads(cores);
         let use_parwriter = archive.is_solid() || drive.is_seek_sensitive();
-        let par_writer =
-            use_parwriter.then(|| Arc::new(ParWriter::new(writer_threads, cancel.clone())));
+        let par_writer = use_parwriter.then(|| {
+            Arc::new(ParWriter::with_origin_mark(
+                writer_threads,
+                cancel.clone(),
+                origin_mark.clone(),
+                mark_disabled.clone(),
+            ))
+        });
 
         let shared = Arc::new(SharedExtractState {
             staging: staging.clone(),
@@ -507,6 +562,9 @@ pub fn extract(
             first_error: Mutex::new(None),
             par_writer: par_writer.clone(),
             progress: progress.clone(),
+            origin_mark: origin_mark.clone(),
+            mark_disabled: mark_disabled.clone(),
+            async_large_writes: use_parwriter,
         });
 
         let worker_threads = if use_parwriter {
@@ -571,12 +629,21 @@ pub fn extract(
             &staging,
             params.policy.max_nesting_depth,
             &mut budget,
+            origin_mark.as_deref(),
+            &mark_disabled,
             progress.as_deref(),
         )?;
         if let Some(rep) = &progress {
             rep.report_phase("finalizing", budget.bytes, budget.files);
         }
-        let outcome = promote(Path::new(&params.path), &staging, output)?;
+        let outcome = promote(
+            archive_path,
+            &staging,
+            output,
+            PromoteMode::Native {
+                file_count: budget.files,
+            },
+        )?;
         Ok(ExtractResult::completed(output, &budget, outcome))
     })();
 

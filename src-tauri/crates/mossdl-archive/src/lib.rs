@@ -21,9 +21,10 @@ pub mod volume;
 pub use archive::{Archive, DamagedZipEntry, ExtractOptions, Format, Sink, ZipVerifyReport};
 pub use entry::{Entry, Redirect, WIN_ATTR_REPARSE_POINT};
 pub use error::{Error, Result};
-pub use parwrite::{ParWriter, SMALL_FILE_THRESHOLD};
+pub use parwrite::{AsyncFileWriter, ParWriter, SMALL_FILE_THRESHOLD};
 pub use platform::{
-    DriveClass, IoPriority, PREALLOC_THRESHOLD, Priority, apply_unix_permissions, available_memory,
-    detect_drive_class, long_path, memory_budget, open_read, open_staged_file, threads,
-    threads_for_path, try_cow_clone,
+    DriveClass, IoPriority, PREALLOC_THRESHOLD, Priority, apply_origin_mark_open,
+    apply_unix_permissions, available_memory, detect_drive_class, finalize_staged_file, long_path,
+    memory_budget, open_read, open_staged_file, read_origin_mark, threads, threads_for_path,
+    try_cow_clone,
 };

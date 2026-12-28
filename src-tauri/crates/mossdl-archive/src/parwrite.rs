@@ -2,15 +2,15 @@
 //! I/O priority guards, real extent preallocation, and safe Unix permission restoration.
 
 use std::collections::HashSet;
-use std::fs;
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 
-use crate::platform::{IoPriority, apply_unix_permissions, long_path, open_staged_file};
+use crate::platform::{IoPriority, finalize_staged_file, long_path, open_staged_file};
 
 /// Files up to 4 MiB are handed to `ParWriter`; larger files stream directly.
 pub const SMALL_FILE_THRESHOLD: u64 = 4 << 20;
@@ -41,6 +41,8 @@ struct Shared {
     room: Condvar,
     made_dirs: Mutex<HashSet<PathBuf>>,
     recycled: Mutex<Vec<Vec<u8>>>,
+    origin_mark: Option<Arc<[u8]>>,
+    mark_disabled: Arc<AtomicBool>,
 }
 
 /// Parallel writer pool targeting files inside a staging directory.
@@ -55,6 +57,8 @@ fn write_staged_file(
     data: &[u8],
     mtime: Option<SystemTime>,
     unix_mode: Option<u32>,
+    origin_mark: Option<&[u8]>,
+    mark_disabled: &AtomicBool,
     made_dirs: &Mutex<HashSet<PathBuf>>,
 ) -> Result<(), String> {
     let _io = IoPriority::raise();
@@ -78,10 +82,7 @@ fn write_staged_file(
         .write_all(data)
         .map_err(|e| format!("write staged file {}: {e}", target.display()));
     if write_res.is_ok() {
-        apply_unix_permissions(&file, unix_mode);
-        if let Some(t) = mtime {
-            let _ = file.set_modified(t);
-        }
+        finalize_staged_file(target, &file, mtime, unix_mode, origin_mark, mark_disabled);
     }
     drop(file);
     if let Err(err) = write_res {
@@ -93,6 +94,15 @@ fn write_staged_file(
 
 impl ParWriter {
     pub fn new(threads: usize, cancel: Arc<AtomicBool>) -> Self {
+        Self::with_origin_mark(threads, cancel, None, Arc::new(AtomicBool::new(false)))
+    }
+
+    pub fn with_origin_mark(
+        threads: usize,
+        cancel: Arc<AtomicBool>,
+        origin_mark: Option<Arc<[u8]>>,
+        mark_disabled: Arc<AtomicBool>,
+    ) -> Self {
         let shared = Arc::new(Shared {
             files: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
@@ -104,6 +114,8 @@ impl ParWriter {
             room: Condvar::new(),
             made_dirs: Mutex::new(HashSet::new()),
             recycled: Mutex::new(Vec::with_capacity(MAX_RECYCLED_BUFS)),
+            origin_mark,
+            mark_disabled,
         });
         let (tx, rx) = sync_channel::<WriteJob>(1024);
         let rx = Arc::new(Mutex::new(rx));
@@ -276,6 +288,8 @@ fn worker_loop(rx: &Mutex<Receiver<WriteJob>>, shared: &Shared) {
                 &job.data,
                 job.mtime,
                 job.unix_mode,
+                shared.origin_mark.as_deref(),
+                &shared.mark_disabled,
                 &shared.made_dirs,
             ) {
                 Ok(()) => {
@@ -306,6 +320,105 @@ fn worker_loop(rx: &Mutex<Receiver<WriteJob>>, shared: &Shared) {
             *queued = queued.saturating_sub(len);
         }
         shared.room.notify_all();
+    }
+}
+
+/// Double-buffered asynchronous writer for large (> 4 MiB) files inside solid or
+/// seek-sensitive extractions so the single decoder/applier thread never stalls on `WriteFile`.
+pub struct AsyncFileWriter {
+    tx: Option<SyncSender<Vec<u8>>>,
+    spare: Receiver<Vec<u8>>,
+    cur: Vec<u8>,
+    chunk_size: usize,
+    handle: Option<std::thread::JoinHandle<io::Result<File>>>,
+}
+
+impl AsyncFileWriter {
+    const CHUNK_SIZE: usize = 1 << 20;
+    const DEPTH: usize = 4;
+
+    pub fn new(mut file: File) -> io::Result<Self> {
+        let (tx, rx) = sync_channel::<Vec<u8>>(Self::DEPTH);
+        let (spare_tx, spare_rx) = sync_channel::<Vec<u8>>(Self::DEPTH + 1);
+        for _ in 0..Self::DEPTH {
+            let _ = spare_tx.send(Vec::with_capacity(Self::CHUNK_SIZE));
+        }
+        let handle = std::thread::Builder::new()
+            .name("archive-large-write".into())
+            .spawn(move || -> io::Result<File> {
+                let _io = IoPriority::raise();
+                while let Ok(mut buf) = rx.recv() {
+                    file.write_all(&buf)?;
+                    buf.clear();
+                    let _ = spare_tx.try_send(buf);
+                }
+                Ok(file)
+            })?;
+        Ok(Self {
+            tx: Some(tx),
+            spare: spare_rx,
+            cur: Vec::with_capacity(Self::CHUNK_SIZE),
+            chunk_size: Self::CHUNK_SIZE,
+            handle: Some(handle),
+        })
+    }
+
+    fn flush_cur(&mut self) -> io::Result<()> {
+        if self.cur.is_empty() {
+            return Ok(());
+        }
+        let next = self
+            .spare
+            .try_recv()
+            .unwrap_or_else(|_| Vec::with_capacity(self.chunk_size));
+        let full = std::mem::replace(&mut self.cur, next);
+        if let Some(tx) = &self.tx {
+            if tx.send(full).is_err() {
+                if let Some(h) = self.handle.take() {
+                    if let Ok(Err(e)) = h.join() {
+                        return Err(e);
+                    }
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "async large file writer stopped",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn write_all(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let space = self.chunk_size.saturating_sub(self.cur.len());
+            let take = space.min(bytes.len());
+            self.cur.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.cur.len() >= self.chunk_size {
+                self.flush_cur()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> io::Result<File> {
+        self.flush_cur()?;
+        self.tx.take();
+        match self.handle.take() {
+            Some(h) => h.join().unwrap_or_else(|_| {
+                Err(io::Error::other("async large file writer panicked"))
+            }),
+            None => Err(io::Error::other("async large file writer already finished")),
+        }
+    }
+}
+
+impl Drop for AsyncFileWriter {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
     }
 }
 

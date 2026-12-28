@@ -6,8 +6,8 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::Instant;
 
@@ -500,39 +500,136 @@ fn files_equal(first: &Path, second: &Path) -> Result<bool, String> {
     }
 }
 
-/// Move the staged files to `output`, still marked as downloaded when `archive` is.
-pub fn promote(archive: &Path, staging: &Path, output: &Path) -> Result<PromoteOutcome, String> {
-    super::origin_mark::carry_over(archive, staging)?;
-    let mut staged_files = Vec::new();
-    let mut directories = Vec::new();
+/// How staging contents were produced — determines whether post-staging audit/MOTW pass is needed.
+#[derive(Clone, Copy, Debug)]
+pub enum PromoteMode {
+    /// Written directly by `mossdl-archive` / `tar` / single-compressed extractors: symlinks
+    /// were already rejected and download-origin marks were stamped inline during write.
+    Native { file_count: u64 },
+    /// Written by external `7z.exe`: requires full post-staging symlink audit and MOTW carry-over.
+    External,
+}
+
+struct MoveOp {
+    src: PathBuf,
+    dst: PathBuf,
+}
+
+/// Recursively audits external-tool staging for symlinks/special files and counts regular files.
+fn audit_external_staging(staging: &Path) -> Result<u64, String> {
+    let mut files = 0u64;
     let mut pending = vec![staging.to_path_buf()];
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(long_path(&directory)).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = directory.join(entry.file_name());
-            let relative = path
-                .strip_prefix(staging)
-                .map_err(|e| e.to_string())?
-                .to_path_buf();
             let meta = fs::symlink_metadata(long_path(&path)).map_err(|e| e.to_string())?;
             if meta.file_type().is_symlink() {
-                return Err(format!("symlink staged archive entry rejected: {}", path.display()));
+                return Err(format!(
+                    "symlink staged archive entry rejected: {}",
+                    path.display()
+                ));
             } else if meta.is_dir() {
-                directories.push(relative);
                 pending.push(path);
             } else if meta.is_file() {
-                staged_files.push(relative);
+                files += 1;
             } else {
-                return Err(format!("unsupported staged archive entry: {}", path.display()));
+                return Err(format!(
+                    "unsupported staged archive entry: {}",
+                    path.display()
+                ));
             }
         }
     }
+    Ok(files)
+}
+
+/// Plans an atomic subtree merge from `src_dir` into an existing `dst_dir`.
+///
+/// Any child whose target path does not yet exist in `dst_dir` is scheduled as a single whole-
+/// subtree `rename` without descending into it — turning 1,000-file extractions into O(top-level)
+/// metadata operations while still validating every existing collision before any mutation occurs.
+fn plan_merge(
+    src_dir: &Path,
+    dst_dir: &Path,
+    moves: &mut Vec<MoveOp>,
+    skipped_existing: &mut u64,
+) -> Result<(), String> {
+    for entry in fs::read_dir(long_path(src_dir)).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let src_child = src_dir.join(&name);
+        let dst_child = dst_dir.join(&name);
+        let src_ft = entry.file_type().map_err(|e| e.to_string())?;
+        if src_ft.is_symlink() {
+            return Err(format!(
+                "symlink staged archive entry rejected: {}",
+                src_child.display()
+            ));
+        }
+        let dst_lp = long_path(&dst_child);
+        if !dst_lp.exists() {
+            moves.push(MoveOp {
+                src: src_child,
+                dst: dst_child,
+            });
+            continue;
+        }
+        let dst_is_dir = dst_lp.is_dir();
+        if src_ft.is_dir() {
+            if !dst_is_dir {
+                return Err(format!(
+                    "archive output path conflicts with directory: {}",
+                    dst_child.display()
+                ));
+            }
+            plan_merge(&src_child, &dst_child, moves, skipped_existing)?;
+        } else if src_ft.is_file() {
+            if dst_is_dir {
+                return Err(format!(
+                    "archive output path conflicts with directory: {}",
+                    dst_child.display()
+                ));
+            }
+            if files_equal(&src_child, &dst_child)? {
+                *skipped_existing += 1;
+                continue;
+            }
+            return Err(format!(
+                "archive output file differs from staged payload: {}",
+                dst_child.display()
+            ));
+        } else {
+            return Err(format!(
+                "unsupported staged archive entry: {}",
+                src_child.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Move staged contents into `output` atomically (whole-dir rename when `output` is absent,
+/// subtree-atomic merge when `output` already exists).
+pub fn promote(
+    archive: &Path,
+    staging: &Path,
+    output: &Path,
+    mode: PromoteMode,
+) -> Result<PromoteOutcome, String> {
+    let total_files = match mode {
+        PromoteMode::Native { file_count } => file_count,
+        PromoteMode::External => {
+            super::origin_mark::carry_over(archive, staging)?;
+            audit_external_staging(staging)?
+        }
+    };
 
     let output_lp = long_path(output);
     if !output_lp.exists() {
         rename_with_retry(staging, output).map_err(|e| e.to_string())?;
         return Ok(PromoteOutcome {
-            promoted_files: staged_files.len() as u64,
+            promoted_files: total_files,
             skipped_existing_files: 0,
         });
     }
@@ -540,50 +637,15 @@ pub fn promote(archive: &Path, staging: &Path, output: &Path) -> Result<PromoteO
         return Err("archive output path is not a directory".into());
     }
 
-    for relative in directories.iter().rev() {
-        let destination = output.join(relative);
-        let dest_lp = long_path(&destination);
-        if dest_lp.exists() && !dest_lp.is_dir() {
-            return Err(format!(
-                "archive output path conflicts with directory: {}",
-                destination.display()
-            ));
-        }
-    }
-    for relative in &staged_files {
-        let destination = output.join(relative);
-        let dest_lp = long_path(&destination);
-        if !dest_lp.exists() {
-            continue;
-        }
-        if dest_lp.is_dir() {
-            return Err(format!(
-                "archive output path conflicts with directory: {}",
-                destination.display()
-            ));
-        }
-        if files_equal(&staging.join(relative), &destination)? {
-            continue;
-        }
-        return Err(format!(
-            "archive output file differs from staged payload: {}",
-            destination.display()
-        ));
-    }
+    // Validate every collision and plan minimal subtree renames BEFORE mutating `output`.
+    let mut moves = Vec::new();
+    let mut skipped_existing = 0u64;
+    plan_merge(staging, output, &mut moves, &mut skipped_existing)?;
 
-    let mut outcome = PromoteOutcome::default();
-    for relative in directories.iter().rev() {
-        fs::create_dir_all(long_path(&output.join(relative))).map_err(|e| e.to_string())?;
-    }
-    if staged_files.len() >= 128 {
-        // Parallel rename across drive-aware threads avoids serial NTFS metadata latency
-        // when promoting thousands of files beside downloaded multipart volumes.
-        let threads = threads_for_path(output).min(staged_files.len());
+    if moves.len() >= 64 {
+        let threads = threads_for_path(output).min(moves.len());
         let next = AtomicUsize::new(0);
-        let promoted = AtomicU64::new(0);
-        let skipped = AtomicU64::new(0);
         let first_err: Mutex<Option<String>> = Mutex::new(None);
-        let made_parents: Mutex<HashSet<PathBuf>> = Mutex::new(HashSet::new());
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 scope.spawn(|| loop {
@@ -595,65 +657,31 @@ pub fn promote(archive: &Path, staging: &Path, output: &Path) -> Result<PromoteO
                         return;
                     }
                     let idx = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(relative) = staged_files.get(idx) else {
+                    let Some(op) = moves.get(idx) else {
                         return;
                     };
-                    let destination = output.join(relative);
-                    if long_path(&destination).exists() {
-                        skipped.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
-                    let source = staging.join(relative);
-                    if let Some(parent) = destination.parent() {
-                        let need = {
-                            let guard = made_parents.lock().unwrap_or_else(|p| p.into_inner());
-                            !guard.contains(parent)
-                        };
-                        if need {
-                            if let Err(e) = fs::create_dir_all(long_path(parent)) {
-                                let mut slot = first_err.lock().unwrap_or_else(|p| p.into_inner());
-                                if slot.is_none() {
-                                    *slot = Some(e.to_string());
-                                }
-                                return;
-                            }
-                            made_parents
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .insert(parent.to_path_buf());
-                        }
-                    }
-                    if let Err(e) = rename_with_retry(&source, &destination) {
+                    if let Err(e) = rename_with_retry(&op.src, &op.dst) {
                         let mut slot = first_err.lock().unwrap_or_else(|p| p.into_inner());
                         if slot.is_none() {
                             *slot = Some(e.to_string());
                         }
                         return;
                     }
-                    promoted.fetch_add(1, Ordering::Relaxed);
                 });
             }
         });
         if let Some(err) = first_err.into_inner().unwrap_or_else(|p| p.into_inner()) {
             return Err(err);
         }
-        outcome.promoted_files = promoted.load(Ordering::Relaxed);
-        outcome.skipped_existing_files = skipped.load(Ordering::Relaxed);
     } else {
-        for relative in staged_files {
-            let destination = output.join(&relative);
-            if long_path(&destination).exists() {
-                outcome.skipped_existing_files += 1;
-                continue;
-            }
-            let source = staging.join(&relative);
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(long_path(parent)).map_err(|e| e.to_string())?;
-            }
-            rename_with_retry(&source, &destination).map_err(|e| e.to_string())?;
-            outcome.promoted_files += 1;
+        for op in &moves {
+            rename_with_retry(&op.src, &op.dst).map_err(|e| e.to_string())?;
         }
     }
+
     fs::remove_dir_all(long_path(staging)).map_err(|e| format!("remove staging: {e}"))?;
-    Ok(outcome)
+    Ok(PromoteOutcome {
+        promoted_files: total_files.saturating_sub(skipped_existing),
+        skipped_existing_files: skipped_existing,
+    })
 }
