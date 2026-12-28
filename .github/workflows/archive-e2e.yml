@@ -1,0 +1,92 @@
+# Fast, isolated cross-platform Download + Archive E2E matrix (Linux, macOS, Windows).
+# Runs in parallel with ci.yml without slowing down frontend, Tauri, or browser jobs:
+# skips WebKit/GTK apt installs, Node/npm, browser extension, and Playwright/yt-dlp.
+name: Archive & Download E2E
+
+on:
+  push:
+    branches: [main, "feat/**"]
+    paths:
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "src-tauri/crates/mossdl-archive/**"
+      - "src-tauri/crates/archive-worker/**"
+      - "src-tauri/crates/transfer-core/**"
+      - "engine/archive*.py"
+      - "engine/media_components.py"
+      - "tests/integration/test_archive_e2e_matrix.py"
+      - "tests/integration/test_rar_links_and_parts.py"
+      - "tests/integration/test_par2_repair.py"
+      - "tests/gauntlet/gen2_archives.py"
+      - ".github/workflows/archive-e2e.yml"
+  pull_request:
+    paths:
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "src-tauri/crates/mossdl-archive/**"
+      - "src-tauri/crates/archive-worker/**"
+      - "src-tauri/crates/transfer-core/**"
+      - "engine/archive*.py"
+      - "engine/media_components.py"
+      - "tests/integration/test_archive_e2e_matrix.py"
+      - "tests/integration/test_rar_links_and_parts.py"
+      - "tests/integration/test_par2_repair.py"
+      - "tests/gauntlet/gen2_archives.py"
+      - ".github/workflows/archive-e2e.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: archive-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  download-and-archive-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: archive-e2e-${{ matrix.os }}
+          cache-on-failure: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install minimal Python runtime deps
+        run: python -m pip install -r requirements.txt
+
+      - name: Rust unit tests (mossdl-archive + archive-worker)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked -p mossdl-archive -p archive-worker
+
+      - name: Build transfer-core and archive-worker binaries
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked -p transfer-core -p archive-worker --bin transfer-core --bin archive-worker
+
+      - name: Full HTTP download & multi-scenario archive E2E (${{ matrix.os }})
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+        run: >
+          python -m unittest -v
+          tests/integration/test_archive_e2e_matrix.py
+          tests/integration/test_rar_links_and_parts.py
+          tests/integration/test_par2_repair.py
+
+      - name: Archive security & torture gauntlet (${{ matrix.os }})
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+        run: >
+          python -c "import tempfile; from pathlib import Path;
+          from tests.gauntlet.gen2_archives import run_archive_torture;
+          r = run_archive_torture(Path(tempfile.mkdtemp()));
+          print('GEN2A:', r['passed'], '/', r['total']);
+          assert r['passed'] == r['total'], r"
