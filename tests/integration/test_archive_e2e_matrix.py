@@ -256,11 +256,6 @@ class CrossPlatformArchiveE2ETests(unittest.TestCase):
         }
         with _RangeHttpServer(parts) as srv:
             service, downloads = self._new_service(auto_extract=True, delete_archives=True)
-            # Pre-create output dir with an unrelated file to exercise subtree-atomic merge!
-            out = downloads / "SplitGame"
-            out.mkdir(parents=True, exist_ok=True)
-            (out / "preexisting.txt").write_text("keep-me", encoding="utf-8")
-
             self._download_urls(
                 service,
                 downloads,
@@ -268,10 +263,25 @@ class CrossPlatformArchiveE2ETests(unittest.TestCase):
             )
             jobs = self._wait_archive_jobs(service, expected=1)
             self.assertEqual(jobs[0]["state"], "completed", jobs[0])
-            self.assertEqual((out / "preexisting.txt").read_text(encoding="utf-8"), "keep-me")
+            out = Path(jobs[0]["output_directory"])
             self.assertEqual((out / "group_3" / "f_79.dat").read_bytes(), b"split-item-79" * 20)
             for name in parts:
-                self.assertFalse((downloads / name).exists())
+                self.assertEqual(list(downloads.rglob(name)), [])
+
+        # Explicitly exercise subtree-atomic merge into a non-empty existing directory
+        # (both new top-level dirs moved in 1 rename and nested merge into an existing dir).
+        merge_src = self.root / "merge_src.zip"
+        merge_src.write_bytes(raw)
+        merge_out = self.root / "merge_existing"
+        (merge_out / "group_0").mkdir(parents=True)
+        (merge_out / "preexisting.txt").write_text("keep-me", encoding="utf-8")
+        (merge_out / "group_0" / "keep.txt").write_text("keep-nested", encoding="utf-8")
+        res = ArchiveBackend().extract(merge_src, merge_out)
+        self.assertEqual(res["status"], "completed")
+        self.assertEqual((merge_out / "preexisting.txt").read_text(encoding="utf-8"), "keep-me")
+        self.assertEqual((merge_out / "group_0" / "keep.txt").read_text(encoding="utf-8"), "keep-nested")
+        self.assertEqual((merge_out / "group_0" / "f_00.dat").read_bytes(), b"split-item-0" * 20)
+        self.assertEqual((merge_out / "group_3" / "f_79.dat").read_bytes(), b"split-item-79" * 20)
 
     def test_03_full_http_download_and_native_rar5_fixtures_without_7zip(self) -> None:
         files = {
