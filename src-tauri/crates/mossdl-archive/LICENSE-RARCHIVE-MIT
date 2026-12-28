@@ -1,6 +1,11 @@
 MIT License
 
-Copyright (c) 2026 Özer Güzel (gelenmedya)
+Portions of `mossdl-archive`'s pure-Rust decompression codecs (`unpack5`, `rar4`,
+`lzma`, `blake2sp`, `zipcrypt`, `crypto`, `bits`, `huffman`, `filter`, and the
+initial container parsers) are derived from `rarchive` v0.1.2
+(https://github.com/gelenmedya/rarchive), licensed under the MIT License:
+
+Copyright (c) 2025 gelenmedya / rarchive contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

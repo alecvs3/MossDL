@@ -10,10 +10,11 @@ use std::io::{Read, SeekFrom};
 
 use flate2::{Decompress, FlushDecompress, Status};
 
-use crate::archive::{Entry, filetime, unix_time};
+use crate::archive::{filetime, unix_time};
+use crate::codecs::zipcrypt;
+use crate::entry::Entry;
 use crate::error::{Error, Result};
 use crate::volume::ReadSeek;
-use crate::zipcrypt;
 
 const EOCD: u32 = 0x0605_4b50;
 const EOCD64: u32 = 0x0606_4b50;
@@ -57,6 +58,8 @@ pub(crate) struct Directory {
     pub volume: bool,
     pub disk: u32,
     pub elsewhere: bool,
+    /// Byte offset where the central directory begins (used for ZIP span verification).
+    pub cd_start: u64,
 }
 
 /// Reads the central directory (the file need not start with a local header: data in front
@@ -88,7 +91,7 @@ pub(crate) fn read_directory(f: &mut dyn ReadSeek, bases: Option<&[u64]>) -> Res
     };
     // Info-ZIP starts the directory and the ZIP64 end record wherever the data before ended
     let elsewhere = |start: u32| {
-        (bases.is_none() && start < disk as u32).then(|| Directory { entries: Vec::new(), volume: true, disk: disk as u32, elsewhere: true })
+        (bases.is_none() && start < disk as u32).then(|| Directory { entries: Vec::new(), volume: true, disk: disk as u32, elsewhere: true, cd_start: 0 })
     };
     let mut volume = bases.is_none() && (disk != 0 || cd_disk != 0);
     let mut cd_disk = cd_disk as u32;
@@ -218,6 +221,7 @@ pub(crate) fn read_directory(f: &mut dyn ReadSeek, bases: Option<&[u64]>) -> Res
             size: if is_dir { 0 } else { size },
             packed_size: packed,
             attributes: external as u64,
+            unix_mode: (host == 3).then_some(unix_mode),
             mtime,
             dos_time: (dos != 0).then_some(dos),
             // AE-2 doesn't store the CRC (the authentication code covers the data)
@@ -225,6 +229,7 @@ pub(crate) fn read_directory(f: &mut dyn ReadSeek, bases: Option<&[u64]>) -> Res
             blake2sp: None,
             encrypted: flags & 1 != 0,
             is_link,
+            is_anti_item: false,
             redirect: None,
             method,
             algo: 0,
@@ -240,7 +245,7 @@ pub(crate) fn read_directory(f: &mut dyn ReadSeek, bases: Option<&[u64]>) -> Res
         });
         i += total;
     }
-    Ok(Directory { entries, volume, disk: disk as u32, elsewhere: false })
+    Ok(Directory { entries, volume, disk: disk as u32, elsewhere: false, cd_start: cd_offset + shift })
 }
 
 /// Whether this module can decode `e`.
@@ -359,7 +364,7 @@ fn unpack(src: &mut dyn Read, e: &Entry, st: &mut State, out: &mut dyn FnMut(&[u
             src.read_exact(&mut p)?;
             let dict = u32le(&p, 1).max(4096);
             // flag 2: the stream ends with a marker (size known anyway)
-            let mut r = crate::lzma::LzmaReader::new(src, p[0], dict, e.size).map_err(|_| Error::Corrupt("LZMA properties"))?;
+            let mut r = crate::codecs::lzma::LzmaReader::new(src, p[0], dict, e.size).map_err(|_| Error::Corrupt("LZMA properties"))?;
             pump(&mut r, e, st, out)
         }
         PPMD => {

@@ -13,10 +13,10 @@
 use std::collections::VecDeque;
 use std::io::Read;
 
-use crate::bits::{Bits, PAD};
+use crate::codecs::bits::{Bits, PAD};
 use crate::error::{Error, Result};
-use crate::filter::{self, Filter, Kind};
-use crate::huffman::Huffman;
+use crate::codecs::filter::{self, Filter, Kind};
+use crate::codecs::huffman::Huffman;
 
 mod pipeline;
 pub(crate) use pipeline::{Member, MemberSink, decode_chain};
@@ -263,7 +263,7 @@ impl Unpack5 {
     /// binary runs everywhere and takes what newer processors offer.
     fn run(&mut self, b: &mut Bits, t: &Tables, end_bit: usize, stop_wp: usize, file_start: u64) -> Result<()> {
         #[cfg(target_arch = "x86_64")]
-        if crate::cpu::bmi2() {
+        if crate::platform::bmi2() {
             // SAFETY: the CPU supports the features run_bmi2 was compiled for
             return unsafe { self.run_bmi2(b, t, end_bit, stop_wp, file_start) };
         }

@@ -218,9 +218,9 @@ fn small_models_overflow_glue_and_restart_and_still_round_trip() {
     for (order, mb, symbols, n) in [(8u32, 1usize, 64u32, 120_000usize), (4, 1, 256, 60_000), (16, 1, 16, 150_000), (64, 2, 8, 100_000), (2, 1, 256, 80_000)] {
         let data = pseudo(order * 7 + mb as u32, n, symbols);
         let block = encode_block(&data, order, mb);
-        let mid = crate::rar4::debug_counters();
+        let mid = crate::codecs::rar4::debug_counters();
         assert!(decode_block(&block, n) == data, "order {order}, {mb} MB, {symbols} symbols");
-        let after = crate::rar4::debug_counters();
+        let after = crate::codecs::rar4::debug_counters();
         if let Ok(dir) = std::env::var("RARCHIVE_EMIT_PPMD") {
             let name = format!("ppmd-o{order}-{mb}mb-s{symbols}");
             std::fs::write(std::path::Path::new(&dir).join(format!("{name}.data")), &data).unwrap();

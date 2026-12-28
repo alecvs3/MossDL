@@ -1,7 +1,7 @@
 //! Canonical Huffman decoding: one table lookup for codes up to [`QB`] bits, a short
 //! canonical scan for the rare longer ones.
 
-use crate::bits::Bits;
+use crate::codecs::bits::Bits;
 use crate::error::{Error, Result};
 
 pub(crate) const QB: u32 = 10;

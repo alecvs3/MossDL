@@ -1,0 +1,27 @@
+[package]
+name = "mossdl-archive"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition = "2024"
+rust-version = "1.85"
+description = "MossDL first-party pure-Rust parallel archive engine (RAR 1.5-5/7, 7z, ZIP) for Windows, macOS, and Linux"
+
+[dependencies]
+aes.workspace = true
+bzip2.workspace = true
+crc32fast.workspace = true
+deflate64 = "0.1"
+flate2.workspace = true
+hmac = "0.12"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "optimization"] }
+ppmd-rust = "1"
+sha1.workspace = true
+sha2.workspace = true
+zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

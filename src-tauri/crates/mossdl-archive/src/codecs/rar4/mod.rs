@@ -17,11 +17,14 @@ mod window;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::archive::{Entry, Sink, next_wanted};
-use crate::crypto;
+use crate::archive::{Sink, next_wanted};
+use crate::codecs::crypto;
+use crate::entry::Entry;
 use crate::error::{Error, Result};
+use crate::platform::open_read;
 use crate::volume::{self, Naming, Part};
 
 use unpack15::Unpack15;
@@ -39,6 +42,7 @@ fn count(i: usize) {
     COUNTERS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[allow(dead_code)]
 #[doc(hidden)]
 pub fn debug_counters() -> [u64; 10] {
     std::array::from_fn(|i| COUNTERS[i].load(std::sync::atomic::Ordering::Relaxed))
@@ -65,12 +69,12 @@ pub(crate) struct Shared {
 impl Shared {
     fn key(&self, salt: &[u8; 8]) -> Result<Arc<crypt::Key>> {
         let pw = self.password.as_deref().ok_or(Error::NeedPassword)?;
-        if let Some(k) = self.keys.lock().unwrap().iter().find(|(s, _)| s == salt).map(|(_, k)| k.clone()) {
+        if let Some(k) = self.keys.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(s, _)| s == salt).map(|(_, k)| k.clone()) {
             return Ok(k);
         }
         // derived without holding the lock: other threads keep going
         let k = Arc::new(crypt::derive(pw, salt));
-        self.keys.lock().unwrap().push((*salt, k.clone()));
+        self.keys.lock().unwrap_or_else(|p| p.into_inner()).push((*salt, k.clone()));
         Ok(k)
     }
 
@@ -79,7 +83,13 @@ impl Shared {
     }
 
     /// Derives the keys of the distinct salts on `threads` threads.
-    pub(crate) fn prepare_keys(&self, entries: &[Entry], threads: usize, priority: crate::cpu::Priority) -> Result<()> {
+    pub(crate) fn prepare_keys(
+        &self,
+        entries: &[Entry],
+        threads: usize,
+        priority: crate::platform::Priority,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<()> {
         if self.password.is_none() {
             return Ok(());
         }
@@ -99,13 +109,19 @@ impl Shared {
         std::thread::scope(|s| {
             for _ in 0..threads.clamp(1, todo.len()) {
                 s.spawn(|| {
-                    crate::cpu::apply_priority(priority);
-                    while let Some(salt) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    crate::platform::apply_priority(priority);
+                    while let Some(salt) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                            return;
+                        }
                         let _ = self.key(salt);
                     }
                 });
             }
         });
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(Error::Canceled);
+        }
         Ok(())
     }
 }
@@ -205,7 +221,7 @@ fn chain_stored_members(entries: &mut [Entry]) {
 }
 
 fn open_file(p: &Path) -> Result<BufReader<File>> {
-    let mut f = BufReader::with_capacity(64 << 10, File::open(p)?);
+    let mut f = BufReader::with_capacity(64 << 10, open_read(p)?);
     let mut sig = [0u8; 7];
     f.read_exact(&mut sig).map_err(|_| Error::Corrupt("volume is not a RAR file"))?;
     if &sig != SIG {
@@ -408,12 +424,14 @@ fn parse_file(b: &Block) -> Result<(Entry, Option<[u8; 8]>, u64)> {
         size: if is_dir { 0 } else { unp },
         packed_size: 0,
         attributes: u64::from(attr),
+        unix_mode: (host_os == 3).then_some(attr),
         mtime,
         dos_time,
         crc32: Some(crc),
         blake2sp: None,
         encrypted,
         is_link,
+        is_anti_item: false,
         redirect: None,
         method: u16::from(method.saturating_sub(0x30)),
         algo: unp_ver,
@@ -703,7 +721,7 @@ fn chain(sh: &Shared, entries: &[Entry], files: &mut volume::Files, dec: &mut De
 
 fn decode_member(dec: &mut Decoder, src: &mut dyn Read, e: &Entry, more: bool, out: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
     if e.method == 0 {
-        return crate::unpack5::copy_stored(src, e.size, out);
+        return crate::codecs::unpack5::copy_stored(src, e.size, out);
     }
     if e.size == 0 && e.packed_size == 0 {
         return Ok(());

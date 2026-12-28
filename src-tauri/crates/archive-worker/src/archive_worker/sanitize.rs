@@ -6,13 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-/// Win32 `FILE_ATTRIBUTE_REPARSE_POINT` (symlinks, junctions, mount points).
-pub const REPARSE_POINT: u32 = 0x400;
-
-/// Returns true if a 7z entry carries the Windows reparse-point attribute.
-pub fn is_sevenz_reparse_point(entry: &sevenz_rust2::ArchiveEntry) -> bool {
-    entry.has_windows_attributes && (entry.windows_attributes & REPARSE_POINT) != 0
-}
+pub use mossdl_archive::long_path;
 
 /// Checks whether a path component's stem is a reserved Windows DOS device name
 /// (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`..`COM9`, `LPT1`..`LPT9`,
@@ -123,10 +117,10 @@ pub fn safe_relative(name: &str, max_depth: u32) -> Result<PathBuf, String> {
     Ok(output)
 }
 
-/// Case-insensitive collision key on Windows, exact on case-sensitive platforms.
+/// Case-insensitive collision key on Windows and macOS (APFS default), exact on Linux.
 pub fn entry_key(path: &Path) -> String {
     let value = path.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         value.to_lowercase()
     } else {
         value
@@ -180,29 +174,6 @@ impl PathConflictTracker {
         }
         false
     }
-}
-
-/// Adds the Win32 extended-length prefix (`\\?\` or `\\?\UNC\`) to absolute paths on Windows
-/// so deeply nested paths exceeding `MAX_PATH` (260 chars) succeed. No-op on non-Windows.
-#[cfg(windows)]
-pub fn long_path(path: &Path) -> PathBuf {
-    if !path.is_absolute() {
-        return path.to_path_buf();
-    }
-    let raw = path.to_string_lossy().replace('/', "\\");
-    if raw.starts_with(r"\\?\") {
-        return PathBuf::from(raw);
-    }
-    if let Some(unc) = raw.strip_prefix(r"\\") {
-        PathBuf::from(format!(r"\\?\UNC\{unc}"))
-    } else {
-        PathBuf::from(format!(r"\\?\{raw}"))
-    }
-}
-
-#[cfg(not(windows))]
-pub fn long_path(path: &Path) -> PathBuf {
-    path.to_path_buf()
 }
 
 /// Renames `from` to `to`, retrying transient Windows `ERROR_SHARING_VIOLATION` (32) and

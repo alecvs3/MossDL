@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use std::io::Read;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 
@@ -26,9 +27,9 @@ use super::{
     Block, CHUNK, LEN_BASE, LEN_BITS, LEN_SIZE, MAIN_SIZE, MAX_FILTERS, Tables, Unpack5, copy_match, read_block,
     read_tables,
 };
-use crate::bits::Bits;
+use crate::codecs::bits::Bits;
 use crate::error::{Error, Result};
-use crate::filter::{self, Filter, Kind};
+use crate::codecs::filter::{self, Filter, Kind};
 
 /// One step, packed into 8 bytes (the applier streams millions of them): `lits` literal
 /// bytes (16 bits), then the action named by `dist` (35 bits) with `len` (13 bits: a match
@@ -84,9 +85,31 @@ pub(crate) struct Parsed {
     filters: Vec<(u32, u32, Kind)>,
 }
 
+/// Turns a block's symbols into commands, dispatching to BMI2 on capable x86-64 CPUs.
+fn parse(payload: &[u8], start: usize, end: usize, t: &Tables, p: &mut Parsed) -> Result<()> {
+    #[cfg(target_arch = "x86_64")]
+    if crate::platform::bmi2() {
+        // SAFETY: runtime CPU feature check guarantees bmi1/bmi2/lzcnt/popcnt.
+        return unsafe { parse_bmi2(payload, start, end, t, p) };
+    }
+    parse_generic(payload, start, end, t, p)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "bmi1,bmi2,lzcnt,popcnt")]
+unsafe fn parse_bmi2(payload: &[u8], start: usize, end: usize, t: &Tables, p: &mut Parsed) -> Result<()> {
+    parse_impl(payload, start, end, t, p)
+}
+
+#[inline(never)]
+fn parse_generic(payload: &[u8], start: usize, end: usize, t: &Tables, p: &mut Parsed) -> Result<()> {
+    parse_impl(payload, start, end, t, p)
+}
+
 /// Turns a block's symbols into commands. `payload` carries the block (plus padding),
 /// symbols run from `start` to `end` (bits).
-fn parse(payload: &[u8], start: usize, end: usize, t: &Tables, p: &mut Parsed) -> Result<()> {
+#[inline(always)]
+fn parse_impl(payload: &[u8], start: usize, end: usize, t: &Tables, p: &mut Parsed) -> Result<()> {
     p.cmds.clear();
     p.lits.clear();
     p.filters.clear();
@@ -376,7 +399,8 @@ pub(crate) fn decode_chain(
     members: &[Member],
     reach: u64,
     threads: usize,
-    priority: crate::cpu::Priority,
+    priority: crate::platform::Priority,
+    cancel: Option<&AtomicBool>,
     dec: &mut Unpack5,
     sink: &mut dyn MemberSink,
 ) -> Result<()> {
@@ -384,7 +408,7 @@ pub(crate) fn decode_chain(
     let window = (threads * 8).max(32);
     let (tok_tx, tok_rx) = sync_channel::<()>(window);
     for _ in 0..window {
-        tok_tx.send(()).unwrap();
+        let _ = tok_tx.send(());
     }
     let (job_tx, job_rx) = sync_channel::<Job>(threads * 2);
     let job_rx = Arc::new(Mutex::new(job_rx));
@@ -396,8 +420,8 @@ pub(crate) fn decode_chain(
             let res_tx = res_tx.clone();
             let pool = &pool;
             s.spawn(move || {
-                crate::cpu::apply_priority(priority);
-                if let Err(e) = read_all(volumes, members, &tok_rx, &job_tx, &res_tx, pool) {
+                crate::platform::apply_priority(priority);
+                if let Err(e) = read_all(volumes, members, &tok_rx, &job_tx, &res_tx, pool, cancel) {
                     let _ = res_tx.send((u64::MAX, Err(e)));
                 }
             });
@@ -408,15 +432,18 @@ pub(crate) fn decode_chain(
             let job_rx = job_rx.clone();
             let pool = &pool;
             s.spawn(move || {
-                crate::cpu::apply_priority(priority);
+                crate::platform::apply_priority(priority);
                 loop {
-                    let job = match job_rx.lock().unwrap().recv() {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        return;
+                    }
+                    let job = match job_rx.lock().unwrap_or_else(|p| p.into_inner()).recv() {
                         Ok(j) => j,
                         Err(_) => return,
                     };
-                    let mut p = pool.parsed.lock().unwrap().pop().unwrap_or_default();
+                    let mut p = pool.parsed.lock().unwrap_or_else(|p| p.into_inner()).pop().unwrap_or_default();
                     let r = parse(&job.payload, job.start, job.end, &job.tables, &mut p).map(|_| Item::Block(p));
-                    pool.payloads.lock().unwrap().push(job.payload);
+                    pool.payloads.lock().unwrap_or_else(|p| p.into_inner()).push(job.payload);
                     if res_tx.send((job.seq, r)).is_err() {
                         return;
                     }
@@ -424,11 +451,8 @@ pub(crate) fn decode_chain(
             });
         }
         drop(res_tx);
-        // only the parsers hold it: once they have stopped, a reader waiting to hand out a
-        // block fails instead of waiting for ever
         drop(job_rx);
-        let r = apply_all(members, reach, dec, sink, &res_rx, &tok_tx, &pool);
-        // stop the others: they fail on their next send / receive
+        let r = apply_all(members, reach, dec, sink, &res_rx, &tok_tx, &pool, cancel);
         drop(res_rx);
         drop(tok_tx);
         r
@@ -443,11 +467,20 @@ fn read_all(
     jobs: &SyncSender<Job>,
     res: &std::sync::mpsc::Sender<(u64, Result<Item>)>,
     pool: &Pool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<()> {
     let mut files = crate::volume::Files::new(volumes);
     let mut seq = 0u64;
     let stop = || Error::Corrupt("stopped");
+    let check_cancel = || -> Result<()> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            Err(Error::Canceled)
+        } else {
+            Ok(())
+        }
+    };
     let direct = |seq: &mut u64, item: Item| -> Result<()> {
+        check_cancel()?;
         tok.recv().map_err(|_| stop())?;
         res.send((*seq, Ok(item))).map_err(|_| stop())?;
         *seq += 1;
@@ -459,12 +492,13 @@ fn read_all(
         if !m.is_dir {
             let raw = files.reader(&m.parts);
             let mut src: Box<dyn Read + '_> = match &m.crypt {
-                Some((key, iv)) => Box::new(crate::crypto::DecryptReader::new(raw, key, iv)),
+                Some((key, iv)) => Box::new(crate::codecs::crypto::DecryptReader::new(raw, key, iv)),
                 None => Box::new(raw),
             };
             if m.stored {
                 let mut left = m.size;
                 while left > 0 {
+                    check_cancel()?;
                     let n = left.min(1 << 20) as usize;
                     let mut buf = vec![0u8; n];
                     src.read_exact(&mut buf)?;
@@ -476,7 +510,8 @@ fn read_all(
                     tables = None;
                 }
                 loop {
-                    let mut payload = pool.payloads.lock().unwrap().pop().unwrap_or_default();
+                    check_cancel()?;
+                    let mut payload = pool.payloads.lock().unwrap_or_else(|p| p.into_inner()).pop().unwrap_or_default();
                     let Some(Block { last, tables: has, bits }) = read_block(&mut src, &mut payload)? else { break };
                     let mut start = 0;
                     if has {
@@ -508,6 +543,7 @@ fn apply_all(
     res: &Receiver<(u64, Result<Item>)>,
     tok: &SyncSender<()>,
     pool: &Pool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<()> {
     let mut next = 0u64;
     let mut pending: BTreeMap<u64, Item> = BTreeMap::new();
@@ -516,12 +552,18 @@ fn apply_all(
     let (mut waited, mut worked) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
     let t0 = std::time::Instant::now();
     while done < members.len() {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(Error::Canceled);
+        }
         let tw = std::time::Instant::now();
         let (seq, item) = res.recv().map_err(|_| Error::Corrupt("decoder stopped"))?;
         waited += tw.elapsed();
         let tk = std::time::Instant::now();
         pending.insert(seq, item?);
         while let Some(item) = pending.remove(&next) {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(Error::Canceled);
+            }
             next += 1;
             let mut out = |d: &[u8]| sink.data(d);
             match item {
@@ -534,7 +576,7 @@ fn apply_all(
                 }
                 Item::Block(p) => {
                     dec.apply(&p, &mut out)?;
-                    pool.parsed.lock().unwrap().push(p);
+                    pool.parsed.lock().unwrap_or_else(|p| p.into_inner()).push(p);
                 }
                 Item::Stored(d) => out(&d)?,
                 Item::End(i) => {

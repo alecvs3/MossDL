@@ -4,6 +4,7 @@
 //! has them.
 
 use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aes::Aes256;
 use aes::cipher::{BlockDecrypt, KeyInit, generic_array::GenericArray};
@@ -43,7 +44,18 @@ pub(crate) struct Params {
 
 /// PBKDF2-HMAC-SHA256 with 2^log iterations for the key; the same chain run 16 and 32
 /// iterations further gives the hash key and the password check value.
+#[cfg(test)]
 pub(crate) fn derive(password: &[u8], salt: &[u8; 16], log: u8) -> Result<Keys> {
+    derive_cancellable(password, salt, log, None)
+}
+
+/// Cancellation-aware PBKDF2-HMAC-SHA256 derivation.
+pub(crate) fn derive_cancellable(
+    password: &[u8],
+    salt: &[u8; 16],
+    log: u8,
+    cancel: Option<&AtomicBool>,
+) -> Result<Keys> {
     if log > MAX_KDF_LOG {
         return Err(Error::Corrupt("encryption iteration count"));
     }
@@ -58,7 +70,10 @@ pub(crate) fn derive(password: &[u8], salt: &[u8; 16], log: u8) -> Result<Keys> 
     let mut taps = [[0u8; 32]; 3];
     let mut rounds = (1u32 << log) - 1;
     for tap in &mut taps {
-        for _ in 0..rounds {
+        for r in 0..rounds {
+            if r & 0x3ff == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(Error::Canceled);
+            }
             u = mac.clone().chain_update(u).finalize().into_bytes().into();
             for (a, b) in acc.iter_mut().zip(u) {
                 *a ^= b;
@@ -199,5 +214,12 @@ mod tests {
         let u2: [u8; 32] = mac.clone().chain_update(u1).finalize().into_bytes().into();
         let want: Vec<u8> = u1.iter().zip(u2).map(|(a, b)| a ^ b).collect();
         assert_eq!(k1.key.to_vec(), want);
+    }
+
+    #[test]
+    fn pbkdf2_derivation_honors_cancellation() {
+        let cancel = AtomicBool::new(true);
+        let err = derive_cancellable(b"pw", &[9; 16], 18, Some(&cancel));
+        assert!(matches!(err, Err(Error::Canceled)));
     }
 }

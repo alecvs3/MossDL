@@ -115,13 +115,13 @@ dependencies = [
  "embed-resource",
  "flate2",
  "fs2",
- "lzma-rust2 0.25.0",
+ "lzma-rust2",
+ "mimalloc",
+ "mossdl-archive",
  "oem_cp",
- "rarchive",
  "rust-par2",
  "serde",
  "serde_json",
- "sevenz-rust2",
  "tar",
  "windows-sys 0.61.2",
  "zip",
@@ -290,15 +290,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "block-padding"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
-dependencies = [
- "hybrid-array",
-]
-
-[[package]]
 name = "block2"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -457,15 +448,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
 dependencies = [
  "cipher 0.4.4",
-]
-
-[[package]]
-name = "cbc"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
-dependencies = [
- "cipher 0.5.2",
 ]
 
 [[package]]
@@ -2174,7 +2156,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
- "block-padding 0.3.3",
+ "block-padding",
  "generic-array",
 ]
 
@@ -2184,7 +2166,6 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4250ce6452e92010fdf7268ccc5d14faa80bb12fc741938534c58f16804e03c7"
 dependencies = [
- "block-padding 0.4.2",
  "hybrid-array",
 ]
 
@@ -2498,12 +2479,6 @@ checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
 name = "lzma-rust2"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1c46f3fcd2e888afdb01a07efc071cb21300e07c68d32c3e8b01b5c8cb1fcaa"
-
-[[package]]
-name = "lzma-rust2"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
@@ -2647,12 +2622,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "mossdl-archive"
+version = "0.5.1"
+dependencies = [
+ "aes 0.8.4",
+ "bzip2",
+ "crc32fast",
+ "deflate64",
+ "flate2",
+ "hmac 0.12.1",
+ "libc",
+ "lzma-rust2",
+ "ppmd-rust",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
 name = "mossdl-control-plane"
 version = "0.5.1"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
- "cbc 0.1.2",
+ "cbc",
  "fs2",
  "getrandom 0.3.4",
  "mossdl-file-types",
@@ -3538,23 +3532,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rarchive"
-version = "0.1.2"
-dependencies = [
- "aes 0.8.4",
- "bzip2",
- "crc32fast",
- "deflate64",
- "flate2",
- "hmac 0.12.1",
- "lzma-rust2 0.25.0",
- "ppmd-rust",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "zstd",
-]
-
-[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4152,24 +4129,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4eceb519ec34d8290aaf6e46f435102f2bfa63f22b05a144fb16ab266d3b198"
 dependencies = [
  "stable_deref_trait",
-]
-
-[[package]]
-name = "sevenz-rust2"
-version = "0.24.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30146010a60b5773ef63f7b0033576c7a0487ecc87a30d97b787ca8e27c85140"
-dependencies = [
- "aes 0.9.3",
- "bzip2",
- "cbc 0.2.1",
- "crc32fast",
- "getrandom 0.4.2",
- "js-sys",
- "lzma-rust2 0.23.0",
- "ppmd-rust",
- "sha2 0.11.0",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -5174,7 +5133,7 @@ dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
  "boringtun",
- "cbc 0.1.2",
+ "cbc",
  "crc32fast",
  "ctr",
  "embed-resource",
@@ -6397,10 +6356,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
 dependencies = [
  "aes 0.9.3",
- "bzip2",
  "constant_time_eq",
  "crc32fast",
- "deflate64",
  "flate2",
  "getrandom 0.4.2",
  "hmac 0.13.0",
@@ -6413,7 +6370,6 @@ dependencies = [
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
- "zstd",
 ]
 
 [[package]]

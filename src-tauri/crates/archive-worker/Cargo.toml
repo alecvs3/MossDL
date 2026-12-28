@@ -3,7 +3,7 @@ name = "archive-worker"
 version.workspace = true
 authors.workspace = true
 license.workspace = true
-edition.workspace = true
+edition = "2021"
 
 [[bin]]
 name = "archive-worker"
@@ -17,13 +17,12 @@ bzip2.workspace = true
 flate2.workspace = true
 fs2.workspace = true
 lzma-rust2.workspace = true
-rarchive.workspace = true
+mimalloc.workspace = true
+mossdl-archive = { path = "../mossdl-archive" }
 rust-par2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sevenz-rust2.workspace = true
 tar.workspace = true
-zip.workspace = true
 zstd.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -34,3 +33,4 @@ oem_cp.workspace = true
 
 [dev-dependencies]
 crc32fast.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }

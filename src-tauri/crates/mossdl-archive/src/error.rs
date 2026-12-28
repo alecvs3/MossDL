@@ -1,22 +1,28 @@
+//! Structured error types for `mossdl-archive`.
+
 use std::fmt;
 
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
-    /// Not an archive this library reads (no RAR signature, no ZIP directory).
+    /// Not a supported RAR, 7z, or ZIP archive.
     NotArchive,
-    /// A RAR 1.3 / 1.4 archive (`RE~^`): not supported.
+    /// Legacy RAR 1.3 / 1.4 (`RE~^`): requires external fallback.
     OldFormat,
-    /// A feature this build can't read yet (encryption, volumes, …).
+    /// Valid archive using a feature not implemented in pure Rust (e.g. custom RarVM, >4 GiB dict).
     Unsupported(&'static str),
-    /// Damaged or malicious data.
+    /// A required volume of a multi-volume set is missing.
+    MissingVolume(String),
+    /// Damaged or hostile archive data.
     Corrupt(&'static str),
-    /// The archive is encrypted and no password was given.
+    /// Archive or member is encrypted and no password was supplied.
     NeedPassword,
-    /// The password is wrong.
+    /// Supplied password is wrong.
     BadPassword,
-    /// Data decoded but its checksum doesn't match.
+    /// Decoded member failed CRC32 or BLAKE2sp verification.
     BadChecksum(String),
+    /// Operation was canceled via the caller's cancellation token.
+    Canceled,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -35,13 +41,15 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io(e) => write!(f, "{e}"),
-            Error::NotArchive => f.write_str("not a RAR or ZIP archive"),
+            Error::NotArchive => f.write_str("not a RAR, 7z, or ZIP archive"),
             Error::OldFormat => f.write_str("RAR 1.3 / 1.4 archives are not supported"),
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
+            Error::MissingVolume(name) => write!(f, "a part of this archive is missing; {name} is incomplete"),
             Error::Corrupt(what) => write!(f, "damaged archive: {what}"),
             Error::NeedPassword => f.write_str("a password is needed"),
             Error::BadPassword => f.write_str("wrong password"),
             Error::BadChecksum(name) => write!(f, "checksum mismatch: {name}"),
+            Error::Canceled => f.write_str("archive job canceled"),
         }
     }
 }

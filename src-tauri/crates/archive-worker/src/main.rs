@@ -3,22 +3,23 @@
 //! The worker is intentionally a separate process. It performs metadata
 //! preflight before extraction, writes only to a staging directory, and
 //! atomically promotes successful output. RAR 1.5–5/7, 7z, and ZIP use
-//! the pure-Rust parallel `rarchive` backend (`archive_worker/rarchive_backend.rs`)
-//! with drive-aware conditional `ParWriter` + preallocation, keeping `rar_external`
-//! (`7z.exe`), `zip`, and `sevenz-rust2` as automatic fallbacks for edge cases.
+//! MossDL's first-party pure-Rust parallel `mossdl-archive` engine
+//! (`archive_worker/native_backend.rs`) with drive-aware conditional `ParWriter`
+//! + preallocation, keeping `rar_external` (7-Zip) strictly for legacy edge cases.
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod archive_worker;
 
-use archive_worker::extract::{
-    extract_rar, extract_sevenz, extract_single_compressed, extract_tar, extract_zip,
-};
-use archive_worker::formats::{format_for, list_entries, list_entries_for_format, ArchiveFormat};
+use archive_worker::extract::{extract_external, extract_single_compressed, extract_tar};
+use archive_worker::formats::{ArchiveFormat, format_for, list_entries, list_entries_for_format};
+use archive_worker::native_backend;
 use archive_worker::par2;
 use archive_worker::rar_external;
-use archive_worker::rarchive_backend;
 use archive_worker::staging::{
-    safe_job_id, space_root, validate_entries, write_completion_sentinel, ArchiveParams,
-    ArchiveSummary, ProgressReporter, NO_SPACE, PASSWORD_REQUIRED, WRONG_PASSWORD,
+    ArchiveParams, ArchiveSummary, NO_SPACE, PASSWORD_REQUIRED, ProgressReporter, WRONG_PASSWORD,
+    safe_job_id, space_root, validate_entries, write_completion_sentinel,
 };
 use archive_worker::zip_verify;
 use serde::{Deserialize, Serialize};
@@ -66,13 +67,13 @@ fn dispatch_extract(
     if format.is_single_compressed() {
         return extract_single_compressed(params, format, cancel, output);
     }
-    // Single-open fast path for rarchive-supported RAR/7z/ZIP: avoids opening the archive
-    // and deriving PBKDF2 header keys twice between preflight and extraction.
+    // Single-open fast path for mossdl-archive (RAR 1.5-5/7, 7z, ZIP): avoids opening
+    // the archive and deriving PBKDF2 header keys twice between preflight and extraction.
     let path = Path::new(&params.path);
     let pw = params.resolved_password();
     if matches!(format, ArchiveFormat::Rar | ArchiveFormat::SevenZ | ArchiveFormat::Zip) {
-        if let Some(mut archive) = rarchive_backend::open_rarchive(path, pw)? {
-            let entries = rarchive_backend::list_entries(&archive, format)?;
+        if let Some(mut archive) = native_backend::open_native(path, pw, Some(&cancel))? {
+            let entries = native_backend::list_entries(&archive, format)?;
             let expanded = validate_entries(&entries, &params.policy, &space_root(params, path))?;
             let total_files = entries.iter().filter(|e| !e.directory).count() as u64;
             let summary = ArchiveSummary {
@@ -87,15 +88,16 @@ fn dispatch_extract(
                 serde_json::json!({
                     "subsystem": "archive:extract",
                     "event": "start",
-                    "backend": "rarchive",
+                    "backend": "mossdl-archive",
                     "format": format.as_str(),
                     "job_id": job_id,
                     "files": total_files,
                     "expanded_bytes": expanded,
                 })
             );
-            let progress = rpc_out.map(|o| ProgressReporter::new(o, job_id.clone(), expanded, total_files));
-            let res = rarchive_backend::extract(
+            let progress =
+                rpc_out.map(|o| ProgressReporter::new(o, job_id.clone(), expanded, total_files));
+            let res = native_backend::extract(
                 &mut archive,
                 format,
                 params,
@@ -111,7 +113,7 @@ fn dispatch_extract(
                     serde_json::json!({
                         "subsystem": "archive:extract",
                         "event": "done",
-                        "backend": "rarchive",
+                        "backend": "mossdl-archive",
                         "format": format.as_str(),
                         "job_id": job_id,
                         "bytes": ok.bytes,
@@ -126,7 +128,7 @@ fn dispatch_extract(
             serde_json::json!({
                 "subsystem": "archive:extract",
                 "event": "fallback",
-                "from": "rarchive",
+                "from": "mossdl-archive",
                 "reason": "unsupported_format_or_codec",
                 "format": format.as_str(),
                 "job_id": job_id,
@@ -135,14 +137,10 @@ fn dispatch_extract(
     }
     let started = std::time::Instant::now();
     let summary = list_entries_for_format(params, format)?;
-    let total_files = summary.entries.iter().filter(|e| !e.directory).count() as u64;
-    let progress = rpc_out.map(|o| {
-        ProgressReporter::new(o, job_id.clone(), summary.expanded_bytes, total_files)
-    });
     let res = match format {
-        ArchiveFormat::Rar => extract_rar(params, &summary, cancel, output, progress),
-        ArchiveFormat::Zip => extract_zip(params, &summary, cancel, output, progress),
-        ArchiveFormat::SevenZ => extract_sevenz(params, &summary, cancel, output, progress),
+        ArchiveFormat::Rar | ArchiveFormat::Zip | ArchiveFormat::SevenZ => {
+            extract_external(params, &summary, cancel, output)
+        }
         _ => Err("unsupported archive format".into()),
     };
     if let Ok(ref ok) = res {
@@ -201,8 +199,8 @@ fn archive_operation_with_output(
                 && !low.ends_with(".001")
                 && !low.ends_with(".z01");
             if is_single_zip {
-                let pw = params.resolved_password().map(|s| s.as_bytes());
-                let report = zip_verify::verify_zip_with_spans(path, pw)?;
+                let report =
+                    zip_verify::verify_zip_with_spans(path, params.resolved_password(), Some(&cancel))?;
                 return serde_json::to_value(report).map_err(|e| e.to_string());
             }
             let job_id = safe_job_id(params.job_id.as_deref().unwrap_or("test"));

@@ -34,7 +34,7 @@ PACKAGES = ("yt-dlp", "yt-dlp-ejs", "gallery-dl")
 
 
 def _rar_status():
-    """Report built-in pure-Rust RAR support (`rarchive`) and optional external 7-Zip fallback."""
+    """Report built-in pure-Rust RAR support (`mossdl-archive`) and optional external 7-Zip fallback."""
     worker = find_archive_worker()
     if not worker:
         raise RuntimeError("Archive worker unavailable")
@@ -61,7 +61,7 @@ def _rar_status():
     status: dict[str, object] = {
         "available": True,
         "builtin": True,
-        "engine": "rarchive",
+        "engine": "mossdl-archive",
         "seven_zip_available": seven_zip_ok,
     }
     if seven_zip_path:

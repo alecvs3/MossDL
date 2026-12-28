@@ -11,7 +11,7 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use super::parwrite::threads_for_path;
+use mossdl_archive::threads_for_path;
 use super::sanitize::{entry_key, long_path, rename_with_retry, safe_relative};
 
 /// Minimum interval between emitted JSON-RPC `progress` notifications (milliseconds).

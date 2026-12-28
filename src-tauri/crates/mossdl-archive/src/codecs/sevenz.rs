@@ -9,10 +9,13 @@
 //! parallel (the archive layer treats each folder as one group).
 
 use std::io::{self, Read, SeekFrom};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use crate::archive::{Entry, filetime};
+use crate::archive::filetime;
+use crate::entry::{Entry, WIN_ATTR_REPARSE_POINT};
 use crate::error::{Error, Result};
 use crate::volume::Joined;
 
@@ -196,6 +199,7 @@ const K_UNPACK_SIZE: u8 = 0x0C;
 const K_NUM_UNPACK: u8 = 0x0D;
 const K_EMPTY_STREAM: u8 = 0x0E;
 const K_EMPTY_FILE: u8 = 0x0F;
+const K_ANTI: u8 = 0x10;
 const K_NAME: u8 = 0x11;
 const K_MTIME: u8 = 0x14;
 const K_ATTRIBUTES: u8 = 0x15;
@@ -469,6 +473,7 @@ fn read_files(b: &mut Buf, s: &Streams) -> Result<Vec<Entry>> {
     let n = b.count()?;
     let mut empty_stream = vec![false; n];
     let mut empty_file: Vec<bool> = Vec::new();
+    let mut anti_file: Vec<bool> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut mtimes: Vec<Option<u64>> = vec![None; n];
     let mut attrs: Vec<Option<u32>> = vec![None; n];
@@ -482,6 +487,7 @@ fn read_files(b: &mut Buf, s: &Streams) -> Result<Vec<Entry>> {
         match t {
             K_EMPTY_STREAM => empty_stream = p.bits(n)?,
             K_EMPTY_FILE => empty_file = p.bits(empty_stream.iter().filter(|&&x| x).count())?,
+            K_ANTI => anti_file = p.bits(empty_stream.iter().filter(|&&x| x).count())?,
             K_NAME => {
                 if p.u8()? != 0 {
                     return Err(Error::Unsupported("7z external names"));
@@ -524,6 +530,9 @@ fn read_files(b: &mut Buf, s: &Streams) -> Result<Vec<Entry>> {
     for i in 0..n {
         let name = names.get(i).cloned().unwrap_or_default().replace('\\', "/");
         let attr = attrs[i].unwrap_or(0);
+        let unix_mode = (attr & 0x8000 != 0).then_some(attr >> 16);
+        let is_unix_symlink = unix_mode.is_some_and(|m| m & 0o170000 == 0o120000);
+        let is_win_reparse = u64::from(attr) & WIN_ATTR_REPARSE_POINT != 0;
         let mut e = Entry {
             raw_name: name.as_bytes().to_vec(),
             name,
@@ -531,12 +540,14 @@ fn read_files(b: &mut Buf, s: &Streams) -> Result<Vec<Entry>> {
             size: 0,
             packed_size: 0,
             attributes: attr as u64,
+            unix_mode,
             mtime: mtimes[i].map(filetime),
             dos_time: None,
             crc32: None,
             blake2sp: None,
             encrypted: false,
-            is_link: attr & 0x8000 != 0 && (attr >> 16) & 0o170000 == 0o120000,
+            is_link: is_unix_symlink || is_win_reparse,
+            is_anti_item: false,
             redirect: None,
             method: 0,
             algo: 0,
@@ -552,8 +563,9 @@ fn read_files(b: &mut Buf, s: &Streams) -> Result<Vec<Entry>> {
         };
         if empty_stream[i] {
             let is_file = empty_file.get(empty_k).copied().unwrap_or(false);
+            e.is_anti_item = anti_file.get(empty_k).copied().unwrap_or(false);
             empty_k += 1;
-            e.is_dir = !is_file || attr & 0x10 != 0;
+            e.is_dir = !e.is_anti_item && (!is_file || attr & 0x10 != 0);
         } else {
             while s.sub_sizes.get(folder).is_some_and(|v| sub >= v.len()) {
                 folder += 1;
@@ -592,7 +604,12 @@ fn io_err(e: io::Error, encrypted: bool) -> Error {
 /// Derived AES keys by (salt, cycles), shared by a worker pool.
 pub(crate) type KeyCache = std::sync::Mutex<Vec<(Vec<u8>, u8, [u8; 32])>>;
 
-fn aes_key(props: &[u8], password: &str, keys: &KeyCache) -> Result<([u8; 32], [u8; 16])> {
+fn aes_key(
+    props: &[u8],
+    password: &str,
+    keys: &KeyCache,
+    cancel: Option<&AtomicBool>,
+) -> Result<([u8; 32], [u8; 16])> {
     if props.len() < 2 {
         return Err(Error::Corrupt("7z AES properties"));
     }
@@ -607,7 +624,7 @@ fn aes_key(props: &[u8], password: &str, keys: &KeyCache) -> Result<([u8; 32], [
     let mut iv = [0u8; 16];
     iv[..iv_len].copy_from_slice(&props[2 + salt_len..2 + salt_len + iv_len]);
     let pw: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    if let Some((_, _, k)) = keys.lock().unwrap().iter().find(|(s, c, _)| s == salt && *c == cycles) {
+    if let Some((_, _, k)) = keys.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(s, c, _)| s == salt && *c == cycles) {
         return Ok((*k, iv));
     }
     let key = if cycles == 0x3F {
@@ -626,6 +643,9 @@ fn aes_key(props: &[u8], password: &str, keys: &KeyCache) -> Result<([u8; 32], [
         let mut counter = 0u64;
         let rounds = 1u64 << cycles;
         while counter < rounds {
+            if counter & 0xfff == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(Error::Canceled);
+            }
             buf.clear();
             for _ in 0..64.min(rounds - counter) {
                 buf.extend_from_slice(salt);
@@ -637,7 +657,7 @@ fn aes_key(props: &[u8], password: &str, keys: &KeyCache) -> Result<([u8; 32], [
         }
         sha.finalize().into()
     };
-    keys.lock().unwrap().push((salt.to_vec(), cycles, key));
+    keys.lock().unwrap_or_else(|p| p.into_inner()).push((salt.to_vec(), cycles, key));
     Ok((key, iv))
 }
 
@@ -648,16 +668,17 @@ pub(crate) fn decoder(src: &Joined, folder: &Folder, password: Option<&str>, key
 }
 
 /// How much of the machine a folder's decoder may use.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Ctx {
     pub threads: usize,
-    pub priority: crate::cpu::Priority,
+    pub priority: crate::platform::Priority,
     /// Memory for decoded pieces waiting their turn.
     pub budget: u64,
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Ctx {
-    pub(crate) const SERIAL: Ctx = Ctx { threads: 1, priority: crate::cpu::Priority::Low, budget: 0 };
+    pub(crate) const SERIAL: Ctx = Ctx { threads: 1, priority: crate::platform::Priority::Low, budget: 0, cancel: None };
 }
 
 /// Reader for coder output stream `out` (recursing through the bind pairs).
@@ -710,7 +731,7 @@ fn stream_for_out(src: &Joined, f: &Folder, out: usize, pw: Option<&str>, keys: 
             if old_lzma() {
                 Box::new(lzma_rust2::LzmaReader::new_with_props(one(&mut inputs)?, size, c.props[0], dict, None).map_err(bad)?)
             } else {
-                Box::new(crate::lzma::LzmaReader::new(one(&mut inputs)?, c.props[0], dict, size).map_err(|_| Error::Corrupt("7z LZMA properties"))?)
+                Box::new(crate::codecs::lzma::LzmaReader::new(one(&mut inputs)?, c.props[0], dict, size).map_err(|_| Error::Corrupt("7z LZMA properties"))?)
             }
         }
         LZMA2 => {
@@ -756,8 +777,8 @@ fn stream_for_out(src: &Joined, f: &Folder, out: usize, pw: Option<&str>, keys: 
         ZSTD => Box::new(zstd::stream::read::Decoder::new(one(&mut inputs)?).map_err(Error::Io)?),
         AES => {
             let pw = pw.ok_or(Error::NeedPassword)?;
-            let (key, iv) = aes_key(&c.props, pw, keys)?;
-            Box::new(crate::crypto::DecryptReader::new(one(&mut inputs)?, &key, &iv))
+            let (key, iv) = aes_key(&c.props, pw, keys, ctx.cancel.as_deref())?;
+            Box::new(crate::codecs::crypto::DecryptReader::new(one(&mut inputs)?, &key, &iv))
         }
         _ => return Err(Error::Unsupported("7z coder")),
     };
@@ -840,6 +861,7 @@ pub(crate) fn lzma2_resets(r: &mut dyn Read) -> io::Result<Vec<(u64, u64)>> {
     Ok(out)
 }
 
+#[allow(dead_code)]
 #[doc(hidden)]
 pub fn debug_segments(path: &std::path::Path) -> Result<Vec<String>> {
     let src = Joined::new(&[path.to_path_buf()])?;
@@ -896,6 +918,14 @@ struct ParState {
     freed: std::sync::Condvar,
     max: u64,
     cancel: std::sync::atomic::AtomicBool,
+    ext_cancel: Option<Arc<AtomicBool>>,
+}
+
+impl ParState {
+    fn is_canceled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+            || self.ext_cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+    }
 }
 
 /// Decodes an LZMA2 stream with dictionary resets on several threads: piece 0 streams
@@ -932,12 +962,13 @@ impl ParLzma2 {
             freed: std::sync::Condvar::new(),
             max: ctx.budget,
             cancel: std::sync::atomic::AtomicBool::new(false),
+            ext_cancel: ctx.cancel.clone(),
         });
         for _ in 0..ctx.threads.min(n - 1) {
             let st = st.clone();
             let prio = ctx.priority;
             std::thread::spawn(move || {
-                crate::cpu::apply_priority(prio);
+                crate::platform::apply_priority(prio);
                 helper(&st);
             });
         }
@@ -960,11 +991,11 @@ fn helper(st: &ParState) {
         let Some(&p) = st.pieces.get(i) else { return };
         let need = p.un_len + st.dict as u64;
         {
-            let mut b = st.budget.lock().unwrap();
-            while !st.cancel.load(Ordering::Relaxed) && !(b.1 == i && (b.0 == 0 || b.0 + need <= st.max)) {
-                b = st.freed.wait(b).unwrap();
+            let mut b = st.budget.lock().unwrap_or_else(|p| p.into_inner());
+            while !st.is_canceled() && !(b.1 == i && (b.0 == 0 || b.0 + need <= st.max)) {
+                b = st.freed.wait(b).unwrap_or_else(|p| p.into_inner());
             }
-            if st.cancel.load(Ordering::Relaxed) {
+            if st.is_canceled() {
                 return;
             }
             b.0 += need;
@@ -976,7 +1007,7 @@ fn helper(st: &ParState) {
             let mut out = Vec::with_capacity(p.un_len as usize);
             let mut chunk = [0u8; 1 << 16];
             while (out.len() as u64) < p.un_len {
-                if st.cancel.load(Ordering::Relaxed) {
+                if st.is_canceled() {
                     return Err(io::Error::other("cancelled"));
                 }
                 let n = d.read(&mut chunk)?;
@@ -987,8 +1018,8 @@ fn helper(st: &ParState) {
             }
             Ok(out)
         })();
-        *st.slots[i].lock().unwrap() = Some(r);
-        let _g = st.ready_lock.lock().unwrap();
+        *st.slots[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+        let _g = st.ready_lock.lock().unwrap_or_else(|p| p.into_inner());
         st.ready.notify_all();
     }
 }
@@ -1013,7 +1044,7 @@ impl Read for ParLzma2 {
                 if self.held > 0 {
                     self.buf = Vec::new();
                     self.pos = 0;
-                    let mut b = self.st.budget.lock().unwrap();
+                    let mut b = self.st.budget.lock().unwrap_or_else(|p| p.into_inner());
                     b.0 -= self.held;
                     self.held = 0;
                     self.st.freed.notify_all();
@@ -1022,12 +1053,12 @@ impl Read for ParLzma2 {
                 if self.cur >= self.st.pieces.len() {
                     return Ok(0);
                 }
-                let mut g = self.st.ready_lock.lock().unwrap();
+                let mut g = self.st.ready_lock.lock().unwrap_or_else(|p| p.into_inner());
                 let data = loop {
-                    if let Some(r) = self.st.slots[self.cur].lock().unwrap().take() {
+                    if let Some(r) = self.st.slots[self.cur].lock().unwrap_or_else(|p| p.into_inner()).take() {
                         break r;
                     }
-                    g = self.st.ready.wait(g).unwrap();
+                    g = self.st.ready.wait(g).unwrap_or_else(|p| p.into_inner());
                 };
                 drop(g);
                 self.buf = data?;
@@ -1045,7 +1076,7 @@ impl Read for ParLzma2 {
 impl Drop for ParLzma2 {
     fn drop(&mut self) {
         self.st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _b = self.st.budget.lock().unwrap();
+        let _b = self.st.budget.lock().unwrap_or_else(|p| p.into_inner());
         self.st.freed.notify_all();
     }
 }
@@ -1061,14 +1092,14 @@ struct ReadAhead {
 }
 
 impl ReadAhead {
-    fn new(mut r: Box<dyn Read + Send>, priority: crate::cpu::Priority) -> ReadAhead {
+    fn new(mut r: Box<dyn Read + Send>, priority: crate::platform::Priority) -> ReadAhead {
         const N: usize = 4;
         const SIZE: usize = 1 << 20;
         let (tx, rx) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(N);
         // used buffers come back for reuse
         let (back, spare) = std::sync::mpsc::sync_channel::<Vec<u8>>(N + 2);
         std::thread::spawn(move || {
-            crate::cpu::apply_priority(priority);
+            crate::platform::apply_priority(priority);
             loop {
                 let mut b = spare.try_recv().unwrap_or_else(|_| Vec::with_capacity(SIZE));
                 b.resize(SIZE, 0);
@@ -1130,7 +1161,7 @@ impl Read for ReadAhead {
 
 /// Our own LZMA2 decoder (`RARCHIVE_LZMA=old` picks lzma-rust2's, for comparisons).
 fn lzma2(r: Box<dyn Read + Send>, dict: u32) -> Box<dyn Read + Send> {
-    if old_lzma() { Box::new(lzma_rust2::Lzma2Reader::new(r, dict, None)) } else { Box::new(crate::lzma::Lzma2Reader::new(r, dict)) }
+    if old_lzma() { Box::new(lzma_rust2::Lzma2Reader::new(r, dict, None)) } else { Box::new(crate::codecs::lzma::Lzma2Reader::new(r, dict)) }
 }
 
 fn old_lzma() -> bool {

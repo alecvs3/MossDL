@@ -1,21 +1,16 @@
 //! Archive format detection, decompressed stream creation, and metadata listing.
 
 use flate2::read::MultiGzDecoder;
-use sevenz_rust2::{Archive as SevenZArchive, EncoderMethod, Error as SevenZError, Password};
+use mossdl_archive::volume::{is_first_part, open_source, source_len, split_number};
 use std::io::{BufReader, Read};
 use std::path::Path;
 use tar::Archive as TarArchive;
-use zip::ZipArchive;
 
-use super::names;
+use super::native_backend;
 use super::rar_external;
-use super::rarchive_backend;
-use super::sanitize::is_sevenz_reparse_point;
 use super::staging::{
-    space_root, validate_entries, ArchiveEntrySummary, ArchiveParams, ArchiveSummary,
-    PASSWORD_REQUIRED, WRONG_PASSWORD,
+    ArchiveEntrySummary, ArchiveParams, ArchiveSummary, space_root, validate_entries,
 };
-use super::volume::{is_first_part, open_source, source_len, split_number};
 
 const STREAM_BUF: usize = 256 * 1024;
 
@@ -80,18 +75,13 @@ fn logical_name_lower(path: &Path) -> String {
 }
 
 fn is_tar_stem(lower: &str, exts: &[&str]) -> bool {
-    for ext in exts {
-        if lower.ends_with(ext) {
-            return true;
-        }
-    }
-    false
+    exts.iter().any(|ext| lower.ends_with(ext))
 }
 
 /// Detects the archive format from magic bytes and filename (including `.001` split sets).
 pub fn format_for(path: &Path) -> Result<ArchiveFormat, String> {
     let mut header = [0u8; 16];
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut file = mossdl_archive::open_read(path).map_err(|e| e.to_string())?;
     let count = file.read(&mut header).map_err(|e| e.to_string())?;
     let lower = logical_name_lower(path);
 
@@ -108,28 +98,32 @@ pub fn format_for(path: &Path) -> Result<ArchiveFormat, String> {
         return Ok(ArchiveFormat::Zip);
     }
     if count >= 2 && header[..2] == [0x1f, 0x8b] {
-        if is_tar_stem(&lower, &[".tar.gz", ".tgz"]) {
-            return Ok(ArchiveFormat::TarGz);
-        }
-        return Ok(ArchiveFormat::Gzip);
+        return Ok(if is_tar_stem(&lower, &[".tar.gz", ".tgz"]) {
+            ArchiveFormat::TarGz
+        } else {
+            ArchiveFormat::Gzip
+        });
     }
     if count >= 6 && header[..6] == [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00] {
-        if is_tar_stem(&lower, &[".tar.xz", ".txz"]) {
-            return Ok(ArchiveFormat::TarXz);
-        }
-        return Ok(ArchiveFormat::Xz);
+        return Ok(if is_tar_stem(&lower, &[".tar.xz", ".txz"]) {
+            ArchiveFormat::TarXz
+        } else {
+            ArchiveFormat::Xz
+        });
     }
     if count >= 3 && &header[..3] == b"BZh" {
-        if is_tar_stem(&lower, &[".tar.bz2", ".tbz2", ".tbz"]) {
-            return Ok(ArchiveFormat::TarBz2);
-        }
-        return Ok(ArchiveFormat::Bz2);
+        return Ok(if is_tar_stem(&lower, &[".tar.bz2", ".tbz2", ".tbz"]) {
+            ArchiveFormat::TarBz2
+        } else {
+            ArchiveFormat::Bz2
+        });
     }
     if count >= 4 && header[..4] == [0x28, 0xb5, 0x2f, 0xfd] {
-        if is_tar_stem(&lower, &[".tar.zst", ".tzst"]) {
-            return Ok(ArchiveFormat::TarZst);
-        }
-        return Ok(ArchiveFormat::Zst);
+        return Ok(if is_tar_stem(&lower, &[".tar.zst", ".tzst"]) {
+            ArchiveFormat::TarZst
+        } else {
+            ArchiveFormat::Zst
+        });
     }
 
     // Extension fallback (e.g. plain .tar, corrupt .rar that should surface 7-Zip error)
@@ -180,9 +174,10 @@ pub fn open_stream(format: ArchiveFormat, path: &Path) -> Result<Box<dyn Read>, 
     let raw = BufReader::with_capacity(STREAM_BUF, src);
     match format {
         ArchiveFormat::Tar => Ok(Box::new(raw)),
-        ArchiveFormat::TarGz | ArchiveFormat::Gzip => {
-            Ok(Box::new(BufReader::with_capacity(STREAM_BUF, MultiGzDecoder::new(raw))))
-        }
+        ArchiveFormat::TarGz | ArchiveFormat::Gzip => Ok(Box::new(BufReader::with_capacity(
+            STREAM_BUF,
+            MultiGzDecoder::new(raw),
+        ))),
         ArchiveFormat::TarXz | ArchiveFormat::Xz => Ok(Box::new(BufReader::with_capacity(
             STREAM_BUF,
             lzma_rust2::XzReader::new(raw, true),
@@ -192,7 +187,8 @@ pub fn open_stream(format: ArchiveFormat, path: &Path) -> Result<Box<dyn Read>, 
             bzip2::read::MultiBzDecoder::new(raw),
         ))),
         ArchiveFormat::TarZst | ArchiveFormat::Zst => {
-            let dec = zstd::Decoder::with_buffer(raw).map_err(|e| format!("init zstd decoder: {e}"))?;
+            let dec = zstd::Decoder::with_buffer(raw)
+                .map_err(|e| format!("init zstd decoder: {e}"))?;
             Ok(Box::new(BufReader::with_capacity(STREAM_BUF, dec)))
         }
         _ => Err("not a streaming archive format".into()),
@@ -225,117 +221,30 @@ pub fn single_output_name(path: &Path, format: ArchiveFormat) -> String {
     without_vol.to_string()
 }
 
-pub fn sz_password(password: Option<&str>) -> Password {
-    match password.filter(|p| !p.is_empty()) {
-        Some(pw) => Password::new(pw),
-        None => Password::empty(),
-    }
-}
-
-pub fn sz_is_encrypted(archive: &SevenZArchive) -> bool {
-    archive.blocks.iter().any(|b| {
-        b.coders
-            .iter()
-            .any(|c| c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
-    })
-}
-
-pub fn map_7z_error(err: SevenZError, password: Option<&str>) -> String {
-    let has_pw = password.is_some_and(|p| !p.is_empty());
-    match err {
-        SevenZError::PasswordRequired => PASSWORD_REQUIRED.into(),
-        SevenZError::MaybeBadPassword(_) => {
-            if has_pw {
-                WRONG_PASSWORD.into()
-            } else {
-                PASSWORD_REQUIRED.into()
-            }
-        }
-        SevenZError::NextHeaderCrcMismatch | SevenZError::ChecksumVerificationFailed if has_pw => {
-            WRONG_PASSWORD.into()
-        }
-        other => other.to_string(),
-    }
-}
-
-pub fn decode_zip_name<R: Read>(file: &zip::read::ZipFile<'_, R>) -> Result<String, String> {
-    let fallback = file.name().map_err(|e| e.to_string())?;
-    Ok(names::entry_name(file.name_raw(), fallback).into_owned())
-}
-
-pub fn zip_entries(path: &Path, password: Option<&str>) -> Result<Vec<ArchiveEntrySummary>, String> {
-    if let Some(archive) = rarchive_backend::open_rarchive(path, password)? {
-        return rarchive_backend::list_entries(&archive, ArchiveFormat::Zip);
-    }
-    let src = open_source(path).map_err(|e| e.to_string())?;
-    let mut archive = ZipArchive::new(BufReader::new(src)).map_err(|e| e.to_string())?;
-    let mut entries = Vec::with_capacity(archive.len());
-    for index in 0..archive.len() {
-        let file = archive.by_index_raw(index).map_err(|e| e.to_string())?;
-        let name = decode_zip_name(&file)?;
-        let mode = file.unix_mode().unwrap_or(0);
-        if file.is_symlink() || mode & 0o170000 == 0o120000 {
-            return Err(format!("symlink archive entry rejected: {name}"));
-        }
-        entries.push(ArchiveEntrySummary {
-            path: name,
-            directory: file.is_dir(),
-            size: file.size(),
-            compressed_size: file.compressed_size(),
-            encrypted: file.encrypted(),
-        });
-    }
-    Ok(entries)
-}
-
-pub fn sevenz_entries(
+pub fn native_or_external_entries(
     path: &Path,
-    password: Option<&str>,
-) -> Result<Vec<ArchiveEntrySummary>, String> {
-    if let Some(archive) = rarchive_backend::open_rarchive(path, password)? {
-        return rarchive_backend::list_entries(&archive, ArchiveFormat::SevenZ);
-    }
-    let mut src = BufReader::new(open_source(path).map_err(|e| e.to_string())?);
-    let archive = SevenZArchive::read(&mut src, &sz_password(password))
-        .map_err(|e| map_7z_error(e, password))?;
-    let encrypted = sz_is_encrypted(&archive);
-    let mut entries = Vec::with_capacity(archive.files.len());
-    for entry in &archive.files {
-        if entry.is_anti_item {
-            continue;
-        }
-        if is_sevenz_reparse_point(entry) {
-            return Err(format!("symlink archive entry rejected: {}", entry.name));
-        }
-        entries.push(ArchiveEntrySummary {
-            path: entry.name.clone(),
-            directory: entry.is_directory,
-            size: if entry.is_directory { 0 } else { entry.size },
-            compressed_size: entry.compressed_size,
-            encrypted: encrypted && !entry.is_directory,
-        });
-    }
-    Ok(entries)
-}
-
-pub fn rar_entries(
-    path: &Path,
+    format: ArchiveFormat,
     password: Option<&str>,
     no_external: bool,
 ) -> Result<Vec<ArchiveEntrySummary>, String> {
-    if let Some(archive) = rarchive_backend::open_rarchive(path, password)? {
-        return rarchive_backend::list_entries(&archive, ArchiveFormat::Rar);
+    if let Some(archive) = native_backend::open_native(path, password, None)? {
+        return native_backend::list_entries(&archive, format);
     }
     if no_external {
         return Err("external fallback disabled for password probe".into());
     }
     let raw = rar_external::list(path, password)?;
-    let files: std::collections::HashSet<String> =
-        raw.iter().filter(|entry| !entry.directory).map(|entry| entry.path.clone()).collect();
+    let files: std::collections::HashSet<String> = raw
+        .iter()
+        .filter(|entry| !entry.directory)
+        .map(|entry| entry.path.clone())
+        .collect();
     let mut entries = Vec::with_capacity(raw.len());
     for entry in raw {
-        // A second name for another file of this archive is safe; any other link is not.
-        let outside = entry.hard_link.as_ref().is_some_and(|target| !files.contains(target));
+        let outside = entry
+            .hard_link
+            .as_ref()
+            .is_some_and(|target| !files.contains(target));
         if entry.is_link || outside {
             return Err(format!("symlink archive entry rejected: {}", entry.path));
         }
@@ -396,9 +305,9 @@ pub fn list_entries_for_format(
     let path = Path::new(&params.path);
     let pw = params.resolved_password();
     let entries = match format {
-        ArchiveFormat::Rar => rar_entries(path, pw, params.no_external)?,
-        ArchiveFormat::Zip => zip_entries(path, pw)?,
-        ArchiveFormat::SevenZ => sevenz_entries(path, pw)?,
+        ArchiveFormat::Rar | ArchiveFormat::Zip | ArchiveFormat::SevenZ => {
+            native_or_external_entries(path, format, pw, params.no_external)?
+        }
         f if f.is_tar() => tar_entries(path, f)?,
         f if f.is_single_compressed() => single_compressed_entries(path, f),
         _ => return Err("unsupported archive format".into()),

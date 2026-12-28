@@ -7,7 +7,7 @@
 
 use super::sanitize::{entry_key, is_windows_reserved, rename_with_retry};
 use super::staging::{fs2_free, ProgressReporter};
-use super::volume::split_number;
+use mossdl_archive::volume::split_number;
 use rust_par2::recovery::{RecoveryBudget, RecoveryReader};
 use rust_par2::{Par2File, Par2FileSet, Repair, SliceHasher};
 use std::collections::HashSet;

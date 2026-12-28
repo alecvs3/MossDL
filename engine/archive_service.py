@@ -648,7 +648,7 @@ async def on_download_completed(self, task: DownloadTask) -> None:
             continue
 
         # Multi-part archives (e.g. .part01.rar, .r00, .z01/.zip, and split .7z.001/.zip.001/.tar.*.001)
-        # extract directly via archive-worker's zero-copy VolumeReader / rarchive.
+        # extract directly via archive-worker's first-party `mossdl-archive` engine.
         # Only non-archive split binaries (e.g. .iso.001, .mkv.001) use BinaryPartJoiner.
         operation = "join_verify"
         if self.archive_backend.available() and (
