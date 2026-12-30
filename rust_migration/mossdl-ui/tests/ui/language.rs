@@ -17,6 +17,11 @@ const PAGES: [(&str, &[(&str, &str)]); 6] = [
     ("nav-settings", &[("Plugins", "Plugins"), ("General", "Allgemein")]),
 ];
 
+/// Shortcuts are named as on this system.
+fn shown(text: &str) -> String {
+    if cfg!(target_os = "macos") { text.replace("Ctrl", "⌘") } else { text.into() }
+}
+
 #[gpui_kit::test]
 fn the_pages_follow_the_chosen_language(cx: &mut TestAppContext) {
     let (engine, view, cx) = open(cx, json!([task("a", "failed"), task("b", "paused")]));
@@ -33,12 +38,12 @@ fn the_pages_follow_the_chosen_language(cx: &mut TestAppContext) {
             .iter()
             .filter_map(|s| s.label().map(str::to_string))
             .collect();
-        for &(english, german) in texts {
+        for (english, german) in texts.iter().map(|&(english, german)| (shown(english), shown(german))) {
             if english != german {
-                assert!(!labels.iter().any(|l| l == english), "{nav} still says “{english}”");
+                assert!(!labels.iter().any(|l| *l == english), "{nav} still says “{english}”");
             }
             if !german.is_empty() {
-                assert!(labels.iter().any(|l| l == german), "{nav} lacks “{german}”: {labels:?}");
+                assert!(labels.iter().any(|l| *l == german), "{nav} lacks “{german}”: {labels:?}");
             }
         }
     }
@@ -82,7 +87,7 @@ fn explore_rows_and_menus_follow_the_chosen_language(cx: &mut TestAppContext) {
     );
     click(cx, "nav-explore");
     draw(cx);
-    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_keystrokes("secondary-l");
     cx.simulate_input("https://site.test/files");
     cx.simulate_keystrokes("enter");
     draw(cx);

@@ -63,7 +63,8 @@ fn run_fuzz_seed(cx: &mut TestAppContext, seed: u64, steps: usize) {
             }
             1 => {
                 if let Some(b) = vcx.debug_bounds("dl-row-1") {
-                    vcx.simulate_click(b.center(), Modifiers::control());
+                    let secondary = vcx.update(|_, cx| Modifiers::secondary_key(cx));
+                    vcx.simulate_click(b.center(), secondary);
                     "ctrl_click(dl-row-1)".to_string()
                 } else {
                     "skip(dl-row-1)".to_string()
@@ -78,24 +79,24 @@ fn run_fuzz_seed(cx: &mut TestAppContext, seed: u64, steps: usize) {
                 }
             }
             3 => {
-                vcx.simulate_keystrokes("ctrl-a");
-                "key(ctrl-a)".to_string()
+                vcx.simulate_keystrokes("secondary-a");
+                "key(secondary-a)".to_string()
             }
             4 => {
                 vcx.simulate_keystrokes("escape");
                 "key(escape)".to_string()
             }
             5 => {
-                vcx.simulate_keystrokes("ctrl-=");
-                "key(ctrl-=)".to_string()
+                vcx.simulate_keystrokes("secondary-=");
+                "key(secondary-=)".to_string()
             }
             6 => {
-                vcx.simulate_keystrokes("ctrl--");
-                "key(ctrl--)".to_string()
+                vcx.simulate_keystrokes("secondary--");
+                "key(secondary--)".to_string()
             }
             7 => {
-                vcx.simulate_keystrokes("ctrl-0");
-                "key(ctrl-0)".to_string()
+                vcx.simulate_keystrokes("secondary-0");
+                "key(secondary-0)".to_string()
             }
             8 => {
                 let target = match rng.pick(4) {

@@ -58,7 +58,7 @@ fn keys_in_the_name_box_edit_text_and_leave_the_download_alone(cx: &mut TestAppC
     press(cx, "f2");
     press(cx, "delete");
     press(cx, "f5");
-    press(cx, "ctrl-r");
+    press(cx, "secondary-r");
     view.read_with(cx, |app, _| assert!(app.model.modal_stack.is_empty()));
     press(cx, "escape");
     assert_eq!(engine.sent(), []);
@@ -69,9 +69,9 @@ fn copying_pausing_and_retrying_act_on_everything_ticked(cx: &mut TestAppContext
     let (engine, _, cx) = open(cx, json!([task("a", "downloading"), task("b", "downloading"), task("c", "downloading")]));
     click(cx, "select-row-a");
     click(cx, "select-row-c");
-    press(cx, "ctrl-c");
+    press(cx, "secondary-c");
     assert_eq!(copied(cx).lines().count(), 2);
-    press(cx, "ctrl-p");
+    press(cx, "secondary-p");
     let paused = |id| ("pause_task".to_string(), json!({ "id": id, "expected_revision": 7 }));
     assert_eq!(engine.sent(), [paused("a"), paused("c")]);
 }
@@ -79,7 +79,7 @@ fn copying_pausing_and_retrying_act_on_everything_ticked(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn f5_retries_and_nothing_happens_without_a_row(cx: &mut TestAppContext) {
     let (engine, _, cx) = open(cx, json!([task("a", "failed")]));
-    for key in ["f2", "f5", "ctrl-c", "ctrl-p", "ctrl-r", "ctrl-enter", "alt-enter", "ctrl-shift-up", "shift-f10"] {
+    for key in ["f2", "f5", "secondary-c", "secondary-p", "secondary-r", "secondary-enter", "alt-enter", "secondary-shift-up", "shift-f10"] {
         press(cx, key);
     }
     assert_eq!(engine.sent(), [], "no row has the focus yet");
@@ -91,7 +91,7 @@ fn f5_retries_and_nothing_happens_without_a_row(cx: &mut TestAppContext) {
 fn the_path_of_a_finished_file_is_copied(cx: &mut TestAppContext) {
     let done = with(task("a", "completed"), json!({ "destination": "C:\\Files" }));
     let (_, _, cx) = open(cx, json!([done]));
-    press(cx, "down ctrl-shift-c");
+    press(cx, "down secondary-shift-c");
     let path = copied(cx);
     assert!(path.starts_with("C:\\Files"), "{path}");
 }

@@ -25,7 +25,7 @@ fn copied(cx: &mut gpui_kit::VisualTestContext) -> String {
 fn the_panel_opens_filters_and_copies(cx: &mut TestAppContext) {
     let (engine, _, cx) = open(cx, json!([]));
     engine.answers.lock().unwrap().insert("logs_query", answer());
-    press(cx, "ctrl-`");
+    press(cx, "secondary-`");
     for line in ["log-line-0", "log-line-1", "log-line-2"] {
         assert!(cx.debug_bounds(line).is_some(), "{line}");
     }
@@ -44,7 +44,7 @@ fn the_panel_opens_filters_and_copies(cx: &mut TestAppContext) {
     click(cx, "log-clear");
     assert!(engine.sent().iter().any(|(method, _)| method == "logs_clear"));
     assert!(cx.debug_bounds("log-line-0").is_none());
-    press(cx, "ctrl-`");
+    press(cx, "secondary-`");
     assert!(cx.debug_bounds("log-console").is_none());
 }
 
@@ -52,21 +52,21 @@ fn the_panel_opens_filters_and_copies(cx: &mut TestAppContext) {
 fn the_search_box_keeps_its_letters_and_the_shortcut_still_closes(cx: &mut TestAppContext) {
     let (engine, _, cx) = open(cx, json!([]));
     engine.answers.lock().unwrap().insert("logs_query", answer());
-    press(cx, "ctrl-`");
+    press(cx, "secondary-`");
     click(cx, "log-search");
     cx.simulate_input("tunnel");
     draw(cx);
     assert!(cx.debug_bounds("log-line-0").is_some() && cx.debug_bounds("log-line-1").is_none());
-    press(cx, "ctrl-`");
+    press(cx, "secondary-`");
     assert!(cx.debug_bounds("log-console").is_none());
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     assert!(cx.debug_bounds("add-url-submit").is_some(), "shortcuts reach nothing");
 }
 
 #[gpui_kit::test]
 fn the_edge_changes_the_height_within_limits(cx: &mut TestAppContext) {
     let (_, _, cx) = open(cx, json!([]));
-    press(cx, "ctrl-`");
+    press(cx, "secondary-`");
     let height = |cx: &mut gpui_kit::VisualTestContext| cx.debug_bounds("log-console").unwrap().size.height;
     let before = height(cx);
     for (by, at_least, at_most) in [(-100.0, before + px(90.0), before + px(110.0)), (380.0, px(150.0), before), (-560.0, before, px(620.0))] {

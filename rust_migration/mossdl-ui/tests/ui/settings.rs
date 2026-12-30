@@ -30,7 +30,7 @@ fn saved(engine: &Recorder) -> Vec<Value> {
 
 fn type_into(vcx: &mut VisualTestContext, selector: &'static str, text: &str) {
     click(vcx, selector);
-    vcx.simulate_keystrokes("ctrl-a");
+    vcx.simulate_keystrokes("secondary-a");
     vcx.simulate_input(text);
     vcx.simulate_keystrokes("enter");
     draw(vcx);
@@ -39,8 +39,8 @@ fn type_into(vcx: &mut VisualTestContext, selector: &'static str, text: &str) {
 /// Tabs are clicked; rows further down are reached with the search box, which shows the same control.
 fn search(vcx: &mut VisualTestContext, view: &Entity<MossdlAppView>, query: &str) {
     view.update(vcx, |app, cx| app.dispatch(mossdl_ui_model::actions::UiAction::Navigate("settings".into()), cx));
-    vcx.simulate_keystrokes("ctrl-f");
-    vcx.simulate_keystrokes("ctrl-a");
+    vcx.simulate_keystrokes("secondary-f");
+    vcx.simulate_keystrokes("secondary-a");
     vcx.simulate_input(query);
     draw(vcx);
 }
@@ -219,7 +219,7 @@ fn shortcuts_rebind_persists_and_executes_immediately(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("tab");
     draw(vcx);
     assert!(vcx.debug_bounds("sc-recording-pause-all").is_some(), "bare Tab must not be bound");
-    vcx.simulate_keystrokes("ctrl-shift-z");
+    vcx.simulate_keystrokes("secondary-shift-z");
     draw(vcx);
     assert!(vcx.debug_bounds("sc-recording-pause-all").is_none());
     assert!(vcx.debug_bounds("sc-reset-pause-all").is_some());
@@ -230,10 +230,10 @@ fn shortcuts_rebind_persists_and_executes_immediately(cx: &mut TestAppContext) {
     );
 
     // Old shortcut is released; new shortcut fires immediately.
-    vcx.simulate_keystrokes("ctrl-shift-p");
+    vcx.simulate_keystrokes("secondary-shift-p");
     draw(vcx);
     assert!(sent(&engine, "tasks_pause_all").is_empty(), "old default binding must be released");
-    vcx.simulate_keystrokes("ctrl-shift-z");
+    vcx.simulate_keystrokes("secondary-shift-z");
     draw(vcx);
     assert_eq!(sent(&engine, "tasks_pause_all").len(), 1, "new binding must execute immediately");
     let ctrl = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
@@ -250,7 +250,7 @@ fn shortcuts_conflicts_clear_and_reset_work(cx: &mut TestAppContext) {
 
     // Rebinding Pause all to Resume all's key steals it cleanly (no silent clash).
     click(vcx, "sc-change-pause-all");
-    vcx.simulate_keystrokes("ctrl-shift-r");
+    vcx.simulate_keystrokes("secondary-shift-r");
     draw(vcx);
     assert!(vcx.debug_bounds("sc-conflict-banner").is_none());
 
@@ -266,7 +266,7 @@ fn shortcuts_conflicts_clear_and_reset_work(cx: &mut TestAppContext) {
 
     // Binding a fixed shortcut (Ctrl+A) highlights a conflict on both rows.
     click(vcx, "sc-change-pause-all");
-    vcx.simulate_keystrokes("ctrl-a");
+    vcx.simulate_keystrokes("secondary-a");
     draw(vcx);
     assert!(vcx.debug_bounds("sc-conflict-banner").is_some());
     assert!(vcx.debug_bounds("sc-clash-pause-all").is_some());
@@ -290,7 +290,7 @@ fn shortcuts_never_eat_typed_text_or_leak_through_modals(cx: &mut TestAppContext
     draw(vcx);
 
     // Typing "k" inside Settings search must NOT fire Pause all and MUST reach the input.
-    vcx.simulate_keystrokes("ctrl-f");
+    vcx.simulate_keystrokes("secondary-f");
     vcx.simulate_input("k");
     draw(vcx);
     assert!(sent(&engine, "tasks_pause_all").is_empty(), "typing in search must not trigger single-key shortcut");
@@ -298,7 +298,7 @@ fn shortcuts_never_eat_typed_text_or_leak_through_modals(cx: &mut TestAppContext
 
     // Clicking Clear returns focus to root; opening Add URL modal blocks Pause all too.
     click(vcx, "settings-search-clear");
-    vcx.simulate_keystrokes("ctrl-n");
+    vcx.simulate_keystrokes("secondary-n");
     draw(vcx);
     assert!(view.read_with(vcx, |app, _| app.model.has_open_modal()));
     vcx.simulate_keystrokes("k");

@@ -48,13 +48,13 @@ fn files_that_stay_behind_are_reported(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn clearing_can_stop_asking(cx: &mut TestAppContext) {
     let (engine, view, cx) = open(cx, json!([task("a", "completed")]));
-    press(cx, "ctrl-shift-l");
+    press(cx, "secondary-shift-l");
     click(cx, "clr-dont-ask");
     assert!(sent(&engine, "clear_completed_tasks").is_empty());
     click(cx, "clr-confirm");
     assert_eq!(sent(&engine, "clear_completed_tasks").len(), 1);
     assert!(engine.sent().iter().any(|(_, params)| params["settings"]["general"]["confirmClear"] == false), "{:?}", engine.sent());
-    press(cx, "ctrl-shift-l");
+    press(cx, "secondary-shift-l");
     assert_eq!(sent(&engine, "clear_completed_tasks").len(), 2, "no question the second time");
     assert!(view.read_with(cx, |app, _| app.model.modal_stack.is_empty()));
 }
@@ -127,7 +127,7 @@ fn archives_ask_for_their_passwords_in_turn(cx: &mut TestAppContext) {
     answers.insert("archive_password_suggestions", json!({ "hints": ["moss"], "saved_for_origin": false, "source_origin": "files.test", "persistent": true }));
     answers.insert("secret_put", json!({ "credential_ref": "ref-1" }));
     drop(answers);
-    press(cx, "ctrl-a");
+    press(cx, "secondary-a");
     right_click(cx, "dl-row-0");
     click(cx, "ctx-password");
     assert!(cx.debug_bounds("password-wrong").is_none());

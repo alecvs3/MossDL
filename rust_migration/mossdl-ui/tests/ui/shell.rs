@@ -137,7 +137,7 @@ fn slice1_autonomous_root_layout_zoom_pointer_and_modal_geometry(cx: &mut TestAp
     let rem_100 = vcx.update(|win, _| win.rem_size());
     assert!((f32::from(rem_100) - 16.0).abs() < 0.05, "expected 16px rem at 100%, got {rem_100:?}");
 
-    vcx.simulate_keystrokes("ctrl-= ctrl-=");
+    vcx.simulate_keystrokes("secondary-= secondary-=");
     draw(vcx);
 
     view.read_with(vcx, |this, _| assert_eq!(this.model.zoom_percent, 120));
@@ -173,7 +173,7 @@ fn slice1_autonomous_root_layout_zoom_pointer_and_modal_geometry(cx: &mut TestAp
     );
 
     // Ctrl+0 resets zoom cleanly back to 100%
-    vcx.simulate_keystrokes("ctrl-0");
+    vcx.simulate_keystrokes("secondary-0");
     draw(vcx);
     view.read_with(vcx, |this, _| assert_eq!(this.model.zoom_percent, 100));
     let rem_reset = vcx.update(|win, _| win.rem_size());
@@ -197,7 +197,7 @@ fn slice1_autonomous_root_layout_zoom_pointer_and_modal_geometry(cx: &mut TestAp
     });
 
     // 4. REAL Ctrl+A keyboard shortcut selects all 7 visible download rows
-    vcx.simulate_keystrokes("ctrl-a");
+    vcx.simulate_keystrokes("secondary-a");
     draw(vcx);
     view.read_with(vcx, |this, _| {
         assert_eq!(this.model.selection.selected_ids.len(), 7);

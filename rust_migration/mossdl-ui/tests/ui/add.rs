@@ -23,7 +23,7 @@ fn copy(cx: &mut VisualTestContext, text: &str) {
 /// Opens the window with these links on the clipboard.
 fn paste(cx: &mut VisualTestContext, text: &str) {
     copy(cx, text);
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
 }
 
 fn is_open(view: &Entity<MossdlAppView>, cx: &mut VisualTestContext) -> bool {
@@ -63,7 +63,7 @@ fn it_is_ready_for_typing_and_enter_adds(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn early_enters_wait_for_the_check_and_add_once(cx: &mut TestAppContext) {
     let (engine, view, cx) = open(cx, json!([]));
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     cx.simulate_input(FILE);
     press_at_once(cx, &["enter", "enter", "enter"]);
     assert!(params(&engine, "add_task").is_empty(), "nothing is added before the link was checked");
@@ -76,7 +76,7 @@ fn early_enters_wait_for_the_check_and_add_once(cx: &mut TestAppContext) {
 fn an_early_enter_does_not_skip_a_warning(cx: &mut TestAppContext) {
     let (engine, view, cx) = open(cx, json!([]));
     answer(&engine, "intake_analyze", json!({ "url": FILE, "kind": "unknown", "message": "The site did not answer" }));
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     cx.simulate_input(FILE);
     press_at_once(cx, &["enter"]);
     draw(cx);
@@ -121,7 +121,7 @@ fn a_typed_name_and_folder_are_used_for_this_download_only(cx: &mut TestAppConte
     paste(cx, FILE);
     for (field, text) in [("add-name", "mine.zip"), ("add-folder", "E:/Other")] {
         click(cx, field);
-        press(cx, "ctrl-a");
+        press(cx, "secondary-a");
         cx.simulate_input(text);
     }
     press(cx, "enter");
@@ -129,7 +129,7 @@ fn a_typed_name_and_folder_are_used_for_this_download_only(cx: &mut TestAppConte
     assert_eq!((&sent["display_name"], &sent["destination"]), (&json!("mine.zip"), &json!("E:/Other")));
     assert!(params(&engine, "ui_settings_update").is_empty(), "the usual folder stays as it is");
     press(cx, "escape");
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     press(cx, "enter");
     assert_eq!(params(&engine, "add_task")[1]["destination"], "D:/Downloads");
 }
@@ -147,7 +147,7 @@ fn a_list_adds_what_is_ticked_and_leaves_pages_out(cx: &mut TestAppContext) {
     assert_eq!(added, ["https://host.test/1.zip", "https://host.test/3.zip"]);
     assert_eq!(message(&view, cx), "2 downloads added");
 
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     click(cx, "add-review-2");
     assert!(cx.debug_bounds("add-page").is_some(), "Review shows the page alone");
     click(cx, "add-url-submit");
@@ -185,7 +185,7 @@ fn a_folder_lists_its_files_and_sends_the_ticked_ones(cx: &mut TestAppContext) {
     click(cx, "add-url-submit");
     assert_eq!(params(&engine, "add_task")[0]["selected_item_ids"], json!(["b", "r"]));
 
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     click(cx, "add-tick-all");
     click(cx, "add-url-submit");
     assert_eq!(params(&engine, "add_task").len(), 1, "nothing is ticked");
@@ -227,7 +227,7 @@ fn a_refused_link_stays_in_the_box_and_the_reason_is_shown(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn an_unchecked_link_can_be_added_anyway(cx: &mut TestAppContext) {
     let (engine, _, cx) = open(cx, json!([]));
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     *engine.refuse.lock().unwrap() = Some("timed out");
     cx.simulate_input(FILE);
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
@@ -256,23 +256,23 @@ fn archive_parts_go_to_their_own_folder(cx: &mut TestAppContext) {
 fn a_shortcut_adds_the_copied_links_at_once(cx: &mut TestAppContext) {
     let (engine, view, cx) = open(cx, json!([]));
     copy(cx, FILE);
-    press(cx, "ctrl-shift-v");
+    press(cx, "secondary-shift-v");
     assert_eq!(params(&engine, "add_task")[0]["url"], FILE);
     assert!(!is_open(&view, cx));
     copy(cx, "nothing");
-    press(cx, "ctrl-shift-v");
+    press(cx, "secondary-shift-v");
     assert!(is_open(&view, cx), "without a link there is something to type into");
 }
 
 #[gpui_kit::test]
 fn answers_for_a_closed_window_are_dropped(cx: &mut TestAppContext) {
     let (engine, view, cx) = open(cx, json!([]));
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     cx.simulate_input(FILE);
     press_at_once(cx, &["enter", "escape"]);
     draw(cx);
     assert!(!is_open(&view, cx) && params(&engine, "add_task").is_empty(), "Escape takes the early Enter back");
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     assert!(cx.debug_bounds("add-file").is_none(), "it opens empty again");
 }
 

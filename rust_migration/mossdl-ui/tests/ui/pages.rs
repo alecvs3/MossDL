@@ -154,7 +154,8 @@ fn history_selection_follows_ctrl_shift_and_keys(cx: &mut TestAppContext) {
     let names = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"];
     let (engine, cx) = open_history(cx, names.iter().map(|n| record(n, n, "completed")).collect());
     click(cx, "hist-row-0");
-    hold(cx, "hist-row-2", Modifiers::control());
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    hold(cx, "hist-row-2", secondary);
     cx.simulate_keystrokes("delete");
     draw(cx);
     assert_eq!(params(&engine, "history_clear"), [json!({ "task_ids": ["a.pdf", "c.pdf"] })]);
@@ -163,7 +164,7 @@ fn history_selection_follows_ctrl_shift_and_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     draw(cx);
     assert!(!on_screen(cx, "history-delete"));
-    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes("secondary-a");
     draw(cx);
     click(cx, "history-delete");
     assert_eq!(params(&engine, "history_clear")[1], json!({ "task_ids": names }));
@@ -205,7 +206,7 @@ fn both_pages_fit_a_small_window(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds(selector).unwrap().right() <= px(900.0), "{selector} is cut off");
     }
     click(cx, "nav-captchas");
-    cx.simulate_keystrokes("ctrl-= ctrl-=");
+    cx.simulate_keystrokes("secondary-= secondary-=");
     draw(cx);
     assert!(cx.debug_bounds("cap-open-browser").unwrap().right() <= px(900.0));
 }

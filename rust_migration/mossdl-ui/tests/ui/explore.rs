@@ -74,7 +74,7 @@ fn explore(cx: &mut TestAppContext) -> (std::sync::Arc<Recorder>, Entity<MossdlA
 }
 
 fn look_at(cx: &mut VisualTestContext, address: &str) {
-    keys(cx, "ctrl-l");
+    keys(cx, "secondary-l");
     cx.simulate_input(address);
     keys(cx, "enter");
     draw(cx);
@@ -177,11 +177,11 @@ fn keys_move_tick_and_clear(cx: &mut TestAppContext) {
     let (engine, _, cx) = listed(cx, two_files());
     keys(cx, "escape down down down space");
     assert!(shown(cx, "explore-selected"));
-    keys(cx, "ctrl-d");
+    keys(cx, "secondary-d");
     assert!(!shown(cx, "explore-selected"));
     keys(cx, "home left");
     assert!(!shown(cx, "explore-row-1"), "Left closes a page");
-    keys(cx, "right ctrl-a down down enter");
+    keys(cx, "right secondary-a down down enter");
     let mut added: Vec<Value> = params(&engine, "add_task").iter().map(|p| p["url"].clone()).collect();
     added.sort_by_key(Value::to_string);
     assert_eq!(added, [json!("https://files.test/a.zip"), json!("https://files.test/b.zip")]);
@@ -217,7 +217,7 @@ fn sorting_and_filters_change_the_list(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_search_box_narrows_and_takes_operators(cx: &mut TestAppContext) {
     let (engine, _, cx) = listed(cx, two_files());
-    keys(cx, "ctrl-f");
+    keys(cx, "secondary-f");
     cx.simulate_input("ext:zip -a.zip");
     draw(cx);
     draw(cx);

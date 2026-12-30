@@ -143,7 +143,7 @@ fn a_column_edge_lets_go_at_the_next_click_or_other_key(cx: &mut TestAppContext)
     vcx.simulate_keystrokes("right enter");
     assert_eq!(width(vcx), wider, "after a click on a row");
     click(vcx, "downloads-grip-status");
-    vcx.simulate_keystrokes("ctrl-5 right enter");
+    vcx.simulate_keystrokes("secondary-5 right enter");
     assert_eq!(width(vcx), wider, "after going to another page");
 }
 

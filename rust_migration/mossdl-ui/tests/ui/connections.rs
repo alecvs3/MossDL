@@ -67,7 +67,7 @@ fn toasts(view: &Entity<MossdlAppView>, cx: &mut VisualTestContext) -> String {
 fn paste(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
     click(cx, selector);
     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
-    cx.simulate_keystrokes("ctrl-v");
+    cx.simulate_keystrokes("secondary-v");
     draw(cx);
 }
 

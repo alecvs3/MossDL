@@ -24,7 +24,7 @@ fn look<'a>(cx: &'a mut TestAppContext, result: Value, more: &[(&'static str, Va
     answers.extend(more.iter().cloned());
     drop(answers);
     cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(VIDEO.into())));
-    cx.simulate_keystrokes("ctrl-n");
+    cx.simulate_keystrokes("secondary-n");
     draw(cx);
     (engine, view, cx)
 }

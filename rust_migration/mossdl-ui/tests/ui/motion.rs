@@ -51,7 +51,7 @@ fn a_message_fades_out_and_a_newer_one_stays(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_dialog_can_be_used_while_it_arrives(cx: &mut TestAppContext) {
     let (_, _, cx) = open(cx, json!([task("a", "paused")]));
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     assert!(shown(cx, "active-modal"));
     click(cx, "modal-cancel");
     assert!(!shown(cx, "active-modal"));

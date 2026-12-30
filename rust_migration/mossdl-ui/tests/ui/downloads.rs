@@ -81,7 +81,7 @@ fn renaming_sends_the_new_name_and_escape_does_not(cx: &mut TestAppContext) {
     press(cx, "escape");
     assert!(engine.sent().is_empty());
     press(cx, "f2");
-    press(cx, "ctrl-a");
+    press(cx, "secondary-a");
     cx.simulate_input("new.zip");
     draw(cx);
     press(cx, "enter");
@@ -102,7 +102,7 @@ fn a_package_shows_its_failure_and_acts_on_all_parts(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("dl-row-3").is_some(), "opens to its three parts");
     assert!(cx.debug_bounds("bucket-3").is_none(), "finished parts stay in their package");
     click(cx, "dl-row-0");
-    press(cx, "ctrl-a");
+    press(cx, "secondary-a");
     view.read_with(cx, |app, _| assert_eq!(app.model.selection.selected_ids.len(), 3, "a closed package is selected whole"));
 }
 
@@ -234,7 +234,7 @@ fn a_download_its_host_stopped_can_go_on_elsewhere(cx: &mut TestAppContext) {
     solving["user_challenge"] = json!({ "other_hosts": ["one.test"], "solver_active": true });
     engine.sections.lock().unwrap().insert("tasks".into(), json!([solving]));
     view.update(cx, |app, cx| app.refresh(cx));
-    press(cx, "ctrl-1");
+    press(cx, "secondary-1");
     draw(cx);
     right_click(cx, "dl-row-0");
     assert!(cx.debug_bounds("ctx-usehost0").is_none() && cx.debug_bounds("ctx-remove").is_some());
@@ -267,20 +267,20 @@ fn narrow_windows_keep_name_and_actions(cx: &mut TestAppContext) {
 fn shortcuts_work_after_a_text_box_closes(cx: &mut TestAppContext) {
     let (engine, view, cx) = open(cx, json!([task("a", "paused")]));
     let adding = |cx: &mut VisualTestContext| view.read_with(cx, |app, _| app.model.modal_stack == ["Add URL"]);
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     cx.simulate_input("https://host.test/a.zip");
     press(cx, "enter");
     assert!(engine.sent().iter().any(|(method, _)| method == "add_task") && !adding(cx));
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     assert!(adding(cx), "after adding a link");
     press(cx, "escape");
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     assert!(adding(cx), "after Escape");
     press(cx, "escape");
     click(cx, "dl-row-0");
     press(cx, "f2");
     press(cx, "enter");
-    press(cx, "ctrl-n");
+    press(cx, "secondary-n");
     assert!(adding(cx), "after renaming");
 }
 

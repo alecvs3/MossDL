@@ -48,7 +48,7 @@ fn arrows_change_the_settings_tab_and_shortcuts_go_on_working(cx: &mut TestAppCo
     cx.simulate_keystrokes("down up");
     draw(cx);
     assert_eq!(tab(cx), after);
-    cx.simulate_keystrokes("ctrl-n");
+    cx.simulate_keystrokes("secondary-n");
     draw(cx);
     view.read_with(cx, |app, _| assert!(!app.model.modal_stack.is_empty()));
 }

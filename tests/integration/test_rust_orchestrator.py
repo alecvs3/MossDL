@@ -139,8 +139,9 @@ class RustOrchestratorTests(unittest.TestCase):
         with TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=2) as pool:
             first = pool.submit(self.transfer, root, "first.bin", "adaptive", 4, 2)
             second = pool.submit(self.transfer, root, "second.bin", "adaptive", 4, 2)
-            first.result(timeout=35)
-            second.result(timeout=35)
+            # Only against a hang: a shared Mac runner needed more than 35 s for what takes 7 s on a PC.
+            first.result(timeout=120)
+            second.result(timeout=120)
         self.assertEqual(self.server.peak, 2)
 
     def test_explicit_single_connection_ceiling_is_respected(self):

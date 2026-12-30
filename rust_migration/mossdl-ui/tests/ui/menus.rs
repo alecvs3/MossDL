@@ -89,7 +89,7 @@ fn a_menu_in_the_title_bar_follows_the_keys_too(cx: &mut TestAppContext) {
 fn the_list_of_languages_is_searched_and_then_walked(cx: &mut TestAppContext) {
     let (engine, _, cx) = open(cx, json!([]));
     click(cx, "nav-settings");
-    press(cx, "ctrl-f");
+    press(cx, "secondary-f");
     cx.simulate_input("display language");
     draw(cx);
     click(cx, "sel-language");
