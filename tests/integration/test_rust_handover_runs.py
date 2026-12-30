@@ -54,6 +54,7 @@ class HandedOverDownloadTests(unittest.TestCase):
             task = svc.store.get(task_id)
             task.state = end_state
             svc.store.save(task)
+            svc._wake_pump()  # As `_transition` does; a queue that was empty is looked at every 15 s only.
             ran.release()
 
         svc._run_task_async = fake_run

@@ -133,7 +133,9 @@ mod tests {
             fs::write(dir.join(name), b"x").unwrap();
         }
         let zip = volumes(&dir, "a", Kind::MultipartZip).unwrap();
-        assert_eq!(missing(&zip, Kind::MultipartZip), if cfg!(windows) { vec![2] } else { vec![2, 4] });
+        // `A.zip` closes the set only where the disk takes it for `a.zip` (Windows, most Macs).
+        let same_name = dir.join("a.zip").is_file();
+        assert_eq!(missing(&zip, Kind::MultipartZip), if same_name { vec![2] } else { vec![2, 4] });
         assert_eq!(all_files(&dir.join("b.rar")).unwrap(), [dir.join("b.rar"), dir.join("b.r00")]);
         assert_eq!(all_files(&dir.join("c.zip")).unwrap(), [dir.join("c.zip")]);
         fs::remove_dir_all(dir).unwrap();

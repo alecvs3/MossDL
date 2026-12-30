@@ -72,13 +72,15 @@ jobs:
           npm ci --prefix browser_extension
           npm run build --prefix browser_extension
 
+      # Some control-plane tests start the real helper.
+      - name: Build the download helper
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked -p transfer-core --features test-helpers --bin transfer-core
+
       - name: Rust unit & loopback tunnel tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --features transfer-core/test-helpers --tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --features transfer-core/test-helpers --tests --no-fail-fast
 
       - name: Native direct download lifecycle
-        run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --locked -p transfer-core --features test-helpers --bin transfer-core
-          cargo test --manifest-path src-tauri/Cargo.toml --locked -p mossdl-control-plane --lib direct_tests -- --include-ignored
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked -p mossdl-control-plane --lib direct_tests -- --include-ignored
 
   rust-tests-unix:
     strategy:
@@ -93,9 +95,8 @@ jobs:
 
       - name: Install Linux Tauri system libraries
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev
+        timeout-minutes: 10
+        run: bash .github/scripts/apt-install.sh libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -113,13 +114,15 @@ jobs:
           npm ci --prefix browser_extension
           npm run build --prefix browser_extension
 
+      # Some control-plane tests start the real helper.
+      - name: Build the download helper
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked -p transfer-core --features test-helpers --bin transfer-core
+
       - name: Rust unit & loopback tunnel tests (${{ matrix.os }})
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --features transfer-core/test-helpers --tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --features transfer-core/test-helpers --tests --no-fail-fast
 
       - name: Native direct download lifecycle
-        run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --locked -p transfer-core --features test-helpers --bin transfer-core
-          cargo test --manifest-path src-tauri/Cargo.toml --locked -p mossdl-control-plane --lib direct_tests -- --include-ignored
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked -p mossdl-control-plane --lib direct_tests -- --include-ignored
 
   # The native app (rust_migration/mossdl-ui) is its own Cargo workspace.
   native-ui:
@@ -134,9 +137,8 @@ jobs:
 
       - name: Install Linux window libraries
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libgtk-3-dev libssl-dev
+        timeout-minutes: 10
+        run: bash .github/scripts/apt-install.sh libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libgtk-3-dev libssl-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -167,9 +169,8 @@ jobs:
 
       - name: Install Linux Tauri system libraries
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev
+        timeout-minutes: 10
+        run: bash .github/scripts/apt-install.sh libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev
 
       - uses: actions/setup-node@v4
         with:
@@ -269,7 +270,11 @@ jobs:
           # x25519-only usage are outside the affected operations.
           # https://rustsec.org/advisories/RUSTSEC-2026-0620.html
           echo "RUSTSEC-2026-0620: inapplicable to stable builds and x25519-only usage" | tee rust-audit.txt
-          cargo audit --file src-tauri/Cargo.lock --color never --ignore RUSTSEC-2026-0620 2>&1 | tee -a rust-audit.txt
+          failed=0
+          for lock in src-tauri/Cargo.lock rust_migration/mossdl-ui/Cargo.lock; do
+            cargo audit --file "$lock" --color never --ignore RUSTSEC-2026-0620 2>&1 | tee -a rust-audit.txt || failed=1
+          done
+          exit $failed
 
       - name: Upload RustSec report
         if: always()

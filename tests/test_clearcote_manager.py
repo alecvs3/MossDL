@@ -35,15 +35,14 @@ class ClearcoteManagerFastStatusTests(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"CLEARCOTE_DIR": str(root)}), \
                  mock.patch.object(cm, "DEFAULT_INSTALL_DIR", root), \
-                 mock.patch.dict(sys.modules, {"patchright": None, "patchright.sync_api": None}):
-                t0 = time.perf_counter()
+                 mock.patch.dict(sys.modules, {"patchright": None, "patchright.sync_api": None}), \
+                 mock.patch("subprocess.Popen", side_effect=AssertionError("asking for the status started a program")) as started:
                 status = cm.get_clearcote_status()
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
                 self.assertTrue(status["installed"])
                 self.assertTrue(status["can_run"])
                 self.assertEqual(status["version"], "149.0.7827.114")
-                self.assertLess(elapsed_ms, 500.0)
+                started.assert_not_called()
 
                 manifest_file = root / cm._MANIFEST_NAME
                 self.assertTrue(manifest_file.is_file())

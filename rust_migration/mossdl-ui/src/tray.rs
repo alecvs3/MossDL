@@ -6,10 +6,12 @@ use async_channel::{Receiver, Sender};
 use gpui_kit::*;
 use mossdl_platform_shell::win_dwm::{bring_to_front, hide_window, show_quietly};
 
+#[cfg(any(windows, test))]
 use crate::i18n::tr;
 use crate::shell_view::MossdlAppView;
 
 /// The menu in display order: the command it runs and its text. `None` is a line between groups.
+#[cfg_attr(not(windows), allow(dead_code))]
 const MENU: &[Option<(&str, &str)>] = &[
     Some(("show", "nav.tray.show")),
     Some(("add-url", "nav.tray.addUrl")),
@@ -159,7 +161,7 @@ impl MossdlAppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{picture, tr, MENU, WITHOUT_WINDOW};
+    use super::{tr, MENU, WITHOUT_WINDOW};
 
     #[test]
     fn every_entry_has_its_own_command_and_a_text() {
@@ -174,7 +176,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_icon_can_be_seen() {
-        let (pixels, width, height) = picture().unwrap();
+        let (pixels, width, height) = super::picture().unwrap();
         assert_eq!((pixels.len(), width, height), (32 * 32 * 4, 32, 32));
         assert!(pixels.chunks(4).filter(|pixel| pixel[3] > 200).count() > 500);
     }

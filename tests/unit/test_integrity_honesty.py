@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from engine.models import DownloadTask
 from engine.reliability import verify_file
 from engine.service import EngineService
 
@@ -66,7 +67,10 @@ class AskedForSumTests(unittest.TestCase):
         self.addCleanup(self.service.close)
         self.file = Path(folder.name) / "file.bin"
         self.file.write_bytes(b"moss" * 1000)
-        self.task = self.service.dispatch("add_task", {"url": "https://files.example/file.bin"})["id"]
+        # Stored, not added: a running download would save its own copy over what the tests write.
+        self.task = "asked-for-sum"
+        self.service.store.save(DownloadTask(id=self.task, source_url="https://files.example/file.bin",
+                                             destination=str(self.file), display_name="file.bin", state="paused"))
 
     def ask(self, known: dict) -> tuple[dict, dict]:
         task = self.service.store.get(self.task)

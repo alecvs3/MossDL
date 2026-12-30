@@ -54,7 +54,7 @@ rfd = "0.18.0"
 url = "2"
 regex = "1"
 hex = "0.4"
-rquickjs = "0.9"
+rquickjs = "0.15"
 boringtun = { version = "0.7.1", default-features = false }
 smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-tcp-cubic", "socket-udp", "socket-dns", "proto-dns"] }
 base64 = "0.22"
