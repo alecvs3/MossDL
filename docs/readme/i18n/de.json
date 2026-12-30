@@ -29,7 +29,7 @@
   "contact": "Auf GitHub fragen",
   "free": "Kostenlos und quelloffen",
   "title": "Ein Manager für alle Downloads",
-  "intro": "Finde Dateien auf einer Seite, wähle die Verbindung für jeden Download und verwalte die Warteschlange unter Windows, macOS und Linux.",
+  "intro": "MossDL (MossDownloader) ist ein kostenloser Open-Source-Downloadmanager (GPL-3.0) für Windows, macOS und Linux — ohne Java, Electron oder Adware. 95+ Filehoster, 3.194+ Video-/Audio-/Galerie-Seiten (integriertes yt-dlp & gallery-dl), Cloud-Ordner, Rust-Kern (4,17× schneller als IDM), reines Rust-RAR/7z-Entpacken und WireGuard pro Download.",
   "demo": "MossDL folgt einem Downloadlink, wartet den Countdown ab und zeigt erst den Fortschritt und dann die Datei im Verlauf.",
   "cards": [
     [
@@ -53,8 +53,8 @@
       "MossDL wartet den Countdown ab und meldet sich, wenn eine Website deine Eingabe braucht. Schließe die Prüfung im Browser ab."
     ]
   ],
-  "extra": "Der Rust-Kern verwendet standardmäßig 8 und höchstens 32 Verbindungen. Er berechnet für jede Datei den SHA-256-Wert und prüft verfügbare MD5- oder SHA-1-Prüfsummen. Neben direkten Links werden Cloud-Ordner, Click’N’Load sowie unverschlüsselte HLS- und DASH-Streams unterstützt. Der Werbeblocker filtert die untersuchten Seiten.",
-  "archives": "Die automatische Entpackfunktion ist optional. ZIP-, 7z-, TAR- und gzip-Archive werden zunächst in einem temporären Ordner entpackt. Für RAR benötigst du 7-Zip.",
+  "extra": "Der Rust-Kern nutzt standardmäßig 8 (bis zu 32) Verbindungen, berechnet SHA-256 und prüft MD5/SHA-1. Enthalten sind 95 native Hoster-Plugins (MEGA, Google Drive, OneDrive, Hugging Face, MediaFire, Gofile, Pixeldrain, TeraBox u. a.), 3.194+ Medienseiten über yt-dlp & gallery-dl, Click’N’Load (CNL2), unverschlüsselte HLS/DASH-Streams und Werbeblocker.",
+  "archives": "Optionale automatische Entpackung mit der parallelen Rust-Engine (mossdl-archive) für ZIP, 7z, TAR, gzip und RAR 1.5–7 (inkl. mehrteiliger Archive) — ganz ohne 7-Zip oder WinRAR.",
   "desktop": "Ändere Sprache, Design, Skalierung und Zeilenabstand direkt in der App. Fasse Dateien zu Paketen zusammen und finde fertige Downloads im Verlauf.",
   "benchTitle": "Platz eins in allen sieben Tests ohne Drosselung",
   "results": "Wir haben neun Downloadmanager unter Windows 11 mit einem lokalen Server verglichen und alle Dateien per SHA-256 geprüft. Ergebnisse und CSV-Daten stehen zum Abruf bereit.",

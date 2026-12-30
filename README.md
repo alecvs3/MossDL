@@ -10,7 +10,7 @@
 <p><strong>English</strong> · <a href="docs/readme/es.md">Español</a> · <a href="docs/readme/fr.md">Français</a> · <a href="docs/readme/de.md">Deutsch</a> · <a href="docs/readme/pt-BR.md">Português (Brasil)</a> · <a href="docs/readme/zh-Hans.md">简体中文</a> · <a href="docs/readme/ja.md">日本語</a></p>
 <!-- /languages -->
 
-<p>MossDL (short for MossDownloader) takes any link — 87 native file hosts, 3,194+ video/audio/gallery sites (bundled <code>yt-dlp</code> &amp; <code>gallery-dl</code>), cloud folders, or direct URLs — and pulls it at full speed with our #1 benchmarked Rust engine (<strong>4.17× faster than IDM</strong> on 1 GiB files, <strong>21.3×</strong> on 100-file batches, <strong>4.64× faster than JDownloader 2</strong>). Free, open-source (GPL-3.0) for Windows, macOS, and Linux — zero Java, zero Electron, zero adware.</p>
+<p>MossDL (short for MossDownloader) is a free, open-source, cross-platform <strong>download manager</strong> for Windows, macOS, and Linux — zero Java, zero Electron, zero adware. Drop any link — 95 native file hosts, 3,194+ video/audio/gallery sites (bundled <code>yt-dlp</code> &amp; <code>gallery-dl</code>), cloud folders, or direct URLs — and pull it at full speed with our #1 benchmarked Rust engine (<strong>4.17× faster than IDM</strong> on 1 GiB files, <strong>21.3×</strong> on 100-file batches, <strong>4.64× faster than JDownloader 2</strong>), pure-Rust RAR/7z/ZIP auto-extraction, and per-download WireGuard VPN.</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download</strong></a> ·
@@ -58,8 +58,8 @@
 - **Drop-proof pause & resume.** Checkpointed transfers recover forced 16 MiB connection drops at **776.2 MiB/s** (3/3 verified, vs 0/6 timed out on JDownloader 2 and aria2) and resume automatically after restarts.
 - **Your limits & integrity checks.** Global speed caps, concurrency, retries, timeouts, plus automatic SHA-256 hashing and MD5/SHA-1 verification against host-published checksums.
 
-### Download from 87+ file hosts and 3,194+ media sites
-- **87 native provider plugins** for file hosts, cloud drives, mod lockers, and archives — including MEGA (local Rust AES-CTR decryption), Google Drive, **OneDrive & SharePoint** public folders, Dropbox, Hugging Face, MediaFire, pixeldrain, Gofile, DataNodes, BuzzHeavier, 1fichier, TeraBox, SwissTransfer, SourceForge, Modrinth, WeTransfer, and Internet Archive ([full searchable directory](https://mossdownloader.com/supported-sites/)).
+### Download from 95+ file hosts and 3,194+ media sites
+- **95 native provider plugins** for file hosts, cloud drives, mod lockers, and archives — including MEGA (local Rust AES-CTR decryption), Google Drive, **OneDrive & SharePoint** public folders, Dropbox, Hugging Face, MediaFire, pixeldrain, Gofile, DataNodes, BuzzHeavier, 1fichier, TeraBox, SwissTransfer, SourceForge, Modrinth, WeTransfer, and Internet Archive ([full searchable directory](https://mossdownloader.com/supported-sites/)).
 - **Bundled `yt-dlp`, `yt-dlp-ejs`, and `gallery-dl` (3,194+ sites).** Grab public video, audio, and image galleries from YouTube, SoundCloud, Bandcamp, Pinterest, and 3,000+ other sites (optional one-click FFmpeg install in Settings → Media for muxing), plus RSS/Atom feeds, S3/open directories, and unencrypted HLS/DASH streams.
 - **Explore & button-following.** Paste a link, folder, shortlink, or page — MossDL resolves redirects, clicks through mirror pages, "free download" buttons, and countdowns in a controlled browser, and lets you pick exactly what to download. Every skipped button is logged with the reason.
 - **Click'N'Load (CNL / CNL2).** Built-in native Rust listener receives encrypted link containers directly from Click'N'Load buttons.
@@ -82,8 +82,8 @@
 - **Captchas page.** See what's waiting, what was solved before, and which solvers are available.
 
 ### Unpack what you downloaded
-- **Archives are extracted automatically** (both single-part and multi-part, configurable in Settings) in a separate sandboxed worker (ZIP, 7z, TAR and gzip). Output goes to a staging folder first and is only moved into place once extraction succeeds.
-- **RAR** is extracted with your own [7-Zip](https://www.7-zip.org/) if it is installed. No RAR code ships with MossDL.
+- **Pure-Rust parallel archive extraction (`mossdl-archive`)** extracts single-part and multi-part **ZIP, 7z, TAR, gzip, and RAR 1.5–7** archives automatically in a separate sandboxed worker (no WinRAR or 7-Zip required). Output goes to a staging folder first and is only moved into place once extraction succeeds.
+- Optional [7-Zip](https://www.7-zip.org/) fallback is only needed for legacy RAR 1.3/1.4 archives.
 
 ### A desktop app that behaves like one
 - **Cross-platform: Windows 10/11 (x64), macOS (Apple Silicon & Intel), and Linux (x64)** — native Rust + Tauri (no JVM, no Electron, no adware bundles), Mica styling on Windows 11, 26 languages with live switching, interactive onboarding tours, five themes (Midnight, Graphite, Indigo, Evergreen and Daylight) or Match System, adjustable interface scale and row density.

@@ -7,7 +7,7 @@
 
 <p><a href="../../README.md">English</a> · <a href="es.md">Español</a> · <a href="fr.md">Français</a> · <a href="de.md">Deutsch</a> · <a href="pt-BR.md">Português (Brasil)</a> · <strong>简体中文</strong> · <a href="ja.md">日本語</a></p>
 
-<p>从网页中查找文件，为每个下载任务选择连接，并在 Windows、macOS 和 Linux 上管理下载队列。</p>
+<p>MossDL（MossDownloader）是面向 Windows、macOS 和 Linux 的免费开源（GPL-3.0）一站式下载管理器——零广告、零 Java、非 Electron。内置 95+ 网盘与文件托管、3,194+ 视频/音频/图库站点（内置 yt-dlp 与 gallery-dl）与云端文件夹；Rust 引擎实测比 IDM 快 4.17 倍（百文件批量快 21.3 倍），支持纯 Rust 自动解压 RAR/7z 与单任务 WireGuard 分流。</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>下载</strong></a> ·
@@ -22,6 +22,7 @@
   <a href="../../LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="Platforms: Windows, macOS, and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational">
   <a href="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alecvs3/MossDL/ci.yml?label=CI"></a>
+  <a href="https://github.com/alecvs3/MossDL/releases/latest"><img alt="VirusTotal release scans" src="https://img.shields.io/badge/VirusTotal-every%20release%20scanned-394eff"></a>
   <a href="https://discord.gg/EfgvaACc6m"><img alt="Join MossDL on Discord" src="https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&amp;logoColor=white"></a>
   <a href="https://github.com/alecvs3/MossDL/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alecvs3/MossDL?style=flat&amp;label=stars&amp;color=e3b341"></a>
   <a href="https://github.com/alecvs3/MossDL/releases"><img alt="GitHub release asset downloads" src="https://img.shields.io/github/downloads/alecvs3/MossDL/total?label=release%20downloads&amp;color=2ea44f"></a>
@@ -29,6 +30,8 @@
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="../brand/demo-poster.png">
+  <source media="(max-width: 768px) and (prefers-color-scheme: light)" srcset="../brand/demo-light-mobile.webp">
+  <source media="(max-width: 768px)" srcset="../brand/demo-dark-mobile.webp">
   <source type="image/avif" media="(prefers-color-scheme: light)" srcset="../brand/demo-light.avif">
   <source type="image/avif" media="(prefers-color-scheme: dark)" srcset="../brand/demo-dark.avif">
   <source media="(prefers-color-scheme: light)" srcset="../brand/demo-light.gif">
@@ -51,11 +54,20 @@
 - **为任务选择连接** — 为每个下载任务指定网络接口、HTTP 或 SOCKS5 代理，也可以使用 WireGuard 隧道。
 - **处理验证码** — MossDL 会等待倒计时结束。当网站需要你操作时，应用会提醒你在浏览器中完成验证。
 
-Rust 下载引擎默认使用 8 个连接，最多支持 32 个。它会计算每个文件的 SHA-256，并核对服务器提供的 MD5 或 SHA-1 校验值。支持直链、云盘文件夹、Click’N’Load 以及未加密的 HLS 和 DASH 流。探索页面时可自动过滤广告。
+Rust 下载引擎默认使用 8 个连接，最多支持 32 个，并计算每个文件的 SHA-256 及校验 MD5/SHA-1。内置 95 个原生网盘与文件托管插件（MEGA、Google Drive、OneDrive/SharePoint、Hugging Face、MediaFire、Gofile、Pixeldrain、TeraBox 等）及 3,194+ 音视频/图库站点（yt-dlp 与 gallery-dl），支持 Click’N’Load（CNL2）、未加密 HLS/DASH 与广告过滤。
 
-可以选择自动解压。ZIP、7z、TAR 和 gzip 文件会先解压到临时目录，成功后再移到目标位置。解压 RAR 需要另行安装 7-Zip。 [7-Zip](https://www.7-zip.org/)
+内置纯 Rust 并行解压引擎（mossdl-archive），支持 ZIP、7z、TAR、gzip 及分卷 RAR 1.5–7 自动解压，无需另装 WinRAR 或 7-Zip。先解压到临时目录，校验成功后再移到目标位置。
 
-可在应用内切换语言和主题，调整界面缩放比例和行距。将文件分组管理，完成后可在历史记录中查看。
+高度可定制的桌面体验：支持 1–32 单文件线程、1–64 并发队列、全局限速与失败重试、单任务网卡/HTTP/SOCKS5/Tor/内置 WireGuard 分流（防直连泄漏）、uBlock Origin 广告过滤、验证码自动或浏览器接管、yt-dlp 画质/格式/字幕规则、剪贴板监听，以及 26 种语言、深浅主题、Mica 材质、行距缩放与自定义快捷键。
+
+<p align="center">
+  <img src="../brand/feature-downloads.png" width="49%" alt="Downloads">
+  <img src="../brand/feature-explore.png" width="49%" alt="Explore">
+  <img src="../brand/feature-following.png" width="49%" alt="Following">
+  <img src="../brand/feature-connections.png" width="49%" alt="Connections">
+  <br>
+  <img src="../brand/feature-captchas.png" width="66%" alt="Captchas">
+</p>
 
 ## 安装
 
@@ -97,6 +109,13 @@ MossDL Capture 通过浏览器的本地消息通道，将 Chrome、Edge、Brave 
 支持直链和多种文件托管服务，但并非所有网站都适用。不支持种子、磁力链接和受 DRM 保护的内容。
 
 ## 性能测试
+
+<a href="https://mossdownloader.com/compare/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../brand/bench-1g-dark.webp">
+    <img src="../brand/bench-1g-light.webp" width="900" alt="七项不限速测试均排名第一">
+  </picture>
+</a>
 
 **MossDL v0.2.0 — 七项不限速测试均排名第一**. 我们在 Windows 11 上使用本地服务器对比了九款下载管理器，并通过 SHA-256 校验了所有文件。查看测试结果和 CSV 原始数据。
 

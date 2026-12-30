@@ -29,7 +29,7 @@
   "contact": "Preguntar en GitHub",
   "free": "Gratis y de código abierto",
   "title": "Un gestor para todas tus descargas",
-  "intro": "Encuentra archivos en una página, elige la conexión para cada descarga y organiza la cola en Windows, macOS y Linux.",
+  "intro": "MossDL (MossDownloader) es un gestor de descargas gratuito y de código abierto (GPL-3.0) para Windows, macOS y Linux, sin Java, sin Electron y sin adware. Compatible con 95+ alojamientos de archivos, 3.194+ sitios de vídeo/audio/galerías (yt-dlp y gallery-dl integrados) y carpetas en la nube; motor en Rust 4,17× más rápido que IDM, extracción RAR/7z en Rust puro y WireGuard por descarga.",
   "demo": "MossDL sigue un enlace alternativo, espera a que termine la cuenta atrás y muestra el progreso y el archivo en el historial.",
   "cards": [
     [
@@ -53,8 +53,8 @@
       "MossDL espera durante la cuenta atrás y te avisa cuando un sitio requiere tu intervención. Puedes completar la verificación en el navegador."
     ]
   ],
-  "extra": "El motor en Rust usa 8 conexiones por defecto y admite hasta 32. Calcula el SHA-256 de cada archivo y comprueba los valores MD5 o SHA-1 que proporcione el servidor. Admite enlaces directos, carpetas en la nube, Click’N’Load y transmisiones HLS y DASH sin cifrar. El bloqueador de anuncios filtra las páginas durante la exploración.",
-  "archives": "La extracción automática es opcional. Los archivos ZIP, 7z, TAR y gzip se extraen primero en una carpeta temporal. Para RAR, instala 7-Zip.",
+  "extra": "El motor en Rust usa 8 conexiones por defecto (hasta 32), calcula el SHA-256 y verifica MD5/SHA-1. Incluye 95 complementos nativos de servidores de archivos (MEGA, Google Drive, OneDrive, Hugging Face, MediaFire, Gofile, Pixeldrain, TeraBox y más), 3.194+ sitios multimedia con yt-dlp y gallery-dl integrados, Click’N’Load (CNL2), HLS/DASH sin cifrar y bloqueo de anuncios.",
+  "archives": "Extracción automática opcional con motor paralelo en Rust puro (mossdl-archive) para ZIP, 7z, TAR, gzip y RAR 1.5–7 (incluidos archivos multiparte), sin necesidad de instalar 7-Zip ni WinRAR.",
   "desktop": "Cambia de idioma, tema, escala y densidad de filas sin salir de la aplicación. Agrupa los archivos en paquetes y consulta el historial al terminar.",
   "benchTitle": "Primer puesto en las siete pruebas sin límite de velocidad",
   "results": "Comparamos nueve gestores en Windows 11 con un servidor local y verificamos los archivos con SHA-256. Consulta los resultados y los datos CSV.",

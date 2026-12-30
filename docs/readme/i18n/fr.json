@@ -29,7 +29,7 @@
   "contact": "Poser une question sur GitHub",
   "free": "Libre et gratuit",
   "title": "Un gestionnaire pour tous vos téléchargements",
-  "intro": "Repérez les fichiers d’une page, choisissez la connexion de chaque transfert et gérez votre file d’attente sous Windows, macOS et Linux.",
+  "intro": "MossDL (MossDownloader) est un gestionnaire de téléchargements libre et gratuit (GPL-3.0) pour Windows, macOS et Linux — sans Java, sans Electron ni adware. Plus de 95 hébergeurs natifs, 3 194+ sites vidéo/audio/galeries (yt-dlp et gallery-dl intégrés), dossiers cloud, moteur Rust 4,17× plus rapide qu’IDM, extraction RAR/7z en Rust pur et WireGuard par téléchargement.",
   "demo": "MossDL suit un lien miroir, attend la fin du compte à rebours, affiche la progression puis le fichier dans l’historique.",
   "cards": [
     [
@@ -53,8 +53,8 @@
       "MossDL attend la fin du compte à rebours et vous prévient si le site exige votre intervention. Terminez la vérification dans le navigateur."
     ]
   ],
-  "extra": "Le moteur Rust utilise 8 connexions par défaut et en accepte jusqu’à 32. Il calcule le SHA-256 de chaque fichier et vérifie les sommes MD5 ou SHA-1 fournies par le serveur. Les liens directs, les dossiers dans le cloud, Click’N’Load et les flux HLS et DASH non chiffrés sont pris en charge. Le bloqueur de publicités filtre les pages explorées.",
-  "archives": "L’extraction automatique est facultative. Les archives ZIP, 7z, TAR et gzip sont d’abord extraites dans un dossier temporaire. Pour les fichiers RAR, installez 7-Zip.",
+  "extra": "Le moteur Rust utilise 8 connexions par défaut (jusqu’à 32), calcule le SHA-256 et vérifie MD5/SHA-1. Inclut 95 plugins natifs d’hébergeurs (MEGA, Google Drive, OneDrive, Hugging Face, MediaFire, Gofile, Pixeldrain, TeraBox…), 3 194+ sites média avec yt-dlp et gallery-dl intégrés, Click’N’Load (CNL2), flux HLS/DASH non chiffrés et bloqueur de publicités.",
+  "archives": "Extraction automatique optionnelle via le moteur parallèle en Rust pur (mossdl-archive) pour ZIP, 7z, TAR, gzip et RAR 1.5–7 (y compris multi-volumes), sans installer 7-Zip ni WinRAR.",
   "desktop": "Changez la langue, le thème, la taille de l’interface et la densité des lignes dans l’application. Regroupez les fichiers en lots et retrouvez les transferts terminés dans l’historique.",
   "benchTitle": "En tête des sept essais sans limite de débit",
   "results": "Nous avons comparé neuf gestionnaires sous Windows 11 avec un serveur local et vérifié les fichiers par SHA-256. Consultez les résultats et les données CSV.",
