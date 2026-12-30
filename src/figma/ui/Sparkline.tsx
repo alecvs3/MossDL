@@ -19,7 +19,9 @@ export function Sparkline({ history, color }: { history: number[]; color: string
       </span>
     );
   }
-  const max = Math.max(...history, 0.1);
+  // 22% sparkline headroom keeps peak strokes and the live endpoint dot
+  // from clipping the top edge of the mini chart.
+  const max = Math.max(...history, 0.1) * 1.22;
   const W = 32;
   const H = 16;
   const pts = history

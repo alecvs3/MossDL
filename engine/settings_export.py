@@ -106,6 +106,9 @@ def parse_import_bundle(raw: str | dict[str, Any]) -> tuple[dict[str, dict[str, 
         if not isinstance(sec_spec, dict):
             unknown[section] = cleaned
             continue
+        if section == "general":
+            # Who schedules is this app's own state and on no page; an old export would turn it back.
+            cleaned.pop("orchestratorMode", None)
         known_vals = {k: v for k, v in cleaned.items() if k in sec_spec}
         unknown_vals = {k: v for k, v in cleaned.items() if k not in sec_spec}
         if known_vals:

@@ -19,6 +19,7 @@ import { OtherHosts } from "./OtherHosts";
 import { hostStopReason, otherHosts } from "../../lib/otherHosts";
 import { isWaitingForUser, stopReason } from "../../lib/stopReason";
 import { TypeChip } from "../ui/TypeChip";
+import { MiddleEllipsisText } from "../ui/MiddleEllipsis";
 import { Sparkline } from "../ui/Sparkline";
 
 export type RowSize = "small" | "medium" | "large";
@@ -98,7 +99,9 @@ export function isSameDownloadData(a: DownloadWithHistory, b: DownloadWithHistor
     a.waitUntil === b.waitUntil &&
     a.waitCode === b.waitCode &&
     a.stageEnteredAt === b.stageEnteredAt &&
+    a.acceptRanges === b.acceptRanges &&
     a.speedHistory === b.speedHistory &&
+    a.speedBands === b.speedBands &&
     a.user_action === b.user_action &&
     sameShallowRecord(a.user_challenge, b.user_challenge) &&
     sameShallowRecord(
@@ -159,6 +162,7 @@ export const DownloadRow = React.memo(function DownloadRow({
   return (
     <div
       className={`${small ? "dl-row-small" : "dl-row"} group${size === "large" ? " dl-row-large" : ""}${d.selected ? " selected" : ""}${focused ? " focused" : ""}${hostStopped ? " host-stopped" : ""}`}
+      data-task-id={d.id}
       role="row"
       aria-selected={d.selected}
       onClick={onClick}
@@ -209,9 +213,12 @@ export const DownloadRow = React.memo(function DownloadRow({
             />
           ) : (
             <div className={small && hostStopped ? "min-w-0 flex items-center gap-2" : "min-w-0"}>
-              <p className="truncate dl-name" style={{ fontSize: small ? "11px" : size === "large" ? "12.5px" : "12px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1.25 }} title={d.name}>
-                {d.name}
-              </p>
+              <MiddleEllipsisText
+                as="p"
+                text={d.name}
+                className="dl-name"
+                style={{ fontSize: small ? "11px" : size === "large" ? "12.5px" : "12px", fontWeight: 600, color: "var(--ink-85)", lineHeight: 1.25 }}
+              />
               {!small && (
                 <div className="flex items-center gap-2 min-w-0" style={{ marginTop: "2px" }}>
                   <p className="truncate" style={{ fontSize: "10px", color: "var(--ink-45)" }} title={reason || undefined}>

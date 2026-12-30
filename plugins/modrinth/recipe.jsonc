@@ -1,0 +1,23 @@
+{
+  // Declarative Rust recipe for Modrinth project pages (/mod|plugin|datapack|shader|resourcepack|modpack/{slug})
+  "schema_version": 1,
+  "provider_id": "modrinth",
+  "allowed_hosts": ["modrinth.com", "api.modrinth.com", "cdn.modrinth.com"],
+  "url_regex": "^https?://(?:www\\.)?modrinth\\.com/(?:mod|plugin|datapack|shader|resourcepack|modpack)/(?P<slug>[^/?#]+)",
+  "steps": [
+    {
+      "method": "GET",
+      "url_template": "https://api.modrinth.com/v2/project/{slug}/version",
+      "headers": { "Accept": "application/json" },
+      "extract": {
+        "direct_url": { "kind": "json_pointer", "pointer": "/0/files/0/url" },
+        "filename": { "kind": "json_pointer", "pointer": "/0/files/0/filename" },
+        "size": { "kind": "json_pointer", "pointer": "/0/files/0/size", "optional": true }
+      }
+    }
+  ],
+  "direct_url_template": "{direct_url}",
+  "filename_template": "{filename}",
+  "size_var": "size",
+  "accept_ranges": true
+}

@@ -10,18 +10,35 @@ impl RustTaskStore {
         dir: &Path,
         meta: &DirectProbeMeta,
         route_profile_id: &str,
+        options: &Value,
     ) -> Result<Option<Value>, String> {
-        let conn = self.conn.lock().map_err(|_| "store poisoned")?;
         let item = json!([{"provider":"generic","source_url":url,"display_name":meta.filename,
       "relative_path":meta.filename,"size":meta.size,"metadata":{"accept_ranges":meta.accept_ranges}}]);
+        self.add_native(url, dir, "generic", &meta.filename, meta.size, &item, route_profile_id, options)
+    }
+
+    /// A download whose name and size may still be unknown: `item` is then an empty list.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_native(
+        &self,
+        url: &str,
+        dir: &Path,
+        provider: &str,
+        name: &str,
+        size: Option<u64>,
+        item: &Value,
+        route_profile_id: &str,
+        options: &Value,
+    ) -> Result<Option<Value>, String> {
+        let conn = self.conn.lock().map_err(|_| "store poisoned")?;
         let stored_route: Option<&str> = if route_profile_id == "direct" { None } else { Some(route_profile_id) };
         let id:Option<String>=conn.query_row("INSERT INTO tasks
-     (id,source_url,destination,display_name,provider,state,size,resolved_json,backend,route_profile_id,created_at,updated_at)
-     SELECT lower(hex(randomblob(16))),?1,?2,?3,'generic','paused',?4,?5,'rust-direct',?6,?7,?7
+     (id,source_url,destination,display_name,provider,state,size,resolved_json,backend,route_profile_id,created_at,updated_at,browser_context_json)
+     SELECT lower(hex(randomblob(16))),?1,?2,?3,?8,'paused',?4,?5,'rust-direct',?6,?7,?7,?9
      WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE source_url=?1 OR destination=?2 COLLATE NOCASE
          AND (display_name=?3 COLLATE NOCASE OR json_extract(resolved_json,'$[0].relative_path')=?3 COLLATE NOCASE))
      RETURNING id",
-     params![url,dir.to_string_lossy(),meta.filename,meta.size,item.to_string(),stored_route,now_secs()],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+     params![url,dir.to_string_lossy(),name,size,item.to_string(),stored_route,now_secs(),provider,options.to_string()],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
         let Some(id) = id else { return Ok(None) };
         self.tasks_rev.fetch_add(1, Ordering::Relaxed);
         conn.query_row("SELECT * FROM tasks WHERE id=?1", [id], row_to_task_public)
@@ -29,14 +46,17 @@ impl RustTaskStore {
             .map_err(|e| e.to_string())
     }
 
-    pub(crate) fn start_direct(&self, id: &str, revision: i64) -> Result<i64, String> {
+    /// `state` is "downloading", or "resolving" while the file's address is still to be found.
+    /// A finished download starts from nothing: its caller has checked that the file is gone.
+    pub(crate) fn start_direct(&self, id: &str, revision: i64, state: &str) -> Result<i64, String> {
         let conn = self.conn.lock().map_err(|_| "store poisoned")?;
         let attempt = conn.query_row(
-            "UPDATE tasks SET state='downloading',error=NULL,paused_reason=NULL,
-             started_at=?1,updated_at=?1,finished_at=NULL,attempt_count=attempt_count+1,revision=revision+1
-             WHERE id=?2 AND revision=?3 AND backend='rust-direct' AND state IN ('paused','failed','canceled')
+            "UPDATE tasks SET state=?4,error=NULL,paused_reason=NULL,user_action=NULL,user_challenge_json='{}',
+             started_at=?1,updated_at=?1,finished_at=NULL,attempt_count=attempt_count+1,revision=revision+1,
+             completed_bytes=CASE state WHEN 'completed' THEN 0 ELSE completed_bytes END
+             WHERE id=?2 AND revision=?3 AND backend='rust-direct' AND state IN ('paused','failed','canceled','completed')
              RETURNING attempt_count",
-            params![now_secs(), id, revision],
+            params![now_secs(), id, revision, state],
             |row| row.get(0),
         ).optional().map_err(|e| e.to_string())?.ok_or("task changed or already running")?;
         self.tasks_rev.fetch_add(1, Ordering::Relaxed);
@@ -99,7 +119,8 @@ impl RustTaskStore {
         let n=tx.execute("UPDATE tasks SET state=?1,completed_bytes=coalesce(?2,completed_bytes),
         size=coalesce(?3,size),speed_bytes_per_second=?4,error=?5,updated_at=?6,telemetry_updated_at=?6,
         finished_at=CASE WHEN ?1='completed' THEN ?6 END,
-        revision=revision+(?1!='downloading') WHERE id=?7 AND attempt_count=?8 AND backend='rust-direct' AND state='downloading'",
+        stage=CASE WHEN ?1='downloading' THEN stage END,stage_detail_json=CASE WHEN ?1='downloading' THEN stage_detail_json ELSE '{}' END,
+        revision=revision+(?1!='downloading') WHERE id=?7 AND attempt_count=?8 AND backend='rust-direct' AND state IN ('downloading','resolving')",
         params![state,bytes,total,speed,error,now,id,attempt]).map_err(|e|e.to_string())?;
         if n != 1 {
             return Err("lost ownership of direct task".into());
@@ -121,6 +142,10 @@ impl RustTaskStore {
             self.clear_live_progress(id, attempt);
         }
         self.tasks_rev.fetch_add(1, Ordering::Relaxed);
+        drop(conn);
+        if state == "failed" {
+            crate::control_plane::other_hosts::note(self, id);
+        }
         Ok(())
     }
 }

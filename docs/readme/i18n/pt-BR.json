@@ -29,7 +29,7 @@
   "contact": "Perguntar no GitHub",
   "free": "Gratuito e de código aberto",
   "title": "Um gerenciador para todos os seus downloads",
-  "intro": "Encontre arquivos em uma página, escolha a conexão de cada download e organize a fila no Windows, macOS ou Linux.",
+  "intro": "O MossDL (MossDownloader) é um gerenciador de downloads gratuito e de código aberto (GPL-3.0) para Windows, macOS e Linux — sem Java, Electron ou adware. Suporta 95+ servidores de arquivos, 3.194+ sites de vídeo/áudio/galerias (yt-dlp e gallery-dl integrados), pastas na nuvem, motor Rust 4,17× mais rápido que o IDM, extração RAR/7z em Rust puro e WireGuard por download.",
   "demo": "O MossDL segue um link alternativo, aguarda a contagem regressiva e mostra o progresso e o arquivo no histórico.",
   "cards": [
     [
@@ -53,8 +53,8 @@
       "O MossDL aguarda a contagem regressiva e avisa quando o site precisa de uma ação sua. Conclua a verificação no navegador."
     ]
   ],
-  "extra": "O mecanismo em Rust usa 8 conexões por padrão e aceita até 32. Ele calcula o SHA-256 de cada arquivo e verifica os códigos MD5 ou SHA-1 fornecidos pelo servidor. Há suporte para links diretos, pastas na nuvem, Click’N’Load e transmissões HLS e DASH sem criptografia. O bloqueador de anúncios filtra as páginas durante a busca.",
-  "archives": "A extração automática é opcional. Os arquivos ZIP, 7z, TAR e gzip são extraídos primeiro em uma pasta temporária. Para RAR, instale o 7-Zip.",
+  "extra": "O motor em Rust usa 8 conexões por padrão (até 32), calcula SHA-256 e verifica MD5/SHA-1. Inclui 95 plugins nativos (MEGA, Google Drive, OneDrive, Hugging Face, MediaFire, Gofile, Pixeldrain, TeraBox e outros), 3.194+ sites de mídia com yt-dlp e gallery-dl integrados, Click’N’Load (CNL2), HLS/DASH sem criptografia e bloqueador de anúncios.",
+  "archives": "Extração automática opcional com motor paralelo em Rust puro (mossdl-archive) para ZIP, 7z, TAR, gzip e RAR 1.5–7 (inclusive multiparte), sem precisar instalar 7-Zip ou WinRAR.",
   "desktop": "Altere o idioma, o tema, a escala e a densidade das linhas no aplicativo. Organize os arquivos em pacotes e consulte o histórico de downloads concluídos.",
   "benchTitle": "Primeiro lugar nos sete testes sem limite de velocidade",
   "results": "Comparamos nove gerenciadores no Windows 11 com um servidor local e verificamos os arquivos com SHA-256. Confira os resultados e os dados em CSV.",

@@ -56,7 +56,7 @@ from engine.explore_features import FEATURE_NAMES, extract_page_features
 from engine.explore_features_v2 import V2_FEATURE_NAMES, extract_v2_features
 
 V6_DIR = ROOT / ".data_factory" / "v6"
-RUST_DIR = ROOT / "src-tauri" / "crates" / "transfer-core" / "src" / "transfer_core"
+RUST_DIR = ROOT / "src-tauri" / "crates" / "mossdl-explore-rank" / "src"
 ALL_FEATURE_NAMES = list(FEATURE_NAMES) + list(V2_FEATURE_NAMES)
 HOST_IDXS = (FEATURE_NAMES.index("is_known_hoster"),)
 BBOX_IDXS = (4, 14)  # area_ratio_to_median, above_fold

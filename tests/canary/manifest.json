@@ -25,14 +25,14 @@
       "bucket": "discovery_fallback",
       "live_status": "active",
       "operation": "resolve",
-      "url": "https://akirabox.to/abc123DEF456/file",
+      "url": "https://akirabox.to/EL73gxODaz9B/file",
       "supports_ranges": false,
       "demoted_to_media": false,
       "hosts": [
         "akirabox.to",
         "akirabox.com"
       ],
-      "notes": "Name and size from the page; the free link needs a Turnstile check"
+      "notes": "Verified live (describe returns filename/size; resolve -> Turnstile NeedsUser)"
     },
     {
       "plugin_id": "anontransfer",
@@ -65,13 +65,13 @@
       "bucket": "permanent_public",
       "live_status": "active",
       "operation": "resolve",
-      "url": "https://flyte.bandcamp.com/track/emily-and-me-one-mic-version",
+      "url": "https://cadeparker.bandcamp.com/track/ghettotech-forever",
       "supports_ranges": true,
       "demoted_to_media": true,
       "hosts": [
         "bandcamp.com"
       ],
-      "notes": "Official Bandcamp track (Fastly Client Challenge in headless HTTP)"
+      "notes": "Verified free streamable Bandcamp track (mp3-128 in data-tralbum)"
     },
     {
       "plugin_id": "box",
@@ -141,13 +141,13 @@
       "bucket": "permanent_public",
       "live_status": "active",
       "operation": "resolve",
-      "url": "https://demo.chevereto.com/image/360-Aerial-View-of-Snow-Covered-Townscape-in-Harrogate%2C-UK..BGaDc",
+      "url": "https://demo.chevereto.com/image/4Mf",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "*chevereto*"
       ],
-      "notes": "Official demo.chevereto.com SFW photo (verified live RESUME_PROOF)"
+      "notes": "Verified live Chevereto official demo image (75 KB JPEG)"
     },
     {
       "plugin_id": "cloud_mail_ru",
@@ -232,16 +232,16 @@
     {
       "plugin_id": "ddownload",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://ddownload.com/abc123def456/sample.rar",
+      "url": "https://ddownload.com/mj0yq0xbx11g",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "ddownload.com",
         "ddl.to"
       ],
-      "notes": "Needs a Turnstile answer and a 30 second wait per file"
+      "notes": "Verified live (describe returns filename/size; resolve -> Turnstile NeedsUser)"
     },
     {
       "plugin_id": "discourse",
@@ -294,9 +294,9 @@
     {
       "plugin_id": "fileditch",
       "bucket": "keep_alive",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://fileditchfiles.me/file.php?f=%2Fb71%2FFrmLzfLKUHBWDTQfqaTZ.mp4",
+      "url": "https://theditch.st/wtk8hvwb",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
@@ -304,20 +304,20 @@
         "fileditchfiles.me",
         "theditch.st"
       ],
-      "notes": "Parity fixture Fileditch file expired/removed"
+      "notes": "Verified live on theditch.st mirror (WASM browser check on resolve)"
     },
     {
       "plugin_id": "filekeeper",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://filekeeper.net/abc123def456/sample.rar",
+      "url": "https://filekeeper.net/ejlzy0u1lrpv",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "filekeeper.net"
       ],
-      "notes": "Free download: 5 second wait, then a form; no CAPTCHA"
+      "notes": "Verified live download page (resolve -> browser NeedsUser)"
     },
     {
       "plugin_id": "filemail",
@@ -498,15 +498,15 @@
     {
       "plugin_id": "imagevenue",
       "bucket": "keep_alive",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://www.imagevenue.com/ME1CO3FX",
+      "url": "https://imagevenue.com/ME1DHXOK",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "imagevenue.com"
       ],
-      "notes": "Parity fixture ImageVenue image expired/removed"
+      "notes": "Verified live benign 64x64 test PNG"
     },
     {
       "plugin_id": "imgbb",
@@ -525,28 +525,28 @@
     {
       "plugin_id": "imgbox",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://imgbox.com/sample123",
+      "url": "https://imgbox.com/NvCCTQBP",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "imgbox.com"
       ],
-      "notes": "Lacks verified permanent ImgBox public fixture"
+      "notes": "Verified live benign 64x64 test PNG"
     },
     {
       "plugin_id": "imglike",
       "bucket": "keep_alive",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://imglike.com/image/Palm-Desert-Resuscitation-Education-%28YourCPRMD.com%29.L1xHc",
+      "url": "https://imglike.com/image/cw1",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "imglike.com"
       ],
-      "notes": "Parity fixture ImgLike image expired/removed"
+      "notes": "Verified live SFW image (resolve succeeds)"
     },
     {
       "plugin_id": "imgur",
@@ -594,15 +594,15 @@
     {
       "plugin_id": "krakenfiles",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://krakenfiles.com/view/sample123/file.html",
+      "url": "https://krakenfiles.com/view/HYTyBNtl9u/file.html",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "krakenfiles.com"
       ],
-      "notes": "Ephemeral host lacking permanent public anchor"
+      "notes": "Verified live (describe succeeds; POST download captcha-gated)"
     },
     {
       "plugin_id": "media",
@@ -647,22 +647,22 @@
     {
       "plugin_id": "megaup",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://megaup.net/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sample.rar",
+      "url": "https://megaup.net/7ddb4bff344efa3e976c2dc61aa8468a/otomi-games.com_AY814JIDV.rar",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "megaup.net"
       ],
-      "notes": "Needs a browser check per host; files are deleted after 30 days without downloads"
+      "notes": "Verified live (resolve -> browser check NeedsCaptcha)"
     },
     {
       "plugin_id": "mixdrop",
       "bucket": "keep_alive",
       "live_status": "active",
       "operation": "resolve",
-      "url": "https://mixdrop.ag/e/k0n6e4o6bdgd4w",
+      "url": "https://mixdrop.ag/f/4nlmkjjzhq374jd",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
@@ -673,7 +673,7 @@
         "mixdrop.ch",
         "mixdrop.ag"
       ],
-      "notes": "Live Mixdrop embed (reCAPTCHA gate)"
+      "notes": "Verified live video page (redirects to mixdroop.net)"
     },
     {
       "plugin_id": "modrinth",
@@ -734,16 +734,16 @@
     {
       "plugin_id": "nitroflare",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://nitroflare.com/view/ABC123DEF456789/sample.zip",
+      "url": "https://nitroflare.com/view/3358CA9382BD9E7/Bartender_5_5.1.1__TNT_.dmg",
       "supports_ranges": false,
       "demoted_to_media": false,
       "hosts": [
         "nitroflare.com",
         "nitro.download"
       ],
-      "notes": "Free downloads need a 120 second wait and an hCaptcha answer; many files are premium only"
+      "notes": "Verified live (enumerate 13 MB; resolve -> wait/hCaptcha)"
     },
     {
       "plugin_id": "nova_storage",
@@ -908,30 +908,30 @@
     {
       "plugin_id": "rapidgator",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://rapidgator.net/file/0123456789abcdef0123456789abcdef/sample.rar.html",
+      "url": "https://rapidgator.net/file/e7ecb99248db1c04783d059408e5484f",
       "supports_ranges": false,
       "demoted_to_media": false,
       "hosts": [
         "rapidgator.net",
         "rg.to"
       ],
-      "notes": "Reads name and size only; free downloads are handed to the browser"
+      "notes": "Verified live (enumerate 149.9 MB)"
     },
     {
       "plugin_id": "rootz",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://rootz.so/d/sample123",
+      "url": "https://www.rootz.so/d/10hXzk",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "rootz.so",
         "www.rootz.so"
       ],
-      "notes": "Ephemeral host lacking permanent public anchor"
+      "notes": "Verified live (resolves directly to signed R2 URL; 2-min IP cooldown)"
     },
     {
       "plugin_id": "rumble",
@@ -963,15 +963,15 @@
     {
       "plugin_id": "sendvid",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://sendvid.com/sample123",
+      "url": "https://sendvid.com/7ujezpbp",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "sendvid.com"
       ],
-      "notes": "Ephemeral host lacking permanent public anchor"
+      "notes": "Verified live 36.8 KB SFW MP4 (Rust CSS #video_source passes)"
     },
     {
       "plugin_id": "sharemods",
@@ -1062,23 +1062,23 @@
     {
       "plugin_id": "swisstransfer",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://www.swisstransfer.com/d/00000000-0000-0000-0000-000000000000",
+      "url": "https://www.swisstransfer.com/dl/01a2897d-f5d6-757c-973b-2680b3e5a466",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "swisstransfer.com",
         "www.swisstransfer.com"
       ],
-      "notes": "Ephemeral transfer host (30-day max expiry)"
+      "notes": "Verified live via api.infomaniak.com/1/swisstransfer/links/ (new /dl/ UUIDv7)"
     },
     {
       "plugin_id": "terabox",
       "bucket": "discovery_fallback",
       "live_status": "NEEDS_AUTH",
       "operation": "resolve",
-      "url": "https://1024terabox.com/s/1SingleFile77",
+      "url": "https://1024terabox.com/s/1C8hWlTV6uDIpZrcVoG785A",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
@@ -1093,7 +1093,7 @@
         "momerybox.com",
         "freeterabox.com"
       ],
-      "notes": "Requires authenticated TeraBox ndus cookie/session"
+      "notes": "Verified live (enumerate 1.png 1.84 MB; resolve needs ndus cookie)"
     },
     {
       "plugin_id": "tiktok",
@@ -1116,34 +1116,34 @@
       "bucket": "keep_alive",
       "live_status": "active",
       "operation": "resolve",
-      "url": "https://transfer.it/t/uWGy4E4DkJgD",
+      "url": "https://transfer.it/t/Y864LmABHATR",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "transfer.it"
       ],
-      "notes": "Public-domain 1940 film Girl In 313.mp4 (verified live RESUME_PROOF)"
+      "notes": "Verified live (ext_ram_init.bin 1.22 MB)"
     },
     {
       "plugin_id": "transfernow",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://www.transfernow.net/dl/sample123",
+      "url": "https://www.transfernow.net/dl/20261225194XiwCI",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "transfernow.net",
         "www.transfernow.net"
       ],
-      "notes": "Ephemeral transfer host (7-day expiry)"
+      "notes": "Verified live (STL.zip 17.7 MB)"
     },
     {
       "plugin_id": "turbobit",
       "bucket": "discovery_fallback",
-      "live_status": "DEAD_FIXTURE",
+      "live_status": "active",
       "operation": "resolve",
-      "url": "https://turbobit.net/abc123def456/sample.rar.html",
+      "url": "https://turbobit.net/gcfwtlo5qc3r.html",
       "supports_ranges": false,
       "demoted_to_media": false,
       "hosts": [
@@ -1153,7 +1153,7 @@
         "hitfile.net",
         "hil.to"
       ],
-      "notes": "Free downloads require a countdown and CAPTCHA with per-IP cooldowns between files"
+      "notes": "Verified live via app.turbobit.net/api/links/check (resolve -> NeedsUser)"
     },
     {
       "plugin_id": "twitch",
@@ -1298,13 +1298,13 @@
       "bucket": "keep_alive",
       "live_status": "active",
       "operation": "resolve",
-      "url": "https://webshare.cz/#/file/k7VxLM4zK5/vostrej-kralik-jpg",
+      "url": "https://webshare.cz/#/file/98yjTfluzb",
       "supports_ranges": true,
       "demoted_to_media": false,
       "hosts": [
         "webshare.cz"
       ],
-      "notes": "Webshare.cz XML API (anonymous free link or VIP account)"
+      "notes": "Verified live (Manual.PDF 137 KB)"
     },
     {
       "plugin_id": "wordpress_media",

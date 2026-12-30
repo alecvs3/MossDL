@@ -60,6 +60,7 @@ def _redact_diagnostic(value: Any) -> Any:
             str(key): (
                 "[redacted]"
                 if any(part in str(key).lower() for part in _DIAGNOSTIC_SECRET_KEYS)
+                and not (str(key).lower().endswith("_count") and isinstance(item, int))  # how many, not which
                 else _redact_diagnostic(item)
             )
             for key, item in value.items()

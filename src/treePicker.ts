@@ -21,6 +21,8 @@ export type ProviderTreeItem = {
 export type PickerNode = ProviderTreeItem & {
   id: string;
   folder: boolean;
+  /** Why a listed entry cannot be downloaded; such rows are shown but never selectable. */
+  unsupportedReason?: string;
   children: PickerNode[];
   fileCount: number;
   directChildCount: number;
@@ -40,6 +42,8 @@ export function buildPickerTree(items: ProviderTreeItem[]): PickerNode[] {
     ...item,
     id: item.item_id || `item-${index}`,
     folder: item.metadata?.type === "folder",
+    unsupportedReason: item.metadata?.type === "unsupported"
+      ? String(item.metadata.unsupported_reason || "Cannot be downloaded") : undefined,
     children: [] as PickerNode[],
     fileCount: 0,
     directChildCount: 0,
@@ -70,7 +74,7 @@ export function buildPickerTree(items: ProviderTreeItem[]): PickerNode[] {
     node.directChildCount = node.children.length;
     node.fileCount = node.folder
       ? node.children.reduce((sum, child) => sum + annotate(child), 0)
-      : node.drm_protected
+      : node.drm_protected || node.unsupportedReason
       ? 0
       : 1;
     return node.fileCount;
@@ -82,7 +86,7 @@ export function buildPickerTree(items: ProviderTreeItem[]): PickerNode[] {
 
 export function descendantFiles(node: PickerNode): string[] {
   if (node.folder) return node.children.flatMap(descendantFiles);
-  if (node.drm_protected) return [];
+  if (node.drm_protected || node.unsupportedReason) return [];
   return [node.id];
 }
 

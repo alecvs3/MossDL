@@ -398,6 +398,7 @@ pub fn open_part_file(
             }
         }
     }
+    #[cfg(not(windows))]
     let _ = transfer_id;
     let file = std::fs::OpenOptions::new()
         .write(true)
@@ -407,7 +408,10 @@ pub fn open_part_file(
         .map_err(|e| format!("failed to open destination {}: {e}", part_path.display()))?;
     #[cfg(windows)]
     if size >= super::SPARSE_MIN_SIZE {
-        super::set_sparse(&file, true)?;
+        if let Err(err) = super::set_sparse(&file, true) {
+            // exFAT and FAT32 have no such files. There the holes are filled, which is only slower.
+            super::range_policy::decision(transfer_id, "writer_not_sparse", serde_json::json!({ "reason": err }));
+        }
     }
     Ok((file, false, size))
 }

@@ -1,0 +1,18 @@
+[package]
+name = "mossdl-engine-host"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+description = "Runs the Rust control plane and the lazy Python engine for any MossDL shell."
+
+[dependencies]
+mossdl-control-plane = { path = "../control-plane" }
+mossdl-platform-shell = { path = "../platform-shell" }
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true

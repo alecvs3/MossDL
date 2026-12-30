@@ -1,0 +1,19 @@
+{
+  // Declarative Rust recipe for Upload.ee file pages
+  "schema_version": 1,
+  "provider_id": "upload_ee",
+  "allowed_hosts": ["upload.ee", "www.upload.ee"],
+  "url_regex": "^https?://(?:www\\.)?upload\\.ee/files/(?P<id>\\d+)/(?P<filename>[^/?#]+?)(?:\\.html)?(?:[?#].*)?$",
+  "steps": [
+    {
+      "method": "GET",
+      "url_template": "{source_url}",
+      "extract": {
+        "direct_url": { "kind": "css_attr", "selector": "#d_l", "attr": "href" }
+      }
+    }
+  ],
+  "direct_url_template": "{direct_url}",
+  "filename_template": "{filename}",
+  "accept_ranges": true
+}

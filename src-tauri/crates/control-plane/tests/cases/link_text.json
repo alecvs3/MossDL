@@ -1,0 +1,15 @@
+[
+  {"text": "", "links": []},
+  {"text": "see https://a.example.com/x.zip?utm_source=q&id=1, and (http://b.example.org/y).", "links": ["https://a.example.com/x.zip?id=1", "http://b.example.org/y"]},
+  {"text": "example.com/file www.site.org", "links": ["https://example.com/file", "https://www.site.org"]},
+  {"text": "setup.zip main.py notes.md", "links": []},
+  {"text": "files.zip/a www.files.zip files.zip:8080", "links": ["https://files.zip/a", "https://www.files.zip", "https://files.zip:8080"]},
+  {"text": "me@example.com user:pw@host.com", "links": []},
+  {"text": "https://user:pw@example.com/a", "links": []},
+  {"text": "Example.COM/Path. again example.com/Path", "links": ["https://example.com/Path"]},
+  {"text": "ftp://files.example.net/pub/a.iso magnet:?xt=urn:btih:abc", "links": ["ftp://files.example.net/pub/a.iso"]},
+  {"text": "\"https://a.example.com/one\"\nhttps://a.example.com/one", "links": ["https://a.example.com/one"]},
+  {"text": "first bare.org/1 then https://full.org/2 then bare.net/3", "links": ["https://bare.org/1", "https://full.org/2", "https://bare.net/3"]},
+  {"text": "not.a.realtld/x é.example.com/z", "links": []},
+  {"text": "https://cdn.example.com/f?token=abc&utm_source=x", "links": ["https://cdn.example.com/f?token=abc&utm_source=x"]}
+]

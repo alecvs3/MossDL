@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import task_stops
+from . import rust_handover, task_stops
 from .errors import ProviderMappedError
 from .telemetry import telemetry_bus
 
@@ -61,6 +61,15 @@ def hand_over(service: Any, task_id: str | None, status: int, secrets: dict[str,
     """Take a download off its CAPTCHA and let its next attempt fail as an unreachable host."""
     task = service.store.get(task_id) if task_id else None
     if task is None or task.state != "needs_user" or task_stops.drop_answer(service, task_id):
+        return
+    if rust_handover.belongs_to_rust(service, task):
+        telemetry_bus.record(
+            level="WARN",
+            subsystem="engine:coexistence",
+            tier="engine",
+            message="[CAPTCHA_SITE_DOWN_RUST_GUARD] Skipping Python hand_over for Rust-owned task",
+            context={"task_id": task_id, "lease_id": task.lease_id, "status": status},
+        )
         return
     telemetry_bus.record(level="WARN", subsystem="engine:captcha", tier="engine",
                          message=f"[CAPTCHA_SITE_DOWN] {message(status)}",

@@ -198,7 +198,12 @@ function taskCollectionMeta(task: Task): {
   return { packageKind, packageName, collectionSubtype };
 }
 
-export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], extractedDirectory?: string): DownloadWithHistory {
+export function taskToFigmaDownload(
+  task: Task,
+  speedHistory: number[] = [],
+  extractedDirectory?: string,
+  speedBands?: import("./types").SpeedBandKind[]
+): DownloadWithHistory {
   const state = task.state;
   const status = STATE_STATUS[state] ?? "queued";
   const stopped = isStoppedTransfer({ status, stage: task.stage ?? undefined, stageDetail: task.stage_detail ?? undefined, user_action: task.user_action, user_challenge: task.user_challenge });
@@ -266,7 +271,9 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], ext
     category: task.category ?? null,
     added: displayTime(task.started_at || task.telemetry_updated_at),
     speedHistory: speedHistory.map(mb),
+    speedBands,
     selected: false,
+    acceptRanges: task.accept_ranges ?? null,
     rawState: task.state,
     detailedStatus,
     stage: task.stage || undefined,
@@ -286,9 +293,14 @@ export function taskToFigmaDownload(task: Task, speedHistory: number[] = [], ext
   };
 }
 
-export function tasksToFigmaDownloads(tasks: Task[], history: Record<string, number[]> = {}, legacy = new Map<string, string>()): DownloadWithHistory[] {
+export function tasksToFigmaDownloads(
+  tasks: Task[],
+  history: Record<string, number[]> = {},
+  legacy = new Map<string, string>(),
+  bands: Record<string, import("./types").SpeedBandKind[]> = {}
+): DownloadWithHistory[] {
   const folders = extractionFolders(tasks, legacy);
-  return tasks.map((task) => taskToFigmaDownload(task, history[task.id] || [], folders.get(task.id)));
+  return tasks.map((task) => taskToFigmaDownload(task, history[task.id] || [], folders.get(task.id), bands[task.id]));
 }
 
 export function tasksToFigmaHistory(tasks: Task[], legacy = new Map<string, string>()) {

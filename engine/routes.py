@@ -64,7 +64,8 @@ class RouteManager:
         self.tunnel_address: Callable[[dict[str, Any]], str] | None = None
         # Set by the service: resolves credential_ref secrets for proxy auth healthchecks.
         self.resolve_secret: Callable[[str], str | None] | None = None
-        if not self.store.list_route_profiles():
+        # Rust may have saved a proxy or tunnel before this engine ran for the first time.
+        if all(profile["id"] != "direct" for profile in self.store.list_route_profiles()):
             self.save(RouteProfile("direct"))
 
     @staticmethod
@@ -605,6 +606,26 @@ def with_proxy_credentials(endpoint: str, secret: str | None) -> str:
     return parts._replace(netloc=netloc).geturl()
 
 
+def proxy_problem(exc: BaseException) -> str:
+    """Why a proxy check failed, in words for the list of proxies."""
+    reason = getattr(exc, "reason", None)
+    cause = reason if isinstance(reason, BaseException) else exc
+    status = getattr(exc, "code", None)
+    if status == 407:
+        return "The proxy asks for a user name and password"
+    if isinstance(status, int):
+        return f"The proxy answered HTTP {status}"
+    if isinstance(cause, ConnectionRefusedError):
+        return "Nothing answers at this address"
+    if isinstance(cause, TimeoutError):
+        return "No answer in time"
+    if isinstance(cause, socket.gaierror):
+        return "The proxy's address was not found"
+    if isinstance(cause, ConnectionError):
+        return "The proxy closed the connection"
+    return str(cause) or type(cause).__name__
+
+
 def test_proxy_download(endpoint: str, kind: str = "http_proxy", timeout: float = 6.0) -> dict[str, Any]:
     """Tests an actual live HTTP download through the specified proxy (HTTP or SOCKS5h)."""
     t0 = time.perf_counter()
@@ -633,7 +654,7 @@ def test_proxy_download(endpoint: str, kind: str = "http_proxy", timeout: float 
         return {
             "ok": False,
             "latency_ms": elapsed_ms,
-            "error": str(exc),
+            "error": proxy_problem(exc),
         }
 
 

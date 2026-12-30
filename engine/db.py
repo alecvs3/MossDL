@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from .errors import LeaseOwnershipError, is_rust_lease
 from .file_classifier import classify_file
 from .models import ArchiveJob, CaptureBatch, CollectionPlan, DownloadQueue, DownloadTask, ProviderHealthSnapshot, ResolutionContext, ResolvedItem, TransferLease
 from .limits import normalize_bandwidth_rate
@@ -19,6 +20,8 @@ from .lifecycle import MAX_STAGE_HISTORY
 
 CURRENT_SCHEMA_VERSION = 8
 
+# Rust runs the extractions with these ids and settles them itself (archive/mod.rs `RUST_JOB_PREFIX`).
+_ENGINE_ARCHIVE_SQL = "id NOT LIKE 'arc-%'"
 ARCHIVE_ACTIVE_STATES: tuple[str, ...] = ("running", "verifying", "extracting", "cleanup_pending")
 
 
@@ -353,6 +356,13 @@ class TaskStore:
     def _save_task_unlocked(self, task: DownloadTask) -> None:
         if task.id in self._deleted_task_ids:
             return
+        existing = self.db.execute(
+            "SELECT lease_id FROM tasks WHERE id=?", (task.id,)
+        ).fetchone()
+        if existing is not None and is_rust_lease(existing["lease_id"]):
+            raise LeaseOwnershipError(
+                f"Task {task.id} is leased by Rust ({existing['lease_id']}); Python save rejected"
+            )
         self._tasks_rev += 1
         self.db.execute("""INSERT INTO tasks
           (id, source_url, destination, display_name, password_ref, provider, state, size,
@@ -487,13 +497,13 @@ class TaskStore:
         if task.id in self._deleted_task_ids:
             return
         with self._lock:
-            self.db.execute(
+            cur = self.db.execute(
                 """UPDATE tasks SET completed_bytes=?, size=?, speed_bytes_per_second=?,
                    average_speed_bytes_per_second=?, eta_seconds=?, telemetry_updated_at=?,
                    integrity_state=?, stage=?, stage_detail_json=?, stage_entered_at=?,
                    stage_history_json=?, user_challenge_json=?, started_at=COALESCE(started_at, ?),
                    updated_at=CAST(strftime('%s','now') AS REAL)
-                   WHERE id=?""",
+                   WHERE id=? AND (lease_id IS NULL OR lease_id NOT LIKE 'rust:%')""",
                 (task.completed_bytes, task.size, task.speed_bytes_per_second,
                  task.average_speed_bytes_per_second, task.eta_seconds,
                  task.telemetry_updated_at, task.integrity_state,
@@ -503,7 +513,8 @@ class TaskStore:
                  json.dumps(self._strip_ephemeral(task.user_challenge or {})), task.started_at,
                  task.id))
             self.db.commit()
-            self._tasks_rev += 1
+            if cur.rowcount:
+                self._tasks_rev += 1
 
     def save_if_revision(self, task: DownloadTask, expected_revision: int) -> None:
         """Compare-and-save a task without changing the legacy save contract."""
@@ -580,7 +591,8 @@ class TaskStore:
             return False
         with self._lock:
             cur = self.db.execute(
-                "UPDATE tasks SET heartbeat_at=?,lease_id=COALESCE(?,lease_id),updated_at=CAST(strftime('%s','now') AS REAL) WHERE id=?",
+                "UPDATE tasks SET heartbeat_at=?,lease_id=COALESCE(?,lease_id),updated_at=CAST(strftime('%s','now') AS REAL) "
+                "WHERE id=? AND (lease_id IS NULL OR lease_id NOT LIKE 'rust:%')",
                 (time.time(), lease_id, task_id))
             self.db.commit()
             return cur.rowcount == 1
@@ -590,12 +602,14 @@ class TaskStore:
         with self._lock:
             rows = self.db.execute(
                 "SELECT id FROM tasks WHERE state IN ('resolving','preflight','downloading','verifying','postprocessing','retrying') "
+                "AND (lease_id IS NULL OR lease_id NOT LIKE 'rust:%') "
                 "AND (heartbeat_at IS NULL OR heartbeat_at<?)", (cutoff,)).fetchall()
             ids = [str(row["id"]) for row in rows]
             if ids:
                 self.db.executemany(
                     "UPDATE tasks SET state='queued',error=?,recovery_reason=?,lease_id=NULL,heartbeat_at=NULL,"
-                    "revision=revision+1,updated_at=CAST(strftime('%s','now') AS REAL) WHERE id=?",
+                    "revision=revision+1,updated_at=CAST(strftime('%s','now') AS REAL) "
+                    "WHERE id=? AND (lease_id IS NULL OR lease_id NOT LIKE 'rust:%')",
                     [("Recovered after stale worker lease", "stale_lease", task_id) for task_id in ids])
                 self._tasks_rev += 1
             self.db.commit()
@@ -947,12 +961,8 @@ class TaskStore:
             cur = self.db.execute(
                 "INSERT INTO diagnostic_logs(task_id,level,stage,message,details_json,created_at) VALUES (?,?,?,?,?,?)",
                 (task_id, level, stage, message[:1000], json.dumps(details or {}), time.time()))
-            pending = getattr(self, "_uncommitted_diagnostics", 0) + 1
-            if level.lower() in {"warn", "warning", "error", "fatal"} or pending >= 32:
-                self.db.commit()
-                self._uncommitted_diagnostics = 0
-            else:
-                self._uncommitted_diagnostics = pending
+            # An open write keeps the Rust side out of the database, so no row may wait for the next one.
+            self.db.commit()
             return int(cur.lastrowid)
 
     def list_diagnostics(self, task_id: str, limit: int = 500) -> list[dict[str, Any]]:
@@ -1480,10 +1490,11 @@ class TaskStore:
             return cur.rowcount
 
     def release_all_active_leases(self) -> int:
-        """Release every open transfer lease left behind by a previous process."""
+        """Release every open Python transfer lease left behind by a previous process."""
         with self._lock:
             cur = self.db.execute(
-                "UPDATE transfer_leases SET released_at=? WHERE released_at IS NULL",
+                "UPDATE transfer_leases SET released_at=? "
+                "WHERE released_at IS NULL AND lease_id NOT LIKE 'rust:%'",
                 (time.time(),),
             )
             self.db.commit()
@@ -1756,7 +1767,8 @@ class TaskStore:
     def recover_archive_jobs(self) -> list[ArchiveJob]:
         with self._lock:
             rows = self.db.execute(
-                "SELECT id FROM archive_jobs WHERE state IN (?,?,?,?)", ARCHIVE_ACTIVE_STATES).fetchall()
+                f"SELECT id FROM archive_jobs WHERE state IN (?,?,?,?) AND {_ENGINE_ARCHIVE_SQL}",
+                ARCHIVE_ACTIVE_STATES).fetchall()
             job_ids = [row["id"] for row in rows]
             for job_id in job_ids:
                 self._normalize_archive_job_unlocked(job_id, recovery_reason="application_restart")
@@ -1776,7 +1788,8 @@ class TaskStore:
         """
         with self._lock:
             rows = self.db.execute(
-                "SELECT * FROM archive_jobs WHERE state='queued' ORDER BY created_at, id").fetchall()
+                f"SELECT * FROM archive_jobs WHERE state='queued' AND {_ENGINE_ARCHIVE_SQL} ORDER BY created_at, id"
+            ).fetchall()
             return [self._row_to_archive_job(row) for row in rows]
 
     def get_archive_job(self, job_id: str) -> ArchiveJob | None:

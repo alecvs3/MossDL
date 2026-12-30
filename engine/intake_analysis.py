@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 from email.message import Message
 from typing import Any, Callable
-from . import route_http
+from . import file_types, route_http
 from .content_disposition import filename_from_disposition
 from .url_cleanup import strip_tracking_params
 
@@ -95,6 +95,9 @@ def probe_url(url: str, timeout: float = 12.0) -> dict[str, Any]:
         if isinstance(reason, (TimeoutError, socket.timeout)):
             return {"ok": False, "error": "the site took too long to respond"}
         return {"ok": False, "error": str(reason)}
+    if response.status in {301, 302, 303, 307, 308}:  # the opener gave up following them
+        response.close()
+        return {"ok": False, "error": "the site keeps sending the browser in circles"}
     try:
         headers = response.headers
         final_url = response.geturl() or url
@@ -162,6 +165,22 @@ def _refused_page(probed: dict[str, Any], url: str) -> bool:
     """A site that answered a plain request with an error is still a page to open, not a file to save."""
     leaf = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
     return int(probed.get("status") or 0) >= 400 and "." not in leaf
+
+
+def _gone_file(probed: dict[str, Any], url: str) -> str:
+    """The file a dead link names: the site's "not found" page is not what was asked for.
+
+    Other refusals, such as a 403 bot check, stay pages that Explore can open."""
+    if probed.get("status") not in {404, 410} or not probed.get("is_page") or not file_types.is_file_link(url):
+        return ""
+    return urllib.parse.unquote(urllib.parse.urlsplit(url).path).rsplit("/", 1)[-1]
+
+
+def _refused_file(probed: dict[str, Any], url: str) -> str:
+    """The name in a file link the site refused. Its error page's title would give every refused link one name."""
+    if int(probed.get("status") or 0) < 400 or not file_types.is_file_link(url):
+        return ""
+    return urllib.parse.unquote(urllib.parse.urlsplit(url).path).rsplit("/", 1)[-1]
 
 
 def _page_filename(title: str, url: str) -> str:
@@ -259,6 +278,10 @@ def analyze_link(
             **({"redirected_from": url} if final_url != url else {}),
         }
 
+    gone_file = _gone_file(probed, url)
+    if gone_file:
+        return {**base, "kind": "file", "file": {"name": gone_file, "size": None, "mime": None}}
+
     if not probed.get("is_page") and not _refused_page(probed, final_url):
         return {**base, "kind": "file", "file": {
             "name": probed.get("filename"),
@@ -275,7 +298,7 @@ def analyze_link(
         "title": title or urllib.parse.urlsplit(final_url).hostname or final_url,
         "elements": [],
         "total_elements": 0,
-        "save_as": _page_filename(title, final_url),
+        "save_as": _refused_file(probed, url) or _page_filename(title, final_url),
     }}
 
 

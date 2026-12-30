@@ -97,6 +97,17 @@ class CamoufoxManagerTests(unittest.TestCase):
                 found = get_camoufox_executable()
             self.assertEqual(found, exe)
 
+    def test_the_new_name_of_the_project_is_found_first(self) -> None:
+        from engine.camoufox_manager import _detect_camoufox_version_fast
+        ending = {"win32": ".exe", "darwin": ""}.get(sys.platform, "-bin")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"CAMOUFOX_DIR": tmp}):
+            for name in ("camoufox", "camoucat"):
+                exe = Path(tmp) / (name + ending)
+                exe.write_bytes(b"fake")
+                self.assertEqual(get_camoufox_executable(), exe)
+            (Path(tmp) / "application.ini").write_text("[App]\nName=Camoucat\nVersion=159.0-beta.48\n", encoding="utf-8")
+            self.assertEqual(_detect_camoufox_version_fast(exe), "159.0-beta.48")
+
     def test_install_job_reports_progress_and_failure(self) -> None:
         gate, seen = threading.Event(), []
 

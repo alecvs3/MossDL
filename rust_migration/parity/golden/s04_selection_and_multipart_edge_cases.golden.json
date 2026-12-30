@@ -1,0 +1,392 @@
+{
+  "scenario_id": "s04_selection_and_multipart_edge_cases",
+  "checkpoints": {
+    "seeded_selection_and_package": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": false,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "megarelease (3 parts)",
+          "status": "",
+          "selected": false,
+          "is_package": true,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-01.iso",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-02.iso",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-03.iso",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-04.iso",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "7 items3 downloading4 queued238 MB 7.2 MB/s"
+      ]
+    },
+    "after_shift_range": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": false,
+        "folder": true,
+        "delete": true,
+        "copy": true,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "megarelease (3 parts)",
+          "status": "",
+          "selected": false,
+          "is_package": true,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-01.iso",
+          "status": "",
+          "selected": true,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-02.iso",
+          "status": "",
+          "selected": true,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-03.iso",
+          "status": "",
+          "selected": true,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-04.iso",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 3,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "grid",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "7 items (3 selected)3 downloading4 queued238 MB 7.2 MB/s"
+      ]
+    },
+    "package_stayed_expanded_across_bucket_move": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": true,
+        "copy": true,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "item-01.iso",
+          "status": "",
+          "selected": true,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-02.iso",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-03.iso",
+          "status": "",
+          "selected": true,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "item-04.iso",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "megarelease (3 parts)",
+          "status": "",
+          "selected": false,
+          "is_package": true,
+          "expanded": true,
+          "progress_text": ""
+        },
+        {
+          "name": "MegaRelease.part1.rar",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "MegaRelease.part2.rar",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "MegaRelease.part3.rar",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 2,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "7 items (2 selected)4 queued3 completed238 MB \u2014"
+      ]
+    }
+  },
+  "rpc_contract": [
+    {
+      "cmd": "set_window_material",
+      "method": "set_window_material",
+      "ok": true
+    },
+    {
+      "cmd": "set_window_theme_dark",
+      "method": "set_window_theme_dark",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "tray_set_labels",
+      "method": "tray_set_labels",
+      "ok": true
+    },
+    {
+      "cmd": "tray_available",
+      "method": "tray_available",
+      "ok": true
+    },
+    {
+      "cmd": "window_action",
+      "method": "window_action",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "get_download_directory",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "favicons_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    }
+  ]
+}

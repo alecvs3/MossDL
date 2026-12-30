@@ -29,7 +29,7 @@ class LogAuditTests(unittest.TestCase):
 
     def test_resume_does_not_pass_on_a_revision_it_already_checked(self):
         service = EngineService.__new__(EngineService)
-        for name in ("events", "_wake_pump", "_assert_task_can_activate"):
+        for name in ("store", "events", "_wake_pump", "_assert_task_can_activate"):
             setattr(service, name, MagicMock())
         service._controls, service._loop = {}, None
         service._check_task_revision = MagicMock(return_value=MagicMock(state="paused"))

@@ -1,0 +1,11 @@
+{
+  // Declarative Rust recipe for OwnCloud / Nextcloud public share links
+  "schema_version": 1,
+  "provider_id": "owncloud",
+  "allowed_hosts": [],
+  "url_regex": "^(?P<origin>https?://[^/?#]+)(?:/index\\.php)?/s/(?P<id>[^/?#]+)",
+  "steps": [],
+  "direct_url_template": "{origin}/index.php/s/{id}/download",
+  "filename_template": "owncloud_{id}",
+  "accept_ranges": true
+}

@@ -25,7 +25,13 @@
       "deleteArchivesAfterExtract": { "type": "boolean", "default": true },
       "autoTrySitePasswords": { "type": "boolean", "default": false },
       "exploreRequest": { "type": "boolean", "default": false },
-      "hostControl": { "type": "string", "default": "rust", "enum": ["python", "shadow", "rust"] }
+      "exploreBackendSimple": { "type": "string", "default": "rust", "enum": ["python", "rust"] },
+      "exploreBackendRank": { "type": "string", "default": "python", "enum": ["python", "shadow", "rust"] },
+      "exploreBackendBrowse": { "type": "string", "default": "python", "enum": ["python", "rust"] },
+      "exploreBackendPageWindow": { "type": "string", "default": "python", "enum": ["python", "rust"] },
+      "exploreBackendPluginDetails": { "type": "string", "default": "python", "enum": ["python", "rust"] },
+      "hostControl": { "type": "string", "default": "rust", "enum": ["python", "shadow", "rust"] },
+      "orchestratorMode": { "type": "string", "default": "rust_direct", "enum": ["legacy", "shadow", "rust_direct", "rust_authoritative"] }
     },
     "media": {
       "mediaMode": { "type": "string", "default": "video_audio" },

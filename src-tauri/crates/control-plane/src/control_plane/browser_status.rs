@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const ADBLOCK_FULL_LISTS: &[&str] = &[
+pub(super) const ADBLOCK_FULL_LISTS: &[&str] = &[
     "easylist",
     "easyprivacy",
     "ublock-filters",
@@ -70,7 +70,7 @@ fn user_home_dir() -> Option<PathBuf> {
     }
 }
 
-fn fresh_sandbox_root() -> Option<PathBuf> {
+pub(super) fn fresh_sandbox_root() -> Option<PathBuf> {
     std::env::var("MOSSDL_FRESH_SANDBOX_DIR")
         .ok()
         .map(|s| s.trim().to_string())
@@ -78,7 +78,11 @@ fn fresh_sandbox_root() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn default_solver_root() -> Option<PathBuf> {
+pub(super) fn default_solver_root() -> Option<PathBuf> {
+    if cfg!(test) {
+        // No test may touch the browsers of this computer.
+        return Some(std::env::var_os("MOSSDL_TEST_SOLVERS").map_or_else(|| std::env::temp_dir().join("mossdl-no-solvers"), PathBuf::from));
+    }
     #[cfg(windows)]
     {
         let base = std::env::var_os("LOCALAPPDATA")
@@ -204,8 +208,13 @@ fn detect_chromium_version_fast(exe: &Path) -> Option<String> {
 }
 
 fn detect_camoufox_version_fast(exe: &Path) -> Option<String> {
-    let version_file = exe.parent()?.join("version.json");
-    let raw = std::fs::read_to_string(version_file).ok()?;
+    let folder = exe.parent()?;
+    let Ok(raw) = std::fs::read_to_string(folder.join("version.json")) else {
+        // Camoucat has only this one.
+        let ini = [folder.join("application.ini"), folder.join("../Resources/application.ini")];
+        let text = ini.iter().find_map(|path| std::fs::read_to_string(path).ok())?;
+        return text.lines().find_map(|line| line.strip_prefix("Version=")).map(|version| version.trim().to_owned());
+    };
     let data: Value = serde_json::from_str(&raw).ok()?;
     let ver = data.get("version").and_then(Value::as_str).map(str::trim).unwrap_or("");
     let rel = data.get("release").and_then(Value::as_str).map(str::trim).unwrap_or("");
@@ -403,56 +412,20 @@ pub(crate) fn clearcote_status_from_dir(cdir: Option<&Path>, allow_system_fallba
     })
 }
 
-pub(crate) fn clearcote_status_native() -> Value {
-    let sandbox = fresh_sandbox_root();
-    let allow_system = sandbox.is_none();
-    let cdir = if let Some(sb) = sandbox {
-        Some(sb.join("clearcote"))
-    } else if let Some(env_dir) = std::env::var_os("CLEARCOTE_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-    {
-        Some(env_dir)
-    } else {
-        default_solver_root().map(|r| r.join("clearcote"))
-    };
-    clearcote_status_from_dir(cdir.as_deref(), allow_system)
+/// The project calls itself Camoucat since 2026-12-13 (159.0-beta.45). Older installs keep the old name.
+const CAMOUFOX_NAMES: [&str; 2] = ["camoucat", "camoufox"];
+
+fn camoufox_programs() -> [String; 2] {
+    let ending = if cfg!(windows) { ".exe" } else if cfg!(target_os = "macos") { "" } else { "-bin" };
+    CAMOUFOX_NAMES.map(|name| format!("{name}{ending}"))
 }
 
 fn find_camoufox_in_dir(dir: &Path) -> Option<PathBuf> {
-    #[cfg(windows)]
-    let exe_name = "camoufox.exe";
-    #[cfg(target_os = "macos")]
-    let exe_name = "camoufox";
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let exe_name = "camoufox-bin";
-
-    #[cfg(target_os = "macos")]
-    {
-        let app_direct = dir.join("Camoufox.app/Contents/MacOS/camoufox");
-        if app_direct.is_file() {
-            return Some(app_direct);
-        }
-        for child in sorted_child_dirs(dir, true) {
-            let app_nested = child.join("Camoufox.app/Contents/MacOS/camoufox");
-            if app_nested.is_file() {
-                return Some(app_nested);
-            }
-        }
-    }
-
-    let direct = dir.join(exe_name);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    for child in sorted_child_dirs(dir, true) {
-        let nested = child.join(exe_name);
-        if nested.is_file() {
-            return Some(nested);
-        }
-    }
-    None
+    let apps = ["Camoucat.app/Contents/MacOS/camoucat", "Camoufox.app/Contents/MacOS/camoufox"].map(String::from);
+    let apps = cfg!(target_os = "macos").then_some(apps);
+    apps.into_iter().flatten().chain(camoufox_programs()).find_map(|path| {
+        std::iter::once(dir.to_owned()).chain(sorted_child_dirs(dir, true)).map(|dir| dir.join(&path)).find(|exe| exe.is_file())
+    })
 }
 
 fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) -> Option<PathBuf> {
@@ -465,21 +438,14 @@ fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) ->
         return None;
     }
 
-    #[cfg(windows)]
-    let exe_name = "camoufox.exe";
-    #[cfg(target_os = "macos")]
-    let exe_name = "camoufox";
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let exe_name = "camoufox-bin";
-
     let mut cache_roots: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     if let Some(la) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from) {
-        cache_roots.push(la.join("camoufox").join("camoufox").join("Cache"));
+        cache_roots.extend(CAMOUFOX_NAMES.map(|name| la.join(name).join(name).join("Cache")));
     }
     #[cfg(target_os = "macos")]
     if let Some(home) = user_home_dir() {
-        cache_roots.push(home.join("Library").join("Caches").join("camoufox"));
+        cache_roots.extend(CAMOUFOX_NAMES.map(|name| home.join("Library").join("Caches").join(name)));
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     if let Some(cache) = std::env::var_os("XDG_CACHE_HOME")
@@ -487,7 +453,7 @@ fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) ->
         .map(PathBuf::from)
         .or_else(|| user_home_dir().map(|h| h.join(".cache")))
     {
-        cache_roots.push(cache.join("camoufox"));
+        cache_roots.extend(CAMOUFOX_NAMES.map(|name| cache.join(name)));
     }
 
     for root in cache_roots {
@@ -503,9 +469,10 @@ fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) ->
             let mut matches: Vec<(u128, PathBuf)> = Vec::new();
             for d1 in sorted_child_dirs(&browsers_dir, true) {
                 for d2 in sorted_child_dirs(&d1, true) {
-                    let candidate = d2.join(exe_name);
-                    if let Some((_, _, mtime)) = file_fingerprint(&candidate) {
-                        matches.push((mtime, candidate));
+                    for candidate in camoufox_programs().map(|name| d2.join(name)) {
+                        if let Some((_, _, mtime)) = file_fingerprint(&candidate) {
+                            matches.push((mtime, candidate));
+                        }
                     }
                 }
             }
@@ -516,7 +483,7 @@ fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) ->
         }
     }
 
-    for bin_name in [exe_name, "camoufox"] {
+    for bin_name in camoufox_programs().iter().map(String::as_str).chain(CAMOUFOX_NAMES) {
         if let Some(found) = find_in_path(bin_name) {
             return Some(found);
         }
@@ -569,22 +536,5 @@ pub(crate) fn camoufox_status_from_dir(cdir: Option<&Path>, allow_system_fallbac
         "size_mb": round1(total_size),
         "can_run": true,
     })
-}
-
-pub(crate) fn camoufox_status_native() -> Value {
-    let sandbox = fresh_sandbox_root();
-    let allow_system = sandbox.is_none();
-    let cdir = if let Some(sb) = sandbox {
-        Some(sb.join("camoufox"))
-    } else if let Some(env_dir) = std::env::var_os("CAMOUFOX_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-    {
-        Some(env_dir)
-    } else {
-        default_solver_root().map(|r| r.join("camoufox"))
-    };
-    camoufox_status_from_dir(cdir.as_deref(), allow_system)
 }
 

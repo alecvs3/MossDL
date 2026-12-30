@@ -2,6 +2,8 @@
 
 #[path = "direct_store.rs"]
 mod direct_store;
+#[path = "direct_link_store.rs"]
+mod direct_link_store;
 #[path = "engine_exit.rs"]
 mod engine_exit;
 
@@ -95,12 +97,18 @@ pub struct RustTaskStore {
     path: PathBuf,
     data_dir: PathBuf,
     conn: Mutex<Connection>,
+    /// Held from reading all settings to writing them back, so that two changes at once both stay.
+    settings_write: Mutex<()>,
     tasks_rev: AtomicU64,
     links_rev: AtomicU64,
     dev_log: OnceLock<Arc<DevLogSink>>,
     live_progress_rev: AtomicU64,
     pub(crate) live_progress: Mutex<HashMap<String, LiveProgress>>,
     ext_rev: Mutex<ExternalRevTracker>,
+    /// What the running engine was told about who schedules.
+    pub(crate) engine_mode: Mutex<Option<crate::orchestrator::OrchestratorMode>>,
+    /// The app lets Rust start every download (`scheduler_mode.rs`).
+    pub(crate) rust_starts_all: std::sync::atomic::AtomicBool,
 }
 
 /// A page can send links without being asked, so the list has a limit.
@@ -165,7 +173,7 @@ impl RustTaskStore {
     }
 
     /// Called under the instance lock. Recheck the schema before initializing an empty database.
-    pub(super) fn open_or_bootstrap(path: &Path) -> Result<Self, String> {
+    pub(crate) fn open_or_bootstrap(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create db dir {}: {e}", parent.display()))?;
@@ -229,17 +237,28 @@ impl RustTaskStore {
             path,
             data_dir,
             conn: Mutex::new(conn),
+            settings_write: Mutex::new(()),
             tasks_rev: AtomicU64::new(1),
             links_rev: AtomicU64::new(1),
             dev_log: OnceLock::new(),
             live_progress_rev: AtomicU64::new(0),
             live_progress: Mutex::new(HashMap::new()),
             ext_rev: Mutex::new(ExternalRevTracker::default()),
+            engine_mode: Mutex::new(None),
+            rust_starts_all: Default::default(),
         })
     }
 
     pub fn attach_dev_log(&self, sink: Arc<DevLogSink>) {
         let _ = self.dev_log.set(sink);
+    }
+
+    pub(crate) fn db_path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn bump_tasks_rev(&self) {
+        self.tasks_rev.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Run a fast O(pages) B-tree structural check (`PRAGMA quick_check(1)`).
@@ -298,6 +317,25 @@ impl RustTaskStore {
 
     pub fn links_revision(&self) -> u64 {
         self.links_rev.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_links_rev(&self) {
+        self.links_rev.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn with_conn<T, F: FnOnce(&Connection) -> Result<T, String>>(&self, f: F) -> Result<T, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        f(&conn)
+    }
+
+    /// Rows of a query with one id, as objects named by their columns.
+    pub(crate) fn rows(&self, sql: &str, id: &str) -> Result<Vec<Value>, String> {
+        self.with_conn(|c| {
+            let mut st = c.prepare(sql).map_err(|e| e.to_string())?;
+            let cols: Vec<String> = st.column_names().into_iter().map(String::from).collect();
+            let rows = st.query_map([id], |r| row_to_generic_object(r, &cols)).map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        })
     }
 
     pub fn live_progress_revision(&self) -> u64 {
@@ -497,7 +535,7 @@ impl RustTaskStore {
         } else {
             self.data_dir.join(path)
         };
-        let resolved = candidate.canonicalize().unwrap_or(candidate);
+        let resolved = super::wave4_rpc::strip_unc_prefix(candidate.canonicalize().unwrap_or(candidate));
         if resolved.exists() && !resolved.is_dir() {
             return Ok(json!({
                 "valid": false,
@@ -571,7 +609,9 @@ impl RustTaskStore {
 
     pub fn update_settings(&self, patch: &Value) -> Result<Value, String> {
         let started = Instant::now();
+        let writing = self.settings_write.lock().map_err(|_| "settings lock poisoned")?;
         let res = self.update_settings_inner(patch);
+        drop(writing);
         self.record_db_timing("update_settings", started, res.as_ref().err().map(String::as_str));
         res
     }
@@ -846,7 +886,7 @@ impl RustTaskStore {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         let count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM tasks WHERE (backend IS NULL OR backend != 'rust-direct') AND state IN ('resolving','preflight','downloading','verifying','retrying')",
+                "SELECT COUNT(*) FROM tasks WHERE (backend IS NULL OR backend != 'rust-direct') AND (lease_id IS NULL OR lease_id NOT LIKE 'rust:%') AND state IN ('resolving','preflight','downloading','verifying','retrying')",
                 [],
                 |r| r.get(0),
             )
@@ -1237,6 +1277,22 @@ impl RustTaskStore {
 
     /// Finished files recorded for a task, and whether the task created each one.
     /// Databases Python has not opened since the table was added have no records.
+    /// A finished file has a new name; its record, if there is one, goes with it.
+    pub(super) fn move_task_file(&self, task_id: &str, old: &Path, new: &Path) -> Result<(), String> {
+        if self.task_files(task_id)?.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let paths = [old, new].map(|path| path.to_string_lossy().into_owned());
+        conn.execute("UPDATE task_files SET path=?3 WHERE task_id=?1 AND path=?2", [task_id, &paths[0], &paths[1]])
+            .map(|_| ())
+            .map_err(|e| format!("task_files update failed: {e}"))
+    }
+
+    pub(super) fn conn_for_moves(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
+        self.conn.lock().map_err(|_| "store mutex poisoned".to_string())
+    }
+
     pub fn task_files(&self, task_id: &str) -> Result<Vec<(PathBuf, bool)>, String> {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         let known: bool = conn
@@ -1444,6 +1500,7 @@ impl RustTaskStore {
             .ok()
             .and_then(|s| s.get("general").and_then(|g| g.get("clearOnStartup")).and_then(Value::as_bool))
             .unwrap_or(false);
+        self.finish_moves()?;
         let mut conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         let report = super::recovery::recover_on_startup(&mut conn, clear_on_startup)?;
         if report.any_db_mutations() {
@@ -1535,7 +1592,7 @@ fn redact_endpoint(endpoint: &str) -> String {
     endpoint.chars().take(1000).collect()
 }
 
-fn row_to_generic_object(row: &Row<'_>, cols: &[String]) -> rusqlite::Result<Value> {
+pub(super) fn row_to_generic_object(row: &Row<'_>, cols: &[String]) -> rusqlite::Result<Value> {
     let mut map = Map::with_capacity(cols.len());
     for (idx, name) in cols.iter().enumerate() {
         let val = match row.get_ref(idx)? {
@@ -1551,7 +1608,7 @@ fn row_to_generic_object(row: &Row<'_>, cols: &[String]) -> rusqlite::Result<Val
 }
 
 /// Maps a `tasks` row to the exact public shape of `DownloadTask.to_dict()`.
-fn row_to_task_public(r: &Row<'_>) -> rusqlite::Result<Value> {
+pub(crate) fn row_to_task_public(r: &Row<'_>) -> rusqlite::Result<Value> {
     let cols: Vec<String> = r.as_ref().column_names().into_iter().map(str::to_string).collect();
     let mut val = row_to_generic_object(r, &cols)?;
     let Some(obj) = val.as_object_mut() else {
@@ -1578,6 +1635,32 @@ fn row_to_task_public(r: &Row<'_>) -> rusqlite::Result<Value> {
         Value::Array(items) => Value::Array(items.into_iter().map(sanitize_resolved_item).collect()),
         _ => json!([]),
     };
+    let accept_ranges = resolved
+        .as_array()
+        .and_then(|items| {
+            let mut saw_true = false;
+            for item in items {
+                if let Some(ar) = item
+                    .get("metadata")
+                    .and_then(|m| m.get("accept_ranges"))
+                    .and_then(Value::as_bool)
+                {
+                    if !ar {
+                        return Some(false);
+                    }
+                    saw_true = true;
+                }
+            }
+            if saw_true { Some(true) } else { None }
+        })
+        .or_else(|| {
+            obj.get("stage_detail")
+                .and_then(|sd| sd.get("accept_ranges"))
+                .and_then(Value::as_bool)
+        });
+    if let Some(ar) = accept_ranges {
+        obj.insert("accept_ranges".into(), json!(ar));
+    }
     obj.insert("resolved".into(), resolved);
 
     let browser_context = match obj
@@ -1708,7 +1791,8 @@ fn public_event_payload(value: &Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(map.iter().map(|(key, item)| {
             let lower = key.to_lowercase();
-            let secret = lower.contains("signed_url") || SECRET.iter().any(|part| lower.contains(part));
+            let how_many = lower.ends_with("_count") && item.is_number();
+            let secret = !how_many && (lower.contains("signed_url") || SECRET.iter().any(|part| lower.contains(part)));
             (key.clone(), if secret { json!("[redacted]") } else { public_event_payload(item) })
         }).collect()),
         Value::Array(items) => Value::Array(items.iter().map(public_event_payload).collect()),

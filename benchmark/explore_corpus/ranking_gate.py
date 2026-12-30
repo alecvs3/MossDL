@@ -127,13 +127,34 @@ def _pretend(system: str, chip: str) -> None:
         importlib.import_module("engine.explore_systems").this_computer = lambda: (system, chip)
 
 
-def run(case: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def run(case: dict[str, Any], backend: str = "python") -> tuple[str, dict[str, Any]]:
     from engine import explore_likely, explore_orchestrator as explore
     from engine.rust_session import session
 
     if not session().available():
         raise RuntimeError("transfer-core is not built; the fallback ranking would be measured instead")
     system, chip = device_of(case)
+    if backend == "rust":
+        if "html" in case:
+            payload = {"url": case["url"], "html": Path(case["html"]).read_text(encoding="utf-8"),
+                       "system": system, "chip": chip}
+        else:
+            page = _json(Path(case["recorded"]))
+            payload = {"url": page["url"], "title": page.get("title") or "", "recorded_cands": page["cands"],
+                       "system": system, "chip": chip}
+        result, _ = session().request("explore_rank_page", payload, timeout=15.0)
+        raw_items = [item for item in (result.get("elements") or []) if not item.get("is_chrome")]
+        shown = [item for item in raw_items if item.get("category") == "high_utility"]
+        address = lambda item: item.get("target_url") or f"button:{item.get('text') or ''}"
+        row = lambda item: f"{int(item.get('score') or 0):3d} {' '.join(str(item.get('text') or '').split())[:50]!r} {str(item.get('target_url') or '')[:130]}"
+        return case["id"], {
+            "has_right": any(_matches(case["right"], address(item)) for item in raw_items),
+            "first": bool(raw_items) and _matches(case["right"], address(raw_items[0])),
+            "top": row(raw_items[0]) if raw_items else "",
+            "right_shown": sorted({address(item) for item in shown if _matches(case["right"], address(item))}),
+            "wrong_shown": sorted({address(item) for item in shown if _matches(case.get("wrong", ""), address(item))}),
+            "shown": {f"{item.get('target_url') or ''} {str(item.get('text') or '')[:60]}": row(item) for item in shown},
+        }
     device = {"system": system, "chip": chip}
     _pretend(system, chip)
     explore.star_likely = lambda items, url, **kw: explore_likely.star_likely(
@@ -160,12 +181,16 @@ def run(case: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     }
 
 
-def measure(workers: int, todo: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def _run_with_backend(args: tuple[dict[str, Any], str]) -> tuple[str, dict[str, Any]]:
+    return run(args[0], args[1])
+
+
+def measure(workers: int, todo: list[dict[str, Any]] | None = None, backend: str = "python") -> dict[str, Any]:
     todo = cases() if todo is None else todo
     if not todo:
         raise SystemExit(f"No saved pages under {DATA}")
     with ProcessPoolExecutor(workers) as pool:
-        return dict(pool.map(run, todo, chunksize=8))
+        return dict(pool.map(_run_with_backend, [(c, backend) for c in todo], chunksize=8))
 
 
 def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
@@ -229,6 +254,7 @@ def main() -> int:
     parser.add_argument("--right", default="")
     parser.add_argument("--wrong", default="")
     parser.add_argument("--workers", type=int, default=min(6, max(1, (os.cpu_count() or 2) // 2)))
+    parser.add_argument("--backend", choices=("python", "rust"), default="python")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if args.action == "keep":
@@ -239,7 +265,7 @@ def main() -> int:
     saved = OUT / f"{args.name}.json"
     old = read_saved(saved) if args.action == "check" else {}  # fail before the run, not after it
     todo, corrected, dropped = load_cases()
-    began, new = time.perf_counter(), measure(args.workers, todo)
+    began, new = time.perf_counter(), measure(args.workers, todo, backend=args.backend)
     usable = [r for r in new.values() if r["has_right"]]
     print(f"{len(new)} pages in {time.perf_counter() - began:.0f}s | right link first on {sum(r['first'] for r in usable)} of "
           f"{len(usable)}, shown on {sum(bool(r['right_shown']) for r in usable)} | {sum(len(r['shown']) for r in new.values())} links shown")

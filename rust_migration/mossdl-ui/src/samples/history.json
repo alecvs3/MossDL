@@ -1,0 +1,118 @@
+{
+ "history_list": [
+  {
+   "id": "h1",
+   "display_name": "Release-Notes-v0.6.0.pdf",
+   "source_url": "https://docs.example.test/Release-Notes-v0.6.0.pdf",
+   "state": "completed",
+   "size": 4500000,
+   "completed_bytes": 4500000,
+   "destination": "D:/Downloads",
+   "provider": "docs",
+   "started_at": 1798299940,
+   "finished_at": 1798300000
+  },
+  {
+   "id": "h2",
+   "display_name": "Mirror-Unavailable-Sample.bin",
+   "source_url": "https://mirror.example.test/Mirror-Unavailable-Sample.bin",
+   "state": "failed",
+   "size": 80000000,
+   "completed_bytes": 80000000,
+   "destination": "D:/Downloads",
+   "provider": "mirror",
+   "started_at": 1798299940,
+   "finished_at": 1798300000,
+   "error": "HTTP 503 Service Unavailable"
+  },
+  {
+   "id": "h3",
+   "display_name": "Field-Recordings.part01.rar",
+   "source_url": "https://files.example.test/Field-Recordings.part01.rar",
+   "state": "completed",
+   "size": 104857600,
+   "completed_bytes": 104857600,
+   "destination": "D:/Downloads",
+   "provider": "files",
+   "started_at": 1798295900,
+   "finished_at": 1798296000
+  },
+  {
+   "id": "h4",
+   "display_name": "Field-Recordings.part02.rar",
+   "source_url": "https://files.example.test/Field-Recordings.part02.rar",
+   "state": "completed",
+   "size": 73400320,
+   "completed_bytes": 73400320,
+   "destination": "D:/Downloads",
+   "provider": "files",
+   "started_at": 1798296000,
+   "finished_at": 1798296100
+  },
+  {
+   "id": "h5",
+   "display_name": "Old-Trailer.mp4",
+   "source_url": "https://media.example.test/Old-Trailer.mp4",
+   "state": "canceled",
+   "size": 31457280,
+   "completed_bytes": 31457280,
+   "destination": "D:/Downloads",
+   "provider": "media",
+   "started_at": 1798209990,
+   "finished_at": 1798210000
+  }
+ ],
+ "task_activity_counts": {
+  "h2": {
+   "captchas": 2,
+   "captchas_failed": 1,
+   "hops": 1
+  }
+ },
+ "task_timeline": {
+  "h2": {
+   "task_id": "h2",
+   "started_at": 1798299940,
+   "duration_seconds": 60,
+   "shortlink_hops": 1,
+   "captchas": {
+    "total": 2,
+    "solved": 1,
+    "failed": 1
+   },
+   "error": "HTTP 503 Service Unavailable",
+   "events": [
+    {
+     "at": 1798299940,
+     "kind": "stage",
+     "title": "Resolving the link",
+     "tone": "info"
+    },
+    {
+     "at": 1798299950,
+     "kind": "shortlink",
+     "title": "Shortlink step",
+     "detail": "short.example.test",
+     "tone": "info"
+    },
+    {
+     "at": 1798299970,
+     "kind": "captcha",
+     "title": "Turnstile",
+     "tone": "success",
+     "duration_seconds": 8.2,
+     "captcha": {
+      "vendor": "cloudflare",
+      "page_url": "https://mirror.example.test/"
+     }
+    },
+    {
+     "at": 1798300000,
+     "kind": "error",
+     "title": "HTTP 503 Service Unavailable",
+     "tone": "error"
+    }
+   ]
+  }
+ }
+}

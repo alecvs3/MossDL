@@ -4,6 +4,7 @@ Catches classes of bugs that TypeScript and pure unit tests miss:
 1. Undefined CSS custom properties in src/**/*.css (e.g., --surface-raised breaking Daylight Tour cards).
 2. Corrupted Tauri capability schema keys.
 3. Known broken/retired URLs (e.g., dead 404 docs links).
+4. Backdrop blur that the Linux reset does not reach (#23).
 """
 from __future__ import annotations
 
@@ -44,6 +45,32 @@ def check_css_tokens() -> list[str]:
     return errors
 
 
+def check_linux_blur_reset(css: str | None = None) -> list[str]:
+    """`*` does not match pseudo-elements, so the Linux reset must name each one."""
+    if css is None:
+        css = "\n".join(path.read_text(encoding="utf-8") for path in sorted(SRC.rglob("*.css")))
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    covered: dict[str, set[str]] = {"backdrop-filter": set(), "-webkit-backdrop-filter": set()}
+    errors: list[str] = []
+    for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        names = {" ".join(name.split()) for name in selectors.split(",")}
+        declared = re.findall(r"(?<![\w-])((?:-webkit-)?backdrop-filter)\s*:\s*([^;]+)", body)
+        if "html.platform-linux *" in names and [prop for prop, _ in declared][-1:] != ["backdrop-filter"]:
+            errors.append("html.platform-linux *: put 'backdrop-filter' last, or the build drops it")
+        for prop, value in declared:
+            if "!important" not in value:
+                continue
+            if value.split("!")[0].strip() == "none":
+                covered[prop] |= names
+            else:
+                errors.append(f"{selectors.strip()}: '{prop}: {value.strip()}' can override the Linux blur reset")
+    for prop, names in covered.items():
+        for target in ("*", "*::before", "*::after", "*::backdrop"):
+            if f"html.platform-linux {target}" not in names:
+                errors.append(f"html.platform-linux {target}: missing '{prop}: none !important'")
+    return errors
+
+
 def check_capabilities() -> list[str]:
     cap_path = ROOT / "src-tauri" / "capabilities" / "default.json"
     data = json.loads(cap_path.read_text(encoding="utf-8"))
@@ -69,6 +96,7 @@ def check_forbidden_urls() -> list[str]:
 def main() -> int:
     errors = []
     errors.extend(check_css_tokens())
+    errors.extend(check_linux_blur_reset())
     errors.extend(check_capabilities())
     errors.extend(check_forbidden_urls())
     if errors:

@@ -21,7 +21,7 @@ from engine import http_client
 
 class SessionPoolKeyTests(unittest.TestCase):
     def setUp(self) -> None:
-        if not http_client._HAVE_CURL_CFFI:
+        if not http_client._ensure_curl_cffi():
             self.skipTest("curl_cffi not installed; session pool is inactive")
         self._saved = dict(http_client._SESSION_POOL)
         http_client._SESSION_POOL.clear()

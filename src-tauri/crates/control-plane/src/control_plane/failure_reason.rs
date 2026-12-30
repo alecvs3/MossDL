@@ -23,8 +23,12 @@ fn rules() -> &'static [Rule] {
     })
 }
 
-/// The status in "HTTP 404", "HTTP/1.1 404" or "HTTP:404:0.000".
+/// The status in "HTTP 404", "HTTP/1.1 404" or "HTTP:404:0.000", or in "AUTH:401:0.000" as transfer-core writes it.
 fn http_status(text: &str) -> Option<u16> {
+    let core = ["auth:", "throttled:", "retryable:"].iter().find_map(|start| text.strip_prefix(start));
+    if let Some(code) = core.and_then(|rest| rest.split(':').next()?.parse().ok()).filter(|code| (400..600).contains(code)) {
+        return Some(code);
+    }
     text.match_indices("http").find_map(|(at, _)| {
         let rest = &text[at + 4..];
         let rest = rest.strip_prefix('/').map_or(rest, |v| v.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.'));
@@ -34,7 +38,7 @@ fn http_status(text: &str) -> Option<u16> {
     })
 }
 
-pub(super) fn classify(error: &str) -> &'static str {
+pub(crate) fn classify(error: &str) -> &'static str {
     let text = error.to_lowercase();
     let by_status = http_status(&text).and_then(|status| rules().iter().find(|rule| rule.status.contains(&status)));
     by_status

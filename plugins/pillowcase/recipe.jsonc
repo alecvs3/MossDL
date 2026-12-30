@@ -1,0 +1,11 @@
+{
+  // Declarative Rust recipe for PillowCase (pillows.su / pillowcase.su / pillowcase.zip)
+  "schema_version": 1,
+  "provider_id": "pillowcase",
+  "allowed_hosts": ["pillows.su", "api.pillows.su", "pillowcase.su", "pillowcase.zip"],
+  "url_regex": "^https?://(?:www\\.)?(?:pillows\\.su|pillowcase\\.(?:su|zip))/(?:f/)?(?P<id>[A-Za-z0-9_-]+)",
+  "steps": [],
+  "direct_url_template": "https://api.pillows.su/api/download/{id}",
+  "filename_template": "pillowcase-{id}",
+  "accept_ranges": true
+}

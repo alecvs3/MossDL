@@ -5,6 +5,9 @@ starts a userspace tunnel for it and answers with a SOCKS port on 127.0.0.1.
 Everything that honours routes (transfers, crawls, resolvers, the browser)
 reaches the tunnel through that port, so no WireGuard app, driver or admin
 rights are needed, and several locations can be up at once.
+
+When the Rust side runs the app it owns every tunnel, because two tunnels with one
+key break each other. This engine then asks it for the port (`HostTunnels`).
 """
 from __future__ import annotations
 
@@ -12,12 +15,14 @@ import json
 import threading
 from typing import Any, Callable
 
-from . import rust_session
+from . import host_link, rust_session
 from .telemetry import telemetry_bus
 from .wireguard_conf import parse_wireguard_conf
 
 # The first handshake is given 10 s inside the core; allow for startup too.
 START_TIMEOUT = 25.0
+# The app may first wait for another start of the same route.
+HOST_TIMEOUT = 60.0
 
 
 def _split(value: str | None) -> list[str]:
@@ -166,3 +171,43 @@ class TunnelSupervisor:
                 return {}
         result, _ = rust_session.session().request("tunnel_status", {}, timeout=5.0)
         return dict(result or {})
+
+
+class HostTunnels(TunnelSupervisor):
+    """The same calls, answered by the app. Nothing is remembered here: only the app knows
+    whether a tunnel still runs. Without an answer there is no address, never a direct one."""
+
+    def ensure(self, profile: dict[str, Any]) -> str:
+        route_id = str(profile["id"])
+        answer = host_link.call("tunnel_ensure", {"route_id": route_id}, timeout=HOST_TIMEOUT)
+        if answer.get("config_needed"):
+            # Some providers hand out a key per connection, which only this engine asks for.
+            telemetry_bus.record(level="INFO", subsystem="engine:wg_tunnels", tier="engine",
+                                 message=f"[TUNNEL_CONFIG] {route_id}: {answer['config_needed']}",
+                                 context={"route_id": route_id, "reason": answer["config_needed"]})
+            secret = self._resolve_secret(str(profile["credential_ref"]))
+            if not secret:
+                raise RuntimeError(f"the WireGuard keys for {route_id!r} are missing from the secret store")
+            config = self._prepare_config(profile, secret) if self._prepare_config else config_for(secret, profile)
+            answer = host_link.call("tunnel_ensure", {"route_id": route_id, "config": config}, timeout=HOST_TIMEOUT)
+        return str(answer["socks"])
+
+    def vpn_started(self, *region: str | None) -> str | None:
+        """The ExpressVPN location MossDL connected itself; with an argument it is kept, None to forget it."""
+        return host_link.call("vpn_started", {"region": region[0]} if region else {}, timeout=10.0).get("region")
+
+    def _tell(self, method: str, params: dict[str, Any]) -> None:
+        try:
+            host_link.call(method, params, timeout=10.0)
+        except Exception as exc:  # the app closes unused tunnels by itself as well
+            telemetry_bus.record(level="WARN", subsystem="engine:wg_tunnels", tier="engine",
+                                 message=f"[TUNNEL_STOP] {method}: {exc}", context=params)
+
+    def stop(self, route_id: str) -> None:
+        self._tell("tunnel_stop", {"route_id": route_id})
+
+    def retain(self, keep: set[str]) -> None:
+        self._tell("tunnel_retain", {"keep": sorted(keep)})
+
+    def status(self) -> dict[str, Any]:
+        return dict(host_link.call("tunnel_status", {}, timeout=10.0) or {})

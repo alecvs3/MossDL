@@ -1,0 +1,16 @@
+{
+  "page": {
+    "url": "https://releases.example.test/moss-linux",
+    "title": "Moss Linux 26.04 downloads",
+    "elements": [
+      { "id": "1", "tag": "a", "text": "moss-linux-26.04-desktop-amd64.iso", "target_url": "https://releases.example.test/moss-linux-26.04-desktop-amd64.iso", "filename_hint": "moss-linux-26.04-desktop-amd64.iso", "file_kind": "disk_images", "size_hint": "3.6 GB", "score": 96, "followable": false },
+      { "id": "2", "tag": "a", "text": "moss-linux-26.04-server-amd64.iso", "target_url": "https://releases.example.test/moss-linux-26.04-server-amd64.iso", "filename_hint": "moss-linux-26.04-server-amd64.iso", "file_kind": "disk_images", "size_hint": "1.3 GB", "score": 88, "followable": false },
+      { "id": "3", "tag": "a", "text": "release-notes.pdf", "target_url": "https://releases.example.test/release-notes.pdf", "filename_hint": "release-notes.pdf", "file_kind": "documents", "size_hint": "793 KB", "score": 52, "followable": false },
+      { "id": "4", "tag": "a", "text": "SHA256SUMS.txt", "target_url": "https://releases.example.test/SHA256SUMS.txt", "filename_hint": "SHA256SUMS.txt", "file_kind": "documents", "score": 41, "followable": false },
+      { "id": "5", "tag": "a", "text": "Download from a mirror", "target_url": "https://mirror.example.test/get/moss", "score": 62, "followable": true }
+    ]
+  },
+  "linkgrabber": [
+    { "id": "s1", "url": "https://files.example.test/theme-pack.zip", "title": "theme-pack.zip", "state": "resolved", "file_kind": "archives" }
+  ]
+}

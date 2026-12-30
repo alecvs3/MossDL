@@ -25,6 +25,7 @@ pub enum UrlMatchOutcome {
 #[derive(Debug, Clone)]
 struct PluginRule {
     id: String,
+    name: String,
     dir: String,
     hosts: Vec<String>,
     schemes: Vec<String>,
@@ -50,6 +51,8 @@ struct RawPluginEntry {
 #[derive(Deserialize)]
 struct RawManifest {
     id: String,
+    #[serde(default)]
+    display_name: Option<String>,
     #[serde(default)]
     hosts: Vec<String>,
     #[serde(default)]
@@ -90,7 +93,8 @@ impl PluginIndexMatcher {
                 continue;
             }
             let schemes = m.match_cfg.schemes.into_iter().map(|s| s.to_ascii_lowercase()).collect();
-            rules.push(PluginRule { id: m.id, dir: entry.dir, hosts, schemes, path_regex: m.match_cfg.path_regex });
+            let name = m.display_name.unwrap_or_else(|| m.id.clone());
+            rules.push(PluginRule { id: m.id, name, dir: entry.dir, hosts, schemes, path_regex: m.match_cfg.path_regex });
         }
         rules.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(Self { rules })
@@ -98,6 +102,11 @@ impl PluginIndexMatcher {
 
     pub fn plugin_count(&self) -> usize {
         self.rules.len()
+    }
+
+    /// The name people know the site by.
+    pub fn display_name<'a>(&'a self, plugin_id: &'a str) -> &'a str {
+        self.rules.iter().find(|rule| rule.id == plugin_id).map_or(plugin_id, |rule| rule.name.as_str())
     }
 
     pub fn match_url(&self, raw_url: &str) -> UrlMatchOutcome {
@@ -231,85 +240,17 @@ fn path_matches(pattern: &str, path: &str) -> bool {
         p if p.starts_with('^') && !p[1..].contains(['(', ')', '[', ']', '{', '}', '*', '+', '?', '|', '.', '^', '$', '\\']) => {
             path.starts_with(&p[1..])
         }
-        // Untranslated regex: claim the URL so Python, which can run it, decides.
-        _ => {
-            eprintln!("[PluginMatcher] path_regex not translated, leaving match to Python: {pattern}");
-            true
-        }
+        // Compiled regex matching for all remaining manifest path_regex patterns.
+        pat => match regex::Regex::new(pat) {
+            Ok(re) => re.is_match(path),
+            Err(err) => {
+                eprintln!("[PluginMatcher] invalid path_regex '{pat}': {err}; leaving match to Python");
+                true
+            }
+        },
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn repo_index_path() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/plugins_index.json")
-    }
-
-    #[test]
-    fn loads_real_plugins_index_and_matches_known_hosters() {
-        let matcher = PluginIndexMatcher::from_index_file(&repo_index_path()).expect("load index");
-        assert!(matcher.plugin_count() >= 70);
-        for (url, expected) in [
-            ("https://www.mediafire.com/file/abc123/test.zip/file", "mediafire"),
-            ("https://mega.nz/file/AbCdEf#key123", "mega"),
-            ("https://gofile.io/d/XyZ789", "gofile"),
-            ("https://pixeldrain.com/u/abcd1234", "pixeldrain"),
-            ("https://huggingface.co/org/repo/resolve/main/model.bin", "huggingface"),
-            ("https://tenant.sharepoint.com/sites/team/file.zip", "onedrive"),
-        ] {
-            match matcher.match_url(url) {
-                UrlMatchOutcome::MatchedPlugin { plugin_id, .. } => assert_eq!(plugin_id, expected, "{url}"),
-                other => panic!("expected MatchedPlugin({expected}) for {url}, got {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn classifies_direct_urls_and_unsupported_schemes() {
-        let matcher = PluginIndexMatcher::from_index_file(&repo_index_path()).expect("load index");
-        assert!(matches!(matcher.match_url("https://cdn.example.org/releases/app-v1.0.zip"), UrlMatchOutcome::GenericDirectCandidate { .. }));
-        assert!(matches!(matcher.match_url("https://mega.nz/about"), UrlMatchOutcome::GenericDirectCandidate { .. }));
-        assert_eq!(matcher.match_url("ftp://files.example.org/pub/archive.tar.gz"), UrlMatchOutcome::UnsupportedScheme { scheme: "ftp".into() });
-    }
-
-    #[test]
-    fn untranslated_path_regex_is_never_read_literally() {
-        for pattern in ["^/a.b", "^/x$", "^/x{2}", "^/(new)/"] {
-            assert!(path_matches(pattern, "/anything"), "{pattern}");
-        }
-    }
-
-    #[derive(Deserialize)]
-    struct ParityCase {
-        url: String,
-        python: String,
-        /// Present only where Rust is meant to answer differently (see the Python test).
-        rust: Option<String>,
-    }
-
-    #[test]
-    fn matches_shared_python_parity_cases() {
-        let matcher = PluginIndexMatcher::from_index_file(&repo_index_path()).expect("load index");
-        let cases: Vec<ParityCase> = serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/plugin_matcher_cases.json"
-        ))
-        .expect("parse parity cases");
-        let mut differences = Vec::new();
-        for case in &cases {
-            let got = match matcher.match_url(&case.url) {
-                UrlMatchOutcome::MatchedPlugin { plugin_id, .. } => plugin_id,
-                UrlMatchOutcome::GenericDirectCandidate { .. } => "generic".into(),
-                UrlMatchOutcome::UnsupportedScheme { .. } => "unsupported".into(),
-                UrlMatchOutcome::DeferToPython { .. } => "defer".into(),
-            };
-            let want = case.rust.as_ref().unwrap_or(&case.python);
-            if &got != want {
-                differences.push(format!("{:?} python={} want={want} rust={got}", case.url, case.python));
-            }
-        }
-        assert!(differences.is_empty(), "{} of {} differ:\n{}", differences.len(), cases.len(), differences.join("\n"));
-    }
-}
+#[path = "plugin_matcher_tests.rs"]
+mod tests;

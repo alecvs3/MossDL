@@ -3,11 +3,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "v0.6.0-rust"]
   pull_request:
   workflow_dispatch:
   schedule:
     - cron: "17 5 * * 1"
+
+# A newer push to a work branch makes the older run pointless. Every commit on main keeps its run,
+# because release.yml reads it.
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || 'work' }}
+  cancel-in-progress: true
 
 jobs:
   frontend-and-static:
@@ -67,7 +73,7 @@ jobs:
           npm run build --prefix browser_extension
 
       - name: Rust unit & loopback tunnel tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --features transfer-core/test-helpers --lib --bins
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --features transfer-core/test-helpers --tests
 
       - name: Native direct download lifecycle
         run: |
@@ -108,12 +114,45 @@ jobs:
           npm run build --prefix browser_extension
 
       - name: Rust unit & loopback tunnel tests (${{ matrix.os }})
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --features transfer-core/test-helpers --lib --bins
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --features transfer-core/test-helpers --tests
 
       - name: Native direct download lifecycle
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p transfer-core --features test-helpers --bin transfer-core
           cargo test --manifest-path src-tauri/Cargo.toml --locked -p mossdl-control-plane --lib direct_tests -- --include-ignored
+
+  # The native app (rust_migration/mossdl-ui) is its own Cargo workspace.
+  native-ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux window libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libgtk-3-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust_migration/mossdl-ui
+          cache-on-failure: true
+
+      # Run from its folder: .cargo/config.toml there sets the stack size GPUI needs.
+      - name: Unit and window tests (${{ matrix.os }})
+        working-directory: rust_migration/mossdl-ui
+        run: cargo test --locked --features driver --lib --test ui
+
+      - name: The app itself builds
+        working-directory: rust_migration/mossdl-ui
+        run: cargo build --locked --bins
 
   python-tests-unix:
     strategy:
@@ -159,11 +198,13 @@ jobs:
             npm run build --prefix browser_extension
           fi
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p transfer-core -p archive-worker -p mossdl-native-host --features transfer-core/test-helpers --bin transfer-core --bin archive-worker --bin mossdl-native-host --bin wg-test-peer
+          # test_rust_calls_match_python.py and test_rust_keychain.py start this one and have 60 seconds.
+          cargo test --manifest-path src-tauri/Cargo.toml --locked -p mossdl-control-plane --lib --no-run
 
       - name: Python test suite & provider health (${{ matrix.os }})
         env:
           PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
-        run: python scripts/check_all.py --profile ci --only vcr-suite,chaos-lab,python-tests,provider-health
+        run: python scripts/check_all.py --profile ci --only vcr-suite,chaos-lab,python-tests,python-rust-parity,provider-health
 
   python-tests:
     runs-on: windows-latest
@@ -201,9 +242,11 @@ jobs:
             npm run build --prefix browser_extension
           }
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p transfer-core -p archive-worker -p mossdl-native-host --features transfer-core/test-helpers --bin transfer-core --bin archive-worker --bin mossdl-native-host --bin wg-test-peer
+          # test_rust_calls_match_python.py and test_rust_keychain.py start this one and have 60 seconds.
+          cargo test --manifest-path src-tauri/Cargo.toml --locked -p mossdl-control-plane --lib --no-run
 
       - name: Python test suite & provider health
-        run: python scripts/check_all.py --profile ci --only vcr-suite,chaos-lab,python-tests,provider-health
+        run: python scripts/check_all.py --profile ci --only vcr-suite,chaos-lab,python-tests,python-rust-parity,provider-health
 
   rust-audit:
     runs-on: ubuntu-latest

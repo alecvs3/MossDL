@@ -24,7 +24,9 @@ helper-bins = []
 embed-resource.workspace = true
 
 [dependencies]
+mossdl-explore-rank = { path = "../mossdl-explore-rank" }
 mossdl-file-types = { path = "../file-types" }
+mossdl-scheduler-core = { path = "../scheduler-core" }
 adblock.workspace = true
 aes.workspace = true
 base64.workspace = true

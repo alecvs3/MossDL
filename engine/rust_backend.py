@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Callable
 
 from .models import ResolvedItem
-from .errors import DownloadCanceled, DownloadPaused
+from .errors import DownloadCanceled, DownloadPaused, NeedsUser
 from .reliability import TransportSignal, TransportSignalError, verify_file
 from .telemetry import telemetry_bus
 from . import rust_session
@@ -91,6 +91,8 @@ def _readable(message: str, whole_file: bool = False) -> str:
     """A bare core code, in words a download's row can show."""
     if whole_file and message.startswith(("RETRYABLE:body_read_error", "RETRYABLE:size_mismatch")):
         return "The transfer stopped before the end, and this host cannot continue a download. Retry to start over"
+    if message.strip() in {"HTTP:404:0.000", "HTTP:410:0.000"}:
+        return f"HTTP {message.strip()[5:8]}: the file is not on the server any more"
     if message.strip() == "HTTP:400:0.000":
         return "HTTP 400: the file server did not accept the request. Retry to get a new link, or pick another mirror"
     return message
@@ -307,6 +309,7 @@ class RustTransferBackend:
             payload["params"].update(_whole_file_params(destination.with_name(destination.name + ".part")))
         corrected_total_logged = False
         last_reported_bytes = -1
+        halted: NeedsUser | None = None
         transfer_id, inbox = rust_session.session().start_download(payload["params"])
 
         def _note_total(total: int) -> None:
@@ -325,10 +328,14 @@ class RustTransferBackend:
                 item.size = total
 
         def _track_progress(count: int) -> None:
-            nonlocal last_reported_bytes
+            nonlocal last_reported_bytes, halted
             last_reported_bytes = count
             if progress is not None:
-                progress(count)
+                try:
+                    progress(count)
+                except NeedsUser as exc:
+                    # Raised once the core has stopped and saved what it has.
+                    halted = exc
 
         register_wakeup = getattr(control, "register_wakeup", None) if control is not None else None
         try:
@@ -336,7 +343,7 @@ class RustTransferBackend:
                 inbox,
                 progress=_track_progress if progress is not None else None,
                 on_total=_note_total,
-                should_pause=lambda: bool(control and control.pause.is_set()),
+                should_pause=lambda: halted is not None or bool(control and control.pause.is_set()),
                 should_cancel=lambda: bool(control and control.cancel.is_set()),
                 request_stop=lambda cancel: rust_session.session().stop(transfer_id, cancel=cancel),
                 register_wakeup=register_wakeup,
@@ -350,7 +357,7 @@ class RustTransferBackend:
         error = response.get("error") or {}
         # Stopping is the engine's own instruction coming back, not a failure.
         if error.get("code") == "PAUSED":
-            raise DownloadPaused("transfer paused")
+            raise halted or DownloadPaused("transfer paused")
         if error.get("code") == "CANCELED":
             raise DownloadCanceled("transfer canceled")
         if response.get("error"):

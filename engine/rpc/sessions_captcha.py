@@ -439,14 +439,25 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
     if method == "captcha_get_config":
         return self.captcha.get_config()
     if method == "captcha_set_config":
-        return self.captcha.set_config(params.get("config", params))
+        config = params.get("config", params)
+        answer = self.captcha.set_config(config)
+        # These three also have a switch in Settings, which is applied at every start: keep both the same.
+        shared = {"audio_speech": "captchaAudio", "flaresolverr": "captchaFlare", "twocaptcha": "captcha2captcha"}
+        touched = {item.get("id") for item in config.get("solvers", []) if "enabled" in item or item.get("api_key")}
+        switches = {shared[s["id"]]: s["enabled"] for s in answer["solvers"] if s["id"] in touched and s["id"] in shared}
+        for name, switch in (("sound_enabled", "captchaSound"), ("auto_skip_timeout", "captchaAutoSkip"), ("auto_open_browser", "captchaAutoOpenManual")):
+            if name in config:
+                switches[switch] = bool(config[name])
+        if switches:
+            self._save_ui_settings({"captcha": switches})
+        return answer
     if method == "captcha_check_balance":
         solver_id = params.get("solver_id", "twocaptcha")
         for s in self.captcha.solvers:
             if s.solver_id == solver_id and hasattr(s, "get_balance"):
                 balance = asyncio.run_coroutine_threadsafe(s.get_balance(), self._loop).result(timeout=10)
                 return {"solver_id": solver_id, "balance": balance}
-        return {"solver_id": solver_id, "balance": 0.0}
+        raise ValueError(f"{solver_id} has no balance to check")
     if method == "captcha_loopback_url":
         challenge_id = params["challenge_id"]
         return {"url": self.captcha.loopback_solver.get_url(challenge_id)}

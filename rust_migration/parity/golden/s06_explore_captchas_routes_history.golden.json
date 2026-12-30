@@ -1,0 +1,377 @@
+{
+  "scenario_id": "s06_explore_captchas_routes_history",
+  "checkpoints": {
+    "explore_loaded": {
+      "active_page": "explore",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": true,
+        "pause": false,
+        "stop": false,
+        "retry": true,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": true,
+      "context_menu_open": false,
+      "toasts": [
+        "2 items1 completed1 failed13.8 MB \u2014"
+      ]
+    },
+    "captchas_swept": {
+      "active_page": "captchas",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": true,
+        "pause": false,
+        "stop": false,
+        "retry": true,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "switch",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": true,
+      "context_menu_open": false,
+      "toasts": [
+        "2 items1 completed1 failed13.8 MB \u2014"
+      ]
+    },
+    "routes_swept": {
+      "active_page": "routes",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": true,
+        "pause": false,
+        "stop": false,
+        "retry": true,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "tab",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": true,
+      "context_menu_open": false,
+      "toasts": [
+        "2 items1 completed1 failed13.8 MB \u2014"
+      ]
+    },
+    "history_loaded": {
+      "active_page": "history",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": true,
+        "pause": false,
+        "stop": false,
+        "retry": true,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 2,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": true,
+      "context_menu_open": false,
+      "toasts": [
+        "2 items1 completed1 failed13.8 MB \u2014"
+      ]
+    },
+    "history_inspected": {
+      "active_page": "history",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": true,
+        "pause": false,
+        "stop": false,
+        "retry": true,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 2,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": true,
+      "context_menu_open": false,
+      "toasts": [
+        "2 items1 completed1 failed13.8 MB \u2014"
+      ]
+    }
+  },
+  "rpc_contract": [
+    {
+      "cmd": "set_window_material",
+      "method": "set_window_material",
+      "ok": true
+    },
+    {
+      "cmd": "set_window_theme_dark",
+      "method": "set_window_theme_dark",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "tray_set_labels",
+      "method": "tray_set_labels",
+      "ok": true
+    },
+    {
+      "cmd": "tray_available",
+      "method": "tray_available",
+      "ok": true
+    },
+    {
+      "cmd": "window_action",
+      "method": "window_action",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "get_download_directory",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "favicons_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_settings_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "camoufox_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "camoufox_install_progress",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "clearcote_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "captcha_history",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_settings_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "captcha_history",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "shortlink_history",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "captcha_get_config",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "clearcote_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "camoufox_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "flaresolverr_check_health",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "clearcote_install_progress",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "camoufox_install_progress",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "stealth_browsers_install_progress",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_settings_update",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "routes_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "vpn_get_default",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "route_health",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "task_activity_counts",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "history_list",
+      "ok": true
+    },
+    {
+      "cmd": "update_check",
+      "method": "update_check",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "task_timeline",
+      "ok": true
+    }
+  ]
+}

@@ -1,9 +1,19 @@
+import math
 from dataclasses import dataclass
 from typing import Any
 
 
 class EngineError(Exception):
     """Base engine error."""
+
+
+class LeaseOwnershipError(EngineError):
+    """Raised when Python attempts to mutate a task row leased by Rust."""
+
+
+def is_rust_lease(lease_id: str | None) -> bool:
+    """True when a task or transfer lease belongs to the Rust control plane / orchestrator."""
+    return bool(lease_id) and str(lease_id).startswith("rust:")
 
 
 class NeedsUser(EngineError):
@@ -48,6 +58,24 @@ class ProviderMappedError(ProviderUnavailable):
         self.category = category
         self.status_code = status_code
         self.retry_after = retry_after
+
+
+class ProviderQuarantined(ProviderUnavailable):
+    """The dedicated provider for a URL is paused after plugin faults.
+
+    ``retry_in`` is the remaining probation. It is deliberately not called
+    ``retry_after``: that name means host back-pressure and would trip the
+    host's concurrency breaker for a fault that is ours.
+    """
+
+    category = "transient_network"
+
+    def __init__(self, provider_id: str, display_name: str, retry_in: float) -> None:
+        minutes = max(1, math.ceil(retry_in / 60.0))
+        super().__init__(f"{display_name} is temporarily paused after plugin faults; "
+                         f"try again in about {minutes} min")
+        self.provider_id = provider_id
+        self.retry_in = retry_in
 
 
 class DownloadPaused(EngineError):

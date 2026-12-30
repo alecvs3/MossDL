@@ -19,6 +19,7 @@ import { openDownloadedFile, openDownloadedFileWith, revealDownloadedFile } from
 import { FailureNotice } from "./FailureNotice";
 import { StopNotice } from "./StopNotice";
 import { TransferSpeedChart } from "./TransferSpeedChart";
+import { MiddleEllipsisText } from "../ui/MiddleEllipsis";
 
 export function DownloadSheet({
   d,
@@ -107,9 +108,12 @@ export function DownloadSheet({
       >
         {d && <SiteIcon url={d.url} size={14} />}
         {d && <TypeChip type={d.type} />}
-        <p className="flex-1 truncate" style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--ink-90)" }}>
-          {d?.name ?? ""}
-        </p>
+        <MiddleEllipsisText
+          as="p"
+          text={d?.name ?? ""}
+          className="flex-1"
+          style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--ink-90)" }}
+        />
         {d?.extractedDirectory && (
           <button type="button" className="dlg-button primary" onClick={() => void revealDownloadedFile(d)}>
             <Icon d={ic.folder} size={11} /> Open extracted folder
@@ -200,7 +204,7 @@ export function DownloadSheet({
       <div className="flex-1 overflow-y-auto">
         {d && !quota && <FailureNotice d={d} onClose={onClose} onOpenSettings={onOpenSettings} onNavigate={onNavigate} />}
         {d && !quota && <StopNotice d={d} onClose={onClose} onOpenSettings={onOpenSettings} onNavigate={onNavigate} />}
-        {/* Quota / 429 Recovery Alert Banner â€” only on real engine quota signals */}
+        {/* Quota / 429 Recovery Alert Banner — only on real engine quota signals */}
         {d && quota && (
           <div
             className="mx-4 mt-2.5 p-3 rounded-md flex flex-col gap-2"
@@ -337,7 +341,7 @@ export function DownloadSheet({
                 { k: t("shellExt.detailSize"), v: d.size > 0 ? fmtBytes(d.size) : t("common.unknownSize") },
                 { k: t("shellExt.detailDone"), v: `${fmtBytes(displayDone)} (${p}%)` },
                 { k: t("shellExt.detailStatus"), v: d.status, isStatus: true },
-                { k: t("shellExt.detailEta"), v: d.status === "downloading" ? d.eta : "â€”" },
+                { k: t("shellExt.detailEta"), v: d.status === "downloading" ? d.eta : "—" },
               ].map((row) => (
                 <React.Fragment key={row.k}>
                   <span style={{ fontSize: "10px", color: "var(--ink-40)", fontWeight: 600, whiteSpace: "nowrap" }}>
@@ -397,6 +401,7 @@ export function DownloadSheet({
             {/* Right: full-bleed interactive speed chart */}
             <TransferSpeedChart
               history={history}
+              bands={d.speedBands}
               isActive={d.status === "downloading"}
             />
           </div>

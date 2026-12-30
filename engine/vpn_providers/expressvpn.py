@@ -198,6 +198,19 @@ def status(*, include_regions: bool = True, brief: bool = False) -> dict[str, An
         }
 
 
+def state() -> dict[str, Any]:
+    """Whether and where it is connected, with one start of the CLI; cheap enough to ask every few seconds."""
+    if not find_cli():
+        return {"installed": False, "logged_in": False, "connected": False, "region": ""}
+    try:
+        rc, out, err = _run(["status"], timeout=8.0)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        return {"installed": True, "logged_in": False, "connected": False, "region": "", "error": str(exc)}
+    parsed = _parse_status(out if rc == 0 else "")
+    answer = {"installed": True, **{key: parsed[key] for key in ("logged_in", "connected", "region")}}
+    return answer if rc == 0 else {**answer, "error": err or out or f"exit {rc}"}
+
+
 def login_with_code(activation_code: str) -> dict[str, Any]:
     code = "".join(activation_code.split())
     if not code:

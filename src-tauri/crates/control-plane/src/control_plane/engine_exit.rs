@@ -6,7 +6,8 @@ const STARTING_SECS: f64 = 90.0;
 /// The longest a browser check on a download that needs the user can still be under way.
 const CHECK_SECS: f64 = 300.0;
 
-const NOT_NATIVE: &str = "(backend IS NULL OR backend != 'rust-direct')";
+const NOT_NATIVE: &str =
+    "(backend IS NULL OR backend != 'rust-direct') AND (lease_id IS NULL OR lease_id NOT LIKE 'rust:%')";
 
 impl RustTaskStore {
     /// What a running engine is doing that a restart would interrupt, or None. A download that is only
@@ -17,10 +18,12 @@ impl RustTaskStore {
         conn.query_row(
             "SELECT 'download ' || id || ' is ' || state FROM tasks
                WHERE state NOT IN ('completed','canceled','failed','paused','needs_user','queued','pending_probe')
-                 AND NOT (state = 'downloading' AND backend IS 'rust-direct')
+                 AND NOT (state IN ('downloading','resolving') AND backend IS 'rust-direct')
+                 AND (lease_id IS NULL OR lease_id NOT LIKE 'rust:%')
              UNION ALL
              SELECT 'download ' || id || ' is about to start' FROM tasks
                WHERE state IN ('queued','pending_probe') AND updated_at > ?1 - ?2
+                 AND (lease_id IS NULL OR lease_id NOT LIKE 'rust:%')
              UNION ALL
              SELECT 'download ' || id || ' is being verified' FROM tasks
                WHERE state = 'needs_user' AND updated_at > ?1 - ?3
@@ -43,7 +46,8 @@ impl RustTaskStore {
 
     /// Pause everything a dead engine was working on, so nothing shows as active with nobody behind it.
     /// Call only when no engine process is alive. Returns how many downloads were paused.
-    pub fn pause_engine_tasks(&self) -> Result<usize, String> {
+    /// `rust_queue`: Rust starts the queued downloads, except these, which the engine had.
+    pub fn pause_engine_tasks(&self, rust_queue: Option<&Vec<String>>) -> Result<usize, String> {
         let mut conn = self.conn.lock().map_err(|_| "store mutex poisoned")?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let paused = tx
@@ -54,9 +58,10 @@ impl RustTaskStore {
                          speed_bytes_per_second=0, eta_seconds=NULL, lease_id=NULL, heartbeat_at=NULL,
                          revision=revision+1, updated_at=?1
                      WHERE {NOT_NATIVE} AND state IN
-                         ('queued','pending_probe','resolving','preflight','downloading','verifying','postprocessing','retrying')"
+                         ('queued','pending_probe','resolving','preflight','downloading','verifying','postprocessing','retrying')
+                       AND (?2 IS NULL OR state != 'queued' OR id IN (SELECT value FROM json_each(?2)))"
                 ),
-                [now_secs()],
+                params![now_secs(), rust_queue.map(|ids| json!(ids).to_string())],
             )
             .map_err(|e| format!("pause engine tasks: {e}"))?;
         tx.execute("UPDATE transfer_leases SET released_at=?1 WHERE released_at IS NULL", [now_secs()])
@@ -72,12 +77,31 @@ impl RustTaskStore {
     pub fn fail_engine_archive_jobs(&self) -> Result<usize, String> {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned")?;
         conn.execute(
-            "UPDATE archive_jobs SET state='failed', recovery_reason='engine_restart', revision=revision+1, updated_at=?1,
-                 error=COALESCE(error, 'The download engine stopped unexpectedly; retry extraction to continue')
-             WHERE state IN ('running','verifying','extracting','cleanup_pending')",
+            &format!(
+                "UPDATE archive_jobs SET state='failed', recovery_reason='engine_restart', revision=revision+1, updated_at=?1,
+                     error=COALESCE(error, 'The download engine stopped unexpectedly; retry extraction to continue')
+                 WHERE state IN ('running','verifying','extracting','cleanup_pending') AND NOT ({})",
+                crate::archive::RUST_JOB_SQL
+            ),
             [now_secs()],
         )
         .map_err(|e| format!("fail engine archive jobs: {e}"))
+    }
+
+    /// Extractions `recover_on_startup` left for the Python engine, which goes on with them when it starts.
+    pub fn engine_archives_waiting(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned")?;
+        conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM archive_jobs
+                 WHERE state='queued' AND recovery_reason='application_restart' AND NOT ({})",
+                crate::archive::RUST_JOB_SQL
+            ),
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n as usize)
+        .map_err(|e| format!("waiting extractions: {e}"))
     }
 
     pub fn acknowledge_events(&self, ids: &[i64]) -> Result<(), String> {

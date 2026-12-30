@@ -14,7 +14,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError, ProviderUnavailable, QuotaExceeded
+from .errors import EngineError, NeedsCaptcha, NeedsUser, ProviderMappedError, ProviderQuarantined, ProviderUnavailable, QuotaExceeded
 from .file_types import is_file_link
 from .models import ResolvedItem
 from .platform import subprocess_creationflags
@@ -30,6 +30,9 @@ from .provider_sdk import (
 from .shortlinks import fetch_and_extract, looks_like_html_item
 
 logger = logging.getLogger("engine.plugins")
+
+# A quarantined provider is retried automatically once this has elapsed.
+QUARANTINE_PROBATION_SECONDS = 300.0
 
 
 def _mentions_login(detail: str) -> bool:
@@ -567,7 +570,7 @@ class PluginRegistry:
             }
             if self.health[provider_id].get("quarantined"):
                 updated_at = float(self.health[provider_id].get("updated_at") or 0)
-                if updated_at and (now_ts - updated_at > 300.0):
+                if updated_at and (now_ts - updated_at > QUARANTINE_PROBATION_SECONDS):
                     # Startup auto-healing: unquarantine on engine boot if 5m probation has elapsed
                     self.health[provider_id]["quarantined"] = False
                     self.health[provider_id]["failure_count"] = 0
@@ -611,7 +614,7 @@ class PluginRegistry:
             return False
         # Probation TTL: auto-lift quarantine after 5 minutes so temporary faults recover
         updated_at = float(health.get("updated_at") or 0)
-        if updated_at and (time.time() - updated_at > 300.0):
+        if updated_at and (time.time() - updated_at > QUARANTINE_PROBATION_SECONDS):
             health["quarantined"] = False
             health["failure_count"] = 0
             self._persist_health(provider_id)
@@ -619,8 +622,11 @@ class PluginRegistry:
         return True
 
     def _persist_health(self, provider_id: str) -> None:
+        value = self.health[provider_id]
+        # The probation clock runs on this in-memory stamp; a missing one never
+        # lifts a quarantine and one left over from startup lifts it at once.
+        value["updated_at"] = time.time()
         if self.health_store:
-            value = self.health[provider_id]
             persisted = {key: item for key, item in value.items() if key not in {"plugin_id", "version"}}
             self.health_store.save_plugin_health(provider_id, value.get("version", ""), **persisted)
 
@@ -840,6 +846,7 @@ class PluginRegistry:
 
         from .extractor_index import DEMOTED_TO_MEDIA_PLUGINS
 
+        quarantined: list[str] = []
         for provider_id in candidates:
             if provider_id in DEMOTED_TO_MEDIA_PLUGINS:
                 logger.info(
@@ -847,36 +854,64 @@ class PluginRegistry:
                     provider_id, hostname,
                 )
                 continue
-            if not self.health[provider_id].get("enabled", True) or self.is_quarantined(provider_id):
-                continue
-            if not _matches_manifest(self.manifests[provider_id], url, parsed=parsed):
-                continue
-            if self.manifests[provider_id].get("hooks", {}).get("match"):
-                try:
-                    if not self._call(provider_id, "match", {"url": url}):
-                        continue
-                except EngineError:
-                    continue
-            return provider_id
+            reason = self._disqualified(provider_id, url, parsed)
+            if reason is None:
+                return provider_id
+            hosts = self.manifests[provider_id].get("hosts") or []
+            if reason == "quarantined" and hosts and "*" not in hosts:
+                quarantined.append(provider_id)
+        # A quarantined host must not become a generic download of its HTML
+        # page. User-disabled providers do keep the catch-all: that is a choice.
+        if quarantined:
+            raise self._quarantine_error(quarantined[0])
 
         # Finally check catch-all resolvers (generic, media, etc.)
         for provider_id in self._catchall_resolvers:
-            if not self.health[provider_id].get("enabled", True) or self.is_quarantined(provider_id):
-                continue
-            if not _matches_manifest(self.manifests[provider_id], url, parsed=parsed):
-                continue
-            if self.manifests[provider_id].get("hooks", {}).get("match"):
-                try:
-                    if not self._call(provider_id, "match", {"url": url}):
-                        continue
-                except EngineError:
-                    continue
-            return provider_id
+            if self._disqualified(provider_id, url, parsed) is None:
+                return provider_id
         raise EngineError("no installed provider recognizes this URL")
+
+    def _disqualified(self, provider_id: str, url: str, parsed: Any) -> str | None:
+        """Why this provider cannot take the URL, or None when it can."""
+        reason: str | None = None
+        error: str | None = None
+        manifest = self.manifests[provider_id]
+        if not _matches_manifest(manifest, url, parsed=parsed):
+            # Routine for the wildcard providers offered to every URL.
+            logger.debug("[PROVIDER_SKIPPED] %s: manifest_mismatch", provider_id)
+            return "manifest_mismatch"
+        if not self.health[provider_id].get("enabled", True):
+            reason = "disabled"
+        elif self.is_quarantined(provider_id):
+            reason, error = "quarantined", self.health[provider_id].get("last_error")
+        elif manifest.get("hooks", {}).get("match"):
+            try:
+                if not self._call(provider_id, "match", {"url": url}):
+                    reason = "match_declined"
+            except EngineError as exc:
+                reason, error = "match_failed", str(exc)[:500]
+        if reason is not None:
+            from .telemetry import telemetry_bus
+            telemetry_bus.record(
+                level="WARN" if reason in {"quarantined", "match_failed"} else "INFO",
+                subsystem="engine:plugins",
+                message="[PROVIDER_SKIPPED] Provider disqualified for URL",
+                context={"provider_id": provider_id, "host": parsed.hostname or "",
+                         "reason": reason, "last_error": error},
+            )
+        return reason
+
+    def _quarantine_error(self, provider_id: str) -> ProviderQuarantined:
+        since = float(self.health[provider_id].get("updated_at") or time.time())
+        remaining = max(1.0, since + QUARANTINE_PROBATION_SECONDS - time.time())
+        return ProviderQuarantined(
+            provider_id, self.manifests[provider_id].get("display_name") or provider_id, remaining)
 
     def detect_provider(self, url: str) -> str | None:
         try:
             return self.provider_for(url)
+        except ProviderQuarantined as exc:
+            return exc.provider_id
         except Exception:
             return None
 
@@ -1177,6 +1212,8 @@ class PluginRegistry:
                 if redirect_target and redirect_target not in visited:
                     try:
                         target_provider = self.provider_for(redirect_target)
+                    except ProviderQuarantined:
+                        raise
                     except EngineError:
                         target_provider = "generic"
                     if target_provider != "generic":

@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 from engine import archive_headers as ah
-from engine import archive_preview, route_http
+from engine import archive_preview, remote_extract, route_http
 from engine.archive_backend import find_archive_worker
 from engine.models import DownloadTask
 from engine.service import EngineService
@@ -176,6 +176,20 @@ class PreviewTests(unittest.TestCase):
         self.service.get_browser_login_cookies = lambda _url: ({"sid": "private"}, None)
         self.assertEqual(self.ask("moved/a.zip")["files"], 1)
         self.assertEqual([(n, "Cookie" in h) for n, h in Handler.seen], [("moved/a.zip", True), ("a.zip", False)])
+
+    def test_single_files_come_over_the_downloads_own_route(self):
+        self.service.store.save(DownloadTask("http://a.test/a.zip", str(self.root), id="t", display_name="a.zip", state="paused"))
+        used = []
+        real = remote_extract.extract_selected_remote_zip
+        remote_extract.extract_selected_remote_zip = lambda *a: used.append((route_http._task_route.get(), a[2])) or {"extracted": 1}
+        try:
+            for known in ({"task_id": "t"}, {}):
+                self.service.dispatch("archive_extract_remote_zip",
+                                      {"url": "http://a.test/a.zip", "target_dir": str(self.root), "selected_paths": ["x"], **known})
+        finally:
+            remote_extract.extract_selected_remote_zip = real
+        # Without a download the connection in use applies, as before.
+        self.assertEqual((used, route_http._task_route.get()), ([((None,), ["x"]), (None, ["x"])], None))
 
     def test_downloads_read_the_disk_when_finished_and_use_their_own_route(self):
         with zipfile.ZipFile(self.root / "a.zip", "w") as archive:

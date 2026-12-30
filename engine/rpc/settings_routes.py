@@ -95,6 +95,7 @@ METHODS: tuple[str, ...] = (
     "route_switch_allowed",
     "route_import_wireguard",
     "vpn_detect_adapters",
+    "vpn_apps_state",
     "route_list_active_pool",
 )
 
@@ -369,7 +370,7 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
             from ..vpn_providers import expressvpn
             started, evpn_status = expressvpn.connect_saved_with_status(profile_id)
             if started:
-                self._express_region = started
+                self._remember_express_region(started)
             else:
                 already_connected = True
         elif profile_id == prev_route_id:
@@ -406,8 +407,8 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         }
     if method == "vpn_disconnect":
         prev_id = str(self.store.get_setting("active_route_profile", "direct") or "direct")
-        owned = getattr(self, "_express_region", None)
-        if owned and prev_id.startswith("sys-expressvpn-"):
+        owned = self._own_express_region() if prev_id.startswith("sys-expressvpn-") else None
+        if owned:
             from ..vpn_providers import expressvpn
             current = expressvpn.status()
             if current.get("error"):
@@ -415,12 +416,10 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
             if current.get("connected") and current.get("region") == owned:
                 if expressvpn.disconnect().get("connected"):
                     raise RuntimeError("ExpressVPN is still connected.")
-            self._express_region = None
+            self._remember_express_region(None)
         self.store.set_setting("active_route_profile", "direct")
         route_http.set_active_route("direct", None)
-        if prev_id != "direct":
-            self.tunnels.stop(prev_id)
-        self._retain_tunnels("direct")
+        self._retain_tunnels("direct")  # closes the tunnel unless a running download uses it
         return {"active_route_id": "direct", "connected": False, "previous_route_id": prev_id}
     if method == "vpn_status":
         active_id = str(self.store.get_setting("active_route_profile", "direct") or "direct")
@@ -458,7 +457,7 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
     if method == "expressvpn_disconnect":
         from ..vpn_providers import expressvpn
         result = expressvpn.disconnect()
-        self._express_region = None
+        self._remember_express_region(None)
         return result
     if method == "vpn_get_default":
         return {"default_route_id": self.store.get_setting("default_vpn_route", "") or ""}
@@ -544,6 +543,12 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         return {"allowed": self.routes.automatic_switch_allowed(params.get("error", ""), params.get("status_code"), params.get("category"))}
     if method == "route_import_wireguard":
         return self.routes.parse_wireguard_conf(params["conf_text"])
+    if method == "vpn_apps_state":
+        # For following VPN programs the user switches themselves.
+        from ..routes import detect_system_vpn_adapters
+        from ..vpn_providers import expressvpn
+        adapters = sorted(str(row.get("name") or "") for row in detect_system_vpn_adapters(force_refresh=True))
+        return {"adapters": adapters, "expressvpn": expressvpn.state()}
     if method == "vpn_detect_adapters":
         from ..routes import detect_system_vpn_adapters
         return {"adapters": detect_system_vpn_adapters(force_refresh=bool(params.get("force", False)))}

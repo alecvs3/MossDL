@@ -40,6 +40,21 @@ def translated(src, t, names):
     badges = src[src.rindex("<p>", 0, src.index('alt="Latest release"')):src.index("</div>")]
     badges = badges.replace('href="LICENSE"', 'href="../../LICENSE"').replace('"docs/brand/', '"../brand/')
     badges = re.sub(r'(<img src="../brand/demo-dark.gif"[^>]*alt=")[^"]*', lambda m: m[1]+escape(t["demo"]), badges)
+    # Match English README's visual blocks: 5 feature screenshots + theme-aware benchmark chart.
+    features_imgs = '''<p align="center">
+  <img src="../brand/feature-downloads.png" width="49%" alt="Downloads">
+  <img src="../brand/feature-explore.png" width="49%" alt="Explore">
+  <img src="../brand/feature-following.png" width="49%" alt="Following">
+  <img src="../brand/feature-connections.png" width="49%" alt="Connections">
+  <br>
+  <img src="../brand/feature-captchas.png" width="66%" alt="Captchas">
+</p>'''
+    bench_chart = f'''<a href="{WEB}/compare/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../brand/bench-1g-dark.webp">
+    <img src="../brand/bench-1g-light.webp" width="900" alt="{escape(t["benchTitle"])}">
+  </picture>
+</a>'''
     steps = "\n".join(f"{i}. **{title}** — {body}" for i, (title, body) in enumerate(t["steps"], 1))
     features = "\n".join(f"- **{title}** — {body}" for title, body in t["cards"])
     commands = src.split("```powershell", 1)[1].split("```", 1)[0]
@@ -78,9 +93,11 @@ def translated(src, t, names):
 
 {t["extra"]}
 
-{t["archives"]} [7-Zip](https://www.7-zip.org/)
+{t["archives"]}
 
 {t["desktop"]}
+
+{features_imgs}
 
 ## {t["install"]}
 
@@ -122,6 +139,8 @@ def translated(src, t, names):
 {t["questions"][2][1]}
 
 ## {t["bench"]}
+
+{bench_chart}
 
 **MossDL v0.2.0 — {t["benchTitle"]}**. {t["results"]}
 

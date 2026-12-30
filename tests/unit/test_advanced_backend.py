@@ -342,7 +342,7 @@ class AdvancedBackendTests(unittest.TestCase):
     def test_route_health_socket_precheck_fast_fail(self) -> None:
         class DummyStore:
             def list_route_profiles(self):
-                return [{
+                return [{"id": "direct", "kind": "direct"}, {
                     "id": "unreachable_vpn",
                     "kind": "socks5",
                     "endpoint": "socks5://127.0.0.1:59999",  # Port where nothing is listening

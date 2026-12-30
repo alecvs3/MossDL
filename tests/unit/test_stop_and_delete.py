@@ -94,7 +94,7 @@ class StopAndDeleteTests(unittest.TestCase):
         _, pkey, _ = self.service._task_multipart_info(t)
         self.service._package_autosolve_armed.add(pkey)
 
-        self.service.dispatch("delete_task", {"id": t.id, "delete_files": True})
+        self.service.dispatch("delete_task", {"id": t.id, "delete_files": True, "recycle": False})
 
         # Verify disk files and empty package folder are completely gone.
         self.assertFalse(final_file.exists())

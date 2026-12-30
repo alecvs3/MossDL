@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 from engine.reliability import verify_file
+from engine.service import EngineService
 
 PAYLOAD = b"example-repacks-volume-contents" * 64
 
@@ -53,6 +54,42 @@ class VerifyFileStateTests(unittest.TestCase):
         report = verify_file(str(self.path), expected_size=len(PAYLOAD),
                              expected_checksum="0" * 64, algorithm="sha256")
         self.assertEqual(report.state, "corrupt")
+
+
+class AskedForSumTests(unittest.TestCase):
+    """The button "Verify SHA-512" in the details of a download."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.service = EngineService(Path(folder.name))
+        self.addCleanup(self.service.close)
+        self.file = Path(folder.name) / "file.bin"
+        self.file.write_bytes(b"moss" * 1000)
+        self.task = self.service.dispatch("add_task", {"url": "https://files.example/file.bin"})["id"]
+
+    def ask(self, known: dict) -> tuple[dict, dict]:
+        task = self.service.store.get(self.task)
+        task.integrity = known
+        self.service.store.save(task)
+        report = self.service.dispatch("verify_download", {"path": str(self.file), "algorithm": "sha512", "task_id": self.task})
+        return report, self.service.store.get(self.task).integrity
+
+    def test_the_sum_is_worked_out_without_one_to_compare(self) -> None:
+        report, kept = self.ask({})
+        self.assertEqual(report["observed_checksum"], hashlib.sha512(self.file.read_bytes()).hexdigest())
+        self.assertEqual(report["state"], "unverifiable")
+        self.assertEqual(kept["observed_checksum"], report["observed_checksum"])
+
+    def test_the_known_size_still_counts(self) -> None:
+        self.assertEqual(self.ask({"state": "size_verified", "expected_size": 4000})[0]["state"], "size_verified")
+        self.assertEqual(self.ask({"state": "size_verified", "expected_size": 4001})[0]["state"], "corrupt")
+
+    def test_an_earlier_match_is_not_lost(self) -> None:
+        proven = {"state": "verified", "expected_size": 4000, "checksum_algorithm": "sha256", "observed_checksum": "ab"}
+        report, kept = self.ask(proven)
+        self.assertEqual(len(report["observed_checksum"]), 128)
+        self.assertEqual(kept, proven)
 
 
 class TaskAggregationTests(unittest.TestCase):

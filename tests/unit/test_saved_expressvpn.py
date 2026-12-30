@@ -18,6 +18,9 @@ def activate(service):
 class SavedExpressVpnTests(unittest.TestCase):
     def setUp(self):
         self.service = svc = MagicMock(spec=EngineService)
+        svc._managed_by_rust = False
+        svc._own_express_region = lambda: EngineService._own_express_region(svc)
+        svc._remember_express_region = lambda region: EngineService._remember_express_region(svc, region)
         svc.store = MagicMock()
         svc.store.get_setting.return_value = SMART
         svc.routes = MagicMock()
@@ -71,3 +74,23 @@ class SavedExpressVpnTests(unittest.TestCase):
         with patch.object(expressvpn, "connect_saved") as start:
             self.assertFalse(activate(service)["connected"])
             start.assert_not_called()
+
+
+class StateTests(unittest.TestCase):
+    def state(self, out, rc=0):
+        with patch.object(expressvpn, "find_cli", return_value="expressvpnctl"), patch.object(expressvpn, "_run", return_value=(rc, out, "")) as run:
+            answer = expressvpn.state()
+        run.assert_called_once()  # each call starts the CLI
+        return answer
+
+    def test_it_says_where_it_is_connected(self):
+        self.assertEqual(self.state("Connected to usa-new-york\n\nNetwork Lock: enabled"),
+                         {"installed": True, "logged_in": True, "connected": True, "region": "usa-new-york"})
+
+    def test_off_and_not_answering(self):
+        self.assertFalse(self.state("Disconnected\n\nLocation: Smart (canada-vancouver)\nSplit Tunnel: enabled")["connected"])
+        self.assertEqual(self.state("service is not running", rc=1)["error"], "service is not running")
+
+    def test_not_installed(self):
+        with patch.object(expressvpn, "find_cli", return_value=None):
+            self.assertFalse(expressvpn.state()["installed"])

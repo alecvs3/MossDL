@@ -7,6 +7,8 @@ __pycache__/
 *.pyc
 src-tauri/target/
 src-tauri/crates/*/target/
+rust_migration/spikes/*/target/
+rust_migration/mossdl-ui/target/
 failed_httptoolkit/
 src-tauri/resources/transfer-engine/transfer-engine*
 src-tauri/resources/transfer-engine/_internal/

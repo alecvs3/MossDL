@@ -2,24 +2,26 @@
 
 use crate::cnl::server::{CnlBatch, CnlServer, DEFAULT_CNL_HOST, DEFAULT_CNL_PORT};
 use crate::control_plane::aria2_server::{Aria2Config, Aria2Server, DEFAULT_ARIA2_HOST, DEFAULT_ARIA2_PORT};
-use crate::control_plane::browser_status::{
-    adblock_status_from_dir, camoufox_status_native, clearcote_status_native,
-};
+use crate::control_plane::browser_status::adblock_status_from_dir;
 #[cfg(test)]
 use crate::control_plane::browser_status::{
     camoufox_status_from_dir, clearcote_status_from_dir, file_fingerprint,
 };
+use crate::control_plane::curl_parse;
 use crate::control_plane::dev_log::DevLogSink;
 use crate::control_plane::disk_ledger::DiskLedger;
 use crate::control_plane::events::{ControlPlaneEventHub, EventEmitter};
 use crate::control_plane::livewire::{is_livewire_enabled, LiveWireHub};
 use crate::control_plane::lock::EngineInstanceLock;
 use crate::control_plane::missing;
+use crate::control_plane::selection_stats;
 use crate::control_plane::settings_export;
 use crate::control_plane::snapshot;
 use crate::control_plane::store::{RustTaskStore, SchemaStatus};
+use crate::control_plane::task_sort;
 use crate::control_plane::tutorial_demo::{self, TutorialDemoServer};
 use crate::control_plane::win_fs;
+use crate::orchestrator::engine_runs::Control;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -34,7 +36,7 @@ pub struct RustControlPlane {
     data_dir: PathBuf,
     _instance_lock: Option<EngineInstanceLock>,
     store: RwLock<Option<Arc<RustTaskStore>>>,
-    pub(super) direct: super::direct_transfer::RustDirectTransferHost,
+    pub(crate) direct: super::direct_transfer::RustDirectTransferHost,
     cnl: CnlServer,
     aria2: Aria2Server,
     tutorial_demo: TutorialDemoServer,
@@ -42,6 +44,18 @@ pub struct RustControlPlane {
     dev_log: Arc<DevLogSink>,
     livewire: Option<Arc<LiveWireHub>>,
     disk_ledger: Arc<DiskLedger>,
+    pub(crate) secrets: Arc<super::keychain::Keychain>,
+    pub(crate) tunnels: Arc<super::tunnels::Tunnels>,
+    pub(super) route_checks: super::route_health::Checks,
+    pub(super) vpn: super::vpn::VpnApps,
+    pub(super) installs: super::installs::Installs,
+    pub(super) public_proxies: super::public_proxies::List,
+    pub(super) clipboard: super::clipboard_watch::ClipboardWatcher,
+    archive_worker: std::sync::OnceLock<PathBuf>,
+    orchestrator: RwLock<Option<Arc<crate::orchestrator::pump::RustOrchestrator>>>,
+    /// For a store that is attached later.
+    rust_starts_all: std::sync::atomic::AtomicBool,
+    pub(super) explore: std::sync::OnceLock<Arc<mossdl_explore::ExploreRuntime>>,
     /// Why the data cannot be used at all, in words for the person using MossDL.
     startup_problem: Option<String>,
 }
@@ -139,11 +153,23 @@ impl RustControlPlane {
             })),
             None,
         );
+        let store = store.map(Arc::new);
+        let secrets = Arc::new(super::keychain::Keychain::system());
+        let tunnels = super::tunnels::Tunnels::new(Arc::clone(&secrets), Arc::clone(&dev_log));
+        let _ = direct.tunnels.set(Arc::clone(&tunnels));
+        let _ = direct.secrets.set(Arc::clone(&secrets));
+        if let Some(store) = &store {
+            let _ = tunnels.store.set(Arc::clone(store));
+        }
+        let clipboard = super::clipboard_watch::ClipboardWatcher::default();
+        if let Some(store) = &store {
+            clipboard.restore(store);
+        }
         Self {
             data_dir,
             _instance_lock: instance_lock,
             startup_problem,
-            store: RwLock::new(store.map(Arc::new)),
+            store: RwLock::new(store),
             direct,
             cnl,
             aria2,
@@ -152,11 +178,104 @@ impl RustControlPlane {
             dev_log,
             livewire,
             disk_ledger: Arc::new(DiskLedger::with_default_margin()),
+            secrets,
+            tunnels,
+            route_checks: Default::default(),
+            installs: Default::default(),
+            vpn: super::vpn::VpnApps::new(super::vpn::program::Programs::system()),
+            public_proxies: Default::default(),
+            clipboard,
+            archive_worker: std::sync::OnceLock::new(),
+            orchestrator: RwLock::new(None),
+            rust_starts_all: Default::default(),
+            explore: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Rust starts every download, also those an engine added. Call it before `set_engine_caller`, which starts the queue.
+    pub fn let_rust_start_all(&self) {
+        self.rust_starts_all.store(true, std::sync::atomic::Ordering::Release);
+        if let Ok(Some(store)) = self.store() {
+            store.let_rust_start_all();
         }
     }
 
     pub fn set_transfer_core(&self, path: PathBuf) {
+        let _ = self.tunnels.path.set(path.clone());
         self.direct.path.set(path).expect("transfer-core configured twice");
+    }
+
+    /// Configure the native `archive-worker` binary path for zero-Python archive extraction (Step 6A).
+    pub fn set_archive_worker(&self, path: PathBuf) {
+        let _ = self.archive_worker.set(path);
+        if let Ok(Some(store)) = self.store() {
+            let (level, message) = match crate::archive::ArchiveSupervisor::reconcile_boot_sentinels(&store) {
+                Ok((0, 0)) => return,
+                Ok((done, failed)) => ("WARN", format!("Interrupted native extractions: {done} were complete, {failed} failed")),
+                Err(err) => ("ERROR", format!("[ARCHIVE_RECONCILE_FAILED] Interrupted extractions could not be settled: {err}")),
+            };
+            self.dev_log.record(level, "control_plane", "cp:recovery", &message, None, None, None, None, None);
+        }
+    }
+
+    pub fn archive_worker_path(&self) -> Option<PathBuf> {
+        self.archive_worker.get().cloned()
+    }
+
+    /// Where the installer put the site plugins.
+    pub fn set_plugins_dir(&self, dir: PathBuf) {
+        super::plugin_intake::set_plugins_dir(dir);
+    }
+
+    /// How native downloads reach the Python engine: to unpack an archive, or to take over a page Rust could not solve.
+    pub fn set_engine_caller(&self, call: super::direct_transfer::EngineCall) {
+        if let Ok(guard) = self.orchestrator.read() {
+            if let Some(ref orch) = *guard {
+                orch.set_engine_caller(Arc::clone(&call));
+            }
+        }
+        if self.direct.engine.set(call).is_err() {
+            eprintln!("[ControlPlane] engine caller configured twice; keeping the first");
+        }
+        if let Ok(Some(store)) = self.store() {
+            self.direct.resume_unpacking(&store);
+            self.direct.resume_engine_archives(&store);
+        }
+        self.wake_scheduler();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn engine_caller_for_test(&self) -> Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync> {
+        self.direct.engine.get().cloned().expect("no engine caller")
+    }
+
+    /// The native path by itself, as with `general.orchestratorMode = legacy`.
+    #[cfg(test)]
+    pub(super) fn without_scheduler(self) -> Self {
+        self.store().unwrap().unwrap().update_settings(&json!({ "general": { "orchestratorMode": "legacy" } })).unwrap();
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_link_finder(&self, finder: super::direct_transfer::link::Finder) {
+        assert!(self.direct.finder.set(finder).is_ok());
+    }
+
+    #[cfg(test)]
+    pub fn set_vpn_up_for_test(&self, up: Arc<dyn Fn(&str) -> bool + Send + Sync>) {
+        let probe = super::direct_transfer::VpnProbe {
+            up: Arc::clone(&up),
+            ready: Arc::new(move |id| {
+                if up(id) {
+                    Ok(None)
+                } else {
+                    Err("test VPN probe disconnected".into())
+                }
+            }),
+            tunnels: Some(Arc::clone(&self.tunnels)),
+            secrets: Some(Arc::clone(&self.secrets)),
+        };
+        assert!(self.direct.vpn.set(probe).is_ok(), "vpn probe already initialized");
     }
 
     pub fn data_dir(&self) -> &Path { &self.data_dir }
@@ -166,15 +285,108 @@ impl RustControlPlane {
     pub fn livewire(&self) -> Option<Arc<LiveWireHub>> { self.livewire.as_ref().map(Arc::clone) }
     pub fn disk_ledger(&self) -> &DiskLedger { &self.disk_ledger }
     pub fn is_store_ready(&self) -> bool { self.store.read().map(|g| g.is_some()).unwrap_or(false) }
+    pub fn orchestrator_mode(&self) -> crate::orchestrator::OrchestratorMode {
+        self.store().ok().flatten().map(|store| store.scheduler_mode()).unwrap_or_default()
+    }
+    /// What an engine that starts now is told. It holds until `engine_stopped`.
+    pub fn scheduler_owner_env(&self) -> &'static str {
+        let mode = self.orchestrator_mode();
+        if let Ok(Some(store)) = self.store() {
+            store.hold_scheduler_mode(Some(mode));
+        }
+        mode.scheduler_owner_env()
+    }
+
+    /// Lazily initialize and return the native `RustOrchestrator` when `orchestratorMode`
+    /// enables the Rust pump (`rust_direct` or `rust_authoritative`) and both the store
+    /// and `transfer-core` binary path are configured.
+    pub fn ensure_orchestrator(&self) -> Result<Option<Arc<crate::orchestrator::pump::RustOrchestrator>>, String> {
+        if !self.orchestrator_mode().rust_pump_enabled() {
+            return Ok(None);
+        }
+        if let Ok(guard) = self.orchestrator.read() {
+            if let Some(ref orch) = *guard {
+                return Ok(Some(Arc::clone(orch)));
+            }
+        }
+        let Some(store) = self.store()? else {
+            return Ok(None);
+        };
+        let Some(core_path) = self.direct.path.get().cloned() else {
+            return Ok(None);
+        };
+        let mut guard = self
+            .orchestrator
+            .write()
+            .map_err(|_| "orchestrator lock poisoned".to_string())?;
+        if let Some(ref orch) = *guard {
+            return Ok(Some(Arc::clone(orch)));
+        }
+        let vpn = self.direct.vpn_probe();
+        let orch = crate::orchestrator::pump::RustOrchestrator::start(
+            store,
+            Arc::clone(&self.events),
+            Arc::clone(&self.disk_ledger),
+            Some(Arc::clone(&self.dev_log)),
+            core_path,
+            self.archive_worker.get().cloned(),
+            self.direct.engine.get().cloned(),
+            vpn,
+        )?;
+        *guard = Some(Arc::clone(&orch));
+        Ok(Some(orch))
+    }
+
+    /// Downloads that wait in the queue, also from before the start, begin without the user doing something first.
+    /// Does nothing while the Python engine owns the queue.
+    pub fn wake_scheduler(&self) {
+        match self.ensure_orchestrator() {
+            Ok(Some(orch)) => {
+                orch.wake();
+                let resumed = self.store().and_then(|store| store.map_or(Ok(None), |store| self.archive_jobs(&store)))
+                    .and_then(|jobs| jobs.map_or(Ok(()), |jobs| jobs.resume()));
+                if let Err(err) = resumed {
+                    self.dev_log.record("ERROR", "control_plane", "cp:startup", &format!("Extractions from before the start wait: {err}"), None, None, None, None, None);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let message = format!("The scheduler did not start, so queued downloads wait: {err}");
+                self.dev_log.record("ERROR", "control_plane", "cp:startup", &message, None, None, None, None, None);
+            }
+        }
+    }
+
+    pub fn orchestrator_snapshot(&self) -> Option<crate::orchestrator::pump::OrchestratorSnapshot> {
+        self.orchestrator
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|o| o.snapshot()))
+    }
+
+    pub fn shutdown_orchestrator(&self) {
+        if let Ok(mut guard) = self.orchestrator.write() {
+            if let Some(orch) = guard.take() {
+                orch.shutdown();
+            }
+        }
+    }
     pub fn owns_instance_lock(&self) -> bool { self._instance_lock.is_some() }
     pub fn needs_eager_python(&self) -> bool { !self.is_store_ready() && self.startup_problem.is_none() }
-    /// The clipboard watcher runs in the engine, so the engine has to stay awake for it.
-    pub fn watches_clipboard(&self) -> bool {
-        cfg!(windows)
-            && matches!(self.store(), Ok(Some(store)) if store.flag("clipboard_watcher_enabled").unwrap_or(false))
-    }
-    pub(super) fn store(&self) -> Result<Option<Arc<RustTaskStore>>, String> {
+    pub(crate) fn store(&self) -> Result<Option<Arc<RustTaskStore>>, String> {
         Ok(self.store.read().map_err(|_| "store poisoned")?.clone())
+    }
+
+    /// Writes the Linux start-up entry of `program` when the switch is on but older versions never made one.
+    #[cfg(target_os = "linux")]
+    pub fn write_missing_autostart(&self, program: &std::path::Path) {
+        let Ok(Some(store)) = self.store() else { return };
+        let (level, message) = match super::autostart::write_missing_entry(&store, &format!("\"{}\"", program.display())) {
+            Ok(false) => return,
+            Ok(true) => ("INFO", "Wrote the missing start-up entry".to_string()),
+            Err(error) => ("WARN", format!("Start-up entry not written: {error}")),
+        };
+        self.dev_log().record(level, "control_plane", "cp:autostart", &message, None, None, None, None, None);
     }
 
     /// What a restart of the running engine would interrupt. When that cannot be read, the answer says so.
@@ -191,13 +403,20 @@ impl RustControlPlane {
 
     /// The engine process is gone. Pause what it was running; with `no_successor`, also fail its extractions.
     pub fn engine_stopped(&self, no_successor: bool) {
+        let orch = self.orchestrator.read().ok().and_then(|slot| slot.clone());
+        let had = orch.map(|orch| orch.engine_gone()).unwrap_or_default();
+        // What waits in the queue is the orchestrator's then, except what it had handed over.
+        let rust_queue = self.orchestrator_mode() == crate::orchestrator::OrchestratorMode::RustAuthoritative;
         let result = self.store().and_then(|store| match store {
             Some(store) => Ok((
-                store.pause_engine_tasks()?,
+                store.pause_engine_tasks(rust_queue.then_some(&had))?,
                 if no_successor { store.fail_engine_archive_jobs()? } else { 0 },
             )),
             None => Ok((0, 0)),
         });
+        if let Ok(Some(store)) = self.store() {
+            store.hold_scheduler_mode(None);
+        }
         let (level, message) = match result {
             Ok((0, 0)) => return,
             Ok((tasks, jobs)) => ("WARN", format!("Engine stopped: paused {tasks} download(s), failed {jobs} extraction(s)")),
@@ -208,6 +427,10 @@ impl RustControlPlane {
 
     /// "Clear completed when closing" for the native side, which is all there is while the engine sleeps.
     pub fn clear_on_exit(&self) {
+        if let Some(explore) = self.explore.get() {
+            explore.page_windows.close_all();
+        }
+        self.shutdown_orchestrator();
         let cleared = self.store().and_then(|store| match store {
             Some(store) if store.get_settings()?["general"]["clearOnExit"] == true => store.clear_completed_tasks(),
             _ => Ok(Vec::new()),
@@ -226,9 +449,18 @@ impl RustControlPlane {
         if matches!(RustTaskStore::check_schema_status(&db_path), Ok(SchemaStatus::Ready { .. })) {
             if let Ok(st) = RustTaskStore::open(&db_path) {
                 st.attach_dev_log(Arc::clone(&self.dev_log));
+                if let Err(err) = st.move_scheduler_default() {
+                    self.dev_log.record("WARN", "control_plane", "cp:startup", &format!("The stored scheduler mode was not checked: {err}"), None, None, None, None, None);
+                }
+                if self.rust_starts_all.load(std::sync::atomic::Ordering::Acquire) {
+                    st.let_rust_start_all();
+                }
                 let enable_cnl = cnl_enabled_in_store(&st);
+                let st = Arc::new(st);
+                self.clipboard.restore(&st);
+                let _ = self.tunnels.store.set(Arc::clone(&st));
                 if let Ok(mut guard) = self.store.write() {
-                    *guard = Some(Arc::new(st));
+                    *guard = Some(st);
                 }
                 if enable_cnl {
                     let _ = self.cnl.start();
@@ -238,6 +470,7 @@ impl RustControlPlane {
                     "Attached RustTaskStore after Python DB bootstrap/migration",
                     None, None, None, None, None,
                 );
+                self.wake_scheduler();
                 return true;
             }
         }
@@ -305,8 +538,69 @@ impl RustControlPlane {
             }
             _ => {}
         }
-        if self.direct.path.get().is_some() && matches!(method,
-            "download_task" | "resume_task" | "pause_task" | "retry_task" | "cancel_task" | "delete_task") {
+        if self.direct.path.get().is_some()
+            && matches!(method, "pause_engine" | "engine_pause" | "resume_engine" | "engine_resume")
+        {
+            if let Ok(Some(orch)) = self.ensure_orchestrator() {
+                let paused = matches!(method, "pause_engine" | "engine_pause");
+                orch.set_engine_paused(paused)?;
+                return Ok(RouteDecision::Handled(json!({ "engine_paused": paused })));
+            }
+        }
+        if matches!(method, "cancel_archive_job" | "archive_cancel") {
+            let job_id = params["job_id"].as_str().unwrap_or_default();
+            let orch = self.orchestrator.read().ok().and_then(|slot| slot.clone());
+            if orch.is_some_and(|orch| orch.cancel_unpacking(job_id)) {
+                let jobs = self.store()?.map(|store| store.list_archive_jobs(None)).transpose()?.unwrap_or_default();
+                return Ok(RouteDecision::Handled(jobs.into_iter().find(|job| job["id"] == job_id).unwrap_or(Value::Null)));
+            }
+        }
+        if params["_rust_handed_off"] == true {
+            // From the orchestrator to the engine; answering here would give the download back to itself.
+            return Ok(RouteDecision::ForwardToPython { reason: "handed_over" });
+        }
+        if self.direct.path.get().is_some()
+            && matches!(
+                method,
+                "download_task" | "resume_task" | "pause_task" | "retry_task" | "cancel_task" | "delete_task"
+            )
+        {
+            if let Ok(Some(orch)) = self.ensure_orchestrator() {
+                let guard = self.store.read().map_err(|_| "store poisoned")?;
+                if let Some(store) = guard.as_ref() {
+                    if method == "delete_task" {
+                        for id in params["id"]
+                            .as_str()
+                            .into_iter()
+                            .chain(params["ids"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                        {
+                            orch.stop_for_delete(id);
+                        }
+                    } else if let Some(id) = params["id"].as_str() {
+                        if let Some(task) = store.get_task(id)? {
+                            let authoritative =
+                                self.orchestrator_mode() == crate::orchestrator::OrchestratorMode::RustAuthoritative;
+                            if authoritative || task["backend"] == "rust-direct" {
+                                let exp_rev = params["expected_revision"]
+                                    .as_i64()
+                                    .or_else(|| params["revision"].as_i64());
+                                let outcome = match method {
+                                    "pause_task" => orch.pause_task(id, params["reason"].as_str(), python_running)?,
+                                    "cancel_task" => orch.cancel_task(id, python_running)?,
+                                    _ if task["state"] == "completed" && method != "retry_task" => {
+                                        return Err("completed downloads cannot be resumed; download them again".into());
+                                    }
+                                    _ => orch.enqueue(id, exp_rev, python_running)?,
+                                };
+                                if outcome == Control::Engine {
+                                    return Ok(RouteDecision::ForwardToPython { reason: "engine_runs_it" });
+                                }
+                                return Ok(RouteDecision::Handled(store.get_task(id)?.ok_or("task disappeared")?));
+                            }
+                        }
+                    }
+                }
+            }
             let guard = self.store.read().map_err(|_| "store poisoned")?;
             if let Some(store) = guard.as_ref() {
                 if let Some(decision) = self.direct.control(store, &self.events, &self.disk_ledger, method, params)? {
@@ -320,9 +614,9 @@ impl RustControlPlane {
             if method == "add_task" && add_task_requires_python(params) {
                 return Ok(RouteDecision::ForwardToPython { reason: "requires_password_or_origin_context" });
             }
-            let guard = self.store.read().map_err(|_| "store poisoned")?;
-            if let Some(store) = guard.as_ref() {
-                let decision = self.direct.intake(store, method, params)?;
+            // A link can take a while to look at; the store is not held for that long.
+            if let Some(store) = self.store()?.as_ref() {
+                let decision = if method == "intake_analyze" { self.analyze_link(store, params)? } else { self.direct.intake(store, method, params)? };
                 if python_running {
                     if let RouteDecision::ForwardToPython { reason } = &decision {
                         self.dev_log.record(
@@ -347,6 +641,98 @@ impl RustControlPlane {
                 }
             }
         }
+        // Pure-Rust UX Gems RPCs: always served natively without waking or forwarding to Python.
+        match method {
+            "curl_parse" => {
+                let cmd = params.get("command").and_then(Value::as_str).unwrap_or("");
+                let parsed = curl_parse::parse_curl(cmd)?;
+                return Ok(RouteDecision::Handled(
+                    serde_json::to_value(parsed).map_err(|e| format!("curl_parse serialize error: {e}"))?,
+                ));
+            }
+            "telemetry_gate_status" => {
+                return Ok(RouteDecision::Handled(json!({
+                    "ui_visible": self.events.is_ui_visible(),
+                    "suppressed_emissions": self.events.suppressed_emissions(),
+                })));
+            }
+            "tasks_aggregate_summary" => {
+                let tasks = if let Some(inline) = params.get("tasks").and_then(Value::as_array) {
+                    inline.clone()
+                } else {
+                    let ids: std::collections::HashSet<&str> = params
+                        .get("task_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    let all = self.store()?.map(|st| st.list_tasks()).transpose()?.unwrap_or_default();
+                    if ids.is_empty() {
+                        Vec::new()
+                    } else {
+                        all.into_iter()
+                            .filter(|t| t.get("id").and_then(Value::as_str).is_some_and(|id| ids.contains(id)))
+                            .collect()
+                    }
+                };
+                let agg = selection_stats::aggregate_tasks(&tasks);
+                return Ok(RouteDecision::Handled(
+                    serde_json::to_value(agg).map_err(|e| format!("aggregate serialize error: {e}"))?,
+                ));
+            }
+            "tasks_sort_plan" => {
+                let key: task_sort::SortKey = params
+                    .get("sort_key")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or(task_sort::SortKey::Speed);
+                let dir: task_sort::SortDir = params
+                    .get("sort_dir")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or(task_sort::SortDir::Desc);
+                let pinned: Option<Vec<String>> = params
+                    .get("pinned_order")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect());
+                let tasks = if let Some(inline) = params.get("tasks").and_then(Value::as_array) {
+                    inline.clone()
+                } else {
+                    self.store()?.map(|st| st.list_tasks()).transpose()?.unwrap_or_default()
+                };
+                let plan = task_sort::compute_dual_order(&tasks, key, dir, pinned.as_deref());
+                return Ok(RouteDecision::Handled(
+                    serde_json::to_value(plan).map_err(|e| format!("sort_plan serialize error: {e}"))?,
+                ));
+            }
+            _ => {}
+        }
+
+        if matches!(method, "move_task" | "cancel_move") {
+            let id = params["id"].as_str().ok_or("task id is required")?;
+            let orch = self.ensure_orchestrator()?.ok_or("moving downloads needs the Rust scheduler, which is turned off")?;
+            return Ok(RouteDecision::Handled(if method == "move_task" {
+                orch.move_task(id, params["destination"].as_str().ok_or("a folder is required")?, python_running)?
+            } else {
+                json!({ "canceled": orch.cancel_move(id) })
+            }));
+        }
+        if let ("set_task_options", Some(options)) = (method, params.as_object()) {
+            // The engine may not touch a download that Rust holds, awake or not.
+            let changed = self.store()?.map(|store| super::rename_file::change_own(&store, options)).transpose()?;
+            if let Some(task) = changed.flatten() {
+                return Ok(RouteDecision::Handled(task));
+            }
+        }
+        if let Some(decision) = self.try_handle_archive(method, params, python_running)? {
+            return Ok(decision);
+        }
+        if let Some(decision) = self.try_handle_local(method, params, python_running)? {
+            return Ok(decision);
+        }
+        if let Some(decision) = self.try_handle_installs(method, params, python_running)? {
+            return Ok(decision);
+        }
+        if let Some(decision) = self.try_handle_explore(method, params)? {
+            return Ok(decision);
+        }
         if python_running {
             if matches!(method, "update_settings" | "ui_settings_update") {
                 self.sync_cnl_from_patch(params.get("settings").unwrap_or(params));
@@ -356,26 +742,8 @@ impl RustControlPlane {
         if let Some(log_res) = self.try_handle_logs(method, params) {
             return Ok(RouteDecision::Handled(log_res));
         }
-        if method == "stealth_sandbox_status" {
-            return Ok(RouteDecision::Handled(json!({
-                "active": false,
-                "sandbox_dir": Value::Null,
-            })));
-        }
         if method == "adblock_status" {
             return Ok(RouteDecision::Handled(adblock_status_from_dir(&self.data_dir)));
-        }
-        if method == "clearcote_status" {
-            if params.get("sandbox_dir").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
-                return Ok(RouteDecision::ForwardToPython { reason: "sandbox_attach_requires_python" });
-            }
-            return Ok(RouteDecision::Handled(clearcote_status_native()));
-        }
-        if method == "camoufox_status" {
-            if params.get("sandbox_dir").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
-                return Ok(RouteDecision::ForwardToPython { reason: "sandbox_attach_requires_python" });
-            }
-            return Ok(RouteDecision::Handled(camoufox_status_native()));
         }
         let guard = self.store.read().map_err(|_| "store rwlock poisoned".to_string())?;
         let Some(store) = guard.as_ref() else {
@@ -389,7 +757,30 @@ impl RustControlPlane {
         };
 
         match method {
-            "ui_snapshot" => Ok(RouteDecision::Handled(snapshot::build_ui_snapshot(store, params, self.cnl.status(), true)?)),
+            "ui_snapshot" => {
+                let orch_snap = self.orchestrator_snapshot();
+                Ok(RouteDecision::Handled(snapshot::build_ui_snapshot_with_orchestrator(
+                    store,
+                    params,
+                    self.cnl.status(),
+                    true,
+                    orch_snap.as_ref(),
+                )?))
+            }
+            "engine_pause" | "pause_engine" => {
+                if let Ok(Some(orch)) = self.ensure_orchestrator() {
+                    orch.set_engine_paused(true)?;
+                    return Ok(RouteDecision::Handled(json!({ "engine_paused": true })));
+                }
+                Ok(RouteDecision::ForwardToPython { reason: "requires_python_engine" })
+            }
+            "engine_resume" | "resume_engine" => {
+                if let Ok(Some(orch)) = self.ensure_orchestrator() {
+                    orch.set_engine_paused(false)?;
+                    return Ok(RouteDecision::Handled(json!({ "engine_paused": false })));
+                }
+                Ok(RouteDecision::ForwardToPython { reason: "requires_python_engine" })
+            }
             "api_info" => Ok(RouteDecision::Handled(native_api_info())),
             "list_events" => {
                 let after_id = params.get("after_id").and_then(Value::as_i64).unwrap_or(0);
@@ -408,16 +799,18 @@ impl RustControlPlane {
                 }
                 Err("event id is required".into())
             }
+            "adblock_update" => self.update_filter_lists(store),
             "get_settings" | "ui_settings_get" => Ok(RouteDecision::Handled(store.get_settings()?)),
             "update_settings" | "ui_settings_update" => {
                 let patch = params.get("settings").unwrap_or(params);
-                if patch_changes_route(patch) {
-                    // Only the engine can validate and activate a route. Storing the setting
-                    // here would show a proxy as on while downloads still went out directly.
-                    return Ok(RouteDecision::ForwardToPython { reason: "route_change_requires_python" });
-                }
+                let settled = patch_changes_route(patch).then(|| super::vpn::settle_settings(store, patch)).transpose()?;
+                let patch = settled.as_ref().unwrap_or(patch);
                 let updated = store.update_settings(patch)?;
                 self.sync_cnl_from_patch(patch);
+                if super::installs::adblock_changed(patch) {
+                    self.refresh_filter_lists(store)?;
+                }
+                self.wake_scheduler();
                 Ok(RouteDecision::Handled(updated))
             }
             "settings_export" => {
@@ -444,11 +837,10 @@ impl RustControlPlane {
                 let diffs = settings_export::compute_settings_diff(&current, &accepted);
                 let (merged_patch, applied_count) =
                     settings_export::build_selected_patch(&diffs, params.get("selected"));
-                if patch_changes_route(&merged_patch) {
-                    return Ok(RouteDecision::ForwardToPython { reason: "route_change_requires_python" });
-                }
+                let merged_patch = if patch_changes_route(&merged_patch) { super::vpn::settle_settings(store, &merged_patch)? } else { merged_patch };
                 let mut updated = store.update_settings(&merged_patch)?;
                 self.sync_cnl_from_patch(&merged_patch);
+                self.wake_scheduler();
                 if let Some(obj) = updated.as_object_mut() {
                     obj.insert("applied_count".into(), json!(applied_count));
                 }
@@ -589,6 +981,26 @@ impl RustControlPlane {
                 Ok(RouteDecision::Handled(json!({ "cleared": true })))
             }
             _ => {
+                if let Some(res) = super::wave3_rpc::try_handle(store, method, params)? {
+                    return Ok(RouteDecision::Handled(res));
+                }
+                if let Some(res) = super::wave4_rpc::try_handle(store, method, params)? {
+                    if matches!(
+                        method,
+                        "save_queue"
+                            | "delete_queue"
+                            | "pause_queue"
+                            | "resume_queue"
+                            | "save_bandwidth_profile"
+                            | "delete_bandwidth_profile"
+                            | "set_bandwidth_rate"
+                    ) {
+                        if let Ok(Some(orch)) = self.ensure_orchestrator() {
+                            orch.wake();
+                        }
+                    }
+                    return Ok(RouteDecision::Handled(res));
+                }
                 eprintln!("[ControlPlane] method='{method}' -> ForwardToPython (reason=requires_python_engine)");
                 self.dev_log.record(
                     "INFO", "control_plane", "cp:route",
@@ -793,9 +1205,11 @@ impl RustControlPlane {
         };
 
         let mut snapshots: std::collections::HashMap<String, (Value, Vec<(PathBuf, bool)>)> = std::collections::HashMap::new();
-        if delete_files {
-            for id in &ids {
-                if let Ok(Some(task)) = store.get_task(id) {
+        // What an unfinished download leaves behind goes with it, as on the Python side.
+        let keep_partials = params["keep_partial_files"] == true;
+        for id in &ids {
+            if let Ok(Some(task)) = store.get_task(id) {
+                if delete_files || (!keep_partials && task["state"] != "completed") {
                     snapshots.insert(id.clone(), (task, store.task_files(id)?));
                 }
             }
@@ -806,14 +1220,19 @@ impl RustControlPlane {
             Ok((deleted_ids, skipped)) => {
                 let mut deleted_files_count = 0usize;
                 let mut file_delete_error: Option<String> = None;
-                if delete_files && !deleted_ids.is_empty() {
+                if !snapshots.is_empty() && !deleted_ids.is_empty() {
                     let mut paths_to_remove: Vec<PathBuf> = Vec::new();
                     for id in &deleted_ids {
                         if let Some((task, records)) = snapshots.get(id) {
                             collect_task_disk_paths(task, records, download_root.as_deref(), &mut paths_to_remove);
                         }
                     }
-                    match win_fs::recycle_or_delete_paths(&paths_to_remove, to_recycle_bin) {
+                    let (partials, finished): (Vec<PathBuf>, Vec<PathBuf>) = paths_to_remove.iter().cloned().partition(|path| is_partial(path));
+                    let removed = win_fs::recycle_or_delete_paths(&partials, false).and_then(|parts| {
+                        let finished = if delete_files { &finished[..] } else { &[] };
+                        Ok(parts + win_fs::recycle_or_delete_paths(finished, to_recycle_bin)?)
+                    });
+                    match removed {
                         Ok(count) => deleted_files_count = count,
                         Err(err) => {
                             eprintln!("[ControlPlane] delete_task disk cleanup failed: {err}");
@@ -889,61 +1308,35 @@ pub(crate) fn safe_join_rel(base: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 fn collect_completed_task_paths(store: &RustTaskStore) -> Result<Vec<(String, PathBuf)>, String> {
-    let mut out = Vec::new();
-    for task in store.list_tasks()? {
-        if task.get("state").and_then(Value::as_str) != Some("completed") {
-            continue;
-        }
-        let Some(id) = task.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let dest_str = task.get("destination").and_then(Value::as_str).unwrap_or("").trim();
-        if dest_str.is_empty() {
-            continue;
-        }
-        let base = task
-            .get("folder_path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(dest_str));
-        let candidate = task
-            .get("resolved")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|item| {
-                let rel = item.get("relative_path").and_then(Value::as_str).unwrap_or("").trim();
-                let name = item.get("display_name").or_else(|| item.get("filename")).and_then(Value::as_str).unwrap_or("").trim();
-                if !rel.is_empty() {
-                    safe_join_rel(&base, rel).map(|p| {
-                        if !name.is_empty() && !p.is_file() && p.file_name().and_then(|n| n.to_str()) != Some(name) {
-                            safe_join_rel(&p, name).unwrap_or(p)
-                        } else {
-                            p
-                        }
-                    })
-                } else if !name.is_empty() {
-                    safe_join_rel(&base, name)
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                task.get("display_name")
-                    .and_then(Value::as_str)
-                    .and_then(|n| safe_join_rel(&base, n))
-            });
-        if let Some(path) = candidate {
-            out.push((id.to_string(), path));
-        }
-    }
-    Ok(out)
+    let named = |task: &Value| Some((task["id"].as_str().filter(|id| !id.is_empty())?.to_string(), completed_task_path(task)?));
+    Ok(store.list_tasks()?.iter().filter(|task| task["state"] == "completed").filter_map(named).collect())
+}
+
+/// The first file a finished download made, by its names. It may be gone.
+pub(super) fn completed_task_path(task: &Value) -> Option<PathBuf> {
+    let text = |value: &Value, key: &str| value[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let base = PathBuf::from(text(task, "folder_path").or_else(|| text(task, "destination"))?);
+    let first = &task["resolved"][0];
+    let name = text(first, "display_name").or_else(|| text(first, "filename"));
+    let found = match (text(first, "relative_path"), name) {
+        (Some(relative), name) => safe_join_rel(&base, &relative).map(|path| match name {
+            Some(name) if !path.is_file() && path.file_name().and_then(|n| n.to_str()) != Some(&name) => safe_join_rel(&path, &name).unwrap_or(path),
+            _ => path,
+        }),
+        (None, Some(name)) => safe_join_rel(&base, &name),
+        (None, None) => None,
+    };
+    found.or_else(|| safe_join_rel(&base, &text(task, "display_name")?))
 }
 
 /// Partials of the task, plus finished files it created. An unfinished task without records
 /// may share its name with a file that belongs to the user or another task, so that file stays.
-fn collect_task_disk_paths(task: &Value, records: &[(PathBuf, bool)], download_root: Option<&Path>, out: &mut Vec<PathBuf>) {
+pub(super) fn is_partial(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    super::recovery::PARTIAL_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
+pub(super) fn collect_task_disk_paths(task: &Value, records: &[(PathBuf, bool)], download_root: Option<&Path>, out: &mut Vec<PathBuf>) {
     let finals_by_name = records.is_empty() && task.get("state").and_then(Value::as_str) == Some("completed");
     let safe_join = safe_join_rel;
     // Provider paths may name only a folder (or "."). Other files can live there, so
@@ -1249,6 +1642,7 @@ mod tests {
         match dir_res {
             RouteDecision::Handled(v) => {
                 assert_eq!(v["valid"], true);
+                assert!(!v["path"].as_str().unwrap().starts_with(r"\\?\"), "shown to people and stored with downloads: {v}");
                 assert!(v["free_bytes"].as_u64().is_some_and(|b| b > 0), "expected free_bytes > 0, got {v}");
             }
             other => panic!("expected Handled, got {other:?}"),
@@ -1308,23 +1702,55 @@ mod tests {
     }
 
     #[test]
-    fn route_changes_always_reach_the_engine() {
+    fn settings_changed_at_the_same_moment_all_stay() {
+        let dir = temp_dir("settings_race");
+        seed_v8_db(&dir);
+        let cp = make_cp(dir.clone());
+        let changes = [
+            ("appearance", "colorMode", json!("light")), ("appearance", "themeName", json!("daylight")),
+            ("network", "connectionsPerFile", json!(4)), ("network", "timeoutSeconds", json!(60)),
+            ("general", "retryCount", json!(5)), ("media", "mediaMaxResolution", json!("480")),
+        ];
+        let start = std::sync::Barrier::new(changes.len());
+        std::thread::scope(|scope| {
+            for (section, key, value) in &changes {
+                let (cp, start) = (&cp, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    cp.try_handle_native("ui_settings_update", &json!({"settings": {*section: {*key: value}}}), false).unwrap();
+                });
+            }
+        });
+        let RouteDecision::Handled(settings) = cp.try_handle_native("get_settings", &json!({}), false).unwrap() else { panic!("settings are native") };
+        for (section, key, value) in &changes {
+            assert_eq!(&settings[*section][*key], value, "{section}.{key} was undone by another change");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chosen_route_or_proxy_is_checked_before_it_is_stored() {
         let dir = temp_dir("route_patch");
         seed_v8_db(&dir);
         let cp = make_cp(dir.clone());
+        let change = |patch: Value| cp.try_handle_native("ui_settings_update", &json!({"settings": patch}), false);
+        let settings = || {
+            let RouteDecision::Handled(settings) = cp.try_handle_native("get_settings", &json!({}), false).unwrap() else { panic!("settings are native") };
+            settings
+        };
         for patch in [
-            json!({"network": {"proxy": true}}),
-            json!({"network": {"proxyAddr": "127.0.0.1:8080"}}),
-            json!({"routes": {"activeLocation": "direct"}}),
+            json!({"network": {"proxy": true, "proxyAddr": "no port"}}),
+            json!({"routes": {"activeLocation": "never"}}),
             json!({"routes": {"routeType": "SOCKS5"}}),
         ] {
-            assert_eq!(
-                cp.try_handle_native("ui_settings_update", &json!({"settings": patch}), false).unwrap(),
-                RouteDecision::ForwardToPython { reason: "route_change_requires_python" }
-            );
+            assert!(change(patch).is_err());
         }
-        let RouteDecision::Handled(settings) = cp.try_handle_native("get_settings", &json!({}), false).unwrap() else { panic!("settings are native") };
-        assert_eq!(settings["network"]["proxy"], false, "an unapplied proxy must not look saved");
+        assert_eq!(settings()["network"]["proxy"], false, "an unusable proxy must not look saved");
+        change(json!({"network": {"proxy": true, "proxyAddr": "127.0.0.1:8080"}})).unwrap();
+        let route = cp.store().unwrap().unwrap().get_route_profile("settings-proxy").unwrap().unwrap();
+        assert_eq!((&route["endpoint"], &settings()["routes"]["activeLocation"]), (&json!("http://127.0.0.1:8080"), &json!("settings-proxy")));
+        change(json!({"network": {"proxy": false}})).unwrap();
+        assert_eq!(settings()["routes"]["activeLocation"], "direct");
         assert!(matches!(cp.try_handle_native("ui_settings_update", &json!({"settings": {"network": {"connectionsPerFile": 4}}}), false).unwrap(), RouteDecision::Handled(_)));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1360,6 +1786,34 @@ mod tests {
             assert_eq!(root.join("a.zip").exists(), survives, "{state} {record:?}");
             assert!(!root.join("a.zip.part").exists(), "{state} {record:?}");
             assert!(root.join("a.zip.crdownload").exists(), "a browser's partial was removed");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn deleting_from_the_list_only_still_removes_partials() {
+        for (state, params, part_survives) in [
+            ("paused", json!({"id": "idle-1", "delete_files": false}), false),
+            ("paused", json!({"id": "idle-1", "keep_partial_files": true}), true),
+            ("completed", json!({"id": "idle-1"}), true),
+        ] {
+            let dir = temp_dir("delete_partials");
+            seed_v8_db(&dir);
+            let root = dir.join("downloads");
+            std::fs::create_dir_all(&root).unwrap();
+            for name in ["a.zip", "a.zip.part"] {
+                std::fs::write(root.join(name), b"x").unwrap();
+            }
+            let conn = Connection::open(dir.join("downloads.sqlite3")).unwrap();
+            conn.execute("UPDATE tasks SET state = ?1, destination = ?2 WHERE id = 'idle-1'", [state, root.to_string_lossy().as_ref()]).unwrap();
+            conn.execute(
+                "INSERT INTO task_files(task_id, path, created) VALUES ('idle-1', ?1, 1)",
+                [root.join("a.zip").to_string_lossy().as_ref()],
+            ).unwrap();
+            drop(conn);
+            make_cp(dir.clone()).try_handle_native("delete_task", &params, false).unwrap();
+            assert!(root.join("a.zip").exists(), "the finished file was not asked for: {params}");
+            assert_eq!(root.join("a.zip.part").exists(), part_survives, "{state} {params}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -1620,7 +2074,7 @@ mod tests {
         assert_eq!(cf_found["version"], json!("135.0-beta.24"));
         assert_eq!(cf_found["can_run"], json!(true));
 
-        // 4. Router dispatches natively when !python_running and forwards when sandbox_dir is passed.
+        // 4. Router dispatches natively when !python_running .
         let cp = make_cp(dir.clone());
         assert!(matches!(
             cp.try_handle_native("clearcote_status", &json!({}), false).unwrap(),
@@ -1630,14 +2084,6 @@ mod tests {
             cp.try_handle_native("camoufox_status", &json!({}), false).unwrap(),
             RouteDecision::Handled(v) if v.get("installed").is_some() && v.get("can_run").is_some()
         ));
-        assert_eq!(
-            cp.try_handle_native("clearcote_status", &json!({ "sandbox_dir": "/tmp/mossdl-fresh-1" }), false).unwrap(),
-            RouteDecision::ForwardToPython { reason: "sandbox_attach_requires_python" }
-        );
-        assert_eq!(
-            cp.try_handle_native("camoufox_status", &json!({ "sandbox_dir": "/tmp/mossdl-fresh-1" }), false).unwrap(),
-            RouteDecision::ForwardToPython { reason: "sandbox_attach_requires_python" }
-        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

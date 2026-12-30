@@ -8,9 +8,13 @@ import {
   type ChartPoint,
 } from "../../lib/chartMath";
 
+import type { SpeedBandKind } from "../types";
+
 interface TransferSpeedChartProps {
   /** Transfer speed samples in MB/s (1-second telemetry clock). */
   history: readonly number[];
+  /** Optional per-sample Pause/CAPTCHA state bands aligned with `history`. */
+  bands?: readonly SpeedBandKind[];
   /** Whether the transfer is actively downloading (enables live pulse beacon). */
   isActive: boolean;
 }
@@ -20,7 +24,7 @@ const PAD_R = 6;
 const PAD_T = 10;
 const PAD_B = 2;
 
-export function TransferSpeedChart({ history, isActive }: TransferSpeedChartProps) {
+export function TransferSpeedChart({ history, bands, isActive }: TransferSpeedChartProps) {
   const { t } = useTranslation();
   const gradId = useId();
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -75,6 +79,34 @@ export function TransferSpeedChart({ history, isActive }: TransferSpeedChartProp
     () => buildMonotonePaths(points, baselineY),
     [points, baselineY]
   );
+
+  // Merge contiguous paused / captcha ticks into translucent vertical chart bands.
+  const stateSpans = useMemo(() => {
+    if (!bands || bands.length === 0 || points.length < 2) return [];
+    const spans: Array<{ kind: "paused" | "captcha"; x1: number; x2: number }> = [];
+    const n = Math.min(bands.length, points.length);
+    let i = 0;
+    while (i < n) {
+      const kind = bands[i];
+      if (kind !== "paused" && kind !== "captcha") {
+        i += 1;
+        continue;
+      }
+      const start = i;
+      while (i + 1 < n && bands[i + 1] === kind) i += 1;
+      const step = innerW / Math.max(1, points.length - 1);
+      const x1 = Math.max(PAD_L, points[start].x - step * 0.45);
+      const x2 = Math.min(PAD_L + innerW, points[i].x + step * 0.45);
+      spans.push({ kind, x1, x2: Math.max(x1 + 3, x2) });
+      i += 1;
+    }
+    return spans;
+  }, [bands, points, innerW]);
+
+  const hoveredBand =
+    activeHoverIndex !== null && bands && activeHoverIndex < bands.length
+      ? bands[activeHoverIndex]
+      : null;
 
   const avgY =
     stats.average > 0
@@ -184,11 +216,12 @@ export function TransferSpeedChart({ history, isActive }: TransferSpeedChartProp
               style={{
                 fontSize: "9.5px",
                 fontWeight: 600,
-                color: "var(--ink-60)",
-                background: "var(--surface-08)",
+                color: hoveredBand === "captcha" ? "var(--warning)" : hoveredBand === "paused" ? "var(--ink-70)" : "var(--ink-60)",
+                background: hoveredBand === "captcha" ? "rgba(245,158,11,0.16)" : "var(--surface-08)",
               }}
             >
               {timeLabel}
+              {hoveredBand === "paused" ? " · Paused" : hoveredBand === "captcha" ? " · CAPTCHA" : ""}
             </span>
           )}
           <span
@@ -227,6 +260,42 @@ export function TransferSpeedChart({ history, isActive }: TransferSpeedChartProp
               <stop offset="100%" style={{ stopColor: "var(--accent-light)" }} stopOpacity="0" />
             </linearGradient>
           </defs>
+
+          {/* Translucent Pause / CAPTCHA state bands behind the speed curve */}
+          {stateSpans.map((span, idx) => {
+            const isCaptcha = span.kind === "captcha";
+            const fill = isCaptcha ? "rgba(245,158,11,0.14)" : "rgba(148,163,184,0.12)";
+            const stroke = isCaptcha ? "rgba(245,158,11,0.35)" : "rgba(148,163,184,0.28)";
+            const width = span.x2 - span.x1;
+            return (
+              <g key={`${span.kind}-${idx}`}>
+                <rect
+                  x={span.x1}
+                  y={PAD_T}
+                  width={width}
+                  height={innerH}
+                  fill={fill}
+                />
+                <line x1={span.x1} y1={PAD_T} x2={span.x1} y2={baselineY} stroke={stroke} strokeWidth="1" strokeDasharray="2 2" />
+                {width >= 34 && (
+                  <text
+                    x={span.x1 + width / 2}
+                    y={PAD_T + 11}
+                    textAnchor="middle"
+                    style={{
+                      fontSize: "8px",
+                      fontWeight: 700,
+                      letterSpacing: "0.06em",
+                      fill: isCaptcha ? "var(--warning)" : "var(--ink-45)",
+                      fontFamily: "'JetBrains Mono',monospace",
+                    }}
+                  >
+                    {isCaptcha ? "CAPTCHA" : "PAUSED"}
+                  </text>
+                )}
+              </g>
+            );
+          })}
 
           {/* Subtle full-bleed horizontal gridlines (top, mid, floor) */}
           {[0, 0.5, 1].map((f) => {

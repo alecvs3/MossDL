@@ -1,0 +1,4 @@
+# GPUI's deep layout trees need an 8 MB stack on Windows.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = ["-C", "link-arg=/stack:8388608"]

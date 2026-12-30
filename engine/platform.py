@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 from uuid import uuid4
 
+from .tls import drop_injected_ca
+
 
 API_VERSION = "v1"
 
@@ -85,6 +87,7 @@ def host_subprocess_env(
     (`xdg-open`, `gio`, `nemo`, `tailscale`, `expressvpnctl`, `7z`, `node`, etc.).
     """
     env = dict(os.environ if base_env is None else base_env)
+    drop_injected_ca(env)
     plat = sys.platform if platform_name is None else platform_name
     if plat == "win32":
         return env

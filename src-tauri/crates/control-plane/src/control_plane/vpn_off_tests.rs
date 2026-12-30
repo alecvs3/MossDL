@@ -75,7 +75,7 @@ impl App {
         conn.execute(
             "INSERT INTO route_profiles (id, kind, region, healthcheck_url, enabled, config_json)
              VALUES ('sys-nosuchvpn', 'system_vpn', 'NoSuchVPN · Oslo', ?1, 1, '{}')", [format!("{base}/ip")]).unwrap();
-        let cp = RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {}));
+        let cp = RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {})).without_scheduler();
         let name = format!("transfer-core{}", std::env::consts::EXE_SUFFIX);
         let exe = std::env::current_exe().unwrap();
         cp.set_transfer_core(if core {
@@ -87,6 +87,8 @@ impl App {
         let _ = cp.direct.vpn.set(VpnProbe {
             up: Arc::new(move |_| up.load(Ordering::Acquire)),
             ready: Arc::new(move |_| if ready.load(Ordering::Acquire) { Ok(None) } else { Err("signed out".into()) }),
+            tunnels: None,
+            secrets: None,
         });
         let app = Self { cp, dir, url: format!("{base}/file.bin"), down, refused, vpn };
         app.settings(json!({"routes": {"allowDirectFallback": allow, "activeLocation": "sys-nosuchvpn"}}));

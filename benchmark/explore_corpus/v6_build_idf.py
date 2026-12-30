@@ -25,7 +25,7 @@ from benchmark.explore_corpus.v6_manifest import UNIFIED_JSONL, load_manifest
 from engine import explore_orchestrator as explore
 from engine.explore_features_v2 import _tokens
 
-OUT_PATH = ROOT / "src-tauri" / "crates" / "transfer-core" / "src" / "transfer_core" / "explore_corpus_idf.json"
+OUT_PATH = ROOT / "src-tauri" / "crates" / "mossdl-explore-rank" / "src" / "explore_corpus_idf.json"
 
 
 def build_train_corpus_idf(*, max_tokens: int = 1500) -> dict:

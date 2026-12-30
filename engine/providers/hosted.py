@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 from ..errors import NeedsCaptcha, NeedsUser, ProviderMappedError, ProviderUnavailable
 from ..models import ResolvedItem
+from . import google_drive_listing as drive
 
 
 MAX_RESPONSE = 16 * 1024 * 1024
@@ -417,7 +418,7 @@ class GoogleDriveProvider(HostedProvider):
         if not file_id:
             raise NeedsUser("Please provide an accessible direct Google Drive file or folder link, not the Google Drive homepage.", "user_input")
         if "/folders/" in urllib.parse.urlsplit(url).path or "/embeddedfolderview/" in urllib.parse.urlsplit(url).path:
-            return [item for item in cls.enumerate(url, secrets) if (item.metadata or {}).get("type") == "file"]
+            return cls._folder_files(url, secrets)
 
         secrets = secrets or {}
         token = secrets.get("api_token") or secrets.get("access_token") or secrets.get("oauth_token")
@@ -426,24 +427,30 @@ class GoogleDriveProvider(HostedProvider):
         display_name = f"google-drive-{file_id}"
         size: int | None = None
 
+        mime = drive.native_mime_from_url(url, file_id)
         if token:
             headers["Authorization"] = f"Bearer {token}"
-            direct = f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(file_id)}?alt=media"
-            # Try fetching the actual filename and size via Drive API metadata
+            # Try fetching the actual filename, size and type via Drive API metadata
             try:
-                meta = _json(f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(file_id)}?fields=id,name,size", {"api_token": token})
+                meta = _json(f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(file_id)}?fields=id,name,size,mimeType", {"api_token": token})
+                mime = str(meta.get("mimeType") or mime)
                 if meta.get("name"):
                     display_name = meta["name"]
                 if meta.get("size") and str(meta["size"]).isdigit():
                     size = int(meta["size"])
-            except Exception:
-                pass
-        else:
-            if cookie:
-                headers["Cookie"] = str(cookie)
-            direct = f"https://drive.usercontent.google.com/download?id={urllib.parse.quote(file_id)}&export=download&confirm=t"
+            except ProviderUnavailable as exc:
+                drive.record("INFO", "[DRIVE_METADATA_SKIPPED] Metadata lookup failed; using link defaults",
+                             file_id=file_id, error=str(exc))
+            reason = drive.unsupported_reason(mime)
+            if reason:
+                raise ProviderUnavailable(f"unsupported: {reason}")
+        elif cookie:
+            headers["Cookie"] = str(cookie)
+        direct = drive.download_url(file_id, mime, bool(token))
+        if mime in drive.EXPORTS:
+            size = None  # an export's length is unknown until Google generates it
 
-        item = cls._item(url, file_id, display_name, direct, size=size, metadata={"file_id": file_id, "type": "file"})
+        item = cls._item(url, file_id, drive.export_name(display_name, mime), direct, size=size, metadata={"file_id": file_id, "type": "file"})
         item.headers = headers
         return [item]
 
@@ -458,6 +465,54 @@ class GoogleDriveProvider(HostedProvider):
         return super().describe(f"https://drive.google.com/file/d/{urllib.parse.quote(file_id)}/view", secrets)
 
     @classmethod
+    def _folder_files(cls, url: str, secrets: dict[str, Any] | None) -> list[ResolvedItem]:
+        selected = _selected(secrets)
+        if selected is not None and not selected:
+            raise NeedsUser("No Google Drive files are selected", "file_selection")
+        items = cls.enumerate(url, secrets)
+        files = [item for item in items if item.metadata.get("type") == "file"]
+        if selected is not None:
+            files = [item for item in files if item.item_id in selected]
+            missing = selected - {str(item.item_id) for item in files}
+            if missing:
+                drive.record("WARN", "[DRIVE_SELECTION_MISSING] Selected entries are not downloadable",
+                             missing=sorted(missing)[:50], count=len(missing))
+        elif any(item.metadata.get("listing") == "truncated" for item in items):
+            raise ProviderUnavailable("This Google Drive folder is too large to list in full. "
+                                      "Pick its files in the Add window or add its subfolders separately")
+        if not files and items:
+            raise ProviderUnavailable("unsupported: none of the requested Google Drive entries can be downloaded")
+        return files
+
+    @classmethod
+    def _list_folder(cls, url: str, folder_id: str, secrets: dict[str, Any], *, token: str | None = None,
+                     api_key: str | None = None) -> list[ResolvedItem]:
+        request_secrets = {"api_token": token} if token else secrets
+        return drive.FolderLister(
+            url, folder_id, lambda folder, page: _json(drive.page_url(folder, page, api_key), request_secrets),
+            {"Authorization": f"Bearer {token}"} if token else {},
+        ).run()
+
+    @classmethod
+    def _discover_api_key(cls, url: str, folder_id: str, secrets: dict[str, Any]) -> str | None:
+        """Find the public Drive web client API key embedded in the folder HTML."""
+        try:
+            body, _, _ = _fetch(url, secrets)
+        except ProviderUnavailable as exc:
+            drive.record("WARN", "[DRIVE_KEY_DISCOVERY_FAILED] Folder page could not be read",
+                         folder_id=folder_id, error=str(exc))
+            return None
+        text = body.decode("utf-8", errors="replace")
+        for index, candidate in enumerate(dict.fromkeys(re.findall(r"AIzaSy[A-Za-z0-9_-]{33}", text))):
+            try:
+                _json(drive.page_url(folder_id, None, candidate, page_size=1), secrets)
+                return candidate
+            except ProviderUnavailable as exc:
+                drive.record("INFO", "[DRIVE_KEY_REJECTED] Folder page candidate rejected", folder_id=folder_id,
+                             candidate=index, category=getattr(exc, "category", "unavailable"))
+        return None
+
+    @classmethod
     def enumerate(cls, url: str, secrets: dict[str, Any] | None = None) -> list[ResolvedItem]:
         parsed_path = urllib.parse.urlsplit(url).path
         if any(marker in parsed_path for marker in ("/file/d/", "/document/d/", "/spreadsheets/d/", "/presentation/d/")):
@@ -470,69 +525,35 @@ class GoogleDriveProvider(HostedProvider):
 
         if token:
             # Authenticated folder listing via Google Drive v3 API using OAuth bearer token
+            cause = "empty listing"
             try:
-                query = urllib.parse.quote(f"'{folder_id}' in parents and trashed = false")
-                endpoint = f"https://www.googleapis.com/drive/v3/files?q={query}&fields=files(id,name,mimeType,size,parents,webContentLink)"
-                data = _json(endpoint, {"api_token": token})
-                result = []
-                for node in data.get("files", []):
-                    is_folder = node.get("mimeType") == "application/vnd.google-apps.folder"
-                    node_id = node.get("id", node.get("name", "node"))
-                    direct = None if is_folder else f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(str(node_id))}?alt=media"
-                    item = cls._item(url, node_id, node.get("name", "node"), direct,
-                                     int(node["size"]) if str(node.get("size", "")).isdigit() else None,
-                                     metadata={"type": "folder" if is_folder else "file", "parent_id": folder_id, "file_id": node_id})
-                    if direct:
-                        item.headers = {"Authorization": f"Bearer {token}"}
-                    result.append(item)
+                result = cls._list_folder(url, folder_id, secrets, token=str(token))
                 if result:
                     return result
-            except Exception:
-                pass
+            except ProviderUnavailable as exc:
+                cause = str(exc)
+            drive.record("WARN", "[DRIVE_ACCOUNT_LISTING_SKIPPED] Falling back to the public listing",
+                         folder_id=folder_id, cause=cause)
 
-        api_key = secrets.get("api_key")
-        if not api_key:
-            # Attempt to discover the public Drive web client API key embedded in Google Drive's folder HTML
-            try:
-                body, _, _ = _fetch(url, secrets)
-                text = body.decode("utf-8", errors="replace")
-                discovered = list(dict.fromkeys(re.findall(r"AIzaSy[A-Za-z0-9_-]{33}", text)))
-                for cand in discovered:
-                    try:
-                        query = urllib.parse.quote(f"'{folder_id}' in parents and trashed = false")
-                        endpoint = f"https://www.googleapis.com/drive/v3/files?q={query}&fields=files(id,name,mimeType,size,parents,webContentLink)&key={urllib.parse.quote(cand)}"
-                        data = _json(endpoint, secrets)
-                        api_key = cand
-                        break
-                    except Exception:
-                        continue
-            except Exception:
-                pass
-
+        api_key = secrets.get("api_key") or cls._discover_api_key(url, folder_id, secrets)
         if api_key:
-            query = urllib.parse.quote(f"'{folder_id}' in parents and trashed = false")
-            endpoint = f"https://www.googleapis.com/drive/v3/files?q={query}&fields=files(id,name,mimeType,size,parents,webContentLink)&key={urllib.parse.quote(str(api_key))}"
-            data = _json(endpoint, secrets)
-            result = []
-            for node in data.get("files", []):
-                is_folder = node.get("mimeType") == "application/vnd.google-apps.folder"
-                node_id = node.get("id", node.get("name", "node"))
-                direct = None if is_folder else f"https://drive.usercontent.google.com/download?id={urllib.parse.quote(str(node_id))}&export=download&confirm=t"
-                result.append(cls._item(url, node_id, node.get("name", "node"), direct,
-                                        int(node["size"]) if str(node.get("size", "")).isdigit() else None,
-                                        metadata={"type": "folder" if is_folder else "file", "parent_id": folder_id, "file_id": node_id}))
-            return result
+            return cls._list_folder(url, folder_id, secrets, api_key=str(api_key))
         body, final, _ = _fetch(url, secrets)
-        links = _links(body, final, ("drive.google.com", "docs.google.com"))
         result = []
-        for index, candidate in enumerate(links):
+        for candidate in _links(body, final, ("drive.google.com", "docs.google.com")):
             child = cls._id(candidate)
-            if child:
-                result.append(cls._item(url, child, f"google-drive-{child}",
-                                        None if "/folders/" in candidate else f"https://drive.usercontent.google.com/download?id={child}&export=download&confirm=t",
-                                        metadata={"type": "folder" if "/folders/" in candidate else "file", "parent_id": folder_id}))
+            if child:  # other links are page chrome, not folder entries
+                is_folder = "/folders/" in candidate
+                mime = drive.native_mime_from_url(candidate, child)
+                result.append(cls._item(url, child, drive.export_name(f"google-drive-{child}", mime),
+                                        None if is_folder else drive.download_url(child, mime),
+                                        metadata={"type": "folder" if is_folder else "file", "parent_id": folder_id}))
         if not result:
             raise NeedsUser("Google Drive folder contents require a public listing or API key", "auth_required")
+        drive.record("WARN", "[DRIVE_PAGE_SCRAPE] Listed from the folder page; entries may be missing",
+                     folder_id=folder_id, listed=len(result))
+        result.append(drive.notice(url, f"{folder_id}:page-scrape", folder_id,
+                                   "Listed from the folder page. Some entries may be missing", listing="page-scrape"))
         return result
 
 

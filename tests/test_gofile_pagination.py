@@ -5,6 +5,7 @@ import unittest
 import urllib.parse
 from unittest.mock import patch
 
+from engine.errors import NeedsUser, ProviderUnavailable
 from engine.providers.gofile import GofileProvider
 
 
@@ -147,6 +148,95 @@ class GofilePaginationTests(unittest.TestCase):
         with patch("engine.providers.gofile.route_http.urlopen", side_effect=fake_urlopen):
             items = GofileProvider.resolve("https://gofile.io/d/folder-4", {"token": "tok"})
             self.assertEqual(len(items), 205)
+
+
+class GofileAccessGateTests(unittest.TestCase):
+    def test_allows_access_when_can_access_true_even_if_password_flag_present(self) -> None:
+        payload = {
+            "status": "ok",
+            "data": {
+                "canAccess": True,
+                "isOwner": True,
+                "password": True,
+                "id": "folder-owner",
+                "type": "folder",
+                "name": "OwnerFolder",
+                "children": _make_files(1, 1),
+            },
+        }
+        with patch("engine.providers.gofile.route_http.urlopen", return_value=_FakeResponse(payload)):
+            items = GofileProvider.resolve("https://gofile.io/d/folder-owner", {"token": "owner-tok"})
+            self.assertEqual(len(items), 1)
+
+    def test_ignores_non_boolean_password_string_when_can_access_absent(self) -> None:
+        payload = {
+            "status": "ok",
+            "data": {
+                "password": "false",
+                "id": "folder-str",
+                "type": "folder",
+                "name": "StrFolder",
+                "children": _make_files(1, 1),
+            },
+        }
+        with patch("engine.providers.gofile.route_http.urlopen", return_value=_FakeResponse(payload)):
+            items = GofileProvider.resolve("https://gofile.io/d/folder-str", {"token": "tok"})
+            self.assertEqual(len(items), 1)
+
+    def test_requires_password_when_can_access_false_and_password_true(self) -> None:
+        payload = {
+            "status": "ok",
+            "data": {
+                "canAccess": False,
+                "password": True,
+                "passwordStatus": "passwordRequired",
+                "id": "folder-locked",
+                "type": "folder",
+                "name": "Locked",
+            },
+        }
+        with patch("engine.providers.gofile.route_http.urlopen", return_value=_FakeResponse(payload)):
+            with self.assertRaises(NeedsUser) as ctx:
+                GofileProvider.resolve("https://gofile.io/d/folder-locked", {"token": "tok"})
+            self.assertEqual(ctx.exception.action, "password")
+            self.assertIn("requires a password", str(ctx.exception))
+
+    def test_reports_wrong_password_distinctly(self) -> None:
+        payload = {
+            "status": "ok",
+            "data": {
+                "canAccess": False,
+                "password": True,
+                "passwordStatus": "passwordWrong",
+                "id": "folder-wrong",
+                "type": "folder",
+                "name": "Locked",
+            },
+        }
+        with patch("engine.providers.gofile.route_http.urlopen", return_value=_FakeResponse(payload)):
+            with self.assertRaises(NeedsUser) as ctx:
+                GofileProvider.resolve("https://gofile.io/d/folder-wrong", {"token": "tok", "password": "bad"})
+            self.assertEqual(ctx.exception.action, "password")
+            self.assertIn("Incorrect Gofile password", str(ctx.exception))
+
+    def test_reports_not_public_and_expired_gates(self) -> None:
+        not_public = {
+            "status": "ok",
+            "data": {"canAccess": False, "public": False, "id": "f1", "type": "folder", "name": "Priv"},
+        }
+        with patch("engine.providers.gofile.route_http.urlopen", return_value=_FakeResponse(not_public)):
+            with self.assertRaises(ProviderUnavailable) as ctx:
+                GofileProvider.resolve("https://gofile.io/d/f1", {"token": "tok"})
+            self.assertIn("not public", str(ctx.exception))
+
+        expired = {
+            "status": "ok",
+            "data": {"canAccess": False, "expire": 1700000000, "id": "f2", "type": "folder", "name": "Old"},
+        }
+        with patch("engine.providers.gofile.route_http.urlopen", return_value=_FakeResponse(expired)):
+            with self.assertRaises(ProviderUnavailable) as ctx:
+                GofileProvider.resolve("https://gofile.io/d/f2", {"token": "tok"})
+            self.assertIn("expired", str(ctx.exception))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,926 @@
+{
+  "scenario_id": "s03_downloads_buttons_and_lifecycle",
+  "checkpoints": {
+    "downloads_empty": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "after_add_url": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "mossdl-sample-alpha.zip",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "1 item \u2014"
+      ]
+    },
+    "mixed_states_loaded": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": true,
+        "pause": true,
+        "stop": true,
+        "retry": true,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "mossdl-sample-alpha.zip",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "active-video.mp4",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "finished-doc.pdf",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "broken-archive.7z",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "4 items1 downloading1 completed1 failed107 MB 4.8 MB/s"
+      ]
+    },
+    "after_toolbar_pause": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": true,
+        "pause": false,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "mossdl-sample-alpha.zip",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "active-video.mp4",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "broken-archive.7z",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "finished-doc.pdf",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "4 items3 paused1 completed97.3 MB \u2014"
+      ]
+    },
+    "after_clear_completed": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": false,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "mossdl-sample-alpha.zip",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "active-video.mp4",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "broken-archive.7z",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "3 items1 downloading95.4 MB 4.8 MB/s"
+      ]
+    },
+    "downloads_filtered": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": false,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "active-video.mp4",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": true,
+      "active_element_role": "input",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "3 items1 downloading95.4 MB 4.8 MB/s"
+      ]
+    },
+    "delete_confirm_open": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [
+        "Delete download"
+      ],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": false,
+        "folder": true,
+        "delete": true,
+        "copy": true,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "mossdl-sample-alpha.zip",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "broken-archive.7z",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "active-video.mp4",
+          "status": "",
+          "selected": true,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 1,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "3 items (1 selected)1 downloading1 queued95.4 MB 4.8 MB/s"
+      ]
+    },
+    "after_delete_confirm": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": false,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "mossdl-sample-alpha.zip",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "broken-archive.7z",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": [
+        "2 items \u2014"
+      ]
+    }
+  },
+  "rpc_contract": [
+    {
+      "cmd": "set_window_material",
+      "method": "set_window_material",
+      "ok": true
+    },
+    {
+      "cmd": "set_window_theme_dark",
+      "method": "set_window_theme_dark",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "tray_set_labels",
+      "method": "tray_set_labels",
+      "ok": true
+    },
+    {
+      "cmd": "tray_available",
+      "method": "tray_available",
+      "ok": true
+    },
+    {
+      "cmd": "window_action",
+      "method": "window_action",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "get_download_directory",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "intake_analyze",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "add_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "download_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "favicons_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "retry_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "pause_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "pause_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "pause_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "resume_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "resume_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "resume_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "clear_completed_tasks",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "update_check",
+      "method": "update_check",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "delete_task",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    }
+  ]
+}

@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[path = "direct_link_tests.rs"]
+mod direct_link_tests;
 #[path = "direct_tests.rs"]
 mod direct_tests;
 #[cfg(not(target_os = "macos"))] // macOS asks the engine about VPNs

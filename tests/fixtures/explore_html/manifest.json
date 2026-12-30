@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "description": "Synthetic local HTML regression fixtures ensuring every HTML-reading Explore rule and access/bot gate fires deterministically during Python<->Rust full-row differential parity checks.",
+  "cases": [
+    {
+      "id": "fixture/form_dialog_drive",
+      "html": "form_dialog_drive.html",
+      "url": "https://files.example.org/release/alpha-pack",
+      "expect_rule": "form_dialogs",
+      "expect_gate": null,
+      "expect_unfollowable_contains": "Google Drive"
+    },
+    {
+      "id": "fixture/choice_panels_tabs",
+      "html": "choice_panels_tabs.html",
+      "url": "https://releases.example.org/game/starbound-mod",
+      "expect_rule": "choice_panels",
+      "expect_gate": null,
+      "expect_has_text_contains": "Free Mirrors"
+    },
+    {
+      "id": "fixture/declared_text_links",
+      "html": "declared_text_links.html",
+      "url": "https://blog.example.org/posts/archive-pack",
+      "expect_rule": "text_links",
+      "expect_gate": null,
+      "expect_multipart_format": "declared_text_link"
+    },
+    {
+      "id": "fixture/background_video",
+      "html": "background_video.html",
+      "url": "https://app.example.org/download",
+      "expect_rule": "background_video",
+      "expect_gate": null,
+      "expect_top_url_contains": "AppSetup-v2.0-win64.exe"
+    },
+    {
+      "id": "fixture/locked_passster",
+      "html": "locked_passster.html",
+      "url": "https://vault.example.org/pack-2026",
+      "expect_rule": "locked_rows",
+      "expect_gate": null,
+      "expect_has_text_contains": "locked"
+    },
+    {
+      "id": "fixture/mirror_rows_table",
+      "html": "mirror_rows_table.html",
+      "url": "https://repacks.example.org/cyber-sample-v1",
+      "expect_rule": "mirror_rows",
+      "expect_gate": null,
+      "expect_top_host_in": ["fuckingfast.co", "gofile.io", "pixeldrain.com"]
+    },
+    {
+      "id": "fixture/installer_listing",
+      "html": "installer_listing.html",
+      "url": "https://downloads.example.org/tool/releases",
+      "expect_rule": "listing_versions_systems",
+      "expect_gate": null,
+      "expect_top_url_contains": "ToolSuite-2.4.0-win64.msi"
+    },
+    {
+      "id": "fixture/format_links_audio",
+      "html": "format_links_audio.html",
+      "url": "https://music.example.org/album/midnight-echoes",
+      "expect_rule": "format_links",
+      "expect_gate": null,
+      "expect_top_text_contains": "FLAC"
+    },
+    {
+      "id": "fixture/other_product_helpers",
+      "html": "other_product_helpers.html",
+      "url": "https://apps.example.org/nova-editor-download",
+      "expect_rule": "other_product",
+      "expect_gate": null,
+      "expect_top_url_contains": "NovaEditor-3.1-x64.exe"
+    },
+    {
+      "id": "fixture/likely_vetoes",
+      "html": "likely_vetoes.html",
+      "url": "https://proj.example.org/widget-studio",
+      "expect_rule": "likely_vetoes",
+      "expect_gate": null,
+      "expect_top_url_contains": "WidgetStudio-1.8-win64.zip"
+    },
+    {
+      "id": "fixture/gate_login",
+      "html": "gate_login.html",
+      "url": "https://members.example.org/private/files",
+      "expect_rule": "access_gate_login",
+      "expect_gate": "login_gate"
+    },
+    {
+      "id": "fixture/gate_captcha",
+      "html": "gate_captcha.html",
+      "url": "https://protected.example.org/file/991",
+      "expect_rule": "access_gate_captcha",
+      "expect_gate": "captcha_gate"
+    },
+    {
+      "id": "fixture/password_hints_cf",
+      "html": "password_hints_cf.html",
+      "url": "https://archive.example.org/bundle-42",
+      "expect_rule": "password_hints_cf",
+      "expect_gate": null,
+      "expect_password_hint": "mossdl2026"
+    }
+  ]
+}

@@ -59,6 +59,6 @@ test("joining is offered only for a stopped download with the same name and size
 test("a plain file link keeps to the fields Rust adds by itself", () => {
   const read = (file: string) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
   const native = [...read("src/api.ts").match(/NATIVE_ADD_OPTIONS = new Set\(\[([^\]]*)\]/)![1].matchAll(/"(\w+)"/g)].map((m) => m[1]).sort();
-  const rust = read("src-tauri/crates/control-plane/src/control_plane/direct_intake.rs").match(/k\.as_str\(\),([\s\S]*?)\)\s*\}\)/)![1];
+  const rust = read("src-tauri/crates/control-plane/src/control_plane/direct_intake.rs").match(/const ADD_OPTIONS: &\[&str\] = &\[([^\]]*)\]/)![1];
   assert.deepEqual(native, [...rust.matchAll(/"(\w+)"/g)].map((m) => m[1]).sort());
 });

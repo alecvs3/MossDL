@@ -96,7 +96,7 @@ fn names(conn: &Connection, sql: &str) -> Result<Vec<String>, String> {
 
 /// Copy what can be read, from the front and then from the back past any unreadable page.
 /// The flag is false when something could not be read.
-fn copy_table(old: &Connection, fresh: &Connection, table: &str) -> Result<(usize, bool), String> {
+pub(super) fn copy_table(old: &Connection, fresh: &Connection, table: &str) -> Result<(usize, bool), String> {
     let info = format!("SELECT name FROM pragma_table_info('{table}')");
     let wanted: HashSet<String> = names(fresh, &info)?.into_iter().collect();
     let Ok(columns) = names(old, &info) else { return Ok((0, false)) };

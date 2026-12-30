@@ -633,17 +633,19 @@ async def on_download_completed(self, task: DownloadTask) -> None:
 
         auto_extract = self._auto_extract_enabled(pkg_tasks)
         if auto_extract is False:
+            # One question for the set, also when its parts are reported one after another once all are there.
+            asked_for = min(t.id for t in pkg_tasks)
             self.events.emit(
                 "ArchiveChoiceRequired",
-                task.id,
+                asked_for,
                 {
-                    "task_id": task.id,
+                    "task_id": asked_for,
                     "input_path": str(first),
                     "output_directory": output_directory,
                     "expected_size": expected_size,
                     "package_key": package_key,
                 },
-                dedupe_key=f"archive_choice:{task.id}:{package_key}",
+                dedupe_key=f"archive_choice:{asked_for}:{package_key}",
             )
             continue
 
@@ -1040,7 +1042,7 @@ async def run_archive_job(self, job_id: str) -> None:
                     context={"job_id": job.id, "package_key": job.package_key},
                     tier="engine",
                 )
-        remember_flag = self.__dict__.setdefault("_archive_remember_origin", {}).pop((job.id, job.revision), False)
+        remember_flag = self.__dict__.setdefault("_archive_remember_origin", {}).pop(job.id, False)
         if remember_flag and job.password_ref:
             from .archive_passwords import origin_for_task, save_origin_password
             origin = origin_for_task(self.store.get(job.task_id) if job.task_id else None)
@@ -1050,14 +1052,14 @@ async def run_archive_job(self, job_id: str) -> None:
         self._archive_event("ArchiveCompleted", job)
         self._apply_archive_cleanup_result(job, deleted_count)
     except DownloadCanceled:
-        self.__dict__.setdefault("_archive_remember_origin", {}).pop((job_id, job.revision if job else 0), None)
+        self.__dict__.setdefault("_archive_remember_origin", {}).pop(job_id, None)
         current = self.store.get_archive_job(job_id)
         if current and current.state in {"running", "extracting", "verifying", "cleanup_pending"}:
             job = self.store.transition_archive_job(job_id, "canceled", error="archive job canceled")
             self._archive_event("ArchiveCanceled", job)
     except NeedsUser as exc:
         current = self.store.get_archive_job(job_id)
-        self.__dict__.setdefault("_archive_remember_origin", {}).pop((job_id, current.revision if current else 0), None)
+        self.__dict__.setdefault("_archive_remember_origin", {}).pop(job_id, None)
         if current and current.state in {"running", "extracting", "verifying", "cleanup_pending"}:
             reason = exc.action
             message = str(exc)
@@ -1095,7 +1097,7 @@ async def run_archive_job(self, job_id: str) -> None:
             self._archive_event("ArchiveNeedsUser", job, reason=getattr(exc, "action", "user_action"))
     except Exception as exc:
         current = self.store.get_archive_job(job_id)
-        self.__dict__.setdefault("_archive_remember_origin", {}).pop((job_id, current.revision if current else 0), None)
+        self.__dict__.setdefault("_archive_remember_origin", {}).pop(job_id, None)
         if current and current.state in {"running", "extracting", "verifying", "cleanup_pending"}:
             job = self.store.transition_archive_job(job_id, "failed", error=str(exc)[:500])
             self._archive_event("ArchiveFailed", job, reason=job.error)

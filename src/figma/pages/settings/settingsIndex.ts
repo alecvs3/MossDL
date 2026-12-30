@@ -30,7 +30,7 @@ export interface SettingEntry {
 const G = "general", M = "media", N = "network", A = "appearance", L = "notifications", C = "captcha";
 
 export const SETTING_ENTRIES: SettingEntry[] = [
-  { tab: G, section: "Startup", label: "Launch on startup", sub: "Start MossDL when Windows boots", words: "autostart boot login run at", toggle: "startWithWindows" },
+  { tab: G, section: "Startup", label: "Launch on startup", sub: "Start MossDL when you log in", words: "autostart boot login run at", toggle: "startWithWindows" },
   { tab: G, section: "Startup", label: "Minimize to tray", sub: "Keep running in tray when closed", words: "background system notification area close hide", toggle: "systemTray" },
   { tab: G, section: "Startup", label: "Resume on launch", sub: "Auto-resume unfinished downloads", words: "autostart continue", toggle: "autoStart" },
   { tab: G, section: "Startup", label: "Clipboard watcher", sub: "Pick up copied links", words: "copy paste monitor links", toggle: "clipboardWatcher" },

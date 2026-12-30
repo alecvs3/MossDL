@@ -74,6 +74,9 @@ fn action_for(id: &str) -> Option<TrayAction> {
 }
 
 fn show_main_window(app: &AppHandle) {
+    if let Some(cp) = app.try_state::<std::sync::Arc<mossdl_control_plane::control_plane::router::RustControlPlane>>() {
+        cp.events().set_ui_visible(true);
+    }
     let Some(window) = app.get_webview_window("main") else {
         eprintln!("[Tray] Cannot show the window: it no longer exists");
         return;

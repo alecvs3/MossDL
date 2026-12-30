@@ -394,14 +394,15 @@ def verify_file(path: str | Path, *, expected_size: int | None = None,
                 content_type: str | None = None, etag: str | None = None,
                 last_modified: str | None = None,
                 observed_checksum: str | None = None,
-                html_checked: bool = False) -> DownloadIntegrityReport:
+                html_checked: bool = False,
+                always_hash: bool = False) -> DownloadIntegrityReport:
     target = Path(path)
     if not target.is_file():
         return DownloadIntegrityReport(str(target), "corrupt", expected_size=expected_size,
                                        expected_checksum=expected_checksum, reason="output file is missing")
     observed_size = target.stat().st_size
     observed = None
-    if expected_checksum:
+    if expected_checksum or always_hash:
         if observed_checksum:
             observed = str(observed_checksum).strip()
         else:

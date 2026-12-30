@@ -7,7 +7,7 @@
 
 <p><a href="../../README.md">English</a> · <a href="es.md">Español</a> · <a href="fr.md">Français</a> · <a href="de.md">Deutsch</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="zh-Hans.md">简体中文</a> · <strong>日本語</strong></p>
 
-<p>ページからファイルを探し、ダウンロードごとに接続先を選べます。Windows、macOS、Linux でキューを管理できます。</p>
+<p>MossDL（MossDownloader）は Windows・macOS・Linux 対応の無料オープンソース（GPL-3.0）ダウンロードマネージャーです。Java・Electron・広告なしで、95 以上のファイルホスト、3,194 以上の動画/音声/ギャラリーサイト（yt-dlp・gallery-dl 同梱）、クラウドフォルダーに対応。IDM 比 4.17 倍速の Rust エンジン、純 Rust 製 RAR/7z 自動展開、タスク単位の WireGuard ルーティングを備えています。</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>ダウンロード</strong></a> ·
@@ -22,6 +22,7 @@
   <a href="../../LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="Platforms: Windows, macOS, and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational">
   <a href="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alecvs3/MossDL/ci.yml?label=CI"></a>
+  <a href="https://github.com/alecvs3/MossDL/releases/latest"><img alt="VirusTotal release scans" src="https://img.shields.io/badge/VirusTotal-every%20release%20scanned-394eff"></a>
   <a href="https://discord.gg/EfgvaACc6m"><img alt="Join MossDL on Discord" src="https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&amp;logoColor=white"></a>
   <a href="https://github.com/alecvs3/MossDL/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alecvs3/MossDL?style=flat&amp;label=stars&amp;color=e3b341"></a>
   <a href="https://github.com/alecvs3/MossDL/releases"><img alt="GitHub release asset downloads" src="https://img.shields.io/github/downloads/alecvs3/MossDL/total?label=release%20downloads&amp;color=2ea44f"></a>
@@ -29,6 +30,8 @@
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="../brand/demo-poster.png">
+  <source media="(max-width: 768px) and (prefers-color-scheme: light)" srcset="../brand/demo-light-mobile.webp">
+  <source media="(max-width: 768px)" srcset="../brand/demo-dark-mobile.webp">
   <source type="image/avif" media="(prefers-color-scheme: light)" srcset="../brand/demo-light.avif">
   <source type="image/avif" media="(prefers-color-scheme: dark)" srcset="../brand/demo-dark.avif">
   <source media="(prefers-color-scheme: light)" srcset="../brand/demo-light.gif">
@@ -51,11 +54,20 @@
 - **接続先を選ぶ** — ダウンロードごとにネットワークインターフェース、HTTP または SOCKS5 プロキシ、WireGuard トンネルを指定できます。
 - **CAPTCHA に対応** — カウントダウンが終わるまでアプリが待機します。操作が必要な場合は通知が届くので、ブラウザーで認証を完了してください。
 
-Rust 製の転送エンジンは標準で 8 接続、最大 32 接続に対応しています。各ファイルの SHA-256 を計算し、サーバーが提供する MD5 または SHA-1 と照合します。直接リンク、クラウド上のフォルダー、Click’N’Load、暗号化されていない HLS と DASH に対応し、ページの解析中は広告をフィルタリングします。
+Rust 製エンジンは標準 8 接続（最大 32 接続）で、SHA-256 計算と MD5/SHA-1 照合に対応。95 のネイティブプラグイン（MEGA、Google Drive、OneDrive、Hugging Face、MediaFire、Gofile、Pixeldrain、TeraBox など）、yt-dlp / gallery-dl 同梱による 3,194+ のメディアサイト、Click’N’Load（CNL2）、非暗号化 HLS/DASH、広告フィルタリングを備えています。
 
-自動展開は設定で切り替えられます。ZIP、7z、TAR、gzip は一時フォルダーに展開し、成功した場合のみ保存先へ移動します。RAR には別途 7-Zip が必要です。 [7-Zip](https://www.7-zip.org/)
+純 Rust 製の並列展開エンジン（mossdl-archive）を内蔵し、ZIP・7z・TAR・gzip および分割 RAR 1.5–7 を自動展開できます（7-Zip や WinRAR は不要）。一時フォルダーに展開・検証してから保存先へ移動します。
 
 言語、テーマ、表示倍率、行間をアプリ内で変更できます。ファイルをパッケージ単位で管理し、完了したダウンロードを履歴で確認できます。
+
+<p align="center">
+  <img src="../brand/feature-downloads.png" width="49%" alt="Downloads">
+  <img src="../brand/feature-explore.png" width="49%" alt="Explore">
+  <img src="../brand/feature-following.png" width="49%" alt="Following">
+  <img src="../brand/feature-connections.png" width="49%" alt="Connections">
+  <br>
+  <img src="../brand/feature-captchas.png" width="66%" alt="Captchas">
+</p>
 
 ## インストール
 
@@ -97,6 +109,13 @@ MossDL Capture はブラウザーのローカル通信機能を使って、Chrom
 直接リンクと多数のファイル共有サイトに対応していますが、すべてのサイトでは使えません。トレント、マグネットリンク、DRM で保護されたコンテンツは対象外です。
 
 ## 性能比較
+
+<a href="https://mossdownloader.com/compare/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../brand/bench-1g-dark.webp">
+    <img src="../brand/bench-1g-light.webp" width="900" alt="速度制限なしの全 7 項目で首位">
+  </picture>
+</a>
 
 **MossDL v0.2.0 — 速度制限なしの全 7 項目で首位**. Windows 11 とローカルサーバーを使って 9 種類のダウンロードマネージャーを比較し、全ファイルを SHA-256 で検証しました。測定結果と CSV データを公開しています。
 

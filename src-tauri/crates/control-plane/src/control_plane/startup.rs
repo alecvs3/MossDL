@@ -86,15 +86,20 @@ fn open(db_path: &Path, log: &impl Fn(&str, &str, String, Option<Value>)) -> Res
             "INFO",
             "cp:recovery",
             format!(
-                "Startup recovery: cleared={}, paused={}, reset_missing={}, leases={}, removed_parts={}, stray_temps={}",
+                "Startup recovery: cleared={}, paused={}, reset_missing={}, leases={}, removed_parts={}, stray_temps={}, archives={}",
                 rep.cleared_tasks, rep.paused_interrupted, rep.reset_missing_partials,
-                rep.released_leases, rep.removed_partial_files, rep.cleaned_stray_temps
+                rep.released_leases, rep.removed_partial_files, rep.cleaned_stray_temps, rep.requeued_archives
             ),
             None,
         ),
         Ok(_) => {}
         Err(err) if db_rescue::is_damage(&err) || db_rescue::explain(&err, db_path).is_some() => return Err(err),
         Err(err) => log("WARN", "cp:recovery", format!("Startup recovery warning: {err}"), None),
+    }
+    match store.move_scheduler_default() {
+        Ok(true) => log("INFO", "cp:startup", "The Rust scheduler is on: the old default was stored".into(), None),
+        Ok(false) => {}
+        Err(err) => log("WARN", "cp:startup", format!("The stored scheduler mode was not checked: {err}"), None),
     }
     log("INFO", "cp:startup", format!("Ready (schema v{CURRENT_SCHEMA_VERSION}, db={})", db_path.display()), None);
     Ok(Some(store))

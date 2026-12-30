@@ -10,7 +10,7 @@ from unittest import mock
 
 import certifi
 
-from engine import route_http, tls
+from engine import archive_backend, route_http, rust_session, tls
 
 
 class TestTlsCaBundle(unittest.TestCase):
@@ -103,6 +103,64 @@ class TestTlsCaBundle(unittest.TestCase):
                 tls.default_ssl_context()
             self.assertIn(str(fake_sys_ca), loaded_files)
             self.assertIn(certifi.where(), loaded_files)
+
+    def _helper_env(self, module, finder: str, start) -> dict[str, str]:
+        """Start a Rust helper and return the environment its process is given."""
+        started: list[dict[str, str]] = []
+
+        def spy_popen(*_args, **kwargs):
+            started.append(kwargs["env"])
+            raise OSError("not started in this test")
+
+        with (
+            mock.patch.object(module, finder, return_value=Path("helper")),
+            mock.patch.object(module.subprocess, "Popen", side_effect=spy_popen),
+            self.assertRaises(OSError),
+        ):
+            start()
+        return started[0]
+
+    def _helper_envs(self) -> list[dict[str, str]]:
+        return [
+            self._helper_env(rust_session, "find_transfer_core", rust_session.CoreSession()._start_locked),
+            self._helper_env(archive_backend, "find_archive_worker",
+                             lambda: archive_backend.ArchiveBackend().call("probe", {})),
+        ]
+
+    def test_rust_helpers_use_the_system_store_not_our_injected_bundle(self) -> None:
+        # rustls reads only SSL_CERT_FILE when it is set, so passing certifi on
+        # hides a private CA installed in the Linux system store (#22).
+        for user_value in (None, "/nonexistent/ca.pem"):
+            with self.subTest(user_value=user_value), tempfile.TemporaryDirectory() as tmp:
+                system_store = Path(tmp) / "ca-certificates.crt"
+                system_store.write_text("system", encoding="utf-8")
+                for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+                    os.environ.pop(key, None)
+                    if user_value:
+                        os.environ[key] = user_value
+                tls.ensure_ssl_env()
+                self.assertEqual(os.environ["SSL_CERT_FILE"], certifi.where())
+                with mock.patch.object(tls, "_SYSTEM_CA_FALLBACKS", (str(system_store),)):
+                    for env in self._helper_envs():
+                        self.assertIsNone(env.get("SSL_CERT_FILE"))
+                        self.assertIsNone(env.get("REQUESTS_CA_BUNDLE"))
+
+    def test_rust_helpers_keep_the_users_own_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "custom-ca.pem"
+            custom.write_text("custom", encoding="utf-8")
+            os.environ["SSL_CERT_FILE"] = str(custom)
+            tls.ensure_ssl_env()
+            with mock.patch.object(tls, "_SYSTEM_CA_FALLBACKS", (str(custom),)):
+                for env in self._helper_envs():
+                    self.assertEqual(env.get("SSL_CERT_FILE"), str(custom))
+
+    def test_rust_helpers_keep_our_bundle_when_there_is_no_system_store(self) -> None:
+        os.environ.pop("SSL_CERT_FILE", None)
+        with mock.patch.object(tls, "_SYSTEM_CA_FALLBACKS", ()):
+            tls.ensure_ssl_env()
+            for env in self._helper_envs():
+                self.assertEqual(env.get("SSL_CERT_FILE"), certifi.where())
 
 
 if __name__ == "__main__":

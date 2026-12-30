@@ -2,10 +2,9 @@
 //!
 //! With `routes.allowDirectFallback` on they carry on over the normal connection. With it off they pause and
 //! say which VPN to reconnect. The Python engine does the same with the same words and log names.
-use super::{core_request, ResolvedRoute, SharedSession};
+use super::{ResolvedRoute, SharedSession};
 use crate::control_plane::{dev_log::DevLogSink, failure_reason, store::RustTaskStore};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
@@ -16,30 +15,35 @@ const EVERY: Duration = Duration::from_secs(1);
 const RESUME_AFTER: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)];
 
 /// The schema default is already merged into `settings`.
-pub(super) fn may_go_direct(settings: &Value) -> bool {
+pub(crate) fn may_go_direct(settings: &Value) -> bool {
     settings["routes"]["allowDirectFallback"] == true
 }
 
 /// The UI matches this sentence to translate it.
-pub(super) fn off_reason(vpn: &str) -> String {
+pub(crate) fn off_reason(vpn: &str) -> String {
     format!("{vpn} is off. Reconnect it, then press Resume")
 }
 
 /// A pause or cancel the user asked for, seen also while no transfer is there to receive it.
 #[derive(Default)]
-pub(super) struct Stop {
+pub(crate) struct Stop {
     pub asked: Mutex<Option<String>>,
     pub changed: Condvar,
+    /// Ends the browser step of a download whose address is still being found.
+    pub browser: mossdl_plugins::browser_bridge::CancelToken,
 }
 
-pub(super) struct VpnWatch {
+pub(crate) type SendDownload = Box<dyn Fn(Value) -> Result<Receiver<Value>, String> + Send + Sync>;
+
+pub(crate) struct VpnWatch {
     pub route: ResolvedRoute,
     pub up: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub store: Arc<RustTaskStore>,
     pub log: Option<Arc<DevLogSink>>,
     pub task_id: String,
     pub session: SharedSession,
-    pub core: Option<PathBuf>,
+    /// Asks transfer-core for the download again.
+    pub send: SendDownload,
     pub download: Value,
     pub stop: Arc<Stop>,
     /// The VPN went away during this download.
@@ -59,13 +63,13 @@ impl VpnWatch {
         log: Option<Arc<DevLogSink>>,
         task_id: &str,
         session: SharedSession,
-        core: Option<PathBuf>,
+        send: SendDownload,
         download: Value,
         stop: Arc<Stop>,
         allowed: bool,
     ) -> Self {
         let watch = Self {
-            route, up, store, log, task_id: task_id.to_owned(), session, core, download, stop,
+            route, up, store, log, task_id: task_id.to_owned(), session, send, download, stop,
             lost: AtomicBool::new(false),
             held: AtomicBool::new(false),
             told: AtomicBool::new(false),
@@ -77,7 +81,7 @@ impl VpnWatch {
         watch
     }
 
-    pub fn held(&self) -> bool {
+    pub(crate) fn held(&self) -> bool {
         self.held.load(Ordering::Acquire)
     }
 
@@ -110,7 +114,7 @@ impl VpnWatch {
         !(self.up)(&self.route.profile_id)
     }
 
-    fn check(&self) {
+    pub(crate) fn check(&self) {
         if !self.off_now() {
             return;
         }
@@ -184,7 +188,7 @@ impl VpnWatch {
             self.held.store(true, Ordering::Release);
             return Some(ended("PAUSED"));
         }
-        match core_request(&self.session, self.core.as_deref(), self.log.clone(), "download", self.download.clone()) {
+        match (self.send)(self.download.clone()) {
             Ok(replies) => Some(replies),
             Err(e) => {
                 self.record("ERROR", "[VPN_OFF_RESUME_FAILED] The download could not be started again", json!({ "error": e }));
@@ -195,7 +199,7 @@ impl VpnWatch {
 }
 
 /// The answer transfer-core gives for a transfer that was stopped.
-fn ended(code: &str) -> Receiver<Value> {
+pub(super) fn ended(code: &str) -> Receiver<Value> {
     let (tx, rx) = channel();
     let _ = tx.send(json!({ "error": { "code": code } }));
     rx

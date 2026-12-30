@@ -848,10 +848,7 @@ export function SettingsPage({
                     key={theme.id}
                     type="button"
                     data-setting={`theme:${theme.id}`}
-                    onClick={() => {
-                      set("themeName", theme.id);
-                      set("colorAccent", theme.accent);
-                    }}
+                    onClick={() => set("themeName", theme.id)}
                     className={`theme-card${active ? " active" : ""}`}
                     aria-pressed={active}
                     title={themeDesc}
@@ -1070,7 +1067,6 @@ export function SettingsPage({
                     const nextAck = !settings.captchaAcknowledged;
                     if (!nextAck) setCaptchaConfirm(false);
                     tog("captchaAcknowledged");
-                    if (!nextAck && settings.captchaMaster) set("captchaMaster", false);
                   }}
                 />
               </div>

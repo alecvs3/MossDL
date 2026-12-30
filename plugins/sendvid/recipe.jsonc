@@ -1,0 +1,19 @@
+{
+  // Declarative Rust recipe for SendVid video pages
+  "schema_version": 1,
+  "provider_id": "sendvid",
+  "allowed_hosts": ["sendvid.com", "www.sendvid.com"],
+  "url_regex": "^https?://(?:www\\.)?sendvid\\.com/(?:embed/)?(?P<id>[A-Za-z0-9_-]+)",
+  "steps": [
+    {
+      "method": "GET",
+      "url_template": "{source_url}",
+      "extract": {
+        "direct_url": { "kind": "css_attr", "selector": "#video_source", "attr": "src" }
+      }
+    }
+  ],
+  "direct_url_template": "{direct_url}",
+  "filename_template": "{id}.mp4",
+  "accept_ranges": true
+}

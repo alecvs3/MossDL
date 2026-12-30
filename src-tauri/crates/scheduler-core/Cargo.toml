@@ -1,0 +1,11 @@
+[package]
+name = "mossdl-scheduler-core"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+description = "Pure, deterministic, I/O-free download scheduling math, FSM, fairness, host breakers, stall watchdog, and bandwidth allocation for MossDL"
+
+# ORCH-G3: Strictly pure serde-only crate — zero I/O, clocks, randomness, or networking crates allowed.
+[dependencies]
+serde.workspace = true

@@ -5,6 +5,7 @@ import json
 import time
 import urllib.parse
 import urllib.request
+from typing import Any
 
 from ..errors import NeedsUser, ProviderUnavailable
 from ..models import ResolvedItem
@@ -63,6 +64,36 @@ def _has_more_pages(page: int, merged_count: int, added: int, data: dict, metada
     return False
 
 
+def _check_access_gate(data: dict) -> None:
+    can_access = data.get("canAccess")
+    password_flag = data.get("password") is True
+    password_status = data.get("passwordStatus")
+    if can_access is True:
+        return
+    if can_access is False:
+        if password_flag or password_status in ("passwordRequired", "passwordWrong"):
+            msg = (
+                "Incorrect Gofile password"
+                if password_status == "passwordWrong"
+                else "Gofile link requires a password"
+            )
+            raise NeedsUser(msg, "password")
+        if data.get("public") is False:
+            raise ProviderUnavailable("Gofile link is not public")
+        if data.get("expire"):
+            raise ProviderUnavailable("Gofile link has expired")
+        raise ProviderUnavailable("Gofile link is not accessible")
+    if password_status in ("passwordRequired", "passwordWrong") or (
+        password_flag and password_status != "passwordOk"
+    ):
+        msg = (
+            "Incorrect Gofile password"
+            if password_status == "passwordWrong"
+            else "Gofile link requires a password"
+        )
+        raise NeedsUser(msg, "password")
+
+
 class GofileProvider:
     id = "gofile"
 
@@ -111,8 +142,7 @@ class GofileProvider:
             f"https://api.gofile.io/contents/{content_id}?{urllib.parse.urlencode(query)}",
             headers,
         )
-        if data.get("password") and data.get("passwordStatus") != "passwordOk":
-            raise NeedsUser("Gofile link requires a password", "password")
+        _check_access_gate(data)
         if data.get("type") == "folder":
             merged_children = dict(data.get("children") or {})
             page = 1

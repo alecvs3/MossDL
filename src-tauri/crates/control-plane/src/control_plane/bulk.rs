@@ -16,7 +16,15 @@ impl RustControlPlane {
             _ => return Ok(None),
         };
         let Some(store) = self.store()? else { return Ok(None) };
+        let orch_mode = self.orchestrator_mode();
+        let authoritative = orch_mode == crate::orchestrator::OrchestratorMode::RustAuthoritative;
         let mut engine_needed = action == "resume" && store.flag("engine_paused")?;
+        if engine_needed && orch_mode.rust_pump_enabled() {
+            if let Ok(Some(orch)) = self.ensure_orchestrator() {
+                orch.set_engine_paused(false)?;
+                engine_needed = false;
+            }
+        }
         let mut native = Vec::new();
         for task in store.list_tasks()? {
             let (id, state) = (task["id"].as_str().unwrap_or_default(), task["state"].as_str().unwrap_or_default());
@@ -28,7 +36,7 @@ impl RustControlPlane {
             if !concerned {
                 continue;
             }
-            if task["backend"] == "rust-direct" && self.direct.path.get().is_some() {
+            if (authoritative || task["backend"] == "rust-direct") && self.direct.path.get().is_some() {
                 native.push(id.to_owned());
             } else {
                 engine_needed = true;

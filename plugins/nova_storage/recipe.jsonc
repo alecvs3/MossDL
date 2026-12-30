@@ -1,0 +1,22 @@
+{
+  // Declarative Rust recipe for Nova Storage (/d/{id})
+  "schema_version": 1,
+  "provider_id": "nova_storage",
+  "allowed_hosts": ["nova.storage", "www.nova.storage"],
+  "url_regex": "^https?://(?:www\\.)?nova\\.storage/(?:d/)?(?P<id>[A-Za-z0-9_-]+)",
+  "steps": [
+    {
+      "method": "GET",
+      "url_template": "https://nova.storage/api/file/{id}/info",
+      "headers": { "Accept": "application/json" },
+      "extract": {
+        "name": { "kind": "json_pointer", "pointer": "/name" },
+        "size": { "kind": "json_pointer", "pointer": "/size", "optional": true }
+      }
+    }
+  ],
+  "direct_url_template": "https://nova.storage/api/file/{id}",
+  "filename_template": "{name}",
+  "size_var": "size",
+  "accept_ranges": true
+}

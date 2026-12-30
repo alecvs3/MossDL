@@ -1,0 +1,18 @@
+{
+  "accounts": [
+    { "id": "sample-account-1", "provider_id": "real-debrid", "label": "Sample debrid account", "state": "verified" },
+    { "id": "sample-account-2", "provider_id": "google-drive", "label": "Sample Drive account", "state": "unverified" }
+  ],
+  "providers": [
+    { "id": "mega", "display_name": "MEGA", "hosts": ["mega.nz", "mega.co.nz"], "enabled": true, "capabilities": ["folders", "encrypted"], "category": "cloud" },
+    { "id": "gofile", "display_name": "Gofile", "hosts": ["gofile.io"], "enabled": true, "capabilities": ["folders", "ranges", "passwords"], "category": "file-host" },
+    { "id": "pixeldrain", "display_name": "Pixeldrain", "hosts": ["pixeldrain.com"], "enabled": false, "capabilities": ["ranges"], "category": "file-host" },
+    { "id": "direct", "display_name": "Direct links", "hosts": ["*"], "enabled": true, "capabilities": ["ranges"], "category": "any-site" }
+  ],
+  "browser_sessions_list": { "sessions": [{ "domain": "example.test", "cookie_count": 4 }] },
+  "list_site_password_origins": { "persistent": true, "origins": [{ "origin": "https://files.example.test" }] },
+  "adblock_status": { "lists": [{ "name": "easylist", "bytes": 2100000, "updated_at": 1700000000 }], "builtin_only": false, "cache_bytes": 900000 },
+  "media_capabilities": { "ffmpeg_available": false, "ytdlp_version": "sample", "ytdlp_available": true },
+  "media_components": { "running": false, "percent": 0, "message": "", "error": "", "restart": false, "auto": false, "gallery": "sample" },
+  "rar_status": { "available": true, "builtin": true, "seven_zip_available": false }
+}

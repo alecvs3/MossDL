@@ -91,3 +91,36 @@ When `runner.py` flags a plugin with `BOT_CHALLENGE` or `TRANSPORT_REJECTED` and
    - Re-record the scrubbed Layer 1 VCR cassette via `tests/canary/vcr/recorder.py`.
 4. **Teardown**:
    - Call `httptoolkit-mcp::deactivate_interceptor` when done.
+
+---
+
+## 7. Live Fixture Discovery & Link-Hunting Playbook
+
+When ephemeral canary anchors expire (`DEAD_FIXTURE` / HTTP 404), use this proven workflow to refresh them reliably without guessing.
+
+### A. Best Acquisition Method by Host Class
+
+| Host Class | Fastest Reliable Method | Verified Working Endpoints / Examples |
+| :--- | :--- | :--- |
+| **Anonymous Upload File/Image Hosters** | Upload a deterministic 4–64 KiB benign payload (`scripts/e2e_seed_and_verify.py`) or 64×64 PNG to get an instant, guaranteed-live URL. | `buzzheavier` (`PUT w.buzzheavier.com/{name}`), `pixhost` (`POST api.pixhost.to/images`, `content_type=0`), `imgbox`, `imagevenue`. *(Note: `pixeldrain` PUT now requires an API key HTTP 401; `new.fileditch.com` closed anonymous uploads; `krakenfiles` `hs1.krakencloud.net` may time out on 443.)* |
+| **Public OSS / Demo / Showcase Anchors** | Target immutable official demo pages, GitHub/Modrinth/HuggingFace/SourceForge/Archive.org releases, or Chevereto's public demo. | `demo.chevereto.com/image/4Mf`, `send.now` official `Demo.zip`, `archive.org`, `modrinth.com/mod/sodium`, `huggingface.co/hf-internal-testing/...`, `sourceforge.net` 7-Zip. |
+| **File Lockers & Transfer Services** | Query search engines (`search_web`) with exact `site:` + path-prefix operators matching `plugins/<id>/manifest.jsonc` `path_regex`, targeting benign SFW public archives/software/docs. | `site:akirabox.to`, `site:ddownload.com`, `site:filekeeper.net`, `site:megaup.net`, `site:nitroflare.com/view/`, `site:rapidgator.net/file/`, `site:rootz.so/d/`, `site:sendvid.com`, `site:swisstransfer.com/dl/`, `site:transfer.it/t/`, `site:transfernow.net/dl/`, `site:turbobit.net`, `site:webshare.cz/#/file/`, `site:1024terabox.com/s/`. |
+| **Dedicated Status Check APIs** | Prefer lightweight host metadata/check APIs before full page scrapes when validating liveness. | Turbobit: `POST https://app.turbobit.net/api/links/check`; SwissTransfer: `GET https://api.infomaniak.com/1/swisstransfer/links/{uuid}`; NitroFlare/Rapidgator/AkiraBox: `PluginRegistry().enumerate()` / `describe()`. |
+
+### B. Mandatory Verification Rules (Never Trust Search Snippets Alone)
+
+1. **Always verify live with `curl_cffi` (`impersonate="chrome131"`) + `PluginRegistry()` / `mossdl_plugin_cli`:** Search indexes frequently cache expired transfers.
+2. **Distinguish live gated pages from 404s:** For Turnstile/timer/account-gated lockers (`akirabox`, `ddownload`, `filekeeper`, `fileditch`, `megaup`, `nitroflare`, `rapidgator`, `terabox`, `turbobit`), a valid live anchor returns HTTP 200 with a real filename/size via `describe()`/`enumerate()` and raises `NeedsUser`/`NeedsCaptcha` on `resolve()` — NOT `not_found`.
+3. **Control-test bogus IDs on SPA/WASM hosts:** Some hosts (e.g., `fileditchfiles.me`) return HTTP 200 with a WASM/JS gate *even for nonexistent random IDs*. Always compare a candidate URL against a bogus ID (or alternate mirror like `theditch.st`) to confirm the file actually exists.
+
+### C. Common Pitfalls & Traps Recorded in Production
+
+- **False-offline regexes on Next.js / SPA pages:** Modern Next.js pages (e.g., `transfernow`) embed i18n JSON dictionaries containing `"transfer_not_found_alt":"Transfer not found"` on *every* valid page. Never match raw English error strings globally without scoping to visible DOM / API status.
+- **Back-to-back IP rate-limiting during Python vs. Rust parity runs:** Hosts like `1fichier` (60-min IP cooldown), `gofile` (`api.gofile.io/accounts` HTTP 429), and `rootz` (2-min per-IP cooldown) will rate-limit the second runner if Python and Rust hit the same URL 1 second apart. Test rate-limited hosts standalone or space requests apart.
+- **HTML attribute ordering drift:** `sendvid` swapped `src` before `id="video_source"` in `<source>`, breaking rigid Python regexes while Rust `scraper` CSS selectors (`#video_source`) kept working. Prefer CSS selectors over attribute-order regexes.
+- **Upstream URL & API migrations:** `swisstransfer` migrated new links from `/d/<uuidv4>` (`www.swisstransfer.com/api/links/`) to `/dl/<uuidv7>` (`api.infomaniak.com/1/swisstransfer/links/`); `nova_storage` moved from `/api/file/{id}/info` to `/api/filesystem/{id}?stat`.
+- **Permanently dead / parked / login-walled domains:** Verify DNS + redirect target before hunting endlessly:
+  - `anontransfer.com` → permanently 301-redirects all paths to an unrelated photography site.
+  - `gupload.to` → `NXDOMAIN`; `gupload.xyz` → invalid SSL cert + parked ad-router stub.
+  - `iceyfile.com` → YetiShare login/CAPTCHA wall with no guest upload or public directory.
+  - `nova_storage` → paid-account-only service with no anonymous public shares.

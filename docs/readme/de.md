@@ -7,7 +7,7 @@
 
 <p><a href="../../README.md">English</a> · <a href="es.md">Español</a> · <a href="fr.md">Français</a> · <strong>Deutsch</strong> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="zh-Hans.md">简体中文</a> · <a href="ja.md">日本語</a></p>
 
-<p>Finde Dateien auf einer Seite, wähle die Verbindung für jeden Download und verwalte die Warteschlange unter Windows, macOS und Linux.</p>
+<p>MossDL (MossDownloader) ist ein kostenloser Open-Source-Downloadmanager (GPL-3.0) für Windows, macOS und Linux — ohne Java, Electron oder Adware. 95+ Filehoster, 3.194+ Video-/Audio-/Galerie-Seiten (integriertes yt-dlp &amp; gallery-dl), Cloud-Ordner, Rust-Kern (4,17× schneller als IDM), reines Rust-RAR/7z-Entpacken und WireGuard pro Download.</p>
 
 <p>
   <a href="https://github.com/alecvs3/MossDL/releases/latest"><strong>Download</strong></a> ·
@@ -22,6 +22,7 @@
   <a href="../../LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="Platforms: Windows, macOS, and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational">
   <a href="https://github.com/alecvs3/MossDL/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alecvs3/MossDL/ci.yml?label=CI"></a>
+  <a href="https://github.com/alecvs3/MossDL/releases/latest"><img alt="VirusTotal release scans" src="https://img.shields.io/badge/VirusTotal-every%20release%20scanned-394eff"></a>
   <a href="https://discord.gg/EfgvaACc6m"><img alt="Join MossDL on Discord" src="https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&amp;logoColor=white"></a>
   <a href="https://github.com/alecvs3/MossDL/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alecvs3/MossDL?style=flat&amp;label=stars&amp;color=e3b341"></a>
   <a href="https://github.com/alecvs3/MossDL/releases"><img alt="GitHub release asset downloads" src="https://img.shields.io/github/downloads/alecvs3/MossDL/total?label=release%20downloads&amp;color=2ea44f"></a>
@@ -29,6 +30,8 @@
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="../brand/demo-poster.png">
+  <source media="(max-width: 768px) and (prefers-color-scheme: light)" srcset="../brand/demo-light-mobile.webp">
+  <source media="(max-width: 768px)" srcset="../brand/demo-dark-mobile.webp">
   <source type="image/avif" media="(prefers-color-scheme: light)" srcset="../brand/demo-light.avif">
   <source type="image/avif" media="(prefers-color-scheme: dark)" srcset="../brand/demo-dark.avif">
   <source media="(prefers-color-scheme: light)" srcset="../brand/demo-light.gif">
@@ -51,11 +54,20 @@
 - **Verbindung wählen** — Weise jedem Download eine Netzwerkschnittstelle, einen HTTP- oder SOCKS5-Proxy oder einen WireGuard-Tunnel zu.
 - **CAPTCHAs bearbeiten** — MossDL wartet den Countdown ab und meldet sich, wenn eine Website deine Eingabe braucht. Schließe die Prüfung im Browser ab.
 
-Der Rust-Kern verwendet standardmäßig 8 und höchstens 32 Verbindungen. Er berechnet für jede Datei den SHA-256-Wert und prüft verfügbare MD5- oder SHA-1-Prüfsummen. Neben direkten Links werden Cloud-Ordner, Click’N’Load sowie unverschlüsselte HLS- und DASH-Streams unterstützt. Der Werbeblocker filtert die untersuchten Seiten.
+Der Rust-Kern nutzt standardmäßig 8 (bis zu 32) Verbindungen, berechnet SHA-256 und prüft MD5/SHA-1. Enthalten sind 95 native Hoster-Plugins (MEGA, Google Drive, OneDrive, Hugging Face, MediaFire, Gofile, Pixeldrain, TeraBox u. a.), 3.194+ Medienseiten über yt-dlp & gallery-dl, Click’N’Load (CNL2), unverschlüsselte HLS/DASH-Streams und Werbeblocker.
 
-Die automatische Entpackfunktion ist optional. ZIP-, 7z-, TAR- und gzip-Archive werden zunächst in einem temporären Ordner entpackt. Für RAR benötigst du 7-Zip. [7-Zip](https://www.7-zip.org/)
+Optionale automatische Entpackung mit der parallelen Rust-Engine (mossdl-archive) für ZIP, 7z, TAR, gzip und RAR 1.5–7 (inkl. mehrteiliger Archive) — ganz ohne 7-Zip oder WinRAR.
 
 Ändere Sprache, Design, Skalierung und Zeilenabstand direkt in der App. Fasse Dateien zu Paketen zusammen und finde fertige Downloads im Verlauf.
+
+<p align="center">
+  <img src="../brand/feature-downloads.png" width="49%" alt="Downloads">
+  <img src="../brand/feature-explore.png" width="49%" alt="Explore">
+  <img src="../brand/feature-following.png" width="49%" alt="Following">
+  <img src="../brand/feature-connections.png" width="49%" alt="Connections">
+  <br>
+  <img src="../brand/feature-captchas.png" width="66%" alt="Captchas">
+</p>
 
 ## Installation
 
@@ -97,6 +109,13 @@ Fällt die gewählte Verbindung aus, stoppt der Transfer. Bei erschöpftem Downl
 MossDL unterstützt direkte Links und viele Filehoster, aber nicht jede Website. Torrents, Magnet-Links und DRM-geschützte Inhalte werden nicht unterstützt.
 
 ## Leistung
+
+<a href="https://mossdownloader.com/compare/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../brand/bench-1g-dark.webp">
+    <img src="../brand/bench-1g-light.webp" width="900" alt="Platz eins in allen sieben Tests ohne Drosselung">
+  </picture>
+</a>
 
 **MossDL v0.2.0 — Platz eins in allen sieben Tests ohne Drosselung**. Wir haben neun Downloadmanager unter Windows 11 mit einem lokalen Server verglichen und alle Dateien per SHA-256 geprüft. Ergebnisse und CSV-Daten stehen zum Abruf bereit.
 

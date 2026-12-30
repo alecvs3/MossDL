@@ -22,7 +22,12 @@ _SYSTEM_CA_FALLBACKS = (
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
     "/etc/ssl/cert.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/ca-bundle.pem",
 )
+
+# What ensure_ssl_env() put in the environment, as opposed to the user's own values.
+_injected: dict[str, str] = {}
 
 _ctx_lock = threading.Lock()
 _ctx_cache: tuple[tuple[str | None, str | None, str | None], ssl.SSLContext] | None = None
@@ -67,8 +72,22 @@ def ensure_ssl_env() -> str | None:
         return None
     for env_key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
         if not _existing_file(os.environ.get(env_key)):
-            os.environ[env_key] = bundle
+            os.environ[env_key] = _injected[env_key] = bundle
     return bundle
+
+
+def drop_injected_ca(env: dict[str, str]) -> None:
+    """Remove the bundle ensure_ssl_env() set, so a child process uses the system store.
+
+    On Linux the Rust helpers trust only SSL_CERT_FILE when it is set, which hid
+    private CAs installed on the system (#22). Without a system store the bundle
+    stays, as it is then the only source of roots.
+    """
+    if not any(_existing_file(path) for path in _SYSTEM_CA_FALLBACKS):
+        return
+    for env_key, bundle in _injected.items():
+        if env.get(env_key) == bundle:
+            del env[env_key]
 
 
 def default_ssl_context() -> ssl.SSLContext:

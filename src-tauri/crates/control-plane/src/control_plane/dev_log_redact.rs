@@ -75,7 +75,7 @@ fn redact_embedded_urls(input: &str) -> String {
     let mut rest = input;
     while !rest.is_empty() {
         let lower = rest.to_ascii_lowercase();
-        let next = ["https://", "http://", "ftp://"]
+        let next = ["https://", "http://", "ftp://", "socks5://", "socks5h://"]
             .into_iter()
             .filter_map(|p| lower.find(p))
             .min();

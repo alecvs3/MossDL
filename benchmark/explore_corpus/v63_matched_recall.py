@@ -45,7 +45,7 @@ from benchmark.explore_corpus.v6_isab import export_isab_to_rust_json
 from benchmark.explore_corpus.v6_manifest import V6_DIR, paired_domain_bootstrap
 from benchmark.explore_corpus.v6_train_eval import evaluate_scores, export_xgb_to_mossdl_json
 
-RUST_DIR = ROOT / "src-tauri" / "crates" / "transfer-core" / "src" / "transfer_core"
+RUST_DIR = ROOT / "src-tauri" / "crates" / "mossdl-explore-rank" / "src"
 
 
 def _pr_at_matched_recall(

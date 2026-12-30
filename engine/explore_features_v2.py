@@ -73,9 +73,8 @@ _IDF_JSON_PATH = (
     Path(__file__).resolve().parents[1]
     / "src-tauri"
     / "crates"
-    / "transfer-core"
+    / "mossdl-explore-rank"
     / "src"
-    / "transfer_core"
     / "explore_corpus_idf.json"
 )
 

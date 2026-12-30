@@ -145,6 +145,45 @@ export type Task = {
   stage_detail?: Record<string, unknown>;
   stage_entered_at?: number | null;
   stage_history?: Array<Record<string, unknown>>;
+  /** Whether the server supports HTTP Range resume (false = Accept-Ranges: none). */
+  accept_ranges?: boolean | null;
+};
+
+export type ParsedCurl = {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  cookies?: string | null;
+  referer?: string | null;
+  user_agent?: string | null;
+  proxy?: string | null;
+  basic_auth?: { username: string; password: string } | null;
+  output_filename?: string | null;
+  insecure: boolean;
+};
+
+export type SelectionAggregate = {
+  count: number;
+  active_count: number;
+  paused_count: number;
+  completed_count: number;
+  failed_count: number;
+  queued_count: number;
+  needs_user_count: number;
+  total_bytes: number;
+  downloaded_bytes: number;
+  remaining_bytes: number;
+  progress_percent: number;
+  combined_speed_bps: number;
+  longest_eta_seconds: number | null;
+  non_resumable_active_count: number;
+  non_resumable_at_risk_bytes: number;
+};
+
+export type DualOrderPlan = {
+  live_order: string[];
+  display_order: string[];
+  drifted: boolean;
 };
 
 export type TransferTelemetry = {
@@ -904,6 +943,10 @@ export async function addTask(
     releaseName?: string;
     /** A second copy, under its own name. */
     addAnyway?: boolean;
+    /** Optional HTTP request headers (e.g. extracted by pure-Rust Paste-as-cURL). */
+    requestHeaders?: Record<string, string>;
+    /** Optional proxy URL (e.g. extracted by pure-Rust Paste-as-cURL). */
+    proxyUrl?: string;
   }
 ): Promise<Task> {
   const params: Record<string, unknown> = {
@@ -942,9 +985,36 @@ export async function addTask(
     ...(archiveOptions?.size && archiveOptions.size > 0 ? { size: Math.round(archiveOptions.size) } : {}),
     ...(archiveOptions?.acceptRanges !== undefined ? { known_accept_ranges: archiveOptions.acceptRanges } : {}),
     ...(archiveOptions?.addAnyway ? { add_anyway: true } : {}),
+    ...(archiveOptions?.requestHeaders && Object.keys(archiveOptions.requestHeaders).length > 0
+      ? { headers: archiveOptions.requestHeaders }
+      : {}),
+    ...(archiveOptions?.proxyUrl ? { proxy: archiveOptions.proxyUrl } : {}),
   };
   return withActionKey(params, (key) =>
     engine<Task>("add_task", Object.keys(params).every((name) => NATIVE_ADD_OPTIONS.has(name)) ? params : { ...params, idempotency_key: key }));
+}
+
+/** Pure-Rust DevTools Paste-as-cURL parser (handled natively by RustControlPlane without waking Python). */
+export async function parseCurl(command: string): Promise<ParsedCurl> {
+  return engine<ParsedCurl>("curl_parse", { command });
+}
+
+/** Pure-Rust Multi-Selection Aggregate Inspector summary (handled natively by RustControlPlane). */
+export async function fetchSelectionAggregate(taskIds: string[]): Promise<SelectionAggregate> {
+  return engine<SelectionAggregate>("tasks_aggregate_summary", { task_ids: taskIds });
+}
+
+/** Pure-Rust Dual-Order Live Sorting plan (handled natively by RustControlPlane). */
+export async function fetchDualOrderPlan(
+  sortKey: "name" | "size" | "speed" | "progress",
+  sortDir: "asc" | "desc",
+  pinnedOrder?: string[]
+): Promise<DualOrderPlan> {
+  return engine<DualOrderPlan>("tasks_sort_plan", {
+    sort_key: sortKey,
+    sort_dir: sortDir,
+    ...(pinnedOrder ? { pinned_order: pinnedOrder } : {}),
+  });
 }
 
 /** What Rust's direct_intake.rs adds by itself. Any other field, a key too, wakes Python; a repeated plain link is recognised without one. */
@@ -1968,7 +2038,8 @@ export async function getAdaptiveTransferStatus(): Promise<AdaptiveTransferStatu
 }
 
 export async function bulkTransferAction(action: "pause" | "resume" | "stop"): Promise<BulkTransferActionResult> {
-  const method = action === "pause" ? "tasks_pause_all" : action === "resume" ? "tasks_resume_all" : "tasks_stop_all";
+  // Stop keeps what has arrived, for all downloads as for one (see performTaskAction).
+  const method = action === "resume" ? "tasks_resume_all" : "tasks_pause_all";
   return engine<BulkTransferActionResult>(method);
 }
 
@@ -2139,11 +2210,13 @@ export async function extractRemoteZipSelected(
   url: string,
   targetDir: string,
   selectedPaths: string[],
+  taskId?: string,
 ): Promise<RemoteExtractResult> {
   return engine<RemoteExtractResult>("archive_extract_remote_zip", {
     url,
     target_dir: targetDir,
     selected_paths: selectedPaths,
+    ...(taskId ? { task_id: taskId } : {}),
   });
 }
 

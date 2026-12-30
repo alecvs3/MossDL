@@ -1,0 +1,19 @@
+[package]
+name = "mossdl-platform-shell"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+description = "Framework-agnostic native OS shell shims for MossDL (DWM Mica/Acrylic/dark titlebars, Quiet Mode, file openers, AppImage env sanitization, bundle pruning, window capture, and file dialogs)."
+
+[dependencies]
+base64.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

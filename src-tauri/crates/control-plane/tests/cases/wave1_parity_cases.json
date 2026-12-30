@@ -1,0 +1,118 @@
+{
+  "url_cleanup": [
+    {
+      "input": "https://example.com/file.zip?utm_source=twitter&utm_medium=social&id=42#top",
+      "expected": "https://example.com/file.zip?id=42#top"
+    },
+    {
+      "input": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abcdef123",
+      "expected": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    },
+    {
+      "input": "https://www.instagram.com/p/ABC123/?igsh=xyz&utm_campaign=test",
+      "expected": "https://www.instagram.com/p/ABC123/"
+    },
+    {
+      "input": "https://cdn.example.com/file.bin?utm_source=keepme&X-Amz-Signature=deadbeef",
+      "expected": "https://cdn.example.com/file.bin?utm_source=keepme&X-Amz-Signature=deadbeef"
+    },
+    {
+      "input": "https://example.com/plain?token=abc&fbclid=123",
+      "expected": "https://example.com/plain?token=abc&fbclid=123"
+    }
+  ],
+  "content_disposition": [
+    {
+      "input": "attachment; filename=\"report.pdf\"",
+      "expected": "report.pdf"
+    },
+    {
+      "input": "attachment; filename=\"fallback.zip\"; filename*=UTF-8''hello%20world%20%E2%9C%93.zip",
+      "expected": "hello world ✓.zip"
+    },
+    {
+      "input": "attachment; filename=\"../../etc/passwd\"",
+      "expected": "passwd"
+    },
+    {
+      "input": "attachment; filename=\"C:\\\\Users\\\\demo\\\\archive.7z\"",
+      "expected": "archive.7z"
+    },
+    {
+      "input": "inline; filename=\"..\"",
+      "expected": null
+    }
+  ],
+  "file_sniff": [
+    { "hex": "89504e470d0a1a0a0000000d", "expected": "png" },
+    { "hex": "526172211a070100", "expected": "rar" },
+    { "hex": "377abcaf271c0004", "expected": "7z" },
+    { "hex": "255044462d312e37", "expected": "pdf" },
+    { "hex": "000000186674797069736f6d", "expected": "mp4" },
+    { "hex": "000000186674797061766966", "expected": "avif" },
+    { "hex": "524946462400000057454250", "expected": "webp" },
+    { "hex": "4f676753000200000000000000004f70757348656164", "expected": "opus" },
+    { "hex": "1a45dfa3010000007765626d", "expected": "webm" },
+    { "hex": "504b0304140000000800", "expected": "zip" }
+  ],
+  "download_key_same_pairs": [
+    [
+      "https://pixeldrain.com/u/AbCdEf12",
+      "https://www.pixeldrain.com/api/file/AbCdEf12/"
+    ],
+    [
+      "https://youtu.be/dQw4w9WgXcQ",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=tracking"
+    ],
+    [
+      "https://drive.google.com/file/d/1AbC-dEfGhIjKlMnOpQr/view",
+      "https://drive.google.com/uc?id=1AbC-dEfGhIjKlMnOpQr"
+    ],
+    [
+      "http://www.example.com/files/archive.zip?utm_source=x#section",
+      "https://example.com/files/archive.zip"
+    ],
+    [
+      "https://cdn.example.com/a.bin?X-Amz-Signature=111&X-Amz-Expires=60&v=1",
+      "https://cdn.example.com/a.bin?X-Amz-Signature=222&X-Amz-Expires=90&v=1"
+    ]
+  ],
+  "download_key_diff_pairs": [
+    [
+      "https://mega.nz/file/abc#key1",
+      "https://mega.nz/file/abc#key2"
+    ],
+    [
+      "http://127.0.0.1:8080/file.bin",
+      "https://127.0.0.1:8080/file.bin"
+    ]
+  ],
+  "failure_reasons": [
+    { "error": "anything", "status": 404, "expected": "removed" },
+    { "error": "HTTP 429 Too Many Requests", "status": 429, "expected": "busy" },
+    { "error": "Proxy connect failed: tunnel is down", "status": null, "expected": "route" },
+    { "error": "os error 112: not enough space", "status": null, "expected": "disk" },
+    { "error": "checksum mismatch detected", "status": null, "expected": "content" },
+    { "error": "completely mysterious glitch", "status": null, "expected": "unknown" }
+  ],
+  "host_refusal": [
+    {
+      "input": "https://www.filehost.example/error?e=Referrer+not+allowed",
+      "expected": "filehost.example refused this link: Referrer not allowed"
+    },
+    {
+      "input": "https://cdn.example/access-denied.html",
+      "expected": "cdn.example answered with its error page and gave no reason."
+    },
+    {
+      "input": "https://cdn.example/files/ok.zip",
+      "expected": null
+    }
+  ],
+  "protocols": [
+    { "url": "webdavs://files.example.com/dir/doc.pdf", "expected_provider": "webdav", "expected_direct": "https://files.example.com/dir/doc.pdf" },
+    { "url": "s3://my-bucket/path/to/archive.tar.gz", "expected_provider": "s3", "expected_direct": null },
+    { "url": "sftp://host.example.com:2222/pub/file.bin", "expected_provider": "sftp", "expected_direct": null },
+    { "url": "https://bucket.example.com/a.bin?X-Amz-Signature=abc", "expected_provider": "object-storage", "expected_direct": "https://bucket.example.com/a.bin?X-Amz-Signature=abc" }
+  ]
+}

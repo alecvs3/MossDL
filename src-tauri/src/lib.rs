@@ -5,28 +5,29 @@ use mossdl_control_plane::control_plane::router::{RouteDecision, RustControlPlan
 use mossdl_control_plane::control_plane::store::RustTaskStore;
 use mossdl_native_host as native_host;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{path::BaseDirectory, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
-mod browser_bridge;
 mod bundle_prune;
-mod rpc_bridge;
 mod shell_open;
 mod tray;
 mod updates;
 mod win_capture;
 mod win_dwm;
-mod win_instance;
 mod win_quiet;
 mod win_shell;
 
-use rpc_bridge::{EngineProcess, EngineState};
+use mossdl_engine_host::browser_bridge;
+use mossdl_engine_host::paths::{provider_count, resolve_helper_binary};
+use mossdl_engine_host::rpc_bridge::{EngineProcess, EngineState};
+use mossdl_engine_host::spawn::{apply_no_window, spawn_engine};
+use mossdl_platform_shell::win_instance;
 
 static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static WINDOW_DARK_MODE: AtomicBool = AtomicBool::new(true);
@@ -315,79 +316,6 @@ fn schedule_deferred_working_set_trim(window: &tauri::WebviewWindow) {
     });
 }
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Prevent Windows from allocating a visible console window when this GUI app
-/// spawns a console-subsystem child process (Python, transfer-engine, etc.).
-fn apply_no_window(command: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-}
-
-/// Resolve a helper binary that ships as a bundle resource but is also compiled
-/// into `src-tauri/target` during development.
-///
-/// `tauri dev` copies `bundle.resources` into the target directory once, and that
-/// copy then goes stale: a debug run would keep launching a weeks-old binary long
-/// after `cargo build` produced a fixed one, with no indication anything was
-/// wrong. Debug builds therefore prefer the most recently compiled artifact and
-/// fall back to the packaged copy; release builds keep the packaged copy first.
-fn resolve_helper_binary(
-    resource_dir: Option<&PathBuf>,
-    workspace: &Path,
-    dir_name: &str,
-    file_name: &str,
-) -> Option<PathBuf> {
-    let packaged = || {
-        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        resource_dir
-            .map(|dir| dir.join("resources").join(dir_name).join(file_name))
-            .filter(|path| path.is_file())
-            .or_else(|| {
-                resource_dir
-                    .map(|dir| dir.join(file_name))
-                    .filter(|path| path.is_file())
-            })
-            .or_else(|| {
-                exe_dir
-                    .map(|dir| dir.join(file_name))
-                    .filter(|path| path.is_file())
-            })
-    };
-    let compiled = || {
-        let target = workspace.join("src-tauri").join("target");
-        [
-            target.join("release").join(file_name),
-            target.join("debug").join(file_name),
-        ]
-        .into_iter()
-        .filter(|path| path.is_file())
-        .max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
-    };
-    if cfg!(debug_assertions) {
-        compiled().or_else(packaged)
-    } else {
-        packaged().or_else(compiled)
-    }
-}
-
-/// Number of provider folders (subdirectories holding a `manifest.jsonc`).
-fn provider_count(dir: &Path) -> usize {
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.path().join("manifest.jsonc").is_file())
-                .count()
-        })
-        .unwrap_or(0)
-}
-
 /// Locate the provider folder the engine receives through `TRANSFER_PLUGIN_DIRS`.
 ///
 /// `bundle.resources` lists `../plugins`, which the bundler installs as
@@ -612,97 +540,18 @@ fn start_engine(app: &tauri::AppHandle) -> Result<Arc<EngineProcess>, String> {
         }
     };
     command.env("TRANSFER_MANAGED_BY_RUST_CONTROL_PLANE", "1");
-    let dev_log_sink = app
-        .try_state::<Arc<RustControlPlane>>()
-        .map(|cp| cp.dev_log());
+    let control = app.try_state::<Arc<RustControlPlane>>().ok_or("the control plane is not ready")?;
+    command.env("MOSSDL_SCHEDULER_OWNER", control.scheduler_owner_env());
+    let dev_log_sink = Some(control.dev_log());
     if let Some(ref sink) = dev_log_sink {
         command.env("MOSSDL_SESSION_ID", sink.session_id());
     }
-    let mut child = apply_no_window(&mut command)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not start Python engine: {e}"))?;
-    let spawned_pid = child.id();
-    shell_log(
-        app,
-        "INFO",
-        "shell",
-        "shell:engine",
-        &format!("Spawned Python engine process (pid={spawned_pid})"),
-        None,
-        None,
-        None,
-        Some(json!({
-            "pid": spawned_pid,
-            "data_dir": data_dir.to_string_lossy(),
-            "sandboxed": sandboxed,
-            "plugin_dir": plugin_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
-        })),
-        None,
-    );
-    let stdin = child.stdin.take().ok_or("engine stdin unavailable")?;
-    let stdout = child.stdout.take().ok_or("engine stdout unavailable")?;
-    if let Some(stderr) = child.stderr.take() {
-        let stderr_sink = dev_log_sink.clone();
-        std::thread::Builder::new()
-            .name("engine-stderr-reader".into())
-            .spawn(move || {
-                let reader = BufReader::new(stderr);
-                let mut tb_lines: Vec<String> = Vec::new();
-                let flush_tb = |buf: &mut Vec<String>, sink: &Option<Arc<mossdl_control_plane::control_plane::dev_log::DevLogSink>>| {
-                    if buf.is_empty() {
-                        return;
-                    }
-                    let summary = buf.last().cloned().unwrap_or_default();
-                    let full = buf.join("\n");
-                    if let Some(ref s) = sink {
-                        s.record(
-                            "ERROR",
-                            "engine_stderr",
-                            "engine:stderr",
-                            &summary,
-                            None,
-                            None,
-                            None,
-                            Some(json!({ "multiline_traceback": true, "lines": buf.len() })),
-                            Some(json!({ "type": "PythonTraceback", "message": summary, "traceback": full })),
-                        );
-                    }
-                    buf.clear();
-                };
-                for line in reader.lines().flatten() {
-                    eprintln!("[engine:stderr] {}", line);
-                    if line.starts_with("Traceback (most recent call last):") {
-                        flush_tb(&mut tb_lines, &stderr_sink);
-                        tb_lines.push(line);
-                        continue;
-                    }
-                    if !tb_lines.is_empty() {
-                        tb_lines.push(line.clone());
-                        let is_indented = line.starts_with(' ') || line.starts_with('\t');
-                        if (!is_indented && !line.trim().is_empty()) || tb_lines.len() >= 48 {
-                            flush_tb(&mut tb_lines, &stderr_sink);
-                        }
-                        continue;
-                    }
-                    if let Some(ref sink) = stderr_sink {
-                        let lvl = if line.contains("ERROR") || line.contains("FATAL") {
-                            "ERROR"
-                        } else if line.contains("WARN") {
-                            "WARN"
-                        } else {
-                            "INFO"
-                        };
-                        sink.record(lvl, "engine_stderr", "engine:stderr", &line, None, None, None, None, None);
-                    }
-                }
-                flush_tb(&mut tb_lines, &stderr_sink);
-            })
-            .ok();
-    }
-    Ok(EngineProcess::new(child, stdin, stdout, dev_log_sink))
+    let details = json!({
+        "data_dir": data_dir.to_string_lossy(),
+        "sandboxed": sandboxed,
+        "plugin_dir": plugin_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
+    });
+    spawn_engine(command, dev_log_sink, details, control.host_calls())
 }
 
 fn newest_dev_source_mtime(root: &Path) -> Option<SystemTime> {
@@ -872,7 +721,11 @@ fn engine_request_sync(
             }
         }
     }
-    let python_running = state.is_running();
+    let python_running = state.is_running_now(|| {
+        if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+            cp.engine_stopped(true);
+        }
+    });
     let native_bulk = match app.try_state::<Arc<RustControlPlane>>() {
         Some(cp) => cp.bulk_native(&method)?,
         None => None,
@@ -1038,6 +891,12 @@ fn engine_request_sync(
     let mut result_val = response.get("result").cloned().unwrap_or(Value::Null);
     if let Some(done) = &native_bulk {
         merge_bulk(&mut result_val, done);
+    }
+    if !is_noisy_poll_method(&method) {
+        // The engine may have put a download in the queue that Rust owns.
+        if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+            cp.wake_scheduler();
+        }
     }
     // Keep live Rust CNL status authoritative in `ui_snapshot.health.cnl` even when Python answers.
     if method == "ui_snapshot" {
@@ -1388,6 +1247,11 @@ fn window_action(app: tauri::AppHandle, window: tauri::WebviewWindow, action: St
             res
         }
         "hide" => {
+            if window.label() == "main" {
+                if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+                    cp.events().set_ui_visible(false);
+                }
+            }
             let res = window.hide();
             if window.label() == "main" {
                 win_shell::trim_working_set();
@@ -1420,6 +1284,9 @@ fn window_action(app: tauri::AppHandle, window: tauri::WebviewWindow, action: St
             if window.label() == "main" {
                 MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
                 win_shell::resume_webview_if_suspended(&window);
+                if let Some(cp) = app.try_state::<Arc<RustControlPlane>>() {
+                    cp.events().set_ui_visible(true);
+                }
             }
             let res = window.show().and_then(|_| window.unminimize()).and_then(|_| window.set_focus());
             if let Some(hwnd) = win_dwm::window_hwnd(&window) {
@@ -1802,13 +1669,24 @@ pub fn run() {
                 on_cnl_batch,
                 Some(rt_handle),
             ));
+            #[cfg(target_os = "linux")]
+            if let Some(program) = shell_open::resolve_autostart_executable(std::env::var_os("APPIMAGE").as_deref(), std::env::current_exe().ok()) {
+                control_plane.write_missing_autostart(&program);
+            }
             let name = if cfg!(windows) { "transfer-core.exe" } else { "transfer-core" };
             if let Some(path) = resolve_helper_binary(app.path().resource_dir().ok().as_ref(),
                 &resolve_workspace_root(app.handle()), "transfer-core", name) {
                 control_plane.set_transfer_core(path);
             }
-            let watches_clipboard = control_plane.watches_clipboard();
-            let needs_eager_python = control_plane.needs_eager_python() || watches_clipboard;
+            let aw_name = if cfg!(windows) { "archive-worker.exe" } else { "archive-worker" };
+            if let Some(path) = resolve_helper_binary(app.path().resource_dir().ok().as_ref(),
+                &resolve_workspace_root(app.handle()), "archive-worker", aw_name) {
+                control_plane.set_archive_worker(path);
+            }
+            if let Some(path) = resolve_plugin_dir(app.handle(), app.path().resource_dir().ok().as_ref(), &resolve_workspace_root(app.handle())) {
+                control_plane.set_plugins_dir(path);
+            }
+            let needs_eager_python = control_plane.needs_eager_python();
             let initial_settings = control_plane
                 .try_handle_native("ui_settings_get", &json!({}), false)
                 .ok()
@@ -1843,21 +1721,16 @@ pub fn run() {
             win_dwm::apply_dark_menu_theme(initial_dark);
             let _ = GLOBAL_DEV_LOG.set(control_plane.dev_log());
             install_panic_hook();
-            app.manage(control_plane);
+            app.manage(Arc::clone(&control_plane));
+            let engine_handle = app.handle().clone();
+            control_plane.set_engine_caller(Arc::new(move |method, params| {
+                engine_request_sync(engine_handle.state::<EngineState>(), engine_handle.clone(), method.into(), params, None, None)
+            }));
             let bridge_handle = app.handle().clone();
             let bridge_forward: browser_bridge::ForwardFn = Arc::new(move |conn_id, hello, message, close| {
                 let state = bridge_handle.state::<EngineState>();
                 let req_id = format!("bridge-{conn_id}");
-                let mut params = json!({
-                    "connection_id": conn_id,
-                    "close": close,
-                });
-                if let Some(h) = hello {
-                    params["hello"] = h.clone();
-                }
-                if let Some(m) = message {
-                    params["message"] = m.clone();
-                }
+                let params = browser_bridge::engine_params(conn_id, hello, message, close);
                 if close && !state.is_running() {
                     return Ok(json!({ "closed": true }));
                 }
@@ -1882,8 +1755,7 @@ pub fn run() {
             spawn_python_idle_reaper(app.handle().clone());
             spawn_resource_monitor(app.handle().clone());
             if needs_eager_python {
-                let why = if watches_clipboard { "clipboard watcher is on" } else { "store needs bootstrap/migration" };
-                eprintln!("[ControlPlane] Spawning Python engine at launch: {why}");
+                eprintln!("[ControlPlane] Spawning Python engine at launch: store needs bootstrap/migration");
                 let boot_handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let state = boot_handle.state::<EngineState>();
@@ -1950,6 +1822,9 @@ pub fn run() {
                     MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
                     TRIM_GENERATION.fetch_add(1, Ordering::AcqRel);
                     win_shell::resume_webview_if_suspended(&trim_win);
+                    if let Some(cp) = exit_handle.try_state::<Arc<RustControlPlane>>() {
+                        cp.events().set_ui_visible(true);
+                    }
                 }
                 tauri::WindowEvent::Resized(_) => {
                     if trim_win.is_visible().unwrap_or(false) && win_shell::is_webview_suspended() {

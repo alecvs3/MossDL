@@ -1,6 +1,8 @@
 """Queue windowing, task enqueueing, and scheduler pump loop extracted from EngineService."""
 from __future__ import annotations
 
+from . import rust_handover
+from .errors import is_rust_lease
 from .host_control import host_control
 from .provider_widths import ServerSample
 from .provider_widths import update_provider_widths
@@ -54,7 +56,13 @@ async def pump(self) -> None:
                         message=f"[OUTBOX_PRUNE_FAILED] {exc}",
                         context={"error": str(exc)},
                     )
-            auto_start = bool(self._ui_settings()["general"].get("autoStart", True))
+            ui_general = self._ui_settings()["general"]
+            auto_start = bool(ui_general.get("autoStart", True))
+            rust_authoritative = (
+                getattr(self, "_scheduler_owner", "python") == "rust"
+                or str(ui_general.get("orchestratorMode", "legacy")) == "rust_authoritative"
+            )
+            rust_handover.share_pause(self)
             tasks = self.store.list_non_terminal()
             # Track per-origin backlog (queued + active files & bytes) for transfer-core's unified pool.
             origin_counts: dict[str, list[int]] = {}
@@ -75,12 +83,23 @@ async def pump(self) -> None:
             def hold(task_id: str, code: str, label: str, until: float | None = None) -> None:
                 waits[task_id] = {"code": code, "label": label, **({"until": int(round(until))} if until else {})}
 
-            if self._engine_paused or not auto_start:
+            if rust_authoritative:
+                if not getattr(self, "_rust_pump_defer_logged", False):
+                    self._rust_pump_defer_logged = True
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:coexistence",
+                        message="[PYTHON_PUMP_DEFERRED_TO_RUST] Skipping Python queued-task dispatch while Rust owns scheduling",
+                        context={"scheduler_owner": getattr(self, "_scheduler_owner", "python"),
+                                 "orchestrator_mode": str(ui_general.get("orchestratorMode", "legacy"))},
+                    )
+            elif self._engine_paused or not auto_start:
                 for task in tasks:
-                    if task.state == "queued":
+                    if task.state == "queued" and not is_rust_lease(task.lease_id) and task.backend != "rust-direct":
                         hold(task.id, "engine_paused" if self._engine_paused else "auto_start_off",
                              "All downloads paused" if self._engine_paused else "Waiting for you to start it")
-            if not self._engine_paused and auto_start:
+            # With Rust in charge only what it handed over is started here, which it has already decided.
+            if not self._engine_paused and (auto_start or rust_authoritative):
                 # PIPE-01 & PIPE-04: Sentinel Part 1 Probe & Staggered Jitter Admission
                 pkg_map = self._multipart_package_map(tasks)
                 self._release_multipart_probe_lanes(pkg_map, now)
@@ -88,6 +107,10 @@ async def pump(self) -> None:
                 dispatched_resolving_by_host: dict[str, int] = {}
                 for task in tasks:
                     if task.state != "queued":
+                        continue
+                    if is_rust_lease(task.lease_id) or task.backend == "rust-direct":
+                        continue
+                    if rust_authoritative and not rust_handover.runs_here(self, task.id):
                         continue
                     if self._scheduler and self._scheduler.has_job(f"task:{task.id}"):
                         hold(task.id, "download_slot", "Waiting for a download slot")
@@ -300,6 +323,8 @@ async def pump(self) -> None:
                     for stalled_id in stalled_ids:
                         target_task_id = stalled_id.split(":")[0]
                         stalled_task = self.store.get(target_task_id)
+                        if stalled_task and is_rust_lease(stalled_task.lease_id):
+                            continue
                         if stalled_task and stalled_task.state == "downloading":
                             productive_c = self.storage_concurrency.productive_stream_count(shost)
                             telemetry_bus.record(
@@ -367,6 +392,9 @@ def _is_active_hoster_timer(task: DownloadTask) -> bool:
 def check_stall_watchdog(self, tasks: list[DownloadTask], now: float) -> None:
     """Emit WARN telemetry if a task lingers in a non-streaming active state without progressing."""
     for task in tasks:
+        if is_rust_lease(task.lease_id) or task.backend == "rust-direct":
+            self._stall_watchdog_state.pop(task.id, None)
+            continue
         if (task.state == "downloading" and (task.stage_detail or {}).get("transfer_phase") == "waiting_slot"
                 or task.state == "queued" and task.id in self._queue_waits
                 or _is_active_hoster_timer(task)):
@@ -424,6 +452,19 @@ async def enqueue_task(
     if self._scheduler is None:
         raise RuntimeError("transfer scheduler is not ready")
     task = self.store.get(task_id)
+    if task is not None and rust_handover.belongs_to_rust(self, task):
+        telemetry_bus.record(
+            level="WARN",
+            subsystem="engine:coexistence",
+            message=f"[PYTHON_ENQUEUE_GUARD_BLOCKED] Refusing to enqueue Rust-owned task {task_id}",
+            context={
+                "task_id": task_id,
+                "lease_id": task.lease_id,
+                "state": task.state,
+                "scheduler_owner": getattr(self, "_scheduler_owner", "python"),
+            },
+        )
+        return
     # Demote chronically retrying tasks into a penalty tier so a single
     # flapping task cannot starve healthy sibling parts in the same group.
     base_priority = -(int(task.priority or 0)) if task else 0

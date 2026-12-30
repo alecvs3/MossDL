@@ -1,0 +1,160 @@
+{
+ "captcha_pending": [
+  {
+   "id": "c1",
+   "captcha_type": "image_text",
+   "provider_id": "files",
+   "task_id": "h3",
+   "status": "pending",
+   "time_remaining": 118,
+   "params": {
+    "image_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAJYAAAAyCAIAAAAx7rVNAAAGU0lEQVR42u2caVQTVxTH70QIi6IoimKRJWyFAqXUugAShGgBZS2gCC5ARcAFqjbSHkvUc2RREWQRAQkgSEFksSpFTgUlEPZNkUrhIEW0rVZa9jVJP0xNI/HE6IEeIe9/8iHz5ua9l/nl3nn3zkywnr5hQJrJIqBDgBAiIYRICCFCiIQQIiGESAghQoiEECIhhEgIoQhLDB2CGafswjKEcAYDw+VsaYIQziRmvMBQIJ0NzBDC9z0wouXMbHOy9x3hyvU2AFByPVNm3lze9t6+/t3+gZ1d3aG0I1RaiKCsCMOqi38Q0Pl/lgSCtJSUOkl57WeGbi72khISvHtb2zpSMrLrmpp7+/oXyMwzNNDz3ulKUlF64+QBgHpgj4vDZn5m7e3tOTk5+Hv+7zibk4qhoeH9VNqjXx9/9/UBc1Mjfx/P15pV1NRX1zVabVgvuDdfT3cikQgAHA57YGCosrYhjp5+vfB2fETwUvnFuE0ps4pKC5UgEj+3MJVbKNtwv+WnO2XllbUXo8K0NEiC+8cwLDP/R0xKlt/JjofVEggENpstWnnh2NhYwLcnWlrbDu3bbWtFAYDtWxz4zUZGRzOy84lEoq+Xu+AOXRw28/78/b7cHhwem3ujMDIuKYR2BAAGh4aOh50jEsUzLp77QGEZbhZ8Njb3emF4bGJCZIjgwKigoNDd3U1Zo7dQdgFvO4vFKmVWG+jq1N9rFqHqzMTEBJUWWt/U7L1rm+sXtgIs07Pynr/o2epos0x+yduOss3ZDgCq6hrxzbvlVb19/U621lx+ALDL1QkAGu89yCoozS4s433hfsZ1NXtrCzabfbe8atIoeEwmm6wWoeoMm8MJCokoq6zZ5mTnvdNVgGXPX39fysyZLyPj4eb8DgNJS0kCwMjoGL7Z1f10wXyZlZ/o8TrZ+Pg4HiXfuPowM1kbl5RezGDab9rI236HUQEAZOPVEeeTRAVhyNnYouJSW6sNX/l5CbaMT8kYGh456Of+bguEqromANDWVMM35RSUfXz9nvQMcyOks6VJZW0DAHyoobbF2lRwb0vkFunpaNXUNQ0MDs6b++98OBzOnbJKTXWS4nIFUfHCqPjkvBu3LMjGRw/vwzBMgGVnV3f+zaLlCkudHTYJ0/Pvz573DwxylzMJl3OZTCaBQNDRM+Bl9sr5eHw8OiEFAHZsdRRmCAuy8b0HDxkVNVYUM7yl+edfnv35wsnOGkSkzE1Pz0rLyiNgmK+nO4FAeCNsFou112uHuJhQk3f12j+pRUdLg+q/R1db67X2HA7n5JmY1rYOSwsyxUyoBI5CNomMo5eUVnARljCYAGBuaiQqCNOy8pQUl3d1P6UGBdNjT3PDEb/qm5pLmdXamuobzdcJmUrb2NiQV+m/zAslSarKi15dOk5SRFzSzaJiQ33dIOoBIee/VH6xrrYms7puZHQUTzdLGBXqJBUVJUVRQWhpQaYFBvgHHq+uaww8FnYulDZnzpzX+kfkBToA+Pt4cIOtgHpVWFgYABz0dhP+lBkVn5yRfU1PRysyJAjPJoUUxczkfksrs7rOfJ1Re0fn4ye/7fFwA9G5Xkj19xEXEwulUXf4HKqsbTgTnXAkwJffrKiY0fKwTU1N7dEffY94yE1VvSo6IfVSZq7+R9rRp45JS0u91We5sdR8nVExowIAKGRjEUKIu9R8GZmzJ4/u2ns4+1qBspLiVkcbXj9jsViJiYkYhpHJ5KmtMeKKSUxN/f6qob5uZCgNzzreSngsZVTUjE9MlJQySSpKqsorQARvvCCpKFlaWgFAeExiaGwqbyo9MdjT29trY0nx2+4w5eOev5iWknF1leHHUaeOvQM/biwdGBzMu3GrraNTyHXQ7PHCa7crJV4WnTU0NHw83C4kXy4ouJkcc1pNVRkA+voH6OlXJCSIPp5Tf4I5n5RGv3xFUkLiUwO97PyCSXu3OG4miosLH0tjElNxnLMZIf8CxM5iDe+Kg8PhtHV03r5bHvDNidS48EULZZPSsvr6BzzdXOQXy01DSnMFL7rG0dP599pv2igkQjyW3m9pVVVeQfq/oigAYNP9lO90Xy1DEkPMRB3hlN9GgDTtCJGTzTyEiNkMQ4gC48xDiJxsNnghYjajhaF/fwL0cBoSQoiEECKESAghEkKIhBCKsv4B6OOA8mlp1WsAAAAASUVORK5CYII=",
+    "page_url": "https://files.example.test/"
+   },
+   "lifecycle": {
+    "state": "manual_required",
+    "generation": 1,
+    "next_action": "answer",
+    "reason": null
+   }
+  },
+  {
+   "id": "c2",
+   "captcha_type": "turnstile",
+   "provider_id": "mirror",
+   "task_id": null,
+   "status": "pending",
+   "time_remaining": 64,
+   "loopback_url": "http://127.0.0.1:9/captcha/c2",
+   "params": {
+    "page_url": "https://mirror.example.test/"
+   },
+   "lifecycle": {
+    "state": "solving",
+    "generation": 2,
+    "next_action": "wait",
+    "reason": null
+   }
+  }
+ ],
+ "captcha_history": [
+  {
+   "id": "k1",
+   "captcha_type": "turnstile",
+   "type_label": "Turnstile",
+   "vendor": "cloudflare",
+   "host": "mirror.example.test",
+   "page_url": "https://mirror.example.test/",
+   "outcome": "solved",
+   "solver_label": "Clearcote",
+   "duration_seconds": 8.2,
+   "created_at": 1798299991.8,
+   "error": null
+  },
+  {
+   "id": "k2",
+   "captcha_type": "recaptcha_v2",
+   "type_label": "reCAPTCHA v2",
+   "vendor": "google",
+   "host": "files.example.test",
+   "page_url": "https://files.example.test/",
+   "outcome": "failed",
+   "solver_label": null,
+   "duration_seconds": 45,
+   "created_at": 1798299955,
+   "error": "No solver could answer it"
+  },
+  {
+   "id": "k3",
+   "captcha_type": "hcaptcha",
+   "type_label": "hCaptcha",
+   "vendor": "hcaptcha",
+   "host": "media.example.test",
+   "page_url": "https://media.example.test/",
+   "outcome": "stalled",
+   "solver_label": null,
+   "duration_seconds": 120,
+   "created_at": 1798299880,
+   "error": null
+  },
+  {
+   "id": "k4",
+   "captcha_type": "image_text",
+   "type_label": "Image text",
+   "vendor": "image",
+   "host": "files.example.test",
+   "page_url": "https://files.example.test/",
+   "outcome": "skipped",
+   "solver_label": null,
+   "duration_seconds": 12,
+   "created_at": 1798299988,
+   "error": null
+  }
+ ],
+ "shortlink_history": [
+  {
+   "task_id": "h2",
+   "task_name": "Mirror-Unavailable-Sample.bin",
+   "failed": false,
+   "updated_at": 1798300000,
+   "hops": [
+    {
+     "host": "short.example.test",
+     "state": "resolved"
+    },
+    {
+     "host": "mirror.example.test",
+     "state": "resolved"
+    }
+   ]
+  }
+ ],
+ "captcha_get_config": {
+  "solvers": [
+   {
+    "id": "clearcote",
+    "name": "Clearcote",
+    "enabled": true,
+    "priority": 1,
+    "has_key": false
+   },
+   {
+    "id": "camoufox",
+    "name": "Camoufox",
+    "enabled": true,
+    "priority": 2,
+    "has_key": false
+   },
+   {
+    "id": "twocaptcha",
+    "name": "2Captcha",
+    "enabled": false,
+    "priority": 3,
+    "has_key": false
+   },
+   {
+    "id": "manual",
+    "name": "Ask me",
+    "enabled": true,
+    "priority": 99,
+    "has_key": false
+   }
+  ]
+ },
+ "clearcote_status": {
+  "installed": true,
+  "supported": true,
+  "version": "146.0",
+  "size_mb": 412.5
+ },
+ "camoufox_status": {
+  "installed": false,
+  "supported": true,
+  "version": null,
+  "size_mb": null
+ },
+ "flaresolverr_check_health": {
+  "available": false,
+  "endpoint": "http://127.0.0.1:8191"
+ }
+}

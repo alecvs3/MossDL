@@ -9,7 +9,7 @@
 #            - each OS runner downloads the prebuilt web/extension bundle and runs PyInstaller
 #              + Rust helper compilation concurrently (--parallel --locked)
 #   Level 2: publish (ubuntu-latest, ~30s) -> SHA256SUMS.txt + draft GitHub Release
-#   Level 3: on release published -> winget + virustotal + publish-extensions + deploy-website
+#   Level 3: on release published -> winget + virustotal + publish-extensions + deploy-website + publish-sourceforge
 #
 # Repository secrets (Settings -> Secrets and variables -> Actions):
 #   SIGNPATH_API_TOKEN          API token of the SignPath CI user (signing is skipped without it)
@@ -23,9 +23,12 @@
 #                               Firefox AMO API credentials to auto-publish on release, optional
 #   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, WEBSITE_DEPLOY_KEY
 #                               Cloudflare Pages deploy credentials + read-only deploy key for alecvs3/mossdl-website, optional
+#   SOURCEFORGE_SSH_KEY, SOURCEFORGE_USERNAME, SOURCEFORGE_API_KEY
+#                               SourceForge FRS SFTP key/username (+ optional Releases API key to set default downloads)
 # Repository variables:
 #   SIGNPATH_PROJECT_SLUG       set once the SignPath project is approved; signing is skipped without it
 #   SIGNPATH_POLICY_SLUG        default: release-signing
+#   SOURCEFORGE_PROJECT         default: mossdl
 #   MOSSDL_UPDATER_PUBKEY, MOSSDL_UPDATE_URL, MOSSDL_DOWNLOAD_BASE_URL   optional, enable in-app updates
 name: Release
 
@@ -822,3 +825,83 @@ jobs:
         continue-on-error: true
         run: |
           node website/scripts/ping-indexnow.mjs
+
+  publish-sourceforge:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
+      SOURCEFORGE_SSH_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+      SOURCEFORGE_API_KEY: ${{ secrets.SOURCEFORGE_API_KEY }}
+      SOURCEFORGE_PROJECT: ${{ vars.SOURCEFORGE_PROJECT || 'mossdl' }}
+    steps:
+      - name: Check whether SourceForge secrets are configured
+        id: sf
+        run: |
+          if [ -z "${SOURCEFORGE_USERNAME:-}" ] || [ -z "${SOURCEFORGE_SSH_KEY:-}" ]; then
+            echo "::notice::SOURCEFORGE_USERNAME / SOURCEFORGE_SSH_KEY not configured; skipping SourceForge upload."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download GitHub Release assets
+        if: steps.sf.outputs.enabled == 'true'
+        run: |
+          mkdir -p sf-assets
+          gh release download "$RELEASE_TAG" --dir sf-assets
+          ls -la sf-assets
+
+      - name: Upload release files to SourceForge FRS via SFTP
+        if: steps.sf.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SOURCEFORGE_SSH_KEY" > "$HOME/.ssh/sf_ed25519"
+          chmod 600 "$HOME/.ssh/sf_ed25519"
+          ssh-keyscan -T 15 -t ed25519,rsa frs.sourceforge.net >> "$HOME/.ssh/known_hosts" 2>/dev/null
+
+          remote_dir="/home/frs/project/${SOURCEFORGE_PROJECT}/${RELEASE_TAG}"
+          {
+            echo "-mkdir ${remote_dir}"
+            echo "cd ${remote_dir}"
+            for f in sf-assets/*; do
+              [ -f "$f" ] && echo "put \"$f\""
+            done
+            echo "bye"
+          } > sftp_batch.txt
+
+          sftp -i "$HOME/.ssh/sf_ed25519" -o BatchMode=yes -b sftp_batch.txt "${SOURCEFORGE_USERNAME}@frs.sourceforge.net"
+
+      - name: Set default download files via SourceForge Releases API
+        if: steps.sf.outputs.enabled == 'true' && env.SOURCEFORGE_API_KEY != ''
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          base_url="https://sourceforge.net/projects/${SOURCEFORGE_PROJECT}/files/${RELEASE_TAG}"
+
+          set_default() {
+            local file="$1"
+            shift
+            if [ ! -f "sf-assets/$file" ]; then
+              echo "::notice::Skipping default flag for missing asset $file"
+              return 0
+            fi
+            local args=()
+            for os in "$@"; do
+              args+=(-d "default=${os}")
+            done
+            curl -fsSL -H "Accept: application/json" -X PUT \
+              "${args[@]}" \
+              -d "api_key=${SOURCEFORGE_API_KEY}" \
+              "${base_url}/${file}" > /dev/null
+            echo "Set default ($*) for ${file}"
+          }
+
+          set_default "MossDL_${version}_x64-setup.exe" windows
+          set_default "MossDL_${version}_amd64.AppImage" linux
+          set_default "MossDL_${version}_aarch64.dmg" mac

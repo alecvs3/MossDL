@@ -31,9 +31,8 @@ DEFAULT_MODEL_OUT = (
     Path(__file__).resolve().parents[2]
     / "src-tauri"
     / "crates"
-    / "transfer-core"
+    / "mossdl-explore-rank"
     / "src"
-    / "transfer_core"
     / "explore_ranker_model.json"
 )
 

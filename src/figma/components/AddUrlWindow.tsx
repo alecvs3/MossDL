@@ -8,8 +8,10 @@ import { useTranslation } from "react-i18next";
 import {
   analyzeLink,
   enumerateProvider,
+  parseCurl,
   type IntakeAnalysis,
   type MediaOptions,
+  type ParsedCurl,
   type ProviderTreeItem,
 } from "../../api";
 import { Icon, ic, ProviderIcon, detectProvider, providerLabel } from "../icons";
@@ -395,12 +397,44 @@ export function AddUrlWindow({
   const [treeSelected, setTreeSelected] = useState<string[]>([]);
   const [treeState, setTreeState] = useState<{ loading: boolean; error: string | null }>({ loading: false, error: null });
   const [submitting, setSubmitting] = useState(false);
+  const [parsedCurl, setParsedCurl] = useState<ParsedCurl | null>(null);
+  const [curlError, setCurlError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const requestRef = useRef(0);
   const immediateRef = useRef(false);
 
-  const links = useMemo(() => splitPastedLinks(text), [text]);
+  const isCurlInput = useMemo(() => /^\s*curl(?:\.exe)?\s+/i.test(text), [text]);
+  const links = useMemo(
+    () => (isCurlInput ? (parsedCurl?.url ? [parsedCurl.url] : []) : splitPastedLinks(text)),
+    [isCurlInput, parsedCurl, text]
+  );
   const linksKey = links.join("\n");
+
+  useEffect(() => {
+    if (!isCurlInput) {
+      setParsedCurl(null);
+      setCurlError(null);
+      return;
+    }
+    let cancelled = false;
+    void parseCurl(text)
+      .then((res) => {
+        if (cancelled) return;
+        setParsedCurl(res);
+        setCurlError(null);
+        if (res.output_filename && !nameEdited) {
+          setName(res.output_filename);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setParsedCurl(null);
+        setCurlError(errorText(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isCurlInput, text, nameEdited]);
 
   // Fresh window each time it opens, pre-filled with initialUrl if given,
   // or pre-filled from clipboard.
@@ -415,7 +449,12 @@ export function AddUrlWindow({
   }, [defaultSavePath, open, savePath]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      requestRef.current += 1;
+      setText("");
+      setEntries([]);
+      return;
+    }
     setEntries([]);
     setSavePath(defaultPathRef.current);
     setAutoExtract(autoExtractDefault);
@@ -426,6 +465,8 @@ export function AddUrlWindow({
     setSelectedPlaylistUrls(null);
     setSelectedPlaylistItems(null);
     setSubmitting(false);
+    setParsedCurl(null);
+    setCurlError(null);
     setPastedFromClipboard(false);
 
     if (initialUrl) {
@@ -440,7 +481,14 @@ export function AddUrlWindow({
       ?.readText()
       .then((clip) => {
         if (cancelled) return;
-        const links = splitPastedLinks(clip || "");
+        const raw = (clip || "").trim();
+        if (/^curl(?:\.exe)?\s+/i.test(raw)) {
+          immediateRef.current = true;
+          setText(raw);
+          setPastedFromClipboard(true);
+          return;
+        }
+        const links = splitPastedLinks(raw);
         if (!links.length) return;
         immediateRef.current = true;
         setText(links.join(String.fromCharCode(10)));
@@ -472,7 +520,7 @@ export function AddUrlWindow({
     setTreeItems([]);
     setTreeSelected([]);
     setTreeState({ loading: false, error: null });
-    if (!links.length) {
+    if (!open || !links.length) {
       setEntries([]);
       return;
     }
@@ -494,7 +542,7 @@ export function AddUrlWindow({
     }, delay);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linksKey]);
+  }, [open, initialUrl, linksKey]);
 
   const single = entries.length === 1 ? entries[0] : null;
   const analysis = single?.state === "done" ? single.analysis : undefined;
@@ -616,7 +664,7 @@ export function AddUrlWindow({
           savePath,
           item.selectedItemIds,
           undefined,
-          item.displayName,
+          item.displayName ?? parsedCurl?.output_filename ?? undefined,
           item.autoExtract,
           isLast,
           {
@@ -624,6 +672,11 @@ export function AddUrlWindow({
             deleteArchivesAfterExtract,
             ...(captureBatchId ? { captureBatchId } : {}),
             ...(analysis?.url ? { pageUrl: analysis.url } : {}),
+            ...(parsedCurl?.referer ? { referrer: parsedCurl.referer } : {}),
+            ...(parsedCurl && Object.keys(parsedCurl.headers).length > 0
+              ? { requestHeaders: parsedCurl.headers }
+              : {}),
+            ...(parsedCurl?.proxy ? { proxyUrl: parsedCurl.proxy } : {}),
             ...(collectionTitle
               ? {
                   packageName: collectionTitle,
@@ -761,6 +814,85 @@ export function AddUrlWindow({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {curlError && <Notice tone="warn">{curlError}</Notice>}
+
+          {parsedCurl && (
+            <div
+              className="rounded-xl px-3 py-2.5 space-y-1.5"
+              style={{
+                background: "rgba(59,130,246,0.08)",
+                border: "1px solid rgba(59,130,246,0.28)",
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Icon d={ic.terminal ?? ic.link} size={12} style={{ color: "var(--accent-light)" }} />
+                  <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--accent-light)" }}>
+                    cURL Command Detected
+                  </span>
+                  <span
+                    className="px-1.5 py-0.5 rounded uppercase"
+                    style={{
+                      fontSize: "9px",
+                      fontFamily: "var(--font-mono)",
+                      background: "rgba(59,130,246,0.18)",
+                      color: "var(--ink-85)",
+                    }}
+                  >
+                    {parsedCurl.method}
+                  </span>
+                </div>
+                <span style={{ fontSize: "10px", color: "var(--ink-45)", fontFamily: "var(--font-mono)" }}>
+                  {hostOf(parsedCurl.url)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {Object.keys(parsedCurl.headers).length > 0 && (
+                  <span
+                    className="px-1.5 py-0.5 rounded"
+                    style={{ fontSize: "10px", background: "var(--surface-10)", color: "var(--ink-75)" }}
+                  >
+                    {Object.keys(parsedCurl.headers).length} headers
+                  </span>
+                )}
+                {parsedCurl.cookies && (
+                  <span
+                    className="px-1.5 py-0.5 rounded"
+                    style={{ fontSize: "10px", background: "var(--surface-10)", color: "var(--ink-75)" }}
+                  >
+                    Cookies
+                  </span>
+                )}
+                {parsedCurl.referer && (
+                  <span
+                    className="px-1.5 py-0.5 rounded truncate max-w-[200px]"
+                    style={{ fontSize: "10px", background: "var(--surface-10)", color: "var(--ink-75)" }}
+                    title={parsedCurl.referer}
+                  >
+                    Referer: {hostOf(parsedCurl.referer)}
+                  </span>
+                )}
+                {parsedCurl.proxy && (
+                  <span
+                    className="px-1.5 py-0.5 rounded truncate max-w-[180px]"
+                    style={{ fontSize: "10px", background: "var(--surface-10)", color: "var(--warning)" }}
+                    title={parsedCurl.proxy}
+                  >
+                    Proxy: {parsedCurl.proxy}
+                  </span>
+                )}
+                {parsedCurl.basic_auth && (
+                  <span
+                    className="px-1.5 py-0.5 rounded"
+                    style={{ fontSize: "10px", background: "var(--surface-10)", color: "var(--success)" }}
+                  >
+                    Basic Auth ({parsedCurl.basic_auth.username})
+                  </span>
+                )}
+              </div>
             </div>
           )}
 

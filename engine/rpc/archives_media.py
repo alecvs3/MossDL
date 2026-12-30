@@ -22,6 +22,8 @@ from ..url_cleanup import strip_tracking_params
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
+import asyncio
+import contextlib
 import hashlib
 import urllib.error
 
@@ -63,6 +65,7 @@ METHODS: tuple[str, ...] = (
     "archive_test",
     "archive_extract",
     "extract_task",
+    "native_download_completed",
 )
 
 
@@ -171,10 +174,12 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
             selected = metadata.get("selected_variant") or metadata["variants"][0]
             variant_url = selected.get("url")
             if variant_url:
+                variants = metadata["variants"]
                 import urllib.request
                 with route_http.urlopen(urllib.request.Request(variant_url), timeout=20) as response:
                     body = response.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
-                metadata = parse_media(variant_url, body).to_dict()
+                # The list of qualities is on the first page only; without it nobody could choose another one.
+                metadata = {**parse_media(variant_url, body).to_dict(), "variants": variants, "selected_variant": selected}
         return metadata
     if method == "media_assemble":
         raw = params.get("plan") or self.dispatch("media_plan", {"url": params["url"]})
@@ -186,6 +191,16 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         return self.media_assembler.assemble(plan, params["output"],
                                               ffmpeg=params.get("ffmpeg"),
                                               progress=lambda done, total: self.events.emit("MediaProgress", params.get("task_id"), {"done": done, "total": total}) if params.get("task_id") else None)
+    if method == "native_download_completed":
+        # The desktop shell downloaded an archive itself and leaves the unpacking to this engine.
+        task = self.store.get(params["id"])
+        if not task:
+            raise KeyError("task not found")
+        if task.state != "completed" or not (task.browser_context or {}).pop("unpack_pending", None):
+            return {"queued": False}
+        self.store.save(task)
+        asyncio.run_coroutine_threadsafe(self._on_download_completed(task), self._loop).result(timeout=60)
+        return {"queued": True}
     if method == "list_hashes":
         return self.store.list_hashes(params["task_id"])
     if method == "list_archive_jobs":
@@ -232,11 +247,15 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         base_dir = params.get("base_dir")
         return integrity_check.verify_sidecar(str(params["sidecar_path"]), str(base_dir) if base_dir else None)
     if method == "archive_extract_remote_zip":
-        return remote_extract.extract_selected_remote_zip(
-            str(params["url"]),
-            str(params["target_dir"]),
-            list(params.get("selected_paths") or []),
-        )
+        # A download with its own route must not be fetched over another one. RPC threads are reused, so the route is put back.
+        task = self.store.get(str(params["task_id"])) if params.get("task_id") else None
+        route = route_http.task_route(self._usable_route_profile(task.route_profile_id)) if task else contextlib.nullcontext()
+        with route:
+            return remote_extract.extract_selected_remote_zip(
+                str(params["url"]),
+                str(params["target_dir"]),
+                list(params.get("selected_paths") or []),
+            )
     if method == "retry_archive_job":
         job_id = str(params["job_id"])
         job = self.store.get_archive_job(job_id)
@@ -261,7 +280,7 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
             job_id, "queued", expected_revision=job.revision if expected_revision is None else expected_revision,
             password_ref=password_ref, output_directory=output_directory, recovery_reason="explicit_retry")
         if params.get("remember_for_origin"):
-            self.__dict__.setdefault("_archive_remember_origin", {})[(queued.id, queued.revision)] = True
+            self.__dict__.setdefault("_archive_remember_origin", {})[queued.id] = True
         self._archive_controls.pop(job_id, None)
         self._archive_event("ArchiveQueued", queued, reason="explicit_retry")
         self._schedule_archive_job(job_id)

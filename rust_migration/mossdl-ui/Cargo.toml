@@ -1,0 +1,83 @@
+[package]
+name = "mossdl-ui"
+version = "0.6.0-alpha.1"
+edition = "2021"
+description = "MossDL 0.6.0 Native Rust Desktop UI (GPUI 0.3 + Longbridge gpui-kit 1.1) driven purely by mossdl-ui-model and mossdl-platform-shell."
+
+[features]
+default = []
+test-support = ["gpui-kit/test-support"]
+driver = ["test-support", "gpui-kit/driver"]
+
+[dependencies]
+mossdl-ui-model = { path = "../../src-tauri/crates/ui-model" }
+mossdl-engine-host = { path = "../../src-tauri/crates/engine-host" }
+mossdl-platform-shell = { path = "../../src-tauri/crates/platform-shell" }
+mossdl-file-types = { path = "../../src-tauri/crates/file-types" }
+mossdl-self-update = { path = "../../src-tauri/crates/self-update" }
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "x11"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+async-channel = "2"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+base64 = "0.22"
+jiff = "0.2"
+rust-embed = { version = "8", features = ["include-exclude"] }
+regex = "1"
+raw-window-handle = "0.6"
+sys-locale = "0.3"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.27", default-features = false }
+png = "0.18"
+
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+serde_json = "1"
+
+[dev-dependencies]
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "x11", "test-support"] }
+
+# Full debug info made this folder 25 GB and every link slow. Line numbers in backtraces remain.
+[profile.dev]
+debug = "line-tables-only"
+
+# GPUI and the other libraries rarely rebuild, so they are optimized; our own crates stay quick to compile.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.dev.package.mossdl-ui-model]
+opt-level = 0
+
+[profile.dev.package.mossdl-engine-host]
+opt-level = 0
+
+[profile.dev.package.mossdl-control-plane]
+opt-level = 0
+
+[profile.dev.package.mossdl-platform-shell]
+opt-level = 0
+
+[profile.dev.package.mossdl-file-types]
+opt-level = 0
+
+[profile.dev.package.mossdl-self-update]
+opt-level = 0
+
+# Measured 2026-12-29: opt="z" + fat LTO + cgu=1 keeps panic="unwind" safe for crash.rs/bulk.rs
+# while cutting ~21 MB off default release (55.22 MB -> ~34.2 MB) with p95 D3D11 render = 2.04 ms.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+
+# Fast local release iteration without fat LTO link overhead.
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

@@ -1,0 +1,455 @@
+{
+  "scenario_id": "s02_navigation_menus_and_hotkeys",
+  "checkpoints": {
+    "nav_explore": {
+      "active_page": "explore",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "nav_captchas": {
+      "active_page": "captchas",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "nav_routes": {
+      "active_page": "routes",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "nav_history": {
+      "active_page": "history",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "nav_settings": {
+      "active_page": "settings",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "nav_downloads": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "about_modal_open": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [
+        "modal-overlay"
+      ],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "about_modal_closed": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "body",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    },
+    "settings_search_typing": {
+      "active_page": "settings",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": false,
+        "stop": false,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": false,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": true,
+      "active_element_role": "input",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": false,
+      "context_menu_open": false,
+      "toasts": []
+    }
+  },
+  "rpc_contract": [
+    {
+      "cmd": "set_window_material",
+      "method": "set_window_material",
+      "ok": true
+    },
+    {
+      "cmd": "set_window_theme_dark",
+      "method": "set_window_theme_dark",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "tray_set_labels",
+      "method": "tray_set_labels",
+      "ok": true
+    },
+    {
+      "cmd": "tray_available",
+      "method": "tray_available",
+      "ok": true
+    },
+    {
+      "cmd": "window_action",
+      "method": "window_action",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "get_download_directory",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_settings_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "camoufox_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "camoufox_install_progress",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "clearcote_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "captcha_history",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_settings_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "routes_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "vpn_get_default",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "route_health",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "history_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "cnl_get_status",
+      "ok": true
+    },
+    {
+      "cmd": "browser_status",
+      "method": "browser_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "browser_sessions_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "cnl_get_status",
+      "ok": true
+    },
+    {
+      "cmd": "browser_status",
+      "method": "browser_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "browser_sessions_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    }
+  ]
+}

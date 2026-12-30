@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><title>Alpha Pack — Release Download</title></head>
+<body>
+  <main>
+    <h1>Alpha Pack v1.2</h1>
+    <p>Choose your download method below.</p>
+    <a href="https://files.example.org/dl/alpha-pack.zip" onclick="openDriveModal('driveModal')">Download via Google Drive (420 MB)</a>
+    <a href="https://files.example.org/dl/alpha-email.zip" onclick="openEmailDialog('emailDialog')">Request Direct Link (420 MB)</a>
+    <a href="https://gofile.io/d/alphaDirect99">Direct Mirror (Gofile, 420 MB)</a>
+
+    <div id="driveModal" class="custom-modal">
+      <form>
+        <label for="driveEmail">Google Account</label>
+        <input id="driveEmail" type="email" required placeholder="you@gmail.com">
+        <a href="https://accounts.google.com/o/oauth2/v2/auth?scope=https://www.googleapis.com/auth/drive.file">Connect Drive</a>
+        <button type="submit">Download</button>
+      </form>
+    </div>
+
+    <dialog id="emailDialog">
+      <form>
+        <label for="workEmail">Work Email</label>
+        <input id="workEmail" type="email" required placeholder="name@company.com">
+        <button type="submit">Send Link</button>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

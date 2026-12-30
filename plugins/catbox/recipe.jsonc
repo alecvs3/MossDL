@@ -1,0 +1,11 @@
+{
+  // Declarative Rust recipe for Catbox / Litterbox direct file links
+  "schema_version": 1,
+  "provider_id": "catbox",
+  "allowed_hosts": ["files.catbox.moe", "litter.catbox.moe", "catbox.moe"],
+  "url_regex": "^https?://(?:files|litter)\\.catbox\\.moe/(?P<filename>[^/?#]+)",
+  "steps": [],
+  "direct_url_template": "{source_url}",
+  "filename_template": "{filename}",
+  "accept_ranges": true
+}

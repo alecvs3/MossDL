@@ -17,6 +17,7 @@ struct Table {
     pages: HashSet<&'static str>,
     domain_like: HashSet<&'static str>,
     unfinished: HashSet<&'static str>,
+    uncategorized: HashSet<&'static str>,
 }
 
 fn table() -> &'static Table {
@@ -51,6 +52,7 @@ fn table() -> &'static Table {
             pages: list("mime_pages"),
             domain_like: words("domain_like"),
             unfinished: words("unfinished"),
+            uncategorized: words("uncategorized"),
         }
     })
 }
@@ -104,7 +106,7 @@ fn clean_name(value: &str) -> &str {
     }
 }
 
-fn name_category(name: &str) -> Option<&'static str> {
+pub fn name_category(name: &str) -> Option<&'static str> {
     let lower = name.to_lowercase();
     let t = table();
     t.file_names
@@ -112,6 +114,16 @@ fn name_category(name: &str) -> Option<&'static str> {
         .or_else(|| t.extensions.get(split(&lower).1))
         .copied()
         .or_else(|| is_split_volume(&lower).then_some("archives"))
+}
+
+pub fn extension_category(ext: &str) -> Option<&'static str> {
+    table().extensions.get(ext.to_ascii_lowercase().as_str()).copied()
+}
+
+pub fn is_domain_like(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let suffix = split(&lower).1;
+    !suffix.is_empty() && table().domain_like.contains(suffix)
 }
 
 fn suffix_of(name: &str) -> String {
@@ -164,6 +176,24 @@ fn mime_category(mime: &str) -> Option<&'static str> {
         "text" => Some("documents"),
         _ => None,
     }
+}
+
+/// Preferred `.ext` for a MIME type from `engine/file_types.json`, or `""` when unknown.
+pub fn extension_for_mime(mime: &str) -> &'static str {
+    let base = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    table().mime.get(base.as_str()).copied().unwrap_or("")
+}
+
+/// Whether a link's address itself ends in a downloadable file's name.
+///
+/// Text formats are left out: sites serve pages under .md, .txt or .js names.
+pub fn is_file_link(url: &str) -> bool {
+    let Some(name) = url_names(url, false).into_iter().next() else { return false };
+    let suffix = suffix_of(&name);
+    table().uncategorized.contains(suffix.as_str())
+        || matches!(suffix.as_str(), "pdf" | "docx" | "xlsx" | "pptx")
+        || name_category(&name).is_some_and(|c| !matches!(c, "code_data" | "documents" | "checksums" | "torrents"))
+            && !table().domain_like.contains(suffix.as_str())
 }
 
 /// Category of a file. See `classify_file` in `engine/file_classifier.py` for the rules.

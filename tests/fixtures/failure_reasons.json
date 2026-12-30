@@ -16,6 +16,10 @@
   ["route profile 'settings-proxy' is no longer configured", "route"],
   ["This stream uses DRM", "unsupported"],
   ["session expired", "expired"],
+  ["AUTH:401:0.000", "login"],
+  ["THROTTLED:403:0.000", "denied"],
+  ["THROTTLED:429:2.000", "busy"],
+  ["RETRYABLE:503:0.000", "network"],
   ["https://example.com/http/12", "unknown"],
   ["something nobody has seen before", "unknown"],
   ["", "unknown"]

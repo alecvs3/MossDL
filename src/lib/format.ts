@@ -115,6 +115,26 @@ export function formatPercent(current: number, total: number): number {
   return Math.min(100, Math.max(0, Math.round((Math.min(current, total) / total) * 100)));
 }
 
+/**
+ * Splits a filename into `[prefix, suffix]` so CSS truncation (`prefix…` + `suffix`)
+ * always keeps multi-part suffixes (`.part01.rar`, `.7z.001`, `.r01`) and file extensions visible.
+ * Returns `null` for short strings that don't benefit from middle truncation.
+ */
+export function splitMiddleEllipsis(text: string): [string, string] | null {
+  if (!text || text.length < 18) return null;
+
+  const compoundMatch = text.match(
+    /(\.part\d+\.[a-z0-9]{2,5}|\.(?:tar|7z|zip|rar)\.(?:gz|bz2|xz|zst|lz4|\d{2,4})|\.[rR]\d{2,3}|\.[a-zA-Z0-9]{1,6})$/
+  );
+  const extLen = compoundMatch ? compoundMatch[1].length : 0;
+  const desiredTail = Math.max(extLen + 5, 11);
+  const maxTail = Math.floor(text.length * 0.48);
+  const tailLen = Math.min(desiredTail, maxTail);
+  if (tailLen < 5 || text.length - tailLen < 6) return null;
+
+  return [text.slice(0, text.length - tailLen), text.slice(text.length - tailLen)];
+}
+
 export function formatDuration(seconds?: number | null, locale = currentLocale): string {
   if (!seconds || seconds <= 0 || !isFinite(seconds)) return "--";
   const s = Math.round(seconds);

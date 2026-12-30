@@ -2963,7 +2963,7 @@ class ArchiveOrgProvider(HostedProvider):
         for f in meta.get("files", []):
             fname = f.get("name") or "file"
             size = int(f["size"]) if str(f.get("size", "")).isdigit() else None
-            direct = f"https://archive.org/download/{identifier}/{fname.lstrip('/')}"
+            direct = f"https://archive.org/download/{identifier}/{urllib.parse.quote(fname.lstrip('/'))}"
             items.append(cls._item(url, fname, fname, direct, size, relative=fname.lstrip("/"), metadata={"type": "file", "mode": "tree", "md5": f.get("md5")}))
         return items or cls.resolve(url, secrets)
 

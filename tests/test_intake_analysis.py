@@ -126,6 +126,16 @@ class TestAnalyzeLink(unittest.TestCase):
         self.assertEqual(analyze("https://site.example/downloads", probe=refused)["kind"], "page")
         self.assertEqual(analyze("https://site.example/a.zip", probe=refused)["kind"], "file")
 
+    def test_a_dead_file_link_keeps_the_files_name(self):
+        def answers(status):
+            return lambda url: {"ok": True, "status": status, "final_url": url, "is_page": True,
+                                "content_type": "text/html", "title": "Error response", "filename": "a.html", "size": 335}
+        gone = analyze("https://site.example/my%20film.mkv", probe=answers(404))
+        self.assertEqual((gone["kind"], gone["file"]), ("file", {"name": "my film.mkv", "size": None, "mime": None}))
+        self.assertEqual(analyze("https://site.example/news", probe=answers(404))["kind"], "page")
+        self.assertEqual(analyze("https://site.example/a.zip", probe=answers(403))["kind"], "page", "a bot check opens in Explore")
+        self.assertEqual(analyze("https://site.example/my%20a.zip", probe=answers(403))["page"]["save_as"], "my a.zip")
+
     def test_shortlink_failure_can_still_be_added(self):
         def unwrap(_url):
             raise TimeoutError("captcha wall")

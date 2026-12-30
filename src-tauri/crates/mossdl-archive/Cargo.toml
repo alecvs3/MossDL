@@ -14,7 +14,7 @@ crc32fast.workspace = true
 deflate64 = "0.1"
 flate2.workspace = true
 hmac = "0.12"
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "optimization"] }
+lzma-rust2.workspace = true
 ppmd-rust = "1"
 sha1.workspace = true
 sha2.workspace = true

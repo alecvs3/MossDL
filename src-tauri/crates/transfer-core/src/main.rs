@@ -20,26 +20,9 @@ mod checkpoint;
 mod checksum;
 #[path = "transfer_core/dns.rs"]
 mod dns;
-#[path = "transfer_core/dom_menus.rs"]
-mod dom_menus;
-#[path = "transfer_core/dom_tools.rs"]
-mod dom_tools;
 #[path = "transfer_core/explore_fast.rs"]
 mod explore_fast;
-#[path = "transfer_core/explore_features.rs"]
-mod explore_features;
-#[path = "transfer_core/explore_features_route.rs"]
-mod explore_features_route;
-#[path = "transfer_core/explore_features_v2.rs"]
-mod explore_features_v2;
-#[path = "transfer_core/explore_gbdt.rs"]
-mod explore_gbdt;
-#[path = "transfer_core/explore_pick/mod.rs"]
-mod explore_pick;
-#[path = "transfer_core/explore_ranker.rs"]
-mod explore_ranker;
-#[path = "transfer_core/explore_set_ranker.rs"]
-mod explore_set_ranker;
+use mossdl_explore_rank::{contextual, dom_menus, dom_tools, explore_gbdt, explore_pick, explore_ranker};
 #[path = "transfer_core/telemetry_sink.rs"]
 mod telemetry_sink;
 #[path = "transfer_core/hls.rs"]
@@ -93,7 +76,7 @@ mod wanted;
 #[path = "transfer_core/writer.rs"]
 mod writer;
 
-use limiter::RateLimiter;
+use limiter::{HierarchicalLimiter, RateLimiter, TransferLimiters};
 use retry::{parse_retry_after, sleep_retry, sleep_retry_productive, Backoff};
 
 /// Smallest first range worth its own connection.
@@ -107,6 +90,7 @@ struct Shared {
     budget: Arc<range_budget::Budget>,
     hosts: Arc<hosts::Hosts>,
     limiter: Arc<RateLimiter>,
+    transfer_limiters: Arc<TransferLimiters>,
 }
 
 #[derive(Serialize)]
@@ -197,7 +181,9 @@ struct DownloadParams {
     max_retries: usize,
     checksum: Option<String>,
     #[serde(default)]
-    bandwidth_bytes_per_second: u64,
+    bandwidth_bytes_per_second: Option<u64>,
+    #[serde(default)]
+    transfer_bandwidth_bytes_per_second: Option<u64>,
     #[serde(default)]
     planner_mode: planner::Mode,
     planner_global_limit: Option<usize>,
@@ -246,7 +232,7 @@ struct DownloadParams {
     #[serde(skip)]
     skip_probe_active: bool,
     #[serde(skip)]
-    limiter: Option<Arc<RateLimiter>>,
+    limiter: Option<HierarchicalLimiter>,
     #[serde(skip)]
     control: Option<Arc<session::TransferControl>>,
 }
@@ -1286,6 +1272,14 @@ async fn download_single(
     result
 }
 
+/// A stopped download goes on from the length of its part, so what is still in memory has to reach it.
+async fn keep_arrived(file: &mut tokio::io::BufWriter<File>, record: &mut stream_record::Record) {
+    match file.flush().await {
+        Ok(()) => record.save(),
+        Err(error) => eprintln!("[STREAM_FLUSH_FAILED] {error}; the last bytes are fetched again"),
+    }
+}
+
 async fn stream_to_part(
     client: &Client,
     params: &DownloadParams,
@@ -1468,7 +1462,10 @@ async fn stream_to_part(
             timer.as_mut().reset(tokio::time::Instant::now() + stall);
             let next_chunk = tokio::select! {
                 biased;
-                reason = params.stopped() => return Err(reason),
+                reason = params.stopped() => {
+                    keep_arrived(&mut file, record).await;
+                    return Err(reason);
+                }
                 _ = &mut timer => {
                     let reached_known_size = effective_size
                         .map(|expected| total >= expected)
@@ -1497,9 +1494,13 @@ async fn stream_to_part(
                         // Empty byte slice EOF (EOF-01)
                         break;
                     }
-                    params.check_control()?;
-                    if let Some(limiter) = params.limiter.as_ref() {
-                        params.interruptible(limiter.acquire(chunk.len())).await?;
+                    let allowed = match (params.check_control(), params.limiter.as_ref()) {
+                        (Ok(()), Some(limiter)) => params.interruptible(limiter.acquire(chunk.len())).await.map(drop),
+                        (control, _) => control,
+                    };
+                    if let Err(reason) = allowed {
+                        keep_arrived(&mut file, record).await;
+                        return Err(reason);
                     }
                     wire_total += chunk.len() as u64;
                     let decoded_buf: Option<Vec<u8>> = if let Some(dec) = gzip_decoder.as_mut() {
@@ -1797,8 +1798,14 @@ async fn download(
             .await
             .map_err(|e| e.to_string())?;
     }
-    shared.limiter.set_rate(params.bandwidth_bytes_per_second);
-    params.limiter = Some(shared.limiter.clone());
+    if let Some(rate) = params.bandwidth_bytes_per_second {
+        shared.limiter.set_rate(rate);
+    }
+    params.limiter = Some(shared.transfer_limiters.for_transfer(
+        shared.limiter.clone(),
+        params.transfer_id.as_deref(),
+        params.transfer_bandwidth_bytes_per_second,
+    ));
     let url = reqwest::Url::parse(&params.url).map_err(|_| "invalid transfer URL")?;
     let admission = (params.planner_mode != planner::Mode::Static).then(|| {
         let scope = range_budget::Scope::new(&url, params.planner_route.clone(), params.proxy.clone());
@@ -2658,6 +2665,7 @@ async fn async_main() {
                     };
                     if let Some(id) = transfer_id.as_deref() {
                         registry.forget(id);
+                        shared.transfer_limiters.remove(id);
                     }
                     session::emit_serializable(&response);
                 });
@@ -2670,6 +2678,21 @@ async fn async_main() {
                         serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": {"bytes_per_second": rate}})
                     }
                     None => error_response(request.id, "INVALID_PARAMS", "bytes_per_second must be a whole number"),
+                });
+            }
+            "set_transfer_bandwidth" => {
+                let transfer_id = request.params.get("transfer_id").and_then(serde_json::Value::as_str);
+                let rate = request.params.get("bytes_per_second").and_then(serde_json::Value::as_u64);
+                session::emit(&match (transfer_id, rate) {
+                    (Some(id), Some(rate)) if !id.is_empty() => {
+                        shared.transfer_limiters.set_transfer_rate(id, rate);
+                        serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": {"transfer_id": id, "bytes_per_second": rate}})
+                    }
+                    _ => error_response(
+                        request.id,
+                        "INVALID_PARAMS",
+                        "transfer_id (non-empty string) and bytes_per_second (whole number) are required",
+                    ),
                 });
             }
             // Stopping is answered immediately; the transfer itself unwinds at
@@ -2783,6 +2806,13 @@ async fn async_main() {
                 session::emit(&match result {
                     Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
                     Err(message) => error_response(request.id, "DOM_SCORE_FAILED", &message),
+                });
+            }
+            "explore_rank_page" => {
+                let result = contextual::handle_explore_rank_page(&request.params);
+                session::emit(&match result {
+                    Ok(value) => serde_json::json!({"jsonrpc": "2.0", "id": request.id, "result": value}),
+                    Err(message) => error_response(request.id, "EXPLORE_RANK_PAGE_FAILED", &message),
                 });
             }
             "remote_zip_list" => {

@@ -28,6 +28,7 @@ import { otherHosts, sharedHosts } from "../../lib/otherHosts";
 import { isWaitingForUser, stopReason } from "../../lib/stopReason";
 import { isFailedPart, isPausablePart, isResumablePart, isRunningPart } from "../packageActions";
 import { TypeChip } from "../ui/TypeChip";
+import { MiddleEllipsisText } from "../ui/MiddleEllipsis";
 import { isSameDownloadData } from "./DownloadRow";
 
 interface DownloadPackageRowProps {
@@ -360,9 +361,11 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                 >
                   <Icon d={collapsed ? ic.chevronRight : ic.chevronDown} size={12} />
                 </button>
-                <span className="truncate font-semibold dl-name" style={{ fontSize: "12px", lineHeight: 1.25 }} title={isCollection ? `${packageName} (${totalParts} items)` : t("shellExt.packageNamePartsTitle", { name: packageName, count: totalParts })}>
-                  {packageName}
-                </span>
+                <MiddleEllipsisText
+                  text={packageName}
+                  className="font-semibold dl-name"
+                  style={{ fontSize: "12px", lineHeight: 1.25 }}
+                />
                 <span
                   style={{
                     fontSize: "9.5px",
@@ -558,13 +561,11 @@ export const DownloadPackageRow: React.FC<DownloadPackageRowProps> = React.memo(
                     ),
                     name: (
                       <div className="flex items-center gap-1.5 min-w-0" style={{ paddingLeft: "14px" }}>
-                        <span
-                          className="truncate font-medium dl-name"
+                        <MiddleEllipsisText
+                          text={d.name}
+                          className="font-medium dl-name"
                           style={{ fontSize: "11px", lineHeight: 1.25, color: isSelected ? "var(--ink-90)" : "var(--ink-70)", fontFamily: "var(--font-mono)" }}
-                          title={d.name}
-                        >
-                          {d.name}
-                        </span>
+                        />
                         <OtherHosts tasks={[d]} />
                       </div>
                     ),

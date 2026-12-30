@@ -4,11 +4,8 @@
 //! GCRA + Data-Plane Gradient2/AIMD controllers, JIT CONWIP pull pipelining,
 //! Failure Escalation Lattice, and Two-Level WDRR + Penalty Box fairness.
 
-pub mod escalation;
-pub mod fsm;
-pub mod host_control;
+pub use mossdl_scheduler_core::{escalation, fsm, host_control, item_prober};
 mod host_signals;
-pub mod item_prober;
 mod package_gate;
 #[cfg(test)]
 mod tests;

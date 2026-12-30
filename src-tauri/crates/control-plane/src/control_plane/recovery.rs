@@ -6,6 +6,7 @@
 //! in active states and missing `.part` files never show phantom progress.
 
 use super::router::safe_join_rel;
+use crate::archive::RUST_JOB_SQL;
 use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -44,6 +45,7 @@ pub struct StartupRecoveryReport {
     pub reset_missing_partials: usize,
     pub cleaned_needs_user: usize,
     pub cleaned_stray_temps: usize,
+    pub requeued_archives: usize,
 }
 
 impl StartupRecoveryReport {
@@ -53,6 +55,7 @@ impl StartupRecoveryReport {
             || self.paused_interrupted > 0
             || self.reset_missing_partials > 0
             || self.cleaned_needs_user > 0
+            || self.requeued_archives > 0
     }
 }
 
@@ -104,7 +107,7 @@ pub fn recover_on_startup(
                 report.removed_partial_files += remove_partial_sidecars(&candidates);
             }
             tx.execute(
-                "DELETE FROM archive_jobs WHERE task_id=?1 AND state IN ('queued','running','needs_user')",
+                "DELETE FROM archive_jobs WHERE task_id=?1 AND state IN ('queued','running','verifying','extracting','cleanup_pending','needs_user')",
                 [&row.id],
             )
             .map_err(|e| e.to_string())?;
@@ -186,17 +189,19 @@ pub fn recover_on_startup(
         }
     }
 
-    // 3b. Recover interrupted archive_jobs (matching engine/db.py:1916-1929).
-    let _ = tx.execute(
-        "UPDATE archive_jobs
-         SET state='failed',
-             error=COALESCE(error, 'Interrupted when MossDL closed; retry extraction to continue'),
-             recovery_reason='application_restart',
-             revision=revision+1,
-             updated_at=?1
-         WHERE state IN ('running', 'verifying', 'extracting', 'cleanup_pending')",
-        params![now],
-    );
+    // 3b. The Python engine goes on with the extractions a crash interrupted, as after its own restart
+    //     (engine/db.py `recover_archive_jobs`). Rust's own are settled in `ArchiveSupervisor`.
+    report.requeued_archives = tx
+        .execute(
+            &format!(
+                "UPDATE archive_jobs
+                 SET state='queued', staging_path=NULL, recovery_reason='application_restart',
+                     revision=revision+1, updated_at=?1
+                 WHERE state IN ('running', 'verifying', 'extracting', 'cleanup_pending') AND NOT ({RUST_JOB_SQL})"
+            ),
+            params![now],
+        )
+        .map_err(|e| format!("requeue interrupted extractions failed: {e}"))?;
 
     tx.commit()
         .map_err(|e| format!("startup recovery commit failed: {e}"))?;

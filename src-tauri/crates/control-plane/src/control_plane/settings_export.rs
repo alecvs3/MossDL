@@ -152,6 +152,10 @@ pub fn parse_import_bundle(
         let mut known_vals = Map::new();
         let mut has_unknown = false;
         for (k, v) in cleaned {
+            // Who schedules is this app's own state and on no page; an old export would turn it back.
+            if section == "general" && k == "orchestratorMode" {
+                continue;
+            }
             if sec_spec.contains_key(&k) {
                 known_vals.insert(k, v);
             } else {

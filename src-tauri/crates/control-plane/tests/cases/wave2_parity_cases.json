@@ -1,0 +1,690 @@
+{
+  "lifecycle": {
+    "stage_labels": [
+      { "stage": "resolving_metadata", "expected": "Resolving metadata" },
+      { "stage": "hoster_wait_timer", "expected": "Waiting timer" },
+      { "stage": "captcha_challenge_detected", "expected": "CAPTCHA detected" },
+      { "stage": "captcha_solving", "expected": "Solving CAPTCHA" },
+      { "stage": "captcha_verifying", "expected": "Verifying CAPTCHA" },
+      { "stage": "direct_link_acquired", "expected": "Direct link acquired" },
+      { "stage": "downloading", "expected": "Downloading" },
+      { "stage": "verifying_integrity", "expected": "Verifying integrity" },
+      { "stage": "unraring_pending", "expected": "Waiting for archive parts" },
+      { "stage": "unraring_extracting", "expected": "Extracting archive" },
+      { "stage": "archive_cleanup", "expected": "Cleaning up archives" },
+      { "stage": "archive_failed", "expected": "Extraction failed" },
+      { "stage": "archive_needs_user", "expected": "Extraction needs input" },
+      { "stage": "completed", "expected": "Completed" },
+      { "stage": "failed", "expected": "Failed" },
+      { "stage": null, "expected": "None" },
+      { "stage": "", "expected": "" },
+      { "stage": "unknown_stage", "expected": "unknown_stage" }
+    ],
+    "transitions": [
+      { "from": null, "to": "downloading", "expected": true },
+      { "from": null, "to": "archive_cleanup", "expected": true },
+      { "from": "downloading", "to": "downloading", "expected": true },
+      { "from": "failed", "to": "failed", "expected": true },
+      { "from": "unknown", "to": "unknown", "expected": true },
+      { "from": "unknown", "to": "downloading", "expected": false },
+      { "from": "resolving_metadata", "to": "captcha_solving", "expected": true },
+      { "from": "resolving_metadata", "to": "completed", "expected": false },
+      { "from": "captcha_challenge_detected", "to": "resolving_metadata", "expected": true },
+      { "from": "captcha_challenge_detected", "to": "hoster_wait_timer", "expected": false },
+      { "from": "captcha_solving", "to": "resolving_metadata", "expected": true },
+      { "from": "captcha_solving", "to": "hoster_wait_timer", "expected": true },
+      { "from": "captcha_verifying", "to": "resolving_metadata", "expected": true },
+      { "from": "direct_link_acquired", "to": "downloading", "expected": true },
+      { "from": "direct_link_acquired", "to": "completed", "expected": false },
+      { "from": "downloading", "to": "completed", "expected": true },
+      { "from": "downloading", "to": "archive_failed", "expected": false },
+      { "from": "verifying_integrity", "to": "archive_needs_user", "expected": true },
+      { "from": "unraring_extracting", "to": "verifying_integrity", "expected": true },
+      { "from": "archive_cleanup", "to": "archive_failed", "expected": true },
+      { "from": "archive_cleanup", "to": "archive_needs_user", "expected": false },
+      { "from": "completed", "to": "archive_cleanup", "expected": true },
+      { "from": "completed", "to": "downloading", "expected": false },
+      { "from": "archive_failed", "to": "resolving_metadata", "expected": true },
+      { "from": "archive_needs_user", "to": "archive_failed", "expected": true },
+      { "from": "failed", "to": "verifying_integrity", "expected": true },
+      { "from": "failed", "to": "completed", "expected": false }
+    ],
+    "state_stage_sync": [
+      { "state": "queued", "expected": null },
+      { "state": "pending_probe", "expected": null },
+      { "state": "resolving", "expected": "resolving_metadata" },
+      { "state": "retrying", "expected": "resolving_metadata" },
+      { "state": "preflight", "expected": "direct_link_acquired" },
+      { "state": "downloading", "expected": "downloading" },
+      { "state": "verifying", "expected": "verifying_integrity" },
+      { "state": "postprocessing", "expected": null },
+      { "state": "needs_user", "expected": null },
+      { "state": "paused", "expected": null },
+      { "state": "canceled", "expected": null },
+      { "state": "completed", "expected": "completed" },
+      { "state": "failed", "expected": "failed" },
+      { "state": "mystery", "expected": null }
+    ],
+    "solver_stage_map": [
+      { "step": "countdown", "expected": "hoster_wait_timer" },
+      { "step": "primed", "expected": "direct_link_acquired" },
+      { "step": "navigating", "expected": null },
+      { "step": "turnstile_detected", "expected": null },
+      { "step": "unknown", "expected": null }
+    ],
+    "archive_event_stage_map": [
+      { "event": "ArchiveQueued", "expected": "unraring_pending" },
+      { "event": "ArchiveStarted", "expected": "unraring_extracting" },
+      { "event": "ArchiveProgress", "expected": null },
+      { "event": "ArchiveVerifying", "expected": "verifying_integrity" },
+      { "event": "ArchiveCleanupPending", "expected": "archive_cleanup" },
+      { "event": "ArchiveCompleted", "expected": "archive_cleanup" },
+      { "event": "ArchiveFailed", "expected": "archive_failed" },
+      { "event": "ArchiveNeedsUser", "expected": "archive_needs_user" },
+      { "event": "ArchiveCanceled", "expected": "completed" },
+      { "event": "ArchiveUnknown", "expected": null }
+    ]
+  },
+  "challenge_lifecycle": {
+    "next_action": [
+      { "state": "detected", "expected": "wait" },
+      { "state": "parked", "expected": "wait" },
+      { "state": "routing", "expected": "wait" },
+      { "state": "solving", "expected": "wait" },
+      { "state": "verifying", "expected": "wait" },
+      { "state": "manual_required", "expected": "answer" },
+      { "state": "rejected", "expected": "answer" },
+      { "state": "resolved", "expected": "none" },
+      { "state": "expired", "expected": "none" },
+      { "state": "skipped", "expected": "none" },
+      { "state": "cancelled", "expected": "none" },
+      { "state": "unknown", "expected": "none" }
+    ],
+    "sequences": [
+      {
+        "name": "solve_reject_retry_resolve",
+        "steps": [
+          { "op": "advance", "to": "detected", "reason": "noop", "ok": true, "state": "detected", "generation": 1, "history_len": 0 },
+          { "op": "advance", "to": "resolved", "reason": "illegal_skip", "ok": false, "state": "detected", "generation": 1, "history_len": 0 },
+          { "op": "advance", "to": "routing", "reason": "route", "ok": true, "state": "routing", "generation": 1, "history_len": 1 },
+          { "op": "advance", "to": "solving", "reason": "solver_started", "ok": true, "state": "solving", "generation": 1, "history_len": 2 },
+          { "op": "advance", "to": "verifying", "reason": "token_submitted", "ok": true, "state": "verifying", "generation": 1, "history_len": 3 },
+          { "op": "advance", "to": "skipped", "reason": "verifying_cannot_skip", "ok": false, "state": "verifying", "generation": 1, "history_len": 3 },
+          { "op": "advance", "to": "rejected", "reason": "bad_token", "ok": true, "state": "rejected", "generation": 1, "history_len": 4 },
+          { "op": "advance", "to": "expired", "reason": "rejected_cannot_expire", "ok": false, "state": "rejected", "generation": 1, "history_len": 4 },
+          { "op": "advance", "to": "routing", "reason": "retry_route", "ok": true, "state": "routing", "generation": 2, "history_len": 5 },
+          { "op": "advance", "to": "manual_required", "reason": "fallback_user", "ok": true, "state": "manual_required", "generation": 2, "history_len": 6 },
+          { "op": "advance", "to": "verifying", "reason": "user_answer", "ok": true, "state": "verifying", "generation": 2, "history_len": 7 },
+          { "op": "advance", "to": "resolved", "reason": "accepted", "ok": true, "state": "resolved", "generation": 2, "history_len": 8 },
+          { "op": "advance", "to": "routing", "reason": "terminal_locked", "ok": false, "state": "resolved", "generation": 2, "history_len": 8 }
+        ]
+      },
+      {
+        "name": "restart_recovery_in_flight_and_idle",
+        "steps": [
+          { "op": "recover", "ok": false, "state": "detected", "generation": 1, "history_len": 0 },
+          { "op": "advance", "to": "parked", "reason": "park", "ok": true, "state": "parked", "generation": 1, "history_len": 1 },
+          { "op": "recover", "ok": false, "state": "parked", "generation": 1, "history_len": 1 },
+          { "op": "advance", "to": "routing", "reason": "unpark", "ok": true, "state": "routing", "generation": 1, "history_len": 2 },
+          { "op": "recover", "ok": true, "state": "manual_required", "generation": 2, "history_len": 2 },
+          { "op": "recover", "ok": false, "state": "manual_required", "generation": 2, "history_len": 2 },
+          { "op": "advance", "to": "verifying", "reason": "submit", "ok": true, "state": "verifying", "generation": 2, "history_len": 3 },
+          { "op": "recover", "ok": true, "state": "manual_required", "generation": 3, "history_len": 3 }
+        ]
+      },
+      {
+        "name": "history_capped_at_20",
+        "steps": [
+          { "op": "advance", "to": "manual_required", "reason": "m1", "ok": true, "state": "manual_required", "generation": 1, "history_len": 1 },
+          { "op": "advance", "to": "routing", "reason": "r2", "ok": true, "state": "routing", "generation": 1, "history_len": 2 },
+          { "op": "advance", "to": "manual_required", "reason": "m3", "ok": true, "state": "manual_required", "generation": 1, "history_len": 3 },
+          { "op": "advance", "to": "routing", "reason": "r4", "ok": true, "state": "routing", "generation": 1, "history_len": 4 },
+          { "op": "advance", "to": "manual_required", "reason": "m5", "ok": true, "state": "manual_required", "generation": 1, "history_len": 5 },
+          { "op": "advance", "to": "routing", "reason": "r6", "ok": true, "state": "routing", "generation": 1, "history_len": 6 },
+          { "op": "advance", "to": "manual_required", "reason": "m7", "ok": true, "state": "manual_required", "generation": 1, "history_len": 7 },
+          { "op": "advance", "to": "routing", "reason": "r8", "ok": true, "state": "routing", "generation": 1, "history_len": 8 },
+          { "op": "advance", "to": "manual_required", "reason": "m9", "ok": true, "state": "manual_required", "generation": 1, "history_len": 9 },
+          { "op": "advance", "to": "routing", "reason": "r10", "ok": true, "state": "routing", "generation": 1, "history_len": 10 },
+          { "op": "advance", "to": "manual_required", "reason": "m11", "ok": true, "state": "manual_required", "generation": 1, "history_len": 11 },
+          { "op": "advance", "to": "routing", "reason": "r12", "ok": true, "state": "routing", "generation": 1, "history_len": 12 },
+          { "op": "advance", "to": "manual_required", "reason": "m13", "ok": true, "state": "manual_required", "generation": 1, "history_len": 13 },
+          { "op": "advance", "to": "routing", "reason": "r14", "ok": true, "state": "routing", "generation": 1, "history_len": 14 },
+          { "op": "advance", "to": "manual_required", "reason": "m15", "ok": true, "state": "manual_required", "generation": 1, "history_len": 15 },
+          { "op": "advance", "to": "routing", "reason": "r16", "ok": true, "state": "routing", "generation": 1, "history_len": 16 },
+          { "op": "advance", "to": "manual_required", "reason": "m17", "ok": true, "state": "manual_required", "generation": 1, "history_len": 17 },
+          { "op": "advance", "to": "routing", "reason": "r18", "ok": true, "state": "routing", "generation": 1, "history_len": 18 },
+          { "op": "advance", "to": "manual_required", "reason": "m19", "ok": true, "state": "manual_required", "generation": 1, "history_len": 19 },
+          { "op": "advance", "to": "routing", "reason": "r20", "ok": true, "state": "routing", "generation": 1, "history_len": 20 },
+          { "op": "advance", "to": "manual_required", "reason": "m21", "ok": true, "state": "manual_required", "generation": 1, "history_len": 20 },
+          { "op": "advance", "to": "routing", "reason": "r22", "ok": true, "state": "routing", "generation": 1, "history_len": 20 }
+        ]
+      }
+    ],
+    "command_outcomes": [
+      { "present": false, "state": null, "current_gen": null, "cmd_gen": 1, "expected": "unknown_challenge" },
+      { "present": true, "state": "resolved", "current_gen": 2, "cmd_gen": 1, "expected": "stale" },
+      { "present": true, "state": "verifying", "current_gen": 3, "cmd_gen": 2, "expected": "stale" },
+      { "present": true, "state": "resolved", "current_gen": 2, "cmd_gen": 2, "expected": "closed" },
+      { "present": true, "state": "expired", "current_gen": 1, "cmd_gen": null, "expected": "closed" },
+      { "present": true, "state": "skipped", "current_gen": 1, "cmd_gen": 1, "expected": "closed" },
+      { "present": true, "state": "cancelled", "current_gen": 1, "cmd_gen": 1, "expected": "closed" },
+      { "present": true, "state": "verifying", "current_gen": 2, "cmd_gen": 2, "expected": "duplicate" },
+      { "present": true, "state": "verifying", "current_gen": 2, "cmd_gen": null, "expected": "duplicate" },
+      { "present": true, "state": "manual_required", "current_gen": 2, "cmd_gen": 2, "expected": null },
+      { "present": true, "state": "rejected", "current_gen": 1, "cmd_gen": null, "expected": null }
+    ]
+  },
+  "challenge_routing": [
+    {
+      "name": "all_dispositions_and_precedence",
+      "challenge": {
+        "id": "ch-1",
+        "captcha_type": "turnstile",
+        "params": { "page_url": "https://example.com/file", "site_key": "" }
+      },
+      "automation_enabled": true,
+      "type_enabled": true,
+      "solvers": [
+        { "solver_id": "s_nocap", "enabled": false, "capability": null, "health": { "healthy": true, "reason": "" }, "can_solve": true },
+        {
+          "solver_id": "s_disabled", "enabled": false,
+          "capability": { "challenge_types": ["image"], "output": "text", "artifact_scope": "img", "inputs": {}, "identity_bound": false, "production": true, "manual": false },
+          "health": { "healthy": true, "reason": "" }, "can_solve": true
+        },
+        {
+          "solver_id": "s_unsup", "enabled": true,
+          "capability": { "challenge_types": ["image"], "output": "text", "artifact_scope": "img", "inputs": {}, "identity_bound": false, "production": true, "manual": false },
+          "health": { "healthy": true, "reason": "" }, "can_solve": true
+        },
+        {
+          "solver_id": "s_missing", "enabled": true,
+          "capability": {
+            "challenge_types": ["turnstile"], "output": "token", "artifact_scope": "tok",
+            "inputs": { "*": [["page_url", "url"], ["sitekey", "site_key"]] },
+            "identity_bound": false, "production": true, "manual": false
+          },
+          "health": { "healthy": true, "reason": "" }, "can_solve": true
+        },
+        {
+          "solver_id": "s_unhealthy_manual", "enabled": true,
+          "capability": { "challenge_types": ["turnstile"], "output": "answer", "artifact_scope": "ans", "inputs": {}, "identity_bound": false, "production": true, "manual": true },
+          "health": { "healthy": false, "reason": "ui_disconnected" }, "can_solve": true
+        },
+        {
+          "solver_id": "s_declined", "enabled": true,
+          "capability": {
+            "challenge_types": ["turnstile"], "output": "clearance", "artifact_scope": "clr",
+            "inputs": { "turnstile": [], "*": [["site_key"]] },
+            "identity_bound": true, "production": true, "manual": false
+          },
+          "health": { "healthy": true, "reason": "" }, "can_solve": false
+        },
+        {
+          "solver_id": "s_shadow", "enabled": true,
+          "capability": { "challenge_types": ["turnstile"], "output": "token", "artifact_scope": "tok", "inputs": {}, "identity_bound": false, "production": false, "manual": false },
+          "health": { "healthy": true, "reason": "" }, "can_solve": false
+        },
+        {
+          "solver_id": "s_auto", "enabled": true,
+          "capability": {
+            "challenge_types": ["turnstile"], "output": "clearance", "artifact_scope": "clr",
+            "inputs": { "turnstile": [["page_url", "url"]] },
+            "identity_bound": true, "production": true, "manual": false
+          },
+          "health": { "healthy": true, "reason": "" }, "can_solve": true
+        },
+        {
+          "solver_id": "s_manual", "enabled": true,
+          "capability": { "challenge_types": ["turnstile"], "output": "answer", "artifact_scope": "ans", "inputs": {}, "identity_bound": false, "production": false, "manual": true },
+          "health": { "healthy": true, "reason": "" }, "can_solve": false
+        }
+      ],
+      "expected": {
+        "automated": ["s_auto"],
+        "shadow": ["s_shadow"],
+        "manual": ["s_manual"],
+        "manual_required": false,
+        "decisions": [
+          { "solver_id": "s_nocap", "disposition": "rejected", "reason": "no_capability_declared", "detail": "" },
+          { "solver_id": "s_disabled", "disposition": "rejected", "reason": "disabled", "detail": "" },
+          { "solver_id": "s_unsup", "disposition": "rejected", "reason": "unsupported_type", "detail": "" },
+          { "solver_id": "s_missing", "disposition": "rejected", "reason": "missing_input", "detail": "site_key/sitekey" },
+          { "solver_id": "s_unhealthy_manual", "disposition": "rejected", "reason": "unhealthy", "detail": "ui_disconnected" },
+          { "solver_id": "s_declined", "disposition": "rejected", "reason": "declined_by_solver", "detail": "" },
+          { "solver_id": "s_shadow", "disposition": "shadow", "reason": "shadow_only", "detail": "" },
+          { "solver_id": "s_auto", "disposition": "try", "reason": "eligible", "detail": "" },
+          { "solver_id": "s_manual", "disposition": "manual", "reason": "manual_fallback", "detail": "" }
+        ]
+      }
+    },
+    {
+      "name": "automation_off_preserves_shadow_and_manual",
+      "challenge": { "id": "ch-2", "captcha_type": "image", "params": { "image_url": "https://img/a.png" } },
+      "automation_enabled": false,
+      "type_enabled": false,
+      "solvers": [
+        {
+          "solver_id": "auto_solver", "enabled": true,
+          "capability": { "challenge_types": ["image"], "output": "text", "artifact_scope": "img", "inputs": {}, "identity_bound": false, "production": true, "manual": false },
+          "health": { "healthy": true, "reason": "" }, "can_solve": true
+        },
+        {
+          "solver_id": "ocr_shadow", "enabled": true,
+          "capability": { "challenge_types": ["image"], "output": "text", "artifact_scope": "img", "inputs": {}, "identity_bound": false, "production": false, "manual": false },
+          "health": { "healthy": true, "reason": "" }, "can_solve": true
+        },
+        {
+          "solver_id": "human", "enabled": true,
+          "capability": { "challenge_types": ["image"], "output": "answer", "artifact_scope": "img", "inputs": {}, "identity_bound": false, "production": true, "manual": true },
+          "health": { "healthy": true, "reason": "" }, "can_solve": true
+        }
+      ],
+      "expected": {
+        "automated": [],
+        "shadow": ["ocr_shadow"],
+        "manual": ["human"],
+        "manual_required": true,
+        "decisions": [
+          { "solver_id": "auto_solver", "disposition": "rejected", "reason": "automation_off", "detail": "" },
+          { "solver_id": "ocr_shadow", "disposition": "shadow", "reason": "shadow_only", "detail": "" },
+          { "solver_id": "human", "disposition": "manual", "reason": "manual_fallback", "detail": "" }
+        ]
+      }
+    },
+    {
+      "name": "type_disabled_blocks_only_automated",
+      "challenge": { "id": "ch-3", "captcha_type": "hcaptcha", "params": { "sitekey": "abc" } },
+      "automation_enabled": true,
+      "type_enabled": false,
+      "solvers": [
+        {
+          "solver_id": "auto_hc", "enabled": true,
+          "capability": { "challenge_types": ["hcaptcha"], "output": "token", "artifact_scope": "tok", "inputs": {}, "identity_bound": false, "production": true, "manual": false },
+          "health": { "healthy": true, "reason": "" }, "can_solve": false
+        }
+      ],
+      "expected": {
+        "automated": [],
+        "shadow": [],
+        "manual": [],
+        "manual_required": true,
+        "decisions": [
+          { "solver_id": "auto_hc", "disposition": "rejected", "reason": "type_disabled_by_user", "detail": "" }
+        ]
+      }
+    }
+  ],
+  "multipart_gate": {
+    "pick_leader": [
+      { "members": [], "expected": null },
+      {
+        "members": [
+          { "id": "p3", "part": 3, "state": "queued" },
+          { "id": "p1", "part": 1, "state": "resolving" },
+          { "id": "p2", "part": 2, "state": "pending_probe" }
+        ],
+        "expected": "p1"
+      },
+      {
+        "members": [
+          { "id": "p1", "part": 1, "state": "failed" },
+          { "id": "p2", "part": 2, "state": "paused" },
+          { "id": "p3", "part": 3, "state": "pending_probe" }
+        ],
+        "expected": "p3"
+      },
+      {
+        "members": [
+          { "id": "p2", "part": 2, "state": "canceled" },
+          { "id": "p1", "part": 1, "state": "failed" }
+        ],
+        "expected": "p1"
+      }
+    ],
+    "out_of_leaders": [
+      { "members": [{ "id": "p1", "part": 1, "state": "failed" }, { "id": "p2", "part": 2, "state": "queued" }], "expected": false },
+      { "members": [{ "id": "p1", "part": 1, "state": "failed" }, { "id": "p2", "part": 2, "state": "failed" }, { "id": "p3", "part": 3, "state": "pending_probe" }], "expected": true },
+      { "members": [{ "id": "p1", "part": 1, "state": "failed" }, { "id": "p2", "part": 2, "state": "failed" }, { "id": "p3", "part": 3, "state": "downloading" }], "expected": false }
+    ],
+    "sibling_decision": [
+      {
+        "name": "hold_later_queued_behind_unproven_part1",
+        "members": [
+          { "id": "p1", "part": 1, "state": "resolving" },
+          { "id": "p3", "part": 3, "state": "queued" },
+          { "id": "p2", "part": 2, "state": "queued" }
+        ],
+        "part1_id": "p1", "part1_proven": false, "since_last_release": 10.0, "stagger": 2.0, "leader_settled": true, "max_lanes": null,
+        "expected": { "part1_released": false, "hold": ["p2", "p3"], "release": null, "active_lanes": 3, "max_lanes": 3 }
+      },
+      {
+        "name": "release_settled_pending_leader_when_idle",
+        "members": [
+          { "id": "p1", "part": 1, "state": "failed" },
+          { "id": "p2", "part": 2, "state": "pending_probe" },
+          { "id": "p3", "part": 3, "state": "queued" }
+        ],
+        "part1_id": "p2", "part1_proven": false, "since_last_release": 0.0, "stagger": 2.0, "leader_settled": true, "max_lanes": null,
+        "expected": { "part1_released": false, "hold": ["p3"], "release": "p2", "active_lanes": 1, "max_lanes": 3 }
+      },
+      {
+        "name": "block_pending_leader_when_out_of_leaders",
+        "members": [
+          { "id": "p1", "part": 1, "state": "failed" },
+          { "id": "p2", "part": 2, "state": "failed" },
+          { "id": "p3", "part": 3, "state": "pending_probe" }
+        ],
+        "part1_id": "p3", "part1_proven": false, "since_last_release": 10.0, "stagger": 1.0, "leader_settled": true, "max_lanes": null,
+        "expected": { "part1_released": false, "hold": [], "release": null, "active_lanes": 0, "max_lanes": 3 }
+      },
+      {
+        "name": "stagger_gates_proven_release",
+        "members": [
+          { "id": "p1", "part": 1, "state": "downloading" },
+          { "id": "p2", "part": 2, "state": "pending_probe" },
+          { "id": "p3", "part": 3, "state": "pending_probe" }
+        ],
+        "part1_id": "p1", "part1_proven": false, "since_last_release": 1.5, "stagger": 2.0, "leader_settled": false, "max_lanes": null,
+        "expected": { "part1_released": true, "hold": [], "release": null, "active_lanes": 0, "max_lanes": 3 }
+      },
+      {
+        "name": "release_lowest_pending_probe_after_stagger",
+        "members": [
+          { "id": "p1", "part": 1, "state": "downloading" },
+          { "id": "p3", "part": 3, "state": "pending_probe" },
+          { "id": "p2", "part": 2, "state": "pending_probe" }
+        ],
+        "part1_id": "p1", "part1_proven": false, "since_last_release": 2.0, "stagger": 2.0, "leader_settled": false, "max_lanes": 2,
+        "expected": { "part1_released": true, "hold": [], "release": "p2", "active_lanes": 0, "max_lanes": 2 }
+      },
+      {
+        "name": "max_lanes_zero_clamps_to_one",
+        "members": [
+          { "id": "p1", "part": 1, "state": "downloading" },
+          { "id": "p2", "part": 2, "state": "resolving" },
+          { "id": "p3", "part": 3, "state": "pending_probe" }
+        ],
+        "part1_id": "p1", "part1_proven": true, "since_last_release": 5.0, "stagger": 1.0, "leader_settled": false, "max_lanes": 0,
+        "expected": { "part1_released": true, "hold": [], "release": null, "active_lanes": 1, "max_lanes": 1 }
+      }
+    ],
+    "payload_decision": [
+      {
+        "name": "already_streaming_sibling",
+        "task_id": "p1",
+        "members": [
+          { "id": "p1", "part": 1, "state": "preflight" },
+          { "id": "p2", "part": 2, "state": "downloading" },
+          { "id": "p3", "part": 3, "state": "resolving" }
+        ],
+        "timed_out": false,
+        "expected": { "release": true, "reason": "already_streaming", "pending": [] }
+      },
+      {
+        "name": "all_ready_ignores_deferred_and_abandoned",
+        "task_id": "p1",
+        "members": [
+          { "id": "p1", "part": 1, "state": "preflight" },
+          { "id": "p2", "part": 2, "state": "pending_probe" },
+          { "id": "p3", "part": 3, "state": "queued" },
+          { "id": "p4", "part": 4, "state": "needs_user" },
+          { "id": "p5", "part": 5, "state": "paused" }
+        ],
+        "timed_out": false,
+        "expected": { "release": true, "reason": "all_ready", "pending": [] }
+      },
+      {
+        "name": "waiting_for_resolving_sibling",
+        "task_id": "p1",
+        "members": [
+          { "id": "p1", "part": 1, "state": "preflight" },
+          { "id": "p2", "part": 2, "state": "resolving" }
+        ],
+        "timed_out": false,
+        "expected": { "release": false, "reason": "waiting", "pending": ["p2"] }
+      },
+      {
+        "name": "timeout_releases_with_pending_list",
+        "task_id": "p1",
+        "members": [
+          { "id": "p1", "part": 1, "state": "preflight" },
+          { "id": "p2", "part": 2, "state": "resolving" }
+        ],
+        "timed_out": true,
+        "expected": { "release": true, "reason": "timeout", "pending": ["p2"] }
+      }
+    ]
+  },
+  "capture": {
+    "redacted_url": [
+      {
+        "url": "HTTPS://Example.COM:443/dl/File.zip?a=1&token=secret&X-Amz-Signature=deadbeef&b=2#frag",
+        "expected": "https://example.com:443/dl/File.zip?a=1&b=2"
+      },
+      {
+        "url": "https://cdn.example.com/item?%74oken=abc&sig=123&expires=999",
+        "expected": "https://cdn.example.com/item"
+      },
+      {
+        "url": "https://example.com/file?",
+        "expected": "https://example.com/file"
+      },
+      {
+        "url": "https://User@CDN.Example.com/video.mp4?x-amz-security-token=tok&id=42#t=10",
+        "expected": "https://user@cdn.example.com/video.mp4?id=42"
+      }
+    ],
+    "normalize_valid": [
+      {
+        "raw": {
+          "url": "  HTTP://Example.COM/assets/movie.mp4?utm_source=twitter&id=7&token=xyz#top ",
+          "method": "get",
+          "headers": {
+            "Authorization": "Bearer secret",
+            "Cookie": "sid=1",
+            "X-Api-Key": "k",
+            "X-Custom": "dropme",
+            "Referer": "https://example.com/",
+            "User-Agent": "MossDL/1.0"
+          },
+          "referer": "https://example.com/watch",
+          "confidence": 1.5,
+          "page_context": { "page_url": "https://example.com/watch" }
+        },
+        "expected": {
+          "url": "http://example.com/assets/movie.mp4?utm_source=twitter&id=7",
+          "method": "GET",
+          "headers": { "Referer": "https://example.com/", "User-Agent": "MossDL/1.0" },
+          "referrer": "https://example.com/watch",
+          "mime": "video/mp4",
+          "filename": "movie.mp4",
+          "confidence": 1.0,
+          "page_url": "https://example.com/watch"
+        }
+      },
+      {
+        "raw": {
+          "url": "https://cdn.example.org/files/archive.bin?utm_source=mail&fbclid=99&part=1",
+          "method": "HEAD",
+          "display_name": "custom.bin",
+          "size": 1048576,
+          "confidence": -0.5
+        },
+        "expected": {
+          "url": "https://cdn.example.org/files/archive.bin?part=1",
+          "method": "HEAD",
+          "headers": {},
+          "referrer": null,
+          "mime": "application/octet-stream",
+          "filename": "custom.bin",
+          "confidence": 0.0,
+          "page_url": null
+        }
+      }
+    ],
+    "normalize_invalid": [
+      { "url": "javascript:alert(1)", "method": "GET" },
+      { "url": "https:///nohost/file.bin", "method": "GET" },
+      { "url": "https://example.com/upload", "method": "POST" }
+    ],
+    "rank_candidates": {
+      "page_url": "https://media.example.com/post/1",
+      "limit": 3,
+      "inputs": [
+        { "url": "https://other.example.net/download", "method": "HEAD", "confidence": 0.1 },
+        { "url": "https://media.example.com/clip.mp4?token=a", "method": "GET", "confidence": 0.2 },
+        { "url": "https://media.example.com/clip.mp4?token=b", "method": "GET", "confidence": 0.35 },
+        { "url": "https://media.example.com/clip.mp4?token=c", "method": "HEAD", "confidence": 0.35 },
+        { "url": "https://cdn.example.org/a.png", "method": "GET", "confidence": 0.25 },
+        { "url": "https://cdn.example.org/b.png", "method": "GET", "confidence": 0.25 }
+      ],
+      "expected": [
+        { "url": "https://media.example.com/clip.mp4", "method": "GET", "confidence": 0.95 },
+        { "url": "https://media.example.com/clip.mp4", "method": "HEAD", "confidence": 0.85 },
+        { "url": "https://cdn.example.org/a.png", "method": "GET", "confidence": 0.80 }
+      ]
+    },
+    "noise_reason": [
+      { "url": "https://challenges.cloudflare.com/turnstile/v0/api.js", "expected": "site infrastructure" },
+      { "url": "https://sub.gstatic.com/foo.js", "expected": "site infrastructure" },
+      { "url": "https://www.googletagmanager.com/gtm.js", "expected": "site infrastructure" },
+      { "url": "https://example.com/recaptcha/api2/anchor", "expected": "bot challenge" },
+      { "url": "https://example.com/cdn-cgi/challenge-platform/h/b/orchestrate", "expected": "bot challenge" },
+      { "url": "https://ads.doubleclick.net/pixel.gif", "expected": "ad network" },
+      { "url": "https://dlhaven.com/interstitial", "expected": "ad network" },
+      { "url": "https://cdn.example.com/releases/app.tar.gz", "expected": null }
+    ]
+  },
+  "reliability": {
+    "parse_retry_after": [
+      { "value": null, "expected": null },
+      { "value": "", "expected": null },
+      { "value": "   ", "expected": null },
+      { "value": "0", "expected": 0.0 },
+      { "value": "-15", "expected": 0.0 },
+      { "value": " 12.5 ", "expected": 12.5 },
+      { "value": "Wed, 21 Oct 2015 07:28:00 GMT", "expected": 0.0 },
+      { "value": "Tue, 15 Nov 1994 08:12:31 +0200", "expected": 0.0 },
+      { "value": "Tue, 31 Feb 2025 00:00:00 GMT", "expected": null },
+      { "value": "not-a-retry-after", "expected": null }
+    ],
+    "classify_transport_signal": [
+      {
+        "status": 509, "text": "Bandwidth limit exceeded", "headers": {},
+        "expected": { "category": "quota", "retry_after_seconds": null, "status_code": 509, "retryable": false, "failure_class": "quota", "evidence": "provider quota exceeded; marker='bandwidth limit'" }
+      },
+      {
+        "status": 403, "text": "Account quota reached for today", "headers": {},
+        "expected": { "category": "quota", "retry_after_seconds": null, "status_code": 403, "retryable": false, "failure_class": "quota", "evidence": "account quota exceeded" }
+      },
+      {
+        "status": 429, "text": "Quota exceeded: too many requests", "headers": { "Retry-After": "30" },
+        "expected": { "category": "throttle", "retry_after_seconds": 30.0, "status_code": 429, "retryable": true, "failure_class": "rate_limited", "evidence": "HTTP 429 rate limited; Retry-After=30.000s; marker='too many requests'" }
+      },
+      {
+        "status": 503, "text": "Quota exceeded temporarily", "headers": { "Retry-After": "45" },
+        "expected": { "category": "throttle", "retry_after_seconds": 45.0, "status_code": 503, "retryable": true, "failure_class": "rate_limited", "evidence": "HTTP 503 with Retry-After; Retry-After=45.000s; marker='quota'" }
+      },
+      {
+        "status": 403, "text": "<!DOCTYPE html><html><title>Just a moment...</title></html>", "headers": { "Content-Type": "text/html; charset=utf-8" },
+        "expected": { "category": "throttle", "retry_after_seconds": null, "status_code": 403, "retryable": true, "failure_class": "rate_limited", "evidence": "HTTP 403 provider block page; marker='just a moment'; body=html" }
+      },
+      {
+        "status": 403, "text": "blocked briefly", "headers": { "X-Retry-After": "10" },
+        "expected": { "category": "throttle", "retry_after_seconds": 10.0, "status_code": 403, "retryable": true, "failure_class": "rate_limited", "evidence": "HTTP 403 with Retry-After; Retry-After=10.000s" }
+      },
+      {
+        "status": 403, "text": "access denied", "headers": {},
+        "expected": { "category": "terminal", "retry_after_seconds": null, "status_code": 403, "retryable": false, "failure_class": "provider_rejected", "evidence": "HTTP 403 client error" }
+      },
+      {
+        "status": 407, "text": "proxy auth", "headers": {},
+        "expected": { "category": "auth", "retry_after_seconds": null, "status_code": 407, "retryable": false, "failure_class": "authentication", "evidence": "HTTP 407 authentication required" }
+      },
+      {
+        "status": 502, "text": "Bad Gateway", "headers": {},
+        "expected": { "category": "retryable", "retry_after_seconds": null, "status_code": 502, "retryable": true, "failure_class": "transient_network", "evidence": "HTTP 502 transient server error" }
+      },
+      {
+        "status": 408, "text": "Request Timeout", "headers": {},
+        "expected": { "category": "retryable", "retry_after_seconds": null, "status_code": 408, "retryable": true, "failure_class": "transient_network", "evidence": "HTTP 408 transient request error" }
+      },
+      {
+        "status": null, "text": "Connection reset by peer", "headers": {},
+        "expected": { "category": "retryable", "retry_after_seconds": null, "status_code": null, "retryable": true, "failure_class": "transient_network", "evidence": "transport error (connection reset)" }
+      },
+      {
+        "status": null, "text": "mystery", "headers": {},
+        "expected": { "category": "terminal", "retry_after_seconds": null, "status_code": null, "retryable": false, "failure_class": "provider_rejected", "evidence": "unclassified transport signal" }
+      }
+    ],
+    "decide_retry": [
+      {
+        "name": "not_found_terminal",
+        "error": "file not found", "attempt": 0, "status_code": 404, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "provider_rejected", "retry": false, "refresh_session": false, "switch_account": false, "switch_candidate": false, "delay_seconds": 0.0, "reason": "failure is terminal or retry budget is exhausted" }
+      },
+      {
+        "name": "disk_space_terminal",
+        "error": "write failed: os error 112", "attempt": 0, "status_code": null, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "destination", "retry": false, "refresh_session": false, "switch_account": false, "switch_candidate": false, "delay_seconds": 0.0, "reason": "failure is terminal or retry budget is exhausted" }
+      },
+      {
+        "name": "rate_limited_429_extended_budget",
+        "error": "too many requests", "attempt": 10, "status_code": 429, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "rate_limited", "retry": true, "refresh_session": false, "switch_account": false, "switch_candidate": false, "delay_seconds": 60.0, "reason": "retryable provider/network failure" }
+      },
+      {
+        "name": "rate_limited_429_budget_exhausted_at_20",
+        "error": "too many requests", "attempt": 20, "status_code": 429, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "rate_limited", "retry": false, "refresh_session": false, "switch_account": false, "switch_candidate": false, "delay_seconds": 0.0, "reason": "failure is terminal or retry budget is exhausted" }
+      },
+      {
+        "name": "rate_limited_403_no_extended_budget",
+        "error": "rate limit exceeded", "attempt": 4, "status_code": 403, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "rate_limited", "retry": false, "refresh_session": false, "switch_account": false, "switch_candidate": false, "delay_seconds": 0.0, "reason": "failure is terminal or retry budget is exhausted" }
+      },
+      {
+        "name": "cloudflare_522_site_down_pause",
+        "error": "HTTP/1.1 522 origin timed out", "attempt": 1, "status_code": null, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "transient_network", "retry": true, "refresh_session": false, "switch_account": false, "switch_candidate": false, "delay_seconds": 30.0, "reason": "retryable provider/network failure" }
+      },
+      {
+        "name": "expired_url_410_refreshes_and_switches_candidate",
+        "error": "HTTP:410:0.000", "attempt": 2, "status_code": null, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 2.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "expired_url", "retry": true, "refresh_session": true, "switch_account": false, "switch_candidate": true, "delay_seconds": 8.0, "reason": "retryable provider/network failure" }
+      },
+      {
+        "name": "expired_url_410_with_dmca_is_terminal",
+        "error": "DMCA takedown", "attempt": 0, "status_code": 410, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "provider_rejected", "retry": false, "refresh_session": false, "switch_account": false, "switch_candidate": false, "delay_seconds": 0.0, "reason": "failure is terminal or retry budget is exhausted" }
+      },
+      {
+        "name": "expired_session_refreshes_only",
+        "error": "cookie expired", "attempt": 0, "status_code": null, "retry_after": 12.5,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "expired_session", "retry": true, "refresh_session": true, "switch_account": false, "switch_candidate": false, "delay_seconds": 12.5, "reason": "retryable provider/network failure" }
+      },
+      {
+        "name": "quota_switches_account_and_clamps_retry_after",
+        "error": "quota exceeded", "attempt": 0, "status_code": null, "retry_after": 120.0,
+        "policy": { "max_attempts": 3, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": false, "switch_accounts": true, "switch_candidates": false },
+        "expected": { "failure": "quota", "retry": true, "refresh_session": false, "switch_account": true, "switch_candidate": false, "delay_seconds": 60.0, "reason": "retryable provider/network failure" }
+      },
+      {
+        "name": "embedded_200_before_503_first_match_wins",
+        "error": "HTTP 200 ok then HTTP 503", "attempt": 0, "status_code": null, "retry_after": null,
+        "policy": { "max_attempts": 4, "base_delay_seconds": 1.0, "max_delay_seconds": 60.0, "jitter_ratio": 0.0, "refresh_expired_urls": true, "switch_accounts": true, "switch_candidates": true },
+        "expected": { "failure": "unknown", "retry": false, "refresh_session": false, "switch_account": false, "switch_candidate": false, "delay_seconds": 0.0, "reason": "failure is terminal or retry budget is exhausted" }
+      }
+    ]
+  }
+}

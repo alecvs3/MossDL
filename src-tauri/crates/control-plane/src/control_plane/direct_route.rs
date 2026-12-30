@@ -2,16 +2,18 @@
 //!
 //! A proxy is never replaced by a direct socket. A VPN app that is off is, when `routes.allowDirectFallback` is on.
 use super::vpn_watch::{may_go_direct, off_reason};
+use crate::control_plane::keychain::Keychain;
+use crate::control_plane::route_rpc::with_sign_in;
 use crate::control_plane::store::RustTaskStore;
+use crate::control_plane::tunnels::{runs_here, NoTunnel, Tunnels};
+use crate::control_plane::vpn::program::Programs;
+use crate::control_plane::vpn::{adapters, expressvpn, tailscale};
 use serde_json::Value;
-use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use url::Url;
 
-static EXPRESSVPN_CLI_LOCK: Mutex<()> = Mutex::new(());
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ResolvedRoute {
+pub(crate) struct ResolvedRoute {
     pub profile_id: String,
     pub kind: String,
     pub proxy_url: Option<String>,
@@ -24,7 +26,7 @@ pub(super) struct ResolvedRoute {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum RouteCheck {
+pub(crate) enum RouteCheck {
     Ready(ResolvedRoute),
     Fallback(&'static str),
     Blocked(String),
@@ -33,16 +35,21 @@ pub(super) enum RouteCheck {
 }
 
 /// How this computer's VPN is asked. Tests put their own in place.
-pub(in crate::control_plane) struct VpnProbe {
+#[derive(Clone)]
+pub(crate) struct VpnProbe {
     /// Whether an adapter of the route's VPN app is connected.
     pub up: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// The address to avoid seeing in a leak check, or why the VPN is off.
     pub ready: Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>,
+    /// Runs the WireGuard routes.
+    pub tunnels: Option<Arc<Tunnels>>,
+    /// Holds the sign-ins of proxies.
+    pub secrets: Option<Arc<Keychain>>,
 }
 
 impl Default for VpnProbe {
     fn default() -> Self {
-        Self { up: Arc::new(system_vpn_up), ready: Arc::new(system_vpn_ready) }
+        Self { up: Arc::new(system_vpn_up), ready: Arc::new(system_vpn_ready), tunnels: None, secrets: None }
     }
 }
 
@@ -50,12 +57,6 @@ const GENERIC_TOKENS: &[&str] = &[
     "vpn", "tunnel", "tap", "tun", "wireguard", "wintun", "wg", "adapter", "network",
     "connection", "client", "profile", "route", "sec", "safe", "fast", "default",
     "custom", "sys", "system",
-];
-
-const VPN_ADAPTER_TOKENS: &[&str] = &[
-    "tunnel", "wintun", "wireguard", "tap", "vpn", "tailscale", "proton", "mullvad",
-    "nord", "express", "cloudflare", "warp", "cyberghost", "ipvanish", "pia", "wgpia",
-    "eddie", "airvpn", "ivpn", "ovpn", "surfshark", "windscribe",
 ];
 
 pub(super) fn resolve_route(
@@ -67,6 +68,16 @@ pub(super) fn resolve_route(
     if settings["network"]["speedLimit"] == true {
         return Ok(RouteCheck::Fallback("route_or_bandwidth_policy"));
     }
+    resolve_route_unthrottled(store, settings, requested_profile_id, vpn)
+}
+
+/// `resolve_route` for a caller that applies the speed limit itself (the orchestrator).
+pub(crate) fn resolve_route_unthrottled(
+    store: &RustTaskStore,
+    settings: &Value,
+    requested_profile_id: Option<&str>,
+    vpn: &VpnProbe,
+) -> Result<RouteCheck, String> {
     let active_setting = settings["routes"]["activeLocation"]
         .as_str()
         .map(str::trim)
@@ -111,17 +122,27 @@ pub(super) fn resolve_route(
         return Ok(RouteCheck::Blocked(format!("Route profile '{profile_id}' is disabled.")));
     }
     if matches!(kind.as_str(), "http_proxy" | "socks5" | "docker_socks5") {
-        if profile["credential_ref"].as_str().is_some_and(|s| !s.trim().is_empty()) {
-            return Ok(RouteCheck::Fallback("route_requires_credentials"));
-        }
         let endpoint = profile["endpoint"].as_str().map(str::trim).unwrap_or_default();
         if let Err(err) = validate_proxy_endpoint(&kind, endpoint) {
             return Ok(RouteCheck::Blocked(err));
         }
+        let proxy = match profile["credential_ref"].as_str().filter(|s| !s.trim().is_empty()) {
+            None => endpoint.to_owned(),
+            Some(reference) => {
+                let Some(secrets) = vpn.secrets.as_ref().filter(|s| s.available()) else {
+                    return Ok(RouteCheck::Fallback("keychain_needs_python"));
+                };
+                match secrets.resolve(reference) {
+                    Ok(Some(secret)) => with_sign_in(endpoint, Some(&secret)),
+                    Ok(None) => return Ok(RouteCheck::Blocked(format!("The sign-in of the proxy '{profile_id}' is missing from the keychain."))),
+                    Err(why) => return Ok(RouteCheck::Blocked(why)),
+                }
+            }
+        };
         return Ok(RouteCheck::Ready(ResolvedRoute {
             profile_id: profile_id.to_owned(),
             kind,
-            proxy_url: Some(endpoint.to_owned()),
+            proxy_url: Some(proxy),
             verify_not_ip: None,
             healthcheck_url,
             vpn_name: String::new(),
@@ -129,14 +150,6 @@ pub(super) fn resolve_route(
         }));
     }
     if kind == "system_vpn" {
-        let lower_id = profile_id.to_ascii_lowercase();
-        if lower_id.contains("tailscale") {
-            return Ok(RouteCheck::Fallback("tailscale_check_requires_python"));
-        }
-        if cfg!(target_os = "macos") {
-            // Only the engine can list macOS tunnel interfaces.
-            return Ok(RouteCheck::Fallback("macos_vpn_check_requires_python"));
-        }
         let vpn_name = vpn_name(profile_id, profile["region"].as_str());
         let (verify_not_ip, vpn_off) = match (vpn.ready)(profile_id) {
             Ok(home_ip) => (home_ip, None),
@@ -154,7 +167,25 @@ pub(super) fn resolve_route(
         }));
     }
     if kind == "wireguard" {
-        return Ok(RouteCheck::Fallback("wireguard_requires_python"));
+        // Without its keys the route belongs to the WireGuard app.
+        let Some(tunnels) = vpn.tunnels.as_ref().filter(|_| runs_here(&profile)) else {
+            return Ok(RouteCheck::Fallback("wireguard_requires_python"));
+        };
+        let vpn_name = vpn_name(profile_id, profile["region"].as_str());
+        return Ok(match tunnels.ensure(&profile, None) {
+            Ok(socks) => RouteCheck::Ready(ResolvedRoute {
+                profile_id: profile_id.to_owned(),
+                kind,
+                // The tunnel's own resolver finds the names, so none is asked for outside it.
+                proxy_url: Some(format!("socks5h://{socks}")),
+                verify_not_ip: None,
+                healthcheck_url,
+                vpn_name,
+                vpn_off: None,
+            }),
+            Err(NoTunnel::Engine(reason)) => RouteCheck::Fallback(reason),
+            Err(NoTunnel::Failed(detail)) => RouteCheck::Held { reason: tunnel_reason(&vpn_name), detail },
+        });
     }
     Ok(RouteCheck::Fallback("unsupported_route_kind"))
 }
@@ -174,6 +205,10 @@ pub(super) fn validate_proxy_endpoint(kind: &str, endpoint: &str) -> Result<(), 
     Ok(())
 }
 
+fn tunnel_reason(name: &str) -> String {
+    format!("The VPN tunnel {name} did not connect. Check the route, then press Resume")
+}
+
 /// "ExpressVPN" for the region "ExpressVPN · USA - Seattle", else the route's id.
 fn vpn_name(profile_id: &str, region: Option<&str>) -> String {
     region
@@ -184,89 +219,61 @@ fn vpn_name(profile_id: &str, region: Option<&str>) -> String {
         .to_owned()
 }
 
-pub(super) fn parse_expressvpn_status(output: &str) -> (bool, bool) {
-    let lower = output.to_ascii_lowercase();
-    let logged_in = !lower.contains("not logged in") && !lower.contains("please log in") && !lower.contains("signed out");
-    let connected = lower.lines().any(|line| line.trim().strip_prefix("connected to ").is_some_and(|region| !region.is_empty()));
-    (logged_in, connected)
-}
-
-fn run_evpn(exe: &str, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new(exe);
-    cmd.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let out = cmd.output().map_err(|e| format!("ExpressVPN CLI failed: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() { "ExpressVPN service is not responding.".into() } else { err });
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
-}
-
-fn find_expressvpn_cli() -> Option<String> {
-    #[cfg(windows)]
-    let candidates = [
-        r"C:\Program Files (x86)\ExpressVPN\services\ExpressVPN.CLI.exe",
-        r"C:\Program Files\ExpressVPN\services\ExpressVPN.CLI.exe",
-        r"C:\Program Files\ExpressVPN\expressvpnctl.exe",
-        r"C:\Program Files (x86)\ExpressVPN\expressvpnctl.exe",
-    ];
-    #[cfg(not(windows))]
-    let candidates = [
-        "/usr/local/bin/expressvpnctl",
-        "/usr/bin/expressvpnctl",
-        "/opt/expressvpn/bin/expressvpnctl",
-    ];
-    for c in candidates {
-        if std::path::Path::new(c).is_file() {
-            return Some(c.to_string());
-        }
-    }
-    None
-}
-
-/// Any location counts: the traffic is inside the VPN either way.
+/// Any location counts: the traffic is inside the VPN either way. The answer is the address to avoid seeing.
 fn system_vpn_ready(profile_id: &str) -> Result<Option<String>, String> {
     if !system_vpn_up(profile_id) {
         return Err("no connected VPN adapter belongs to this route".into());
     }
-    if !profile_id.to_ascii_lowercase().contains("expressvpn") {
+    let (id, programs) = (profile_id.to_ascii_lowercase(), Programs::system());
+    if id.contains("tailscale") {
+        return tailscale::exit_problem(&programs).map_or(Ok(None), Err);
+    }
+    if !id.contains("expressvpn") {
         return Ok(None);
     }
-    let _guard = EXPRESSVPN_CLI_LOCK.lock().map_err(|_| "ExpressVPN CLI lock poisoned")?;
-    let exe = find_expressvpn_cli().ok_or("ExpressVPN CLI not found")?;
-    expressvpn_on(&run_evpn(&exe, &["status"])?)?;
-    let pub_ip = run_evpn(&exe, &["get", "pubip"]).ok().and_then(|s| {
-        let t = s.trim();
-        (!t.is_empty() && !t.eq_ignore_ascii_case("unknown") && t.len() <= 64).then(|| t.to_owned())
-    });
-    Ok(pub_ip)
+    expressvpn_on(&expressvpn::status(&programs, false, true))
 }
 
-fn expressvpn_on(status: &str) -> Result<(), String> {
-    match parse_expressvpn_status(status) {
-        (false, _) => Err("ExpressVPN is signed out".into()),
-        (true, false) => Err("ExpressVPN is disconnected".into()),
-        (true, true) => Ok(()),
+fn expressvpn_on(status: &Value) -> Result<Option<String>, String> {
+    let text = |key: &str| status[key].as_str().filter(|v| !v.is_empty());
+    if status["installed"] != true {
+        return Err("ExpressVPN CLI not found".into());
     }
+    if status["connected"] == true {
+        return Ok(text("pub_ip").map(String::from));
+    }
+    Err(match text("error") {
+        Some(why) => why.to_owned(),
+        None if status["logged_in"] == true => "ExpressVPN is disconnected".into(),
+        None => "ExpressVPN is signed out".into(),
+    })
+}
+
+/// Whether the WireGuard app has a tunnel up for this route.
+pub(crate) fn wireguard_app_up(profile_id: &str) -> bool {
+    let up = adapters::names();
+    if specific_tokens(profile_id).is_empty() {
+        return up.iter().any(|name| name.contains("wireguard") || name.contains("wintun"));
+    }
+    adapter_matches_profile(profile_id, &up)
 }
 
 /// Whether the VPN app's network adapter for this route is connected right now.
 pub(super) fn system_vpn_up(profile_id: &str) -> bool {
-    adapter_matches_profile(profile_id, &detect_up_vpn_adapters())
+    adapter_matches_profile(profile_id, &adapters::names())
 }
 
-pub(super) fn adapter_matches_profile(profile_id: &str, up_adapters: &[String]) -> bool {
-    let specific: Vec<String> = profile_id
+fn specific_tokens(profile_id: &str) -> Vec<String> {
+    profile_id
         .to_ascii_lowercase()
         .split(['-', '_', ' '])
         .filter(|t| t.len() >= 3 && !GENERIC_TOKENS.contains(t))
         .map(str::to_owned)
-        .collect();
+        .collect()
+}
+
+pub(super) fn adapter_matches_profile(profile_id: &str, up_adapters: &[String]) -> bool {
+    let specific = specific_tokens(profile_id);
     if !specific.is_empty() {
         return up_adapters.iter().any(|name| specific.iter().any(|t| name.contains(t)));
     }
@@ -276,86 +283,16 @@ pub(super) fn adapter_matches_profile(profile_id: &str, up_adapters: &[String]) 
     false
 }
 
-#[cfg(windows)]
-fn detect_up_vpn_adapters() -> Vec<String> {
-    use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-        GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
-    };
-    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
-
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    let mut size: u32 = 16 * 1024;
-    let mut buf = vec![0u8; size as usize];
-    let mut rc = unsafe {
-        GetAdaptersAddresses(AF_UNSPEC as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH, &mut size)
-    };
-    if rc == ERROR_BUFFER_OVERFLOW && size > 0 && size <= 4 * 1024 * 1024 {
-        buf.resize(size as usize, 0);
-        rc = unsafe {
-            GetAdaptersAddresses(AF_UNSPEC as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH, &mut size)
-        };
-    }
-    if rc != 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let mut ptr = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
-    while !ptr.is_null() {
-        let row = unsafe { &*ptr };
-        if row.OperStatus == IfOperStatusUp {
-            let desc = unsafe { pwstr_to_string(row.Description) };
-            let friendly = unsafe { pwstr_to_string(row.FriendlyName) };
-            let combined = format!("{friendly} {desc}").to_ascii_lowercase();
-            if VPN_ADAPTER_TOKENS.iter().any(|t| combined.contains(t)) {
-                out.push(combined);
-            }
-        }
-        ptr = row.Next;
-    }
-    out
-}
-
-#[cfg(windows)]
-unsafe fn pwstr_to_string(p: *const u16) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    let mut len = 0;
-    while *p.add(len) != 0 && len < 512 {
-        len += 1;
-    }
-    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
-}
-
-#[cfg(not(windows))]
-fn detect_up_vpn_adapters() -> Vec<String> {
-    let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir("/sys/class/net") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            let state = std::fs::read_to_string(entry.path().join("operstate")).unwrap_or_default();
-            // 65534: a tunnel such as tun0 or wg0, whatever its name. Tunnels report "unknown" when up.
-            let tunnel = std::fs::read_to_string(entry.path().join("type")).is_ok_and(|t| t.trim() == "65534");
-            if matches!(state.trim(), "up" | "unknown") && (tunnel || VPN_ADAPTER_TOKENS.iter().any(|t| name.contains(t))) {
-                out.push(name);
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn expressvpn_counts_at_any_location_but_not_signed_out() {
-        assert_eq!(expressvpn_on("Connected to USA - Anchorage\n"), Ok(()));
-        assert!(expressvpn_on("Not logged in").unwrap_err().contains("signed out"));
-        assert!(expressvpn_on("Disconnected").unwrap_err().contains("disconnected"));
+        let on = |connected: bool, signed_in: bool| expressvpn_on(&serde_json::json!({ "installed": true, "connected": connected, "logged_in": signed_in, "pub_ip": "192.0.2.1" }));
+        assert_eq!(on(true, true), Ok(Some("192.0.2.1".into())));
+        assert!(on(false, false).unwrap_err().contains("signed out"));
+        assert!(on(false, true).unwrap_err().contains("disconnected"));
     }
 
     #[test]

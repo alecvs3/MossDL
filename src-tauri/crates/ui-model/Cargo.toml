@@ -1,0 +1,17 @@
+[package]
+name = "mossdl-ui-model"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+description = "Headless renderer-agnostic UI state machine, selection, view projection, WCAG guard, and parity test bridge for MossDL."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+regex = "1"
+
+[[bin]]
+name = "mossdl-ui-model-bridge"
+path = "src/bin/bridge.rs"

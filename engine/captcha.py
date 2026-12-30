@@ -11,6 +11,7 @@ import re
 import secrets
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -244,6 +245,16 @@ class LocalOcrSolver(CaptchaSolver):
         return None
 
 
+# Names in the keychain. 2Captcha's is the one the Settings page has always used.
+SOLVER_KEY_NAMES = {
+    "twocaptcha": "captcha-2captcha",
+    "anticaptcha": "captcha-anticaptcha",
+    "capmonster": "captcha-capmonster",
+    "audio-wit": "captcha-audio-wit",
+    "audio-google": "captcha-audio-google",
+}
+
+
 class ThirdPartyApiSolver(CaptchaSolver):
     """
     Tier 2: External paid solver API (2Captcha, Anti-Captcha, CapMonster).
@@ -257,7 +268,9 @@ class ThirdPartyApiSolver(CaptchaSolver):
         super().__init__(solver_id=solver_id, name=f"Cloud API ({service_type})", priority=priority, enabled=enabled)
         self.service_type = service_type
         self.api_key = api_key
-        self.base_url = base_url or ("https://2captcha.com" if service_type == "twocaptcha" else "https://api.anti-captcha.com")
+        self.base_url = base_url or {"twocaptcha": "https://2captcha.com", "capmonster": "https://api.capmonster.cloud"}.get(
+            service_type, "https://api.anti-captcha.com")
+        self.json_api = service_type != "twocaptcha"  # Anti-Captcha and CapMonster share a protocol of their own
         self._external_task_ids: dict[str, str] = {}
         self.http_client: Callable[..., Any] | None = None  # Hook for test mocks
 
@@ -281,24 +294,68 @@ class ThirdPartyApiSolver(CaptchaSolver):
             CaptchaType.TURNSTILE,
         }
 
+    def _ask(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
+        """One call of Anti-Captcha's protocol; an error of the service is raised with its code, never with the key."""
+        req = urllib.request.Request(f"{self.base_url}/{method}", data=json.dumps({"clientKey": self.api_key, **body}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json", "User-Agent": "TransferManager/1.0"})
+        try:
+            with route_http.urlopen(req, timeout=15) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()  # CapMonster answers a wrong key with 403 and the reason
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise RuntimeError(f"{self.solver_id}: the answer cannot be read") from None
+        if data.get("errorId"):
+            raise RuntimeError(str(data.get("errorCode") or "the service refused"))
+        return data
+
+    async def _solve_json(self, challenge: CaptchaChallenge) -> dict[str, Any] | None:
+        params, kind = challenge.params, challenge.captcha_type
+        if kind == CaptchaType.IMAGE_TEXT:
+            task = {"type": "ImageToTextTask", "body": params.get("image_base64", "")}
+        else:
+            name = {CaptchaType.RECAPTCHA_V2: "RecaptchaV2", CaptchaType.RECAPTCHA_V3: "RecaptchaV3", CaptchaType.HCAPTCHA: "HCaptcha"}.get(kind, "Turnstile")
+            task = {"type": f"{name}TaskProxyless", "websiteURL": params.get("page_url", ""), "websiteKey": params.get("site_key", "")}
+            if kind == CaptchaType.RECAPTCHA_V3:
+                task.update(minScore=params.get("min_score", 0.3), pageAction=params.get("action", "verify"))
+        try:
+            ident = (await asyncio.to_thread(self._ask, "createTask", {"task": task}))["taskId"]
+            self._external_task_ids[challenge.id] = str(ident)
+            until = time.time() + min(60.0, challenge.time_remaining() - 5.0)
+            while time.time() < until:
+                await asyncio.sleep(5)
+                data = await asyncio.to_thread(self._ask, "getTaskResult", {"taskId": ident})
+                if data.get("status") == "ready":
+                    found = data.get("solution") or {}
+                    return self._format_solution(kind, found.get("text") or found.get("gRecaptchaResponse") or found.get("token") or "")
+        except Exception as exc:
+            logger.warning("%s solve exception: %s", self.solver_id, exc)
+        return None
+
     async def get_balance(self) -> float:
-        """Fetch remaining account balance."""
+        """Fetch remaining account balance. Raises when the service gives none: 0 would read as an empty account."""
         if not self.api_key:
-            return 0.0
+            raise ValueError("no API key saved")
         if self.http_client:
             resp = self.http_client("get_balance", {"key": self.api_key})
             return float(resp.get("balance", 0.0))
 
+        if self.json_api:
+            return float((await asyncio.to_thread(self._ask, "getBalance", {}))["balance"])
         try:
             url = f"{self.base_url}/res.php?key={urllib.parse.quote(self.api_key)}&action=getbalance&json=1"
             req = urllib.request.Request(url, headers={"User-Agent": "TransferManager/1.0"})
             with route_http.urlopen(req, timeout=10) as response:
                 data = json.loads(response.read().decode("utf-8"))
-                if data.get("status") == 1:
-                    return float(data.get("request", 0.0))
         except Exception as exc:
-            logger.warning("Failed to fetch balance for %s: %s", self.solver_id, exc)
-        return 0.0
+            reason = str(exc).replace(urllib.parse.quote(self.api_key), "***").replace(self.api_key, "***")
+            logger.warning("Failed to fetch balance for %s: %s", self.solver_id, reason)
+            raise RuntimeError(reason or type(exc).__name__) from None
+        if data.get("status") != 1:
+            raise RuntimeError(str(data.get("request") or "the service gave no balance"))
+        return float(data.get("request", 0.0))
 
     async def solve(self, challenge: CaptchaChallenge) -> dict[str, Any] | None:
         if not self.api_key:
@@ -312,6 +369,8 @@ class ThirdPartyApiSolver(CaptchaSolver):
                 return res["solution"]
             return None
 
+        if self.json_api:
+            return await self._solve_json(challenge)
         try:
             # 1. Create task / in.php (blocking HTTP offloaded off the event loop)
             task_payload = self._build_create_task_payload(challenge)
@@ -367,6 +426,9 @@ class ThirdPartyApiSolver(CaptchaSolver):
             self.http_client("report_bad", {"external_id": external_id})
             return
 
+        if self.json_api:
+            logger.info("[CAPTCHA_REPORT_UNSUPPORTED] %s is not told about the bad answer %s", self.solver_id, external_id)
+            return
         try:
             report_url = f"{self.base_url}/res.php?key={urllib.parse.quote(self.api_key)}&action=reportbad&id={urllib.parse.quote(external_id)}&json=1"
             req = urllib.request.Request(report_url, headers={"User-Agent": "TransferManager/1.0"})
@@ -980,6 +1042,7 @@ class CaptchaManager:
         self.audio_solver = AudioChallengeSolver()
         self.flaresolverr = FlareSolverrSolver()
         self.automated_browser = AutomatedBrowserSolver()
+        self.keychain: Callable[[], Any] | None = None  # set by restore_config
         self.twocaptcha = ThirdPartyApiSolver(solver_id="twocaptcha", service_type="twocaptcha")
         self.anticaptcha = ThirdPartyApiSolver(solver_id="anticaptcha", service_type="anticaptcha")
         self.capmonster = ThirdPartyApiSolver(solver_id="capmonster", service_type="capmonster")
@@ -1046,7 +1109,6 @@ class CaptchaManager:
 
     def list_pending_challenges(self, task_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
-            self._cleanup_expired()
             if self.store and hasattr(self.store, "list_captcha_challenges"):
                 # Rehydrate pending challenges after an engine restart so the
                 # UI sees the durable queue, not only this process's memory.
@@ -1055,6 +1117,7 @@ class CaptchaManager:
                         challenge = self.store.get_captcha_challenge(row["id"])
                         if challenge:
                             self._challenges[challenge.id] = challenge
+            self._cleanup_expired()
             results = []
             for c in self._challenges.values():
                 if c.status in (CaptchaStatus.PENDING, CaptchaStatus.SOLVING):
@@ -1578,6 +1641,37 @@ class CaptchaManager:
                 "auto_open_browser": getattr(self.loopback_solver, "auto_open", True),
             }
 
+    def _keep_key(self, solver: str, key: str) -> None:
+        if self.keychain is not None:
+            self.keychain().put(key, name=SOLVER_KEY_NAMES[solver])
+
+    def restore_config(self, keychain: Callable[[], Any]) -> None:
+        """Bring back what the Solvers tab saved: keys from the keychain, the rest from the settings."""
+        self.keychain = keychain
+        saved = self.store.get_setting("captcha_config", {}) if self.store and hasattr(self.store, "get_setting") else {}
+        by_id = {item.get("id"): item for item in (saved or {}).get("solvers", []) if isinstance(item, dict)}
+
+        def key_for(solver: str) -> str:
+            try:
+                return keychain().resolve(f"keychain://{SOLVER_KEY_NAMES[solver]}") or ""
+            except Exception as exc:  # no keychain on some headless installs
+                logger.warning("Solver key for %s could not be read: %s", solver, type(exc).__name__)
+                return ""
+
+        with self._lock:
+            for solver in self.solvers:
+                item = by_id.get(solver.solver_id, {})
+                if "priority" in item:
+                    solver.priority = int(item["priority"])
+                solver.enabled = bool(item.get("enabled", solver.enabled))
+                if isinstance(solver, ThirdPartyApiSolver):
+                    solver.api_key = key_for(solver.solver_id)
+                elif solver.solver_id == "audio_speech":
+                    solver.speech_service = item.get("speech_service") or solver.speech_service
+                    solver.wit_api_key = key_for("audio-wit") or solver.wit_api_key
+                    solver.google_api_key = key_for("audio-google") or solver.google_api_key
+            self._sort_solvers()
+
     def set_config(self, config: dict[str, Any]) -> dict[str, Any]:
         """Update solver preferences and API keys."""
         with self._lock:
@@ -1595,11 +1689,13 @@ class CaptchaManager:
                                 if key:
                                     s.api_key = key
                                     s.enabled = True
+                                    self._keep_key(s.solver_id, key)
                             elif s.solver_id == "audio_speech":
                                 if "speech_service" in sc:
                                     s.speech_service = sc["speech_service"]
                                 if "api_key" in sc and sc["api_key"].strip():
                                     key = sc["api_key"].strip()
+                                    self._keep_key(f"audio-{getattr(s, 'speech_service', 'wit')}", key)
                                     if getattr(s, "speech_service", "wit") == "wit":
                                         s.wit_api_key = key
                                     else:

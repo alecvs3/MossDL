@@ -21,6 +21,7 @@ from .errors import DownloadPaused
 from .errors import NeedsCaptcha
 from .errors import NeedsUser
 from .errors import ProviderMappedError
+from .errors import ProviderQuarantined
 from .errors import is_account_quota
 from .failure_reasons import failure_reason
 from .file_classifier import category_for_item
@@ -32,10 +33,7 @@ from .file_sniff import named_by_content
 from .hashing import file_digest
 from .host_refusal import refusal
 from .limits import is_local_outcome
-from .media_pipeline import parse_media
 from .models import DownloadTask
-from .models import MediaPlan
-from .models import MediaSegment
 from .models import ResolutionContext
 from .models import ResolvedItem
 from .models import TransferLease
@@ -46,6 +44,7 @@ from .reliability import classify_failure
 from .reliability import decide_retry
 from .reliability import failure_http_status
 from .reliability import is_disk_space_error
+from .disk_room import DiskRoom
 from .reliability import verify_file
 from .rust_backend import RustTransferBackend
 from .service_common import _LONGEST_QUOTA_WAIT
@@ -53,6 +52,7 @@ from .service_common import _MOST_QUOTA_WAITS
 from .service_common import _TERMINAL_TASK_STATES
 from .service_common import _TaskControl
 from .service_common import _redact_diagnostic
+from .task_credentials import task_secrets
 from .telemetry import telemetry_bus
 from .transfer_phase import ItemProgress
 from .transfer_phase import TransferPhases
@@ -143,45 +143,8 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
     task.attempt_count = max(task.attempt_count, task.retry_count + 1)
     task.telemetry_updated_at = time.time()
     self.store.save(task)
-    if task.selected_item_ids is not None:
-        secrets = {**secrets, "selected_item_ids": task.selected_item_ids}
-    # Resolve account credentials if attached to task or available for provider/host
-    acc_ref = task.account_ref or (task.browser_context or {}).get("account_ref")
-    if not acc_ref:
-        host_lower = (urlsplit(task.source_url).hostname or "").lower()
-        prov_cand = "google-drive" if any(h in host_lower for h in ("drive.google.com", "docs.google.com")) else (task.provider or "")
-        if not prov_cand:
-            try:
-                matched_plugin = self.plugins.provider_for(task.source_url)
-                if matched_plugin and matched_plugin not in ("generic", "page", "media", "shortlink"):
-                    prov_cand = matched_plugin
-            except Exception:
-                pass
-        if prov_cand:
-            matched_acc = self.dispatch("select_account", {"provider_id": prov_cand})
-            if matched_acc:
-                acc_ref = matched_acc.get("credential_ref")
-                task.account_ref = matched_acc.get("id")
-    if acc_ref:
-        try:
-            resolved_cred = self.secrets.resolve_operation(acc_ref)
-            if resolved_cred:
-                if resolved_cred.startswith("{") and resolved_cred.endswith("}"):
-                    try:
-                        cred_dict = json.loads(resolved_cred)
-                        if isinstance(cred_dict, dict):
-                            merged = {**secrets, **cred_dict}
-                            if secrets.get("password") and "password" in cred_dict and not secrets.get("file_password"):
-                                merged["file_password"] = secrets["password"]
-                            secrets = merged
-                    except Exception:
-                        secrets = {**secrets, "api_token": resolved_cred}
-                elif "=" in resolved_cred and ";" in resolved_cred:
-                    secrets = {**secrets, "cookie": resolved_cred}
-                else:
-                    secrets = {**secrets, "api_token": resolved_cred, "access_token": resolved_cred}
-        except Exception as acc_err:
-            self._log_task(task, "debug", "account", f"Account credential resolution notice: {acc_err}")
+    secrets = task_secrets(self, task, secrets)
+    left_queue = False
     try:
         if control.pause.is_set():
             raise DownloadPaused(control.pause_reason or task_stops.PAUSED_BY_USER)
@@ -191,6 +154,7 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
         self.routes.record_attempt(task.id, route_profile["id"], "selected", "task route selected")
         self._log_task(task, "info", "route", "Selected route profile", {"profile_id": route_profile["id"]})
         self._transition(task, "resolving", "TaskResolving")
+        left_queue = True
         server_down.raise_handed_over(self, task.id)
         self._log_task(task, "info", "resolve", "Resolving source and intermediate links", {"max_hops": 8})
         def record_hop(hop: int, url: str, provider: str) -> None:
@@ -238,28 +202,19 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
             except Exception as exc:
                 self._log_task(task, "warn", "shortlink", f"Shortlink pre-resolution notice: {exc}")
 
-        media_raw = None
-        if urlsplit(url_to_resolve).path.lower().split("?", 1)[0].endswith((".m3u8", ".mpd")):
-            try:
-                media_raw = await asyncio.to_thread(self.plugins.media_metadata, url_to_resolve)
-                if media_raw.get("variants") and not media_raw.get("segments"):
-                    selected = media_raw.get("selected_variant") or media_raw["variants"][0]
-                    variant_url = selected.get("url")
-                    if variant_url:
-                        import urllib.request
-                        with route_http.urlopen(urllib.request.Request(variant_url), timeout=20) as response:
-                            variant_body = response.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
-                        media_raw = parse_media(variant_url, variant_body).to_dict()
-            except Exception as exc:
-                self._log_task(task, "debug", "media", f"Media planning fallback: {exc}")
-                media_raw = None
-        if media_raw:
-            media_name = task.display_name or Path(urlsplit(url_to_resolve).path).name or "media"
-            if not Path(media_name).suffix:
-                media_name += ".mp4"
-            task.resolved = [ResolvedItem("media", task.source_url, media_name,
-                                          direct_url=None, metadata={"media_plan": media_raw,
-                                                                     "content_type": "video/mp4"})]
+        target_host = (urlsplit(url_to_resolve).hostname or "").lower()
+        cached_session = self.get_host_session(target_host, task.route_profile_id) if target_host else {}
+        if urlsplit(url_to_resolve).path.lower().endswith((".m3u8", ".mpd")):
+            from .media_tools import find_ffmpeg
+            media_name = Path(task.display_name or Path(urlsplit(url_to_resolve).path).name or "media")
+            if media_name.suffix.lower() in {"", ".m3u8", ".mpd"}:
+                # FFmpeg packs the parts as MP4; joined as they are, they are a transport stream.
+                custom = self._ui_settings().get("media", {}).get("mediaFfmpegPath") or ""
+                media_name = media_name.with_suffix(".mp4" if find_ffmpeg(str(custom)) else ".ts")
+                task.display_name = media_name.name  # the list shows the video, not its playlist
+            task.resolved = [ResolvedItem("media", task.source_url, media_name.name, direct_url=url_to_resolve, metadata={
+                "media_hls": {"url": url_to_resolve, "output_name": media_name.name, "action": "hls_copy", "container": media_name.suffix[1:].lower()},
+                "content_type": "video/mp4"})]
         else:
             resolution_context = ResolutionContext(
                 source_url=url_to_resolve,
@@ -268,8 +223,6 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
                 refresh_policy="on_expiry",
                 item_id=",".join(str(x) for x in task.selected_item_ids) if task.selected_item_ids else None,
             )
-            target_host = (urlsplit(url_to_resolve).hostname or "").lower()
-            cached_session = self.get_host_session(target_host, task.route_profile_id) if target_host else {}
             login_cookies, login_ua = self.get_browser_login_cookies(url_to_resolve) if url_to_resolve else ({}, None)
             from .http_client import clearance_cache as _clearance_cache
             from .explore_visits import cookies_for as _explore_visit_cookies
@@ -650,31 +603,8 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
         }, source="resolver:plan", refresh_only=True)
         destination_root = Path(task.destination).resolve()
         destination_root.mkdir(parents=True, exist_ok=True)
-        required_space = sum(int(item.size or 0) for item in task.resolved)
-        remaining_space = max(0, required_space - int(task.completed_bytes or 0))
-        free_space = shutil.disk_usage(destination_root).free
-        margin_space = int(self.resources.policy.min_free_space)
-        allowed, other_reserved = self.resources.disk_ledger.reserve(
-            task.id, destination_root, free_space, remaining_space, margin_space,
-        )
-        if not allowed:
-            need_total = remaining_space + other_reserved + margin_space
-            challenge = {
-                "kind": "disk_space",
-                "destination": str(destination_root),
-                "free_bytes": int(free_space),
-                "required_bytes": int(remaining_space),
-                "reserved_bytes": int(other_reserved),
-                "margin_bytes": int(margin_space),
-                "needed_bytes": int(need_total),
-                "shortfall_bytes": max(0, int(need_total) - int(free_space)),
-            }
-            raise NeedsUser(
-                f"not enough free space for task: need {need_total} bytes "
-                f"({free_space} free, {other_reserved} reserved by active downloads)",
-                action="disk_space",
-                challenge=challenge,
-            )
+        room = DiskRoom(self.resources.disk_ledger, task, destination_root, self.resources.policy.min_free_space)
+        room.check(sum(int(item.size or 0) for item in task.resolved))
         if not task.resolved:
             raise ValueError("provider returned no downloadable items")
         for resolved_item in task.resolved:
@@ -789,6 +719,8 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
                     self._propagate_multipart_size(task)
                 total_done = sum(item_progress_bytes.values())
                 self._progress(task, total_done, item_index, count)
+                # Links that skip the look-up tell their size only now.
+                room.check(sum(int(it.size or 0) for it in task.resolved))
 
                 # Microsecond speed tracking & Concurrency Auditor progress feed
                 if item_index < len(task.resolved):
@@ -852,30 +784,7 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
                     sess_log.log_event("ITEM_START", f"Starting item {item_index + 1}: {item.display_name}", {"bytes": item.size})
 
             item_progress = ItemProgress(phases, item_index, item_progress_cb, on_start)
-            media_plan_raw = (item.metadata or {}).get("media_plan")
-            if media_plan_raw:
-                media_segments = [MediaSegment(**{key: value for key, value in segment.items()
-                                                  if key in MediaSegment.__dataclass_fields__})
-                                  for segment in media_plan_raw.get("segments", [])]
-                media_plan = MediaPlan(media_plan_raw.get("kind", "hls"),
-                                       media_plan_raw.get("manifest_url", media_plan_raw.get("url", task.source_url)),
-                                       segments=media_segments, variants=media_plan_raw.get("variants", []),
-                                       selected_variant=media_plan_raw.get("selected_variant"),
-                                       encrypted=bool(media_plan_raw.get("encrypted")),
-                                       output_format=media_plan_raw.get("output_format"),
-                                       total_duration=media_plan_raw.get("total_duration"))
-                output_path = (Path(task.destination) / (item.relative_path or "") / item.display_name).resolve()
-                destination_root = Path(task.destination).resolve()
-                if destination_root != output_path and destination_root not in output_path.parents:
-                    raise ValueError("media output path escapes task destination")
-                item_progress.admit()
-                downloaded_path = await asyncio.to_thread(
-                    self.media_assembler.assemble, media_plan, output_path,
-                    pause=lambda: control.pause.is_set(),
-                    progress=lambda done, total: item_progress(done),
-                    ffmpeg=secrets.get("ffmpeg_path"))
-                downloaded_path = Path(downloaded_path["output"])
-            elif isinstance((item.metadata or {}).get("media_hls"), dict):
+            if isinstance((item.metadata or {}).get("media_hls"), dict):
                 from .media_tools import find_ffmpeg, run_hls_download, run_media_postprocess
                 from .rust_backend import HlsUnsupportedError
                 from .rust_session import CoreUnavailable
@@ -889,7 +798,8 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
                 if destination_root != output_path and destination_root not in output_path.parents:
                     raise ValueError("media output path escapes task destination")
                 hls_url = str(hls_spec.get("url") or "").strip()
-                hls_headers = hls_spec.get("headers") if isinstance(hls_spec.get("headers"), dict) else {}
+                hls_headers = hls_spec.get("headers") or item.headers  # a plain playlist link has only the item's
+                hls_spec["headers"] = hls_headers
                 hls_action = str(hls_spec.get("action") or "hls_copy")
                 hls_container = str(hls_spec.get("container") or output_path.suffix.lstrip(".")).lower()
                 downloaded_path = None
@@ -1655,8 +1565,9 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
         self.events.emit("TaskTransportMetrics", task.id, metrics.finish(task.id, "canceled") or {})
     except Exception as exc:
         latest = self.store.get(task.id)
+        # An error before the download left the queue is a real one: a missing route, a tunnel that does not start.
         is_stalled_drop = bool(
-            latest and (
+            left_queue and latest and (
                 latest.state == "queued"
                 or (latest.error and ("starved" in latest.error or "STORAGE_HOST_STALL_DROPPED" in latest.error))
             )
@@ -2003,9 +1914,11 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
         retry_policy = RetryPolicy(max_attempts=attempts_for(status, self.resources.policy.max_retries, int(task.completed_bytes or 0)))
         decision = decide_retry(exc, task.retry_count, retry_policy, status, getattr(exc, "retry_after", None))
         if decision.retry:
+            # Short backoff would spend every attempt inside the probation.
+            quarantine_wait = exc.retry_in + 1.0 if isinstance(exc, ProviderQuarantined) else None
             # The classifier already had first pass above; unclassified but
             # explicit rate/concurrency language still clamps the ladder.
-            if host_nm and pressure_reason is None and (
+            if host_nm and pressure_reason is None and quarantine_wait is None and (
                 status in {429, 503}
                 or any(marker in text for marker in ("rate", "concurr", "too many", "wait"))
             ):
@@ -2034,11 +1947,12 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
             if sess_log:
                 sess_log.log_event("RETRY_SCHEDULED", f"{decision.failure.value}: retry {task.retry_count}/{retry_policy.max_attempts} (delay={decision.delay_seconds}s)")
             task.error = None
-            self._transition(task, "queued", "TaskQueued", decision.reason)
+            self._transition(task, "queued", "TaskQueued",
+                             decision.reason if quarantine_wait is None else str(safe_error))
             self._requeue_task_later(
                 task.id, secrets, control, backend_name,
                 (urlsplit(task.source_url).hostname or "unknown").lower(),
-                delay=min(60.0, decision.delay_seconds),
+                delay=min(60.0, decision.delay_seconds) if quarantine_wait is None else quarantine_wait,
             )
             return
 
@@ -2103,9 +2017,9 @@ async def run_task_async(self, task_id: str, secrets: dict[str, str], control: _
         if pending_cleanup:
             entry = pending_cleanup.pop(task.id, None)
             if entry is not None:
-                snap_task, inc_final, file_records = entry
+                snap_task, inc_final, file_records, recycle = entry
                 try:
-                    self._delete_task_files(snap_task, include_final=inc_final, records=file_records)
+                    self._delete_task_files(snap_task, include_final=inc_final, records=file_records, recycle=recycle)
                 except Exception:
                     pass
         latest = self.store.get(task.id)

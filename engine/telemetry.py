@@ -75,7 +75,7 @@ _SECRET_SUBSTRINGS = {
     "x-amz-",
 }
 
-_URL_PATTERN = re.compile(r"(?i)\b(?:https?|ftp)://[^\s\"'<>)\]]+")
+_URL_PATTERN = re.compile(r"(?i)\b(?:https?|ftp|socks[45][ah]?)://[^\s\"'<>)\]]+")
 _BEARER_PATTERN = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{6,}")
 _HEADER_SECRET_PATTERN = re.compile(
     r"(?i)\b((?:authorization|cookie|set-cookie|x-api-key|password|api[_-]?key)\s*[:=]\s*)([^\s,;\"'&]+(?:\s+[^\s,;\"'&]+)?)"
@@ -119,7 +119,7 @@ def redact_telemetry_data(value: Any) -> Any:
         return [redact_telemetry_data(item) for item in value]
 
     if isinstance(value, str):
-        if value.startswith(("http://", "https://", "ftp://")) and " " not in value:
+        if value.startswith(("http://", "https://", "ftp://", "socks5://", "socks5h://")) and " " not in value:
             return _redact_url_query_tokens(value)
         return redact_text_secrets(value)
 

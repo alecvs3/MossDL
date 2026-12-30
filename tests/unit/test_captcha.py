@@ -6,6 +6,8 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 import asyncio
+import contextlib
+import io
 import json
 import time
 import unittest
@@ -114,6 +116,30 @@ class CaptchaTests(unittest.TestCase):
             self.assertFalse(solver.can_solve(c4))
         finally:
             loop.close()
+
+    def test_each_paid_service_is_asked_at_its_own_address(self) -> None:
+        """CapMonster's key once went to Anti-Captcha, and neither could tell its balance."""
+        asked = []
+
+        def urlopen(request, timeout=0):
+            method = request.full_url.rsplit("/", 1)[1]
+            asked.append((request.full_url, json.loads(request.data)))
+            answer = {"getBalance": {"errorId": 0, "balance": 2.5}, "createTask": {"errorId": 0, "taskId": 7},
+                      "getTaskResult": {"errorId": 0, "status": "ready", "solution": {"token": "tok"}}}[method]
+            return contextlib.closing(io.BytesIO(json.dumps(answer).encode()))
+
+        async def no_wait(_seconds):
+            return None
+
+        with patch("engine.captcha.route_http.urlopen", urlopen), patch("engine.captcha.asyncio.sleep", no_wait):
+            for service, host in (("anticaptcha", "api.anti-captcha.com"), ("capmonster", "api.capmonster.cloud")):
+                asked.clear()
+                solver = ThirdPartyApiSolver(solver_id=service, service_type=service, api_key="k", enabled=True)
+                self.assertEqual(asyncio.run(solver.get_balance()), 2.5)
+                challenge = CaptchaChallenge(captcha_type=CaptchaType.TURNSTILE, params={"site_key": "s", "page_url": "https://p.test/"})
+                self.assertEqual(asyncio.run(solver.solve(challenge)), {"token": "tok"})
+                self.assertEqual({url.split("/")[2] for url, _ in asked}, {host})
+                self.assertEqual(asked[1][1]["task"], {"type": "TurnstileTaskProxyless", "websiteURL": "https://p.test/", "websiteKey": "s"})
 
     def test_third_party_api_solver_mock(self) -> None:
         solver = ThirdPartyApiSolver(solver_id="twocaptcha", service_type="twocaptcha", api_key="fake-key-123", enabled=True)
@@ -361,8 +387,49 @@ class CaptchaTests(unittest.TestCase):
         self.assertEqual(len(all_challenges), 1)
         self.assertEqual(all_challenges[0]["id"], "persist-ch-1")
 
+    def test_solver_keys_and_switches_survive_a_restart(self) -> None:
+        from engine.secrets import InMemorySecretBackend, SecretManager
+        keychain = SecretManager(InMemorySecretBackend())
+
+        def start():
+            with patch("engine.secrets.SecretStore", return_value=keychain.backend):
+                service = EngineService(self.data_dir / "solver_keys")
+                service.secrets.backend  # looked up while patched
+            return service
+
+        service = start()
+        try:
+            service.dispatch("captcha_set_config", {"config": {"solvers": [
+                {"id": "capmonster", "api_key": "capmonster-key-1"}, {"id": "twocaptcha", "api_key": "two-key-123456"}]}})
+            service.dispatch("captcha_set_config", {"config": {"solvers": [{"id": "audio_speech", "enabled": False}]}})
+            self.assertNotIn("capmonster-key-1", json.dumps(service.store.get_setting("captcha_config", {})))
+        finally:
+            service.close()
+        service = start()
+        try:
+            solvers = {s["id"]: s for s in service.dispatch("captcha_get_config")["solvers"]}
+            self.assertTrue(solvers["capmonster"]["has_key"] and solvers["capmonster"]["enabled"])
+            self.assertTrue(solvers["twocaptcha"]["has_key"] and solvers["twocaptcha"]["enabled"])
+            self.assertFalse(solvers["anticaptcha"]["has_key"] or solvers["anticaptcha"]["enabled"])
+            self.assertFalse(solvers["audio_speech"]["enabled"])
+        finally:
+            service.close()
+
+    def test_a_balance_that_cannot_be_read_is_an_error(self) -> None:
+        solver = ThirdPartyApiSolver(api_key="fake-key-123")
+        with patch("engine.captcha.route_http.urlopen", side_effect=OSError("refused key=fake-key-123")):
+            with self.assertRaises(RuntimeError) as caught:
+                asyncio.run(solver.get_balance())
+        self.assertNotIn("fake-key-123", str(caught.exception))
+
+    def test_counts_are_not_redacted(self) -> None:
+        from engine.service_common import _redact_diagnostic
+        self.assertEqual(_redact_diagnostic({"cookie_count": 4, "cookie": "a=b"}), {"cookie_count": 4, "cookie": "[redacted]"})
+
     def test_service_jsonrpc_captcha_endpoints(self) -> None:
+        from engine.secrets import InMemorySecretBackend, SecretManager
         service = EngineService(self.data_dir / "service_data")
+        service.secrets = SecretManager(InMemorySecretBackend())  # never this computer's keychain
         try:
             # 1. Config endpoint
             cfg = service.dispatch("captcha_get_config")

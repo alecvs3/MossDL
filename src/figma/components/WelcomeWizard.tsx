@@ -259,7 +259,6 @@ export function WelcomeWizard({
     setSelectedTheme(theme.id);
     if (!sandboxMode) {
       onSettingChange?.("appearance", "themeName", theme.id);
-      onSettingChange?.("appearance", "colorAccent", theme.accent);
     }
   }
 

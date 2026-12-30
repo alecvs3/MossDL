@@ -77,7 +77,7 @@ class TestTaskDeletion(unittest.TestCase):
         self.service.store.save(task2)
         self.service.store.record_task_file(task2.id, str(target_file), created=True)
 
-        res = self.service.dispatch("delete_task", {"id": task2.id, "delete_files": True})
+        res = self.service.dispatch("delete_task", {"id": task2.id, "delete_files": True, "recycle": False})
         self.assertEqual(res.get("deleted"), task2.id)
         self.assertFalse(target_file.exists())
         self.assertFalse(part_file.exists())
@@ -114,6 +114,7 @@ class TestTaskDeletion(unittest.TestCase):
         result = self.service.dispatch("delete_task", {
             "ids": [task1.id, task2.id],
             "delete_files": True,
+            "recycle": False,
         })
         self.assertEqual(len(result.get("affected_ids", [])), 2)
         self.assertIsNone(self.service.store.get(task1.id))

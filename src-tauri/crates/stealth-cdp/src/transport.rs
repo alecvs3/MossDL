@@ -5,8 +5,9 @@
 //! Cloudflare Turnstile, DataDome, etc.).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -20,6 +21,12 @@ pub struct CdpEvent {
     pub params: Value,
 }
 
+/// A command the browser has not answered in this time never will be.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// What a command fails with once the browser is gone; the pool then starts a new one.
+pub const BROWSER_GONE: &str = "browser_gone";
+
+type Taps = Arc<std::sync::Mutex<Vec<mpsc::UnboundedSender<Arc<CdpEvent>>>>>;
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
 #[derive(Clone)]
@@ -28,6 +35,8 @@ pub struct CdpTransport {
     tx: mpsc::UnboundedSender<String>,
     pending: PendingMap,
     events: broadcast::Sender<CdpEvent>,
+    taps: Taps,
+    closed: Arc<AtomicBool>,
 }
 
 pub fn is_blocked_stealth_method(method: &str) -> bool {
@@ -57,6 +66,9 @@ impl CdpTransport {
         // Reader task
         let pending_reader = Arc::clone(&pending);
         let events_reader = events.clone();
+        let taps = Taps::default();
+        let closed = Arc::new(AtomicBool::new(false));
+        let (taps_reader, closed_reader) = (Arc::clone(&taps), Arc::clone(&closed));
         tokio::spawn(async move {
             while let Some(frame) = read.next().await {
                 let text = match frame {
@@ -86,13 +98,25 @@ impl CdpTransport {
                         method: method.to_owned(),
                         params: val.get("params").cloned().unwrap_or(Value::Null),
                     };
+                    if let Ok(mut taps) = taps_reader.lock() {
+                        if !taps.is_empty() {
+                            let shared = Arc::new(evt.clone());
+                            taps.retain(|tap| tap.send(Arc::clone(&shared)).is_ok());
+                        }
+                    }
                     let _ = events_reader.send(evt);
                 }
             }
             // Fail all remaining waiters on disconnect
             let mut map = pending_reader.lock().await;
+            // Set under the lock, so that no command can be added after the last ones were failed.
+            closed_reader.store(true, Ordering::Release);
             for (_, waiter) in map.drain() {
-                let _ = waiter.send(Err("CDP WebSocket disconnected".to_owned()));
+                let _ = waiter.send(Err(BROWSER_GONE.to_owned()));
+            }
+            drop(map);
+            if let Ok(mut taps) = taps_reader.lock() {
+                taps.clear(); // the listeners' channels end
             }
         });
 
@@ -101,11 +125,79 @@ impl CdpTransport {
             tx,
             pending,
             events,
+            taps,
+            closed,
         })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<CdpEvent> {
         self.events.subscribe()
+    }
+
+    /// Every event from now on, in order and without loss. `subscribe` drops events when a listener falls behind,
+    /// and a lost `Fetch.requestPaused` leaves its request hanging for good.
+    pub fn tap(&self) -> mpsc::UnboundedReceiver<Arc<CdpEvent>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Ok(mut taps) = self.taps.lock() {
+            if !self.is_closed() {
+                taps.push(tx);
+            }
+        }
+        rx
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Send a command whose answer does not matter.
+    pub fn post(&self, method: &str, params: Value, session_id: Option<&str>) {
+        if is_blocked_stealth_method(method) {
+            return;
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut payload = json!({ "id": id, "method": method, "params": params });
+        if let Some(sid) = session_id {
+            payload["sessionId"] = Value::String(sid.to_owned());
+        }
+        let _ = self.tx.send(payload.to_string());
+    }
+
+    /// Hand an event to the listeners, as the browser would.
+    #[cfg(test)]
+    pub(crate) fn deliver(&self, event: CdpEvent) {
+        let event = Arc::new(event);
+        self.taps.lock().unwrap().retain(|tap| tap.send(Arc::clone(&event)).is_ok());
+    }
+
+    /// Create an in-memory mock transport for deterministic offline protocol tests.
+    /// Returns `(transport, outbound_rx, event_tx)` where the test can inspect outgoing
+    /// JSON-RPC frames and push simulated CDP responses/events.
+    pub fn new_mock() -> (
+        Self,
+        mpsc::UnboundedReceiver<String>,
+        broadcast::Sender<CdpEvent>,
+        PendingMap,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel::<String>();
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let (events, _) = broadcast::channel::<CdpEvent>(256);
+        let transport = Self {
+            next_id: Arc::new(AtomicU64::new(1)),
+            tx,
+            pending: Arc::clone(&pending),
+            events: events.clone(),
+            taps: Taps::default(),
+            closed: Arc::new(AtomicBool::new(false)),
+        };
+        (transport, rx, events, pending)
+    }
+
+    /// Resolve a pending mock request by `id` (used in offline protocol unit tests).
+    pub async fn resolve_mock(pending: &PendingMap, id: u64, res: Result<Value, String>) {
+        if let Some(waiter) = pending.lock().await.remove(&id) {
+            let _ = waiter.send(res);
+        }
     }
 
     pub async fn send(
@@ -133,17 +225,25 @@ impl CdpTransport {
 
         let (reply_tx, reply_rx) = oneshot::channel();
         {
-            self.pending.lock().await.insert(id, reply_tx);
+            let mut pending = self.pending.lock().await;
+            if self.is_closed() {
+                return Err(BROWSER_GONE.to_owned());
+            }
+            pending.insert(id, reply_tx);
         }
 
         let serialized = payload.to_string();
         if self.tx.send(serialized).is_err() {
             self.pending.lock().await.remove(&id);
-            return Err("CDP transport closed".to_owned());
+            return Err(BROWSER_GONE.to_owned());
         }
 
-        reply_rx
-            .await
-            .map_err(|_| "CDP reply channel dropped".to_owned())?
+        match tokio::time::timeout(COMMAND_TIMEOUT, reply_rx).await {
+            Ok(reply) => reply.map_err(|_| BROWSER_GONE.to_owned())?,
+            Err(_) => {
+                self.pending.lock().await.remove(&id);
+                Err(format!("{method} was not answered in {}s", COMMAND_TIMEOUT.as_secs()))
+            }
+        }
     }
 }

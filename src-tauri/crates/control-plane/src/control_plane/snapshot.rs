@@ -1,6 +1,7 @@
 //! Revision-aware `ui_snapshot` builder matching `EngineService._ui_snapshot`.
 
 use crate::control_plane::store::RustTaskStore;
+use crate::orchestrator::pump::OrchestratorSnapshot;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -35,6 +36,16 @@ pub fn build_ui_snapshot(
     params: &Value,
     cnl_status: Value,
     engine_ready: bool,
+) -> Result<Value, String> {
+    build_ui_snapshot_with_orchestrator(store, params, cnl_status, engine_ready, None)
+}
+
+pub fn build_ui_snapshot_with_orchestrator(
+    store: &RustTaskStore,
+    params: &Value,
+    cnl_status: Value,
+    engine_ready: bool,
+    orch: Option<&OrchestratorSnapshot>,
 ) -> Result<Value, String> {
     let requested: Vec<&str> = match params.get("sections").and_then(Value::as_array) {
         Some(arr) if !arr.is_empty() => arr
@@ -101,13 +112,14 @@ pub fn build_ui_snapshot(
                 )?;
             }
             "captcha_pending" => {
-                // Pending interactive challenges only exist while Python is actively running.
-                let cap_rev = Value::String("empty".into());
+                // Left by an engine that ended while it waited for an answer.
+                let waiting = super::captchas::waiting(store, None)?;
+                let cap_rev = Value::String(if waiting.is_empty() { "empty".into() } else { format!("rs:captchas:{db_ver}") });
                 section_revisions.insert("captcha_pending".into(), cap_rev.clone());
                 if known.get("captcha_pending") == Some(&cap_rev) {
                     unchanged.push(Value::String("captcha_pending".into()));
                 } else {
-                    result.insert("captcha_pending".into(), json!([]));
+                    result.insert("captcha_pending".into(), json!(waiting));
                 }
             }
             "routes" => {
@@ -165,13 +177,49 @@ pub fn build_ui_snapshot(
                 result.insert("transfer_canary".into(), default_canary_status());
             }
             "health" => {
+                let engine_paused = orch
+                    .map(|o| o.engine_paused)
+                    .unwrap_or_else(|| {
+                        store
+                            .get_setting("engine_paused")
+                            .ok()
+                            .flatten()
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
+                    });
+                let active_tasks = orch.map(|o| o.active_tasks).unwrap_or(0);
+                let queue_waits: Map<String, Value> = orch
+                    .map(|o| {
+                        o.queue_waits
+                            .iter()
+                            .map(|(id, w)| {
+                                let mut obj = Map::new();
+                                obj.insert("code".into(), json!(w.code));
+                                obj.insert("label".into(), json!(w.label));
+                                if let Some(u) = w.until_ms {
+                                    obj.insert("until".into(), json!((u as f64 / 1000.0).round() as u64));
+                                }
+                                (id.clone(), Value::Object(obj))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let hosts_refusing: Vec<String> = orch
+                    .map(|o| o.hosts_refusing.clone())
+                    .unwrap_or_default();
+                let orchestrator_mode = orch
+                    .map(|o| o.mode.as_str())
+                    .unwrap_or("legacy");
                 result.insert(
                     "health".into(),
                     json!({
                         "ok": true,
-                        "engine_paused": false,
+                        "engine_paused": engine_paused,
                         "engine_ready": engine_ready,
-                        "active_tasks": 0,
+                        "active_tasks": active_tasks,
+                        "queue_waits": queue_waits,
+                        "hosts_refusing": hosts_refusing,
+                        "orchestrator_mode": orchestrator_mode,
                         "plugins": store.list_plugin_health()?,
                         "provider_health": store.list_provider_health_snapshots()?,
                         "cnl": cnl_status.clone(),

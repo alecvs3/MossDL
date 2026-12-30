@@ -1,4 +1,6 @@
+import contextlib
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -86,6 +88,14 @@ class OperationalObservabilityTests(unittest.TestCase):
         self.assertIsNotNone(data["benchmark"])
         self.assertGreater(len(data["benchmark"]["results"]), 0)
         self.assertGreater(data["metrics"]["throughput_bytes_per_second"], 0.0)
+
+    def test_a_diagnostic_never_keeps_the_database_locked(self):
+        # The Rust side writes to the same file; an open write here refuses its downloads.
+        store = self.service.store
+        store.record_diagnostic(None, "info", "lifecycle", "Extraction failed")
+        with contextlib.closing(sqlite3.connect(store.path, timeout=0)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            self.assertEqual(other.execute("SELECT COUNT(*) FROM diagnostic_logs").fetchone()[0], 1)
 
     def test_task_diagnostics_and_failure_classification(self):
         task = self.service.dispatch("add_task", {

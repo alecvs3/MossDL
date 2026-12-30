@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -76,8 +77,12 @@ struct HubState {
 }
 
 /// Thread-safe event hub coalescing `transfer-core` progress deltas and buffering Dev Logs.
+/// Supports 0%-CPU tray telemetry gating: when `ui_visible` is false, progress/telemetry IPC
+/// emissions are suppressed while latest deltas stay coalesced for instant flush on restore.
 pub struct ControlPlaneEventHub {
     emitter: EventEmitter,
+    ui_visible: AtomicBool,
+    suppressed_emissions: AtomicU64,
     state: Mutex<HubState>,
 }
 
@@ -89,6 +94,8 @@ impl ControlPlaneEventHub {
         let cap = ring_capacity.max(1);
         Self {
             emitter,
+            ui_visible: AtomicBool::new(true),
+            suppressed_emissions: AtomicU64::new(0),
             state: Mutex::new(HubState {
                 next_id: 0, ring_capacity: cap, ring: VecDeque::with_capacity(cap),
                 coalesce_window: Duration::from_millis(coalesce_window_ms),
@@ -96,8 +103,34 @@ impl ControlPlaneEventHub {
             }),
         }
     }
+
+    /// Gate IPC telemetry emission based on main window visibility (0%-CPU tray mode).
+    /// Transitioning `false -> true` immediately flushes latest pending deltas.
+    pub fn set_ui_visible(&self, visible: bool) -> usize {
+        let prev = self.ui_visible.swap(visible, Ordering::AcqRel);
+        if visible && !prev {
+            self.flush_all_progress()
+        } else {
+            0
+        }
+    }
+
+    pub fn is_ui_visible(&self) -> bool {
+        self.ui_visible.load(Ordering::Acquire)
+    }
+
+    pub fn suppressed_emissions(&self) -> u64 {
+        self.suppressed_emissions.load(Ordering::Relaxed)
+    }
+
     pub fn ingest_progress(&self, delta: ProgressDeltaEvent) -> bool { self.ingest_progress_at(delta, Instant::now()) }
     pub fn ingest_progress_at(&self, delta: ProgressDeltaEvent, now: Instant) -> bool {
+        if !self.is_ui_visible() {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.pending.insert(delta.task_id.clone(), delta);
+            self.suppressed_emissions.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
         let to_emit = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if delta.is_terminal() {
@@ -117,6 +150,9 @@ impl ControlPlaneEventHub {
     }
     pub fn flush_due_progress(&self) -> usize { self.flush_due_progress_at(Instant::now()) }
     pub fn flush_due_progress_at(&self, now: Instant) -> usize {
+        if !self.is_ui_visible() {
+            return 0;
+        }
         let batch: Vec<ProgressDeltaEvent> = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let due_ids: Vec<String> = st.pending.keys().filter(|id| {
@@ -153,7 +189,11 @@ impl ControlPlaneEventHub {
             st.ring.push_back(entry.clone());
             entry.id
         };
-        if let Ok(payload) = serde_json::to_value(&entry) { (self.emitter)(EVENT_TELEMETRY, payload); }
+        if self.is_ui_visible() {
+            if let Ok(payload) = serde_json::to_value(&entry) { (self.emitter)(EVENT_TELEMETRY, payload); }
+        } else {
+            self.suppressed_emissions.fetch_add(1, Ordering::Relaxed);
+        }
         id
     }
 
@@ -183,55 +223,15 @@ impl ControlPlaneEventHub {
     pub fn clear_telemetry(&self) { self.state.lock().unwrap_or_else(|e| e.into_inner()).ring.clear(); }
     pub fn ring_len(&self) -> usize { self.state.lock().unwrap_or_else(|e| e.into_inner()).ring.len() }
 
+    pub fn emit_raw(&self, event: &str, payload: Value) {
+        (self.emitter)(event, payload);
+    }
+
     fn emit_deltas(&self, deltas: Vec<ProgressDeltaEvent>) {
         (self.emitter)(EVENT_PROGRESS_DELTA, json!({ "deltas": deltas, "emitted_at_ms": now_epoch_ms() }));
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn capture_hub(cap: usize, window_ms: u64) -> (ControlPlaneEventHub, Arc<Mutex<Vec<(String, Value)>>>) {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&log);
-        let emitter: EventEmitter = Arc::new(move |ev, val| sink.lock().unwrap().push((ev.to_string(), val)));
-        (ControlPlaneEventHub::with_config(emitter, cap, window_ms), log)
-    }
-
-    #[test]
-    fn ring_buffer_bounds_and_emits_telemetry() {
-        let (hub, events) = capture_hub(3, 75);
-        for i in 1..=5 {
-            hub.ingest_telemetry(TelemetryEventEntry {
-                id: 0, ts: "2026-12-07T00:00:00Z".into(), epoch_ms: i,
-                level: if i == 5 { "ERROR".into() } else { "INFO".into() },
-                subsystem: "transfer_core:download".into(), event: "PROGRESS".into(),
-                task_id: Some(format!("t{i}")), context: json!({}),
-            });
-        }
-        assert_eq!(hub.ring_len(), 3);
-        let ids: Vec<u64> = hub.recent_telemetry(10).into_iter().map(|e| e.id).collect();
-        assert_eq!(ids, vec![3, 4, 5]);
-        assert_eq!(hub.query_telemetry(None, Some("ERROR"), Some("transfer_core:*"), 10).len(), 1);
-        assert_eq!(events.lock().unwrap().len(), 5);
-        assert_eq!(events.lock().unwrap()[0].0, EVENT_TELEMETRY);
-    }
-
-    #[test]
-    fn coalesces_progress_and_flushes_terminal() {
-        let (hub, events) = capture_hub(10, 75);
-        let t0 = Instant::now();
-        let mk = |bytes, state: Option<&str>| ProgressDeltaEvent {
-            task_id: "t1".into(), bytes, total: Some(1000), speed_bps: 100.0, state: state.map(String::from), ts_ms: 1,
-        };
-        assert!(hub.ingest_progress_at(mk(100, None), t0));
-        assert!(!hub.ingest_progress_at(mk(250, None), t0 + Duration::from_millis(10)));
-        assert_eq!(hub.flush_due_progress_at(t0 + Duration::from_millis(80)), 1);
-        assert!(hub.ingest_progress_at(mk(1000, Some("completed")), t0 + Duration::from_millis(85)));
-        let captured = events.lock().unwrap();
-        assert_eq!(captured.len(), 3);
-        assert_eq!(captured[0].0, EVENT_PROGRESS_DELTA);
-        assert_eq!(captured[2].1["deltas"][0]["state"], "completed");
-    }
-}
+#[path = "events_tests.rs"]
+mod tests;

@@ -18,17 +18,16 @@ fn policy_precedes_probe() {
     let dir = temp_test_dir("direct_policy");
     drop(create_v8_db(&dir.join("downloads.sqlite3")));
     let cp =
-        RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {}));
+        RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {})).without_scheduler();
     cp.set_transfer_core(dir.join("absent"));
     for url in [
-        "https://example.com/a.zip",
+        "https://example.com/a.part1.rar",
         "https://example.com/page",
         "https://mega.nz/file/test.pdf",
         "ftp://x/a.bin",
     ] {
         assert_eq!(
-            cp.try_handle_native("intake_analyze", &json!({"url":url}), false)
-                .unwrap(),
+            cp.direct.intake(&cp.store().unwrap().unwrap(), "intake_analyze", &json!({"url":url})).unwrap(),
             RouteDecision::ForwardToPython {
                 reason: "provider_or_non_file"
             }
@@ -55,7 +54,7 @@ fn direct_lifecycle_without_python() {
     let dir = temp_test_dir("direct_e2e");
     drop(create_v8_db(&dir.join("downloads.sqlite3")));
     let cp =
-        RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {}));
+        RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {})).without_scheduler();
     let executable = std::env::current_exe().unwrap();
     let helper_name = format!("transfer-core{}", std::env::consts::EXE_SUFFIX);
     let helper = executable
@@ -94,17 +93,7 @@ fn direct_lifecycle_without_python() {
         RouteDecision::Handled(v) => v,
         other => panic!("{method} would wake Python: {other:?}"),
     };
-    assert!(matches!(
-        cp.try_handle_native(
-            "intake_analyze",
-            &json!({"url":url.replace("test","page")}),
-            false
-        )
-        .unwrap(),
-        RouteDecision::ForwardToPython {
-            reason: "direct_probe_failed"
-        }
-    ));
+    assert_eq!(call("intake_analyze", json!({"url":url.replace("test","page")}))["kind"], "page");
     assert_eq!(call("intake_analyze", json!({"url":url}))["kind"], "file");
     assert_eq!(
         call("inspect_url", json!({"url":url}))["provider_id"],
@@ -138,6 +127,14 @@ fn direct_lifecycle_without_python() {
     wait(true);
     assert_eq!(fs::read(dir.join("test.bin")).unwrap(), vec![42; 1048576]);
     assert_eq!(call("history_list", json!({}))[0]["id"], task["id"]);
+    // "Download again": only when the finished file is gone.
+    assert!(cp.try_handle_native("retry_task", &id, false).unwrap_err().contains("already exists"));
+    assert_eq!(call("task_status", id.clone())["state"], "completed");
+    fs::remove_file(dir.join("test.bin")).unwrap();
+    assert!(cp.try_handle_native("resume_task", &id, false).is_err());
+    call("retry_task", id.clone());
+    wait(true);
+    assert_eq!(fs::read(dir.join("test.bin")).unwrap(), vec![42; 1048576]);
     call(
         "delete_task",
         json!({"id":task["id"],"delete_files":true,"recycle":false}),
@@ -182,7 +179,7 @@ fn route_policy_blocks_invalid_or_disabled_routes() {
         "INSERT INTO route_profiles (id, kind, endpoint, credential_ref, region, healthcheck_url, enabled, config_json) VALUES
          ('disabled-vpn', 'system_vpn', NULL, NULL, 'Test', NULL, 0, '{}'),
          ('bad-proxy', 'http_proxy', 'ftp://127.0.0.1:8080', NULL, NULL, NULL, 1, '{}'),
-         ('cred-proxy', 'http_proxy', 'http://127.0.0.1:8080', 'secret:1', NULL, NULL, 1, '{}'),
+         ('cred-proxy', 'http_proxy', 'http://127.0.0.1:8080', 'keychain://proxy/none', NULL, NULL, 1, '{}'),
          ('wg-1', 'wireguard', NULL, NULL, NULL, NULL, 1, '{}'),
          ('settings-proxy', 'http_proxy', 'http://127.0.0.1:8080', NULL, NULL, NULL, 1, '{}'),
          ('missing-vpn', 'system_vpn', NULL, NULL, 'Nowhere', NULL, 1, '{}');",
@@ -190,7 +187,7 @@ fn route_policy_blocks_invalid_or_disabled_routes() {
     .unwrap();
     drop(conn);
     let cp =
-        RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {}));
+        RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {})).without_scheduler();
     cp.set_transfer_core(dir.join("absent"));
     store_settings(&dir, json!({"routes":{"allowDirectFallback":false}}));
 
@@ -215,29 +212,17 @@ fn route_policy_blocks_invalid_or_disabled_routes() {
         &json!({"url":"https://example.com/a.bin","route_profile_id":"missing-vpn"}),
         true,
     );
-    if cfg!(target_os = "macos") {
-        assert_eq!(
-            missing_vpn.unwrap(),
-            RouteDecision::ForwardToPython {
-                reason: "macos_vpn_check_requires_python"
-            }
-        );
-    } else {
-        assert!(missing_vpn
-            .unwrap_err()
-            .contains("Nowhere is off. Reconnect it, then press Resume"));
-    }
-    assert_eq!(
-        cp.try_handle_native(
+    assert!(missing_vpn
+        .unwrap_err()
+        .contains("Nowhere is off. Reconnect it, then press Resume"));
+    assert!(cp
+        .try_handle_native(
             "intake_analyze",
             &json!({"url":"https://example.com/a.bin","route_profile_id":"cred-proxy"}),
             true,
         )
-        .unwrap(),
-        RouteDecision::ForwardToPython {
-            reason: "route_requires_credentials"
-        }
-    );
+        .unwrap_err()
+        .contains("missing from the keychain"));
     assert_eq!(
         cp.try_handle_native(
             "intake_analyze",
@@ -251,12 +236,7 @@ fn route_policy_blocks_invalid_or_disabled_routes() {
     );
     store_settings(&dir, json!({"network":{"proxy":true},"routes":{"activeLocation":"settings-proxy"}}));
     assert_eq!(
-        cp.try_handle_native(
-            "intake_analyze",
-            &json!({"url":"https://example.com/a.bin"}),
-            true,
-        )
-        .unwrap(),
+        cp.direct.intake(&cp.store().unwrap().unwrap(), "intake_analyze", &json!({"url":"https://example.com/a.bin"})).unwrap(),
         RouteDecision::ForwardToPython {
             reason: "direct_core_unavailable"
         }
@@ -281,7 +261,7 @@ fn intake_runs_natively_while_python_running_and_counts_python_tasks() {
     let db_path = dir.join("downloads.sqlite3");
     drop(create_v8_db(&db_path));
     let cp =
-        RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {}));
+        RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {})).without_scheduler();
     let executable = std::env::current_exe().unwrap();
     let helper_name = format!("transfer-core{}", std::env::consts::EXE_SUFFIX);
     let helper = executable
@@ -361,17 +341,8 @@ fn intake_runs_natively_while_python_running_and_counts_python_tasks() {
     )
     .unwrap();
     drop(conn);
-    assert_eq!(
-        cp.try_handle_native(
-            "intake_analyze",
-            &json!({"url":url,"route_profile_id":"dead-proxy"}),
-            true,
-        )
-        .unwrap(),
-        RouteDecision::ForwardToPython {
-            reason: "direct_probe_failed"
-        }
-    );
+    let seen = cp.try_handle_native("intake_analyze", &json!({"url":url,"route_profile_id":"dead-proxy"}), true).unwrap();
+    assert!(matches!(&seen, RouteDecision::Handled(answer) if answer["kind"] == "unknown"), "the server answers, so it was asked without the proxy: {seen:?}");
 
     std::net::TcpStream::connect(addr)
         .unwrap()
@@ -392,11 +363,11 @@ fn stale_attempt_cannot_mutate_a_restarted_transfer() {
     )
     .unwrap();
     let store = RustTaskStore::open(&path).unwrap();
-    let old = store.start_direct("native", 0).unwrap();
+    let old = store.start_direct("native", 0, "downloading").unwrap();
     store
         .update_direct("native", old, "canceled", None, None, 0., None)
         .unwrap();
-    let current = store.start_direct("native", 2).unwrap();
+    let current = store.start_direct("native", 2, "downloading").unwrap();
     for state in ["downloading", "completed", "failed", "paused", "canceled"] {
         assert!(store
             .update_direct("native", old, state, Some(99), None, 0., None)
@@ -428,7 +399,7 @@ fn live_progress_overlays_reads_without_db_write_and_fences_stale_attempts() {
     )
     .unwrap();
     let store = RustTaskStore::open(&path).unwrap();
-    let attempt1 = store.start_direct("t1", 0).unwrap();
+    let attempt1 = store.start_direct("t1", 0, "downloading").unwrap();
     let rev_before = store.live_progress_revision();
 
     // Live progress updates get_task/list_tasks in memory without touching SQLite.
@@ -447,7 +418,7 @@ fn live_progress_overlays_reads_without_db_write_and_fences_stale_attempts() {
     store
         .update_direct("t1", attempt1, "paused", Some(4096), Some(8192), 0.0, None)
         .unwrap();
-    let attempt2 = store.start_direct("t1", 2).unwrap();
+    let attempt2 = store.start_direct("t1", 2, "downloading").unwrap();
     // Stale attempt1 tick must NOT overlay attempt2.
     store.record_live_progress("t1", attempt1, Some(9999), Some(8192), 500.0);
     assert_eq!(store.get_task("t1").unwrap().unwrap()["completed_bytes"], 4096);
@@ -460,7 +431,7 @@ fn live_progress_overlays_reads_without_db_write_and_fences_stale_attempts() {
 #[ignore = "needs the transfer-core helper"]
 fn pause_resume_and_stop_all_include_native_downloads() {
     let dir = temp_test_dir("direct_bulk");
-    let cp = RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {}));
+    let cp = RustControlPlane::new_with_cnl_port(dir.clone(), 0, Arc::new(|_, _| {}), Arc::new(|_| {})).without_scheduler();
     let name = format!("transfer-core{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe().unwrap();
     cp.set_transfer_core(exe.ancestors().map(|d| d.join(&name)).find(|c| c.is_file()).expect("build transfer-core first"));
@@ -512,7 +483,7 @@ fn a_link_that_is_already_listed_is_left_to_python() {
             content_type: None,
         };
         store
-            .add_direct(url, &dir.join(folder), &meta, "direct")
+            .add_direct(url, &dir.join(folder), &meta, "direct", &json!({}))
             .unwrap()
             .is_some()
     };

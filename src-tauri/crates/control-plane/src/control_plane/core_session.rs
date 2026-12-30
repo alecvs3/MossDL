@@ -1,5 +1,6 @@
 //! One long-lived transfer-core process. Replies may arrive out of order.
 use crate::control_plane::dev_log::DevLogSink;
+use crate::orchestrator::job_object::ChildContainment;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -7,15 +8,19 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     },
 };
 
 type Pending = Arc<Mutex<HashMap<String, Sender<Value>>>>;
-pub(super) struct CoreSession {
+pub(crate) struct CoreSession {
     child: Child,
+    _containment: Option<ChildContainment>,
     pending: Pending,
+    /// Nothing reads its answers any more, though the process may still be there.
+    deaf: Arc<AtomicBool>,
     next: u64,
 }
 
@@ -34,6 +39,7 @@ impl CoreSession {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        let containment = ChildContainment::attach(&child);
         let pid = child.id();
         if let Some(ref sink) = dev_log {
             sink.record(
@@ -82,6 +88,8 @@ impl CoreSession {
         let reader = BufReader::new(child.stdout.take().unwrap());
         let pending: Pending = Default::default();
         let replies = pending.clone();
+        let deaf: Arc<AtomicBool> = Arc::default();
+        let reader_gone = Arc::clone(&deaf);
         let stdout_log = dev_log;
         std::thread::spawn(move || {
             for line in reader.lines() {
@@ -115,7 +123,11 @@ impl CoreSession {
                     let _ = tx.send(msg);
                 }
             }
-            replies.lock().unwrap().clear();
+            {
+                let mut map = replies.lock().unwrap();
+                reader_gone.store(true, Ordering::Release);
+                map.clear();
+            }
             if let Some(ref sink) = stdout_log {
                 sink.record(
                     "INFO",
@@ -132,12 +144,22 @@ impl CoreSession {
         });
         Ok(Self {
             child,
+            _containment: containment,
             pending,
+            deaf,
             next: 0,
         })
     }
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+    #[allow(dead_code)]
+    pub fn kill_now(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
     pub fn exited(&mut self) -> bool {
-        !matches!(self.child.try_wait(), Ok(None))
+        self.deaf.load(Ordering::Acquire) || !matches!(self.child.try_wait(), Ok(None))
     }
     pub fn request(&mut self, method: &str, params: Value) -> Result<Receiver<Value>, String> {
         self.next += 1;
@@ -151,6 +173,9 @@ impl CoreSession {
         };
         let (tx, rx) = mpsc::channel();
         let mut pending = self.pending.lock().unwrap();
+        if self.deaf.load(Ordering::Acquire) {
+            return Err("transfer-core has stopped".into());
+        }
         if pending.contains_key(&id) {
             return Err("transfer already active".into());
         }

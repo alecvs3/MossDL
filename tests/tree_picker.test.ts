@@ -77,4 +77,16 @@ for (const count of [5, 6]) {
   assert.deepEqual(allFileIds(tree), ["one", "two"]);
 }
 
+{
+  const unsupported: ProviderTreeItem = {
+    item_id: "form", display_name: "Survey", relative_path: "a/Survey",
+    metadata: { type: "unsupported", unsupported_reason: "Google form items cannot be downloaded", parent_id: "a" },
+  };
+  const tree = buildPickerTree([folder("a"), file("one", "a"), unsupported]);
+  assert.deepEqual(allFileIds(tree), ["one"]);
+  assert.equal(tree[0].fileCount, 1);
+  assert.equal(tree[0].directChildCount, 2);
+  assert.equal(tree[0].children.find((node) => node.id === "form")?.unsupportedReason, "Google form items cannot be downloaded");
+}
+
 console.log("tree picker tests passed");

@@ -685,12 +685,14 @@ body,
 }
 
 /* WebKitGTK on Linux (especially Wayland/Plasma with WEBKIT_DISABLE_DMABUF_RENDERER=1)
-   can render backdrop-filter surfaces as solid black, hiding modal/window content (#23). */
+   can render backdrop-filter surfaces as solid black, hiding modal/window content (#23).
+   Keep the -webkit- line first: with it last, the build drops the standard property. */
 html.platform-linux *,
 html.platform-linux *::before,
-html.platform-linux *::after {
-  backdrop-filter: none !important;
+html.platform-linux *::after,
+html.platform-linux *::backdrop {
   -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 /* ── Scrollbar ─────────────────────────────────────────────── */

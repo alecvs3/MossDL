@@ -1,5 +1,6 @@
 import { setExploreDoor } from "./exploreDoor";
 import React, { lazy, Suspense, useCallback, useState, useEffect, useMemo, useRef } from "react";
+import { closeCapture, type CapturedIntake } from "./captureIntake";
 import type { SettingsTarget } from "./types";
 import { useTranslation } from "react-i18next";
 import { ToastHost } from "./ui/Toasts";
@@ -144,7 +145,7 @@ export default function FigmaApp(props: FigmaAppProps) {
     setExploreDoor((url) => { setExploreUrl(url); setExploreUrlNonce((n) => n + 1); onPageChange("explore"); });
     return () => setExploreDoor(null);
   }, [onPageChange]);
-  const [capturedIntake, setCapturedIntake] = useState<{ url: string; batchId: string } | null>(null);
+  const [capturedIntake, setCapturedIntake] = useState<CapturedIntake | null>(null);
   const autoOpenedBatchesRef = useRef<Set<string>>(new Set());
 
   const tour = useTourController({
@@ -219,6 +220,15 @@ export default function FigmaApp(props: FigmaAppProps) {
       delete document.documentElement.dataset.windowActive;
     };
   }, []);
+
+  // The window reports "used" and then closes in the same turn, before `capturedIntake` is cleared.
+  const usedCaptureRef = useRef<string | null>(null);
+  const finishCapturedIntake = useCallback((target: CapturedIntake, used: boolean) => {
+    const { hide, dismiss } = closeCapture(captureBatches ?? [], target, used);
+    setDismissedCaptureBatches((prev) => new Set([...prev, ...hide]));
+    for (const id of dismiss) onDismissCaptureBatch?.(id);
+    setCapturedIntake(null);
+  }, [captureBatches, onDismissCaptureBatch]);
 
   const pendingCaptureBatch = useMemo(() => {
     return (captureBatches ?? []).find(
@@ -711,22 +721,29 @@ export default function FigmaApp(props: FigmaAppProps) {
         open={addWindowOpen || !!capturedIntake}
         onClose={() => {
           setAddWindowOpen(false);
-          setCapturedIntake(null);
+          if (capturedIntake && usedCaptureRef.current !== capturedIntake.batchId) finishCapturedIntake(capturedIntake, false);
+          else setCapturedIntake(null);
+          usedCaptureRef.current = null;
         }}
         initialUrl={capturedIntake?.url}
         lockedUrl={!!capturedIntake}
         captureBatchId={capturedIntake?.batchId}
         onDismissCaptured={() => {
           if (capturedIntake) {
-            setDismissedCaptureBatches((prev) => new Set([...prev, capturedIntake.batchId]));
-            setCapturedIntake(null);
+            usedCaptureRef.current = capturedIntake.batchId;
+            finishCapturedIntake(capturedIntake, true);
           }
         }}
         onAdd={(url, destination, selectedItemIds, duplicateStrategy, displayName, autoExtract, shouldRefresh, archiveOptions) =>
           onAddUrl?.(url, destination, selectedItemIds, duplicateStrategy, displayName, autoExtract, shouldRefresh, archiveOptions)
         }
         onAdded={() => onPageChange("downloads")}
-        onExplore={(url) => { setExploreUrl(url); onPageChange("explore"); }}
+        onExplore={(url) => {
+          // Going on in Explore is not a cancel: the capture stays listed there.
+          usedCaptureRef.current = capturedIntake?.batchId ?? null;
+          setExploreUrl(url);
+          onPageChange("explore");
+        }}
         defaultSavePath={defaultSavePath}
         onPickDirectory={props.onPickDirectory}
         autoExtractDefault={props.settings.autoExtractArchives ?? props.autoExtractMultipartDefault ?? true}

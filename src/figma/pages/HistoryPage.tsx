@@ -38,7 +38,7 @@ type RowProps = {
 function ActivityChips({ counts }: { counts?: TaskActivityCounts[string] }) {
   const { t } = useTranslation();
   if (!counts || (!counts.captchas && !counts.hops)) {
-    return <span style={{ fontSize: "9.5px", color: "var(--ink-20)" }}>â€”</span>;
+    return <span style={{ fontSize: "9.5px", color: "var(--ink-20)" }}>—</span>;
   }
   return (
     <span className="flex items-center gap-1" style={{ fontVariantNumeric: "tabular-nums" }}>

@@ -1,9 +1,9 @@
 use super::{
     core_session::CoreSession,
     dev_log::DevLogSink,
-    direct_url::{build_transfer_core_download_params, DirectProbeMeta},
+    direct_url::DirectProbeMeta,
     disk_ledger::DiskLedger,
-    events::{ControlPlaneEventHub, ProgressDeltaEvent},
+    events::ControlPlaneEventHub,
     router::RouteDecision,
     store::RustTaskStore,
 };
@@ -12,26 +12,45 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{mpsc::Receiver, Arc, Condvar, Mutex, OnceLock},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
-struct ActiveAttempt {
+#[derive(Clone)]
+pub(super) struct Attempt {
     attempt: i64,
     done: Arc<(Mutex<bool>, Condvar)>,
     stop: Arc<Stop>,
 }
 
+type ActiveMap = Arc<Mutex<HashMap<String, Attempt>>>;
+/// Asks the Python engine, starting it when it sleeps.
+pub(crate) type EngineCall = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 type SharedSession = Arc<Mutex<Option<CoreSession>>>;
 
 #[derive(Default)]
-pub(super) struct RustDirectTransferHost {
+pub(crate) struct RustDirectTransferHost {
     pub path: OnceLock<PathBuf>,
     pub dev_log: OnceLock<Arc<DevLogSink>>,
     pub vpn: OnceLock<VpnProbe>,
+    pub tunnels: OnceLock<Arc<super::tunnels::Tunnels>>,
+    pub secrets: OnceLock<Arc<super::keychain::Keychain>>,
     session: SharedSession,
-    active: Arc<Mutex<HashMap<String, ActiveAttempt>>>,
+    active: ActiveMap,
+    links: Arc<Links>,
+    pub(super) finder: OnceLock<Finder>,
+    pub engine: OnceLock<EngineCall>,
 }
 
+#[path = "direct_names.rs"]
+pub(crate) mod direct_names;
+#[path = "direct_look.rs"]
+mod look;
+#[path = "direct_link.rs"]
+pub(crate) mod link;
+#[path = "direct_observe.rs"]
+mod observe;
+#[path = "direct_run.rs"]
+mod run;
 #[path = "direct_intake.rs"]
 mod intake;
 #[path = "direct_route.rs"]
@@ -39,9 +58,13 @@ mod route;
 #[path = "vpn_watch.rs"]
 mod vpn_watch;
 use intake::{candidate, file_name};
-pub(super) use route::VpnProbe;
-use route::{resolve_route, ResolvedRoute, RouteCheck};
-use vpn_watch::{may_go_direct, off_reason, Stop, VpnWatch};
+pub(crate) use route::{resolve_route_unthrottled, wireguard_app_up, ResolvedRoute, RouteCheck, VpnProbe};
+use route::resolve_route;
+pub(crate) use intake::browser_hooks;
+use link::{Finder, LinkRun, Links};
+pub(crate) use run::ask_to_unpack;
+use run::{transfer_params, Run};
+pub(crate) use vpn_watch::{may_go_direct, off_reason, Stop, VpnWatch};
 
 /// Ask the shared transfer-core process, starting it when it is not running.
 fn core_request(session: &SharedSession, path: Option<&Path>, log: Option<Arc<DevLogSink>>, method: &str, p: Value) -> Result<Receiver<Value>, String> {
@@ -50,6 +73,33 @@ fn core_request(session: &SharedSession, path: Option<&Path>, log: Option<Arc<De
         *slot = Some(CoreSession::spawn(path.ok_or("transfer-core unavailable")?, log)?);
     }
     slot.as_mut().ok_or("transfer-core unavailable")?.request(method, p)
+}
+
+/// Ask over the VPN which address the internet sees, before anything is downloaded on it.
+pub(crate) fn verify_system_vpn_egress(
+    r: &ResolvedRoute,
+    request: impl FnOnce(&str, Value) -> Result<Receiver<Value>, String>,
+) -> Result<(), String> {
+    if r.kind != "system_vpn" || r.vpn_off.is_some() {
+        return Ok(());
+    }
+    let mut p = json!({});
+    if let Some(url) = r.healthcheck_url.as_deref() {
+        p["url"] = json!(url);
+    }
+    let rx = request("egress_ip", p).map_err(|e| format!("VPN leak check unavailable: {e}"))?;
+    let reply = rx.recv_timeout(Duration::from_secs(8))
+        .map_err(|_| "The VPN leak check timed out, so the download waits.".to_string())?;
+    if reply.get("error").is_some() {
+        return Err("The VPN is connected but its internet check failed, so the download waits.".into());
+    }
+    let egress = reply["result"]["ip"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    if let (Some(home), Some(seen)) = (r.verify_not_ip.as_deref(), egress) {
+        if home == seen {
+            return Err("ExpressVPN split-tunnel leak detected: traffic exited via home ISP IP.".into());
+        }
+    }
+    Ok(())
 }
 
 impl RustDirectTransferHost {
@@ -63,8 +113,66 @@ impl RustDirectTransferHost {
         core_request(&self.session, self.path.get().map(PathBuf::as_path), self.dev_log.get().cloned(), method, p)
     }
 
+    /// Archives whose download ended just before MossDL closed.
+    pub fn resume_unpacking(&self, store: &RustTaskStore) {
+        let ids = store.pending_unpacks().unwrap_or_else(|e| {
+            self.log("ERROR", "direct:transfer", "[UNPACK_WAITS] Could not look for archives left to unpack", None, Some(json!({ "error": e })));
+            Vec::new()
+        });
+        if !ids.is_empty() {
+            let (engine, log) = (self.engine.get().cloned(), self.dev_log.get().cloned());
+            std::thread::spawn(move || ids.iter().for_each(|id| {
+                ask_to_unpack(engine.as_ref(), log.as_deref(), id);
+            }));
+        }
+    }
+
+    /// Extractions the Python engine was running when MossDL crashed. Starting it is enough.
+    pub fn resume_engine_archives(&self, store: &RustTaskStore) {
+        let waiting = match store.engine_archives_waiting() {
+            Ok(0) => return,
+            Ok(waiting) => waiting,
+            Err(e) => {
+                return self.log("ERROR", "direct:transfer", "[ARCHIVE_WAITS] Could not look for interrupted extractions", None, Some(json!({ "error": e })));
+            }
+        };
+        let (engine, log) = (self.engine.get().cloned(), self.dev_log.get().cloned());
+        std::thread::spawn(move || {
+            let woken = match engine {
+                Some(engine) => engine("engine_background_work", json!({})).map(drop),
+                None => Err("the Python engine is not available".into()),
+            };
+            if let (Err(e), Some(sink)) = (woken, log) {
+                sink.record("WARN", "control_plane", "direct:transfer", "[ARCHIVE_WAITS] Interrupted extractions wait until the engine starts",
+                    None, None, None, Some(json!({ "error": e, "waiting": waiting })), None);
+            }
+        });
+    }
+
     fn vpn(&self) -> &VpnProbe {
-        self.vpn.get_or_init(VpnProbe::default)
+        self.vpn.get_or_init(|| VpnProbe { tunnels: self.tunnels.get().cloned(), secrets: self.secrets.get().cloned(), ..VpnProbe::default() })
+    }
+
+    pub(crate) fn vpn_probe(&self) -> VpnProbe {
+        self.vpn().clone()
+    }
+
+    /// Execute a bounded RPC on the shared supervised `transfer-core` helper process.
+    pub(crate) fn call_core_rpc(&self, method: &str, params: Value, timeout_ms: u64) -> Result<Value, String> {
+        let rx = core_request(
+            &self.session,
+            self.path.get().map(PathBuf::as_path),
+            self.dev_log.get().cloned(),
+            method,
+            params,
+        )?;
+        let reply = rx
+            .recv_timeout(Duration::from_millis(timeout_ms.clamp(500, 60_000)))
+            .map_err(|e| format!("transfer-core {method} timeout/closed: {e}"))?;
+        if let Some(err) = reply.get("error").filter(|v| !v.is_null()) {
+            return Err(format!("transfer-core {method} error: {err}"));
+        }
+        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
     }
 
     /// Log a start that was refused because of the VPN, and hand back what to tell the user.
@@ -75,29 +183,8 @@ impl RustDirectTransferHost {
     }
 
     fn verify_system_vpn_egress(&self, r: &ResolvedRoute) -> Result<(), String> {
-        if r.kind != "system_vpn" || r.vpn_off.is_some() {
-            return Ok(());
-        }
-        let mut p = json!({});
-        if let Some(url) = r.healthcheck_url.as_deref() {
-            p["url"] = json!(url);
-        }
-        let rx = self.request("egress_ip", p)
-            .map_err(|e| format!("VPN leak check unavailable: {e}"))?;
-        let reply = rx.recv_timeout(Duration::from_secs(8))
-            .map_err(|_| "The VPN leak check timed out, so the download waits.".to_string())?;
-        if reply.get("error").is_some() {
-            return Err("The VPN is connected but its internet check failed, so the download waits.".into());
-        }
-        let egress = reply["result"]["ip"].as_str().map(str::trim).filter(|s| !s.is_empty());
-        if let (Some(home), Some(seen)) = (r.verify_not_ip.as_deref(), egress) {
-            if home == seen {
-                return Err("ExpressVPN split-tunnel leak detected: traffic exited via home ISP IP.".into());
-            }
-        }
-        Ok(())
+        verify_system_vpn_egress(r, |method, p| self.request(method, p))
     }
-
 
     pub fn control(
         &self,
@@ -107,7 +194,7 @@ impl RustDirectTransferHost {
         method: &str,
         p: &Value,
     ) -> Result<Option<RouteDecision>, String> {
-        let prune = |map: &mut HashMap<String, ActiveAttempt>| {
+        let prune = |map: &mut HashMap<String, Attempt>| {
             map.retain(|_, a| !*a.done.0.lock().unwrap_or_else(|p| p.into_inner()));
         };
         if method == "delete_task" {
@@ -236,6 +323,12 @@ impl RustDirectTransferHost {
                 self.log("WARN", "direct:route", "[VPN_CHECK_FAILED] Starting anyway: the normal connection is allowed",
                     Some(id), Some(json!({ "route_id": route.profile_id, "vpn": route.vpn_name, "reason": problem })));
             }
+            let finished = task["state"] == "completed";
+            if finished && method != "retry_task" {
+                return Err("completed downloads cannot be resumed; download them again".into());
+            }
+            let previous = if finished { 0 } else { task["completed_bytes"].as_u64().unwrap_or(0) };
+            let finds = task["provider"].as_str().is_some_and(|p| p != "generic");
             let item = &task["resolved"][0];
             let dir = Path::new(task["destination"].as_str().ok_or("missing directory")?);
             let meta = DirectProbeMeta {
@@ -245,111 +338,70 @@ impl RustDirectTransferHost {
                 accept_ranges: item["metadata"]["accept_ranges"] == true,
                 content_type: None,
             };
-            if !candidate(&meta.final_url) || !file_name(&meta.filename) || !dir.is_absolute() {
+            // Neither name nor address is known before a plugin has found the file; both are checked then.
+            if !dir.is_absolute() || !finds && (!candidate(&meta.final_url) || !file_name(&meta.filename)) {
                 return Err("invalid direct transfer".into());
             }
-            if [".part", ".part.ranges.json"].iter().any(|suffix| {
-                dir.join(format!("{}{suffix}", meta.filename))
-                    .symlink_metadata()
-                    .is_ok_and(|m| !m.is_file())
-            }) {
-                return Err("unsafe partial file".into());
+            if !meta.filename.is_empty() {
+                if [".part", ".part.ranges.json"].iter().any(|suffix| {
+                    dir.join(format!("{}{suffix}", meta.filename))
+                        .symlink_metadata()
+                        .is_ok_and(|m| !m.is_file())
+                }) {
+                    return Err("unsafe partial file".into());
+                }
+                if dir.join(&meta.filename).symlink_metadata().is_ok() {
+                    return Err(format!("{} already exists in the download folder", meta.filename));
+                }
             }
-            if dir.join(&meta.filename).symlink_metadata().is_ok() {
-                return Err("destination already exists".into());
+            if !finds {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                if let Err(e) = ledger.reserve(id, dir, meta.size, previous) {
+                    // Python checks again and then asks the user to make room.
+                    self.log("WARN", "direct:transfer", &format!("[DISK_FULL] {e}"), Some(id), None);
+                    return Ok(Some(RouteDecision::ForwardToPython { reason: "direct_disk_space" }));
+                }
             }
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            ledger
-                .reserve(
-                    id,
-                    dir,
-                    meta.size,
-                    task["completed_bytes"].as_u64().unwrap_or(0),
-                )
-                .map_err(|e| e.to_string())?;
             let attempt = store
-                .start_direct(id, task["revision"].as_i64().unwrap_or_default())
+                .start_direct(id, task["revision"].as_i64().unwrap_or_default(), if finds { "resolving" } else { "downloading" })
                 .inspect_err(|_| ledger.release(id))?;
-            let mut params = build_transfer_core_download_params(id, &meta, dir);
-            params["no_clobber"] = json!(true);
-            params["max_segments"] = s["network"]["connectionsPerFile"].clone();
-            params["planner_route"] = json!(if route.vpn_off.is_some() { "direct" } else { &route.profile_id });
-            if let Some(proxy) = route.proxy_url.as_deref() {
-                params["proxy"] = json!(proxy);
-            }
-            let rx = match self.request("download", params.clone()) {
-                Ok(rx) => rx,
-                Err(e) => {
-                    ledger.release(id);
-                    self.log("ERROR", "direct:transfer", &format!("Failed to dispatch rust-direct download: {e}"), Some(id), Some(json!({ "error": e })));
-                    store.update_direct(id, attempt, "failed", None, None, 0., Some(&e))?;
-                    return Err(e);
-                }
+            let at = Attempt { attempt, done: Arc::default(), stop: Arc::default() };
+            let run = Run {
+                id: id.to_owned(), attempt, at: at.clone(), active: Arc::clone(&self.active),
+                store: Arc::clone(store), events: Arc::clone(events), ledger: Arc::clone(ledger),
+                log: self.dev_log.get().cloned(), session: Arc::clone(&self.session), core: self.path.get().cloned(),
+                up: Arc::clone(&self.vpn().up), engine: self.engine.get().cloned(), settings: s, route, previous,
             };
-            self.log(
-                "INFO",
-                "direct:transfer",
-                &format!("Started rust-direct download ({})", meta.filename),
-                Some(id),
-                Some(json!({ "size": meta.size, "accept_ranges": meta.accept_ranges })),
-            );
-            let previous = task["completed_bytes"].as_u64().unwrap_or(0);
-            let done_signal = Arc::new((Mutex::new(false), Condvar::new()));
-            let stop = Arc::new(Stop::default());
-            active.insert(
-                id.to_owned(),
-                ActiveAttempt {
-                    attempt,
-                    done: Arc::clone(&done_signal),
-                    stop: Arc::clone(&stop),
-                },
-            );
-            drop(active);
-            let vpn = (route.kind == "system_vpn").then(|| {
-                let watch = Arc::new(VpnWatch::new(
-                    route, Arc::clone(&self.vpn().up), Arc::clone(store), self.dev_log.get().cloned(), id,
-                    Arc::clone(&self.session), self.path.get().cloned(), params, stop, may_go_direct(&s),
-                ));
-                watch.start(Arc::clone(&done_signal));
-                watch
-            });
-            let (store, events, ledger, active_map, log_sink, id) = (
-                store.clone(),
-                events.clone(),
-                ledger.clone(),
-                Arc::clone(&self.active),
-                self.dev_log.get().cloned(),
-                id.to_owned(),
-            );
-            std::thread::spawn(move || {
-                if let Err(e) = observe(&store, &events, &ledger, log_sink.as_deref(), &id, attempt, rx, previous, vpn.as_deref()) {
-                    eprintln!("[DIRECT_TRANSFER_ERROR] task={id} {e}");
-                    if let Some(sink) = log_sink.as_deref() {
-                        sink.record("ERROR", "control_plane", "direct:transfer", &format!("Observer error: {e}"), None, Some(id.clone()), None, None, Some(json!({ "message": e })));
+            if finds {
+                let link = LinkRun {
+                    attempt, route: run.route.clone(), up: Arc::clone(&run.up), store: Arc::clone(store), log: run.log.clone(),
+                    links: Arc::clone(&self.links), finder: Arc::clone(self.finder.get_or_init(link::plugins)), stop: Arc::clone(&at.stop), task,
+                };
+                active.insert(id.to_owned(), at);
+                drop(active);
+                std::thread::spawn(move || run.find_and_follow(&link));
+            } else {
+                let params = transfer_params(id, &meta, dir, &run.settings, &run.route);
+                let replies = match self.request("download", params.clone()) {
+                    Ok(replies) => replies,
+                    Err(e) => {
+                        ledger.release(id);
+                        self.log("ERROR", "direct:transfer", &format!("Failed to dispatch rust-direct download: {e}"), Some(id), Some(json!({ "error": e })));
+                        store.update_direct(id, attempt, "failed", None, None, 0., Some(&e))?;
+                        return Err(e);
                     }
-                }
-                if let Some(watch) = vpn.filter(|watch| watch.held()) {
-                    if let Some(sink) = log_sink.as_deref() {
-                        sink.record("WARN", "control_plane", "direct:route", "[VPN_LOST] Paused the download: the VPN disconnected", None, Some(id.clone()), None, None, None);
-                    }
-                    if let Err(e) = store.explain_pause(&id, attempt, &off_reason(&watch.route.vpn_name)) {
-                        eprintln!("[VPN_LOST] task={id} {e}");
-                    }
-                }
-                {
-                    let mut map = active_map.lock().unwrap_or_else(|p| p.into_inner());
-                    let still_owner = map.get(&id).is_none_or(|a| a.attempt == attempt);
-                    if still_owner {
-                        ledger.release(&id);
-                        if map.get(&id).is_some_and(|a| a.attempt == attempt) {
-                            map.remove(&id);
-                        }
-                    }
-                }
-                let (lock, cvar) = &*done_signal;
-                *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
-                cvar.notify_all();
-            });
+                };
+                self.log(
+                    "INFO",
+                    "direct:transfer",
+                    &format!("Started rust-direct download ({})", meta.filename),
+                    Some(id),
+                    Some(json!({ "size": meta.size, "accept_ranges": meta.accept_ranges })),
+                );
+                active.insert(id.to_owned(), at);
+                drop(active);
+                std::thread::spawn(move || run.follow(replies, &params, &meta.filename));
+            }
         }
         Ok(Some(RouteDecision::Handled(
             store.get_task(id)?.ok_or("task disappeared")?,
@@ -360,6 +412,7 @@ impl RustDirectTransferHost {
             let mut asked = stop.asked.lock().unwrap_or_else(|p| p.into_inner());
             *asked = Some(method.to_owned());
             stop.changed.notify_all();
+            stop.browser.cancel();
             self.request(method, json!({"transfer_id":id}))?;
         }
         let (lock, cvar) = done;
@@ -371,128 +424,6 @@ impl RustDirectTransferHost {
             Ok(())
         } else {
             Err("core did not acknowledge stop".to_string())
-        }
-    }
-}
-
-fn observe(
-    store: &RustTaskStore,
-    events: &ControlPlaneEventHub,
-    ledger: &DiskLedger,
-    log_sink: Option<&DevLogSink>,
-    id: &str,
-    attempt: i64,
-    mut rx: Receiver<Value>,
-    mut previous: u64,
-    vpn: Option<&VpnWatch>,
-) -> Result<(), String> {
-    let mut last = Instant::now();
-    let started = Instant::now();
-    let mut last_db_flush = Instant::now();
-    let mut resumed = 0;
-
-    loop {
-        let msg = rx
-            .recv()
-            .unwrap_or_else(|_| json!({"error":{"message":"transfer-core disconnected"}}));
-        let progress = msg["method"] == "progress";
-        let payload = if progress {
-            &msg["params"]
-        } else {
-            &msg["result"]
-        };
-        let bytes = payload["bytes"].as_u64();
-        let state = if progress {
-            "downloading"
-        } else if bytes.is_some() {
-            "completed"
-        } else {
-            match msg["error"]["code"].as_str() {
-                Some("PAUSED") => "paused",
-                Some("CANCELED") => "canceled",
-                _ => "failed",
-            }
-        };
-        if state == "failed" {
-            let error = msg["error"]["message"].as_str().unwrap_or_default();
-            if let Some(replies) = vpn.and_then(|vpn| vpn.resume(error, resumed)) {
-                (rx, last, resumed) = (replies, Instant::now(), resumed + 1);
-                continue;
-            }
-        }
-        let total = if state == "completed" {
-            bytes
-        } else {
-            payload["total"].as_u64()
-        };
-        let elapsed = last.elapsed();
-        if progress && elapsed < Duration::from_millis(100) {
-            continue;
-        }
-        let speed = if progress {
-            bytes.unwrap_or(0).saturating_sub(previous) as f64 / elapsed.as_secs_f64()
-        } else {
-            0.
-        };
-        previous = bytes.unwrap_or(previous);
-        last = Instant::now();
-        let error = if state == "failed" {
-            msg["error"]["message"].as_str()
-        } else {
-            None
-        };
-        if !progress || last_db_flush.elapsed() >= Duration::from_secs(1) {
-            let mut saved = store.update_direct(id, attempt, state, bytes, total, speed, error);
-            // A busy database must not leave a finished download showing as active.
-            for _ in 0..3 {
-                if progress || !saved.as_ref().is_err_and(|e| e.contains("locked") || e.contains("busy")) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_secs(1));
-                saved = store.update_direct(id, attempt, state, bytes, total, speed, error);
-            }
-            match saved {
-                Err(e) if progress && (e.contains("locked") || e.contains("busy")) => {
-                    eprintln!("[DIRECT_TRANSFER_PROGRESS_SKIPPED] task={id} {e}");
-                    store.record_live_progress(id, attempt, bytes, total, speed);
-                }
-                other => other?,
-            }
-            last_db_flush = Instant::now();
-        } else {
-            store.record_live_progress(id, attempt, bytes, total, speed);
-        }
-        if let Some(size) = total {
-            ledger.update_written(id, size, previous)
-        }
-        events.ingest_progress(ProgressDeltaEvent {
-            task_id: id.into(),
-            bytes: previous,
-            total,
-            speed_bps: speed,
-            state: Some(state.into()),
-            ts_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
-        });
-        if !progress {
-            if let Some(sink) = log_sink {
-                let dur_ms = started.elapsed().as_secs_f64() * 1000.0;
-                let lvl = if state == "failed" { "ERROR" } else { "INFO" };
-                sink.record(
-                    lvl,
-                    "control_plane",
-                    "direct:transfer",
-                    &format!("rust-direct task transitioned to '{state}'"),
-                    None,
-                    Some(id.to_string()),
-                    Some(dur_ms),
-                    Some(json!({ "state": state, "bytes": previous, "total": total })),
-                    error.map(|m| json!({ "type": "DirectTransferError", "message": m })),
-                );
-            }
-            return Ok(());
         }
     }
 }

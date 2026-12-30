@@ -7,6 +7,8 @@ from .. import duplicates
 from .. import multipart_gate
 from .. import other_hosts
 from .. import page_visit
+from .. import recycle_bin
+from .. import rust_handover
 from .. import task_stops
 from .. import title_scorer as _title_scorer
 from ..capture import redacted_url
@@ -76,10 +78,14 @@ METHODS: tuple[str, ...] = (
     "hosts_refusing",
     "cancel_task",
     "delete_task",
+    "resolve_task_for_rust",
 )
 
 
 def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
+    if method == "resolve_task_for_rust":
+        from ..resolve_for_rust import resolve_task_for_rust
+        return resolve_task_for_rust(self, params)
     if method == "export_unfinished_bundle":
         from ..portable_part import export_unfinished_bundle
         task = self.store.get(str(params.get("task_id") or ""))
@@ -256,15 +262,18 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
     if method == "classify_failure":
         return {"failure": classify_failure(params.get("error", ""), params.get("status_code")).value}
     if method == "verify_download":
-        report = verify_file(params["path"], expected_size=params.get("expected_size"),
+        task = self.store.get(params["task_id"]) if params.get("task_id") else None
+        known = (task.integrity if task else None) or {}
+        expected_size = params.get("expected_size")
+        # Someone asked for the sum, so it is worked out even when there is none to compare it with.
+        report = verify_file(params["path"], expected_size=known.get("expected_size") if expected_size is None else expected_size,
                              expected_checksum=params.get("expected_checksum"), algorithm=params.get("algorithm", "sha256"),
                              content_type=params.get("content_type"), etag=params.get("etag"),
-                             last_modified=params.get("last_modified"))
-        if params.get("task_id"):
-            task = self.store.get(params["task_id"])
-            if task:
-                task.integrity = report.to_dict()
-                self.store.save(task)
+                             last_modified=params.get("last_modified"), always_hash=True)
+        # A match with the provider's own checksum says more than a sum without one.
+        if task and (known.get("state") != "verified" or report.state in {"verified", "corrupt"}):
+            task.integrity = report.to_dict()
+            self.store.save(task)
         return report.to_dict()
     if method == "clear_completed_tasks":
         completed_tasks = (
@@ -530,6 +539,20 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         return duplicates.use_as_other_host(self, str(params["id"]), str(params["into"]))
     if method == "download_task":
         existing = self.store.get(params["id"])
+        if existing and rust_handover.belongs_to_rust(self, existing, params):
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:coexistence",
+                message=f"[PYTHON_START_GUARD_BLOCKED] Refusing Python download_task for Rust-owned task {existing.id}",
+                context={
+                    "method": method,
+                    "task_id": existing.id,
+                    "lease_id": existing.lease_id,
+                    "state": existing.state,
+                    "scheduler_owner": getattr(self, "_scheduler_owner", "python"),
+                },
+            )
+            return existing.to_dict()
         if existing and (existing.state in _RUNNING_TASK_STATES or existing.state in _TERMINAL_TASK_STATES):
             return existing.to_dict()
         task = self._check_task_revision(params["id"], params.get("expected_revision", params.get("revision")))
@@ -542,7 +565,9 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
             task.source_fingerprint = hashlib.sha256(normalized_url.encode("utf-8")).hexdigest()
             self.store.save(task)
         is_mp, pkey, pnum, part1 = self._multipart_intake_identity(task)
-        if is_mp and pkey:
+        # Rust admitted what it hands over: its queue, schedule and part order were checked there.
+        admitted = rust_handover.rust_schedules(self)
+        if is_mp and pkey and not admitted:
             # A solved per-file challenge owns an engine-private provider
             # continuation. Reapplying the sentinel gate here would discard
             # that progress and strand the sibling in pending_probe while
@@ -596,20 +621,25 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         self._assert_task_can_activate(task)
         if task.backend == "rust-direct":
             task.backend = "rust"  # From here on this engine runs it, not the desktop shell.
+        if params.get("_rust_handed_off") and not task.route_profile_id:
+            # Rust chose the route from the settings; going on without it would be direct.
+            task.route_profile_id = params.get("route_profile_id")
         queue = self.store.get_queue(task.queue_id or "default")
-        if queue and (queue.get("paused") or not queue.get("enabled")):
+        if not admitted and queue and (queue.get("paused") or not queue.get("enabled")):
             task.state, task.paused_reason = "queued", "Queue is paused or disabled"
             self.store.save(task)
-        if self._engine_paused:
+        if self._engine_paused and not admitted:
             task.state, task.paused_reason = "queued", "Engine is paused"
             self.store.save(task)
             return task.to_dict()
-        if task.scheduled_at is not None and float(task.scheduled_at) > time.time():
+        if not admitted and task.scheduled_at is not None and float(task.scheduled_at) > time.time():
             task.state, task.paused_reason = "queued", "Waiting for scheduled start"
             self.store.save(task)
             return task.to_dict()
         if task.id not in self._futures or self._futures[task.id].done():
             control = _TaskControl()
+            if params.get("_rust_handed_off"):
+                rust_handover.take(self, task.id)
             self._controls[task.id] = control
             task.state, task.error = "queued", None
             # An answer on its way to the site keeps its marker: the resumed
@@ -648,6 +678,21 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         self._wake_pump()
         return result
     if method == "resume_task":
+        existing = self.store.get(params["id"])
+        if existing and rust_handover.belongs_to_rust(self, existing, params):
+            telemetry_bus.record(
+                level="WARN",
+                subsystem="engine:coexistence",
+                message=f"[PYTHON_START_GUARD_BLOCKED] Refusing Python resume_task for Rust-owned task {existing.id}",
+                context={
+                    "method": method,
+                    "task_id": existing.id,
+                    "lease_id": existing.lease_id,
+                    "state": existing.state,
+                    "scheduler_owner": getattr(self, "_scheduler_owner", "python"),
+                },
+            )
+            return existing.to_dict()
         task = self._check_task_revision(params["id"], params.get("expected_revision", params.get("revision")))
         if task.state in {"canceled", "failed"}:
             return self.dispatch("retry_task", params)
@@ -734,6 +779,22 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         ids = [params["id"]] if method == "retry_task" else [task.id for task in self.store.list() if task.state == "failed"]
         result = []
         for task_id in ids:
+            existing = self.store.get(task_id)
+            if existing and rust_handover.belongs_to_rust(self, existing, params):
+                telemetry_bus.record(
+                    level="WARN",
+                    subsystem="engine:coexistence",
+                    message=f"[PYTHON_START_GUARD_BLOCKED] Refusing Python {method} for Rust-owned task {existing.id}",
+                    context={
+                        "method": method,
+                        "task_id": existing.id,
+                        "lease_id": existing.lease_id,
+                        "state": existing.state,
+                        "scheduler_owner": getattr(self, "_scheduler_owner", "python"),
+                    },
+                )
+                result.append(existing.to_dict())
+                continue
             task = self._check_task_revision(task_id, params.get("expected_revision") if method == "retry_task" else None)
             # An explicit user retry overrides a stale host-pressure freeze,
             # resets the retry budget, and drops stale cached direct URLs or
@@ -785,6 +846,9 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
         return result
     if method == "delete_task":
         delete_files = bool(params.get("delete_files", False) or params.get("delete_from_disk", False))
+        # The same default as the Rust side, which hands a batch with an active download over to here.
+        recycle = delete_files and recycle_bin.AVAILABLE and bool(params.get("recycle", True))
+        not_recycled: list[Path] = []
         raw_ids = params.get("ids")
         if raw_ids and isinstance(raw_ids, list):
             target_ids = [str(x) for x in raw_ids]
@@ -843,23 +907,28 @@ def handle(self: Any, method: str, params: dict[str, Any]) -> Any:
                     self._multipart_transfer_events.pop(deleted_pkey, None)
             should_clean_files = bool(delete_files) or (task.state != "completed" and not params.get("keep_partial_files"))
             if should_clean_files:
-                self._delete_task_files(task, include_final=bool(delete_files), records=file_records)
+                not_recycled += self._delete_task_files(task, include_final=bool(delete_files), records=file_records, recycle=recycle)
                 if fut is not None and not fut.done():
                     pending = getattr(self, "_pending_file_cleanup", None)
                     if pending is None:
                         pending = {}
                         self._pending_file_cleanup = pending
-                    pending[tid] = (task, bool(delete_files), file_records)
+                    pending[tid] = (task, bool(delete_files), file_records, recycle)
             self.events.emit("TaskDeleted", tid, {"id": tid})
             deleted_ids.append(tid)
             affected_all.append(tid)
             last_rev = task.revision
 
         self._wake_pump()
-        return {
+        answer = {
             "deleted": deleted_ids[0] if deleted_ids else None,
             "affected_ids": affected_all,
             "skipped": skipped,
             "revision": last_rev,
         }
+        if delete_files:
+            answer["recycled"] = recycle
+        if not_recycled:
+            answer["file_delete_error"] = f"{len(not_recycled)} file(s) could not be moved to the Recycle Bin"
+        return answer
     raise KeyError(f"unknown engine method: {method}")

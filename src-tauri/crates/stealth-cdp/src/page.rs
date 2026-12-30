@@ -1,24 +1,32 @@
-//! Stealth CDP page operations (zero Runtime.enable, in-process Fetch interception).
+//! Stealth CDP page operations (zero Runtime.enable, in-process Fetch interception,
+//! download capture, dialog/popup guards, and OOPIF Turnstile support).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use adblock::request::Request as AdblockRequest;
-use adblock::Engine as AdblockEngine;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
+use crate::intercept::{
+    build_auth_response, extract_http_urls_fast, extract_json_direct_urls,
+    extract_redirect_location, is_nav_host_allowed, spawn_dialog_guard, spawn_download_listener,
+    spawn_popup_guard, CapturedDownload, CapturedPost, InterceptConfig, InterceptState,
+};
 use crate::transport::CdpTransport;
+
+pub use crate::intercept::{is_protected_challenge_url, should_prune_asset, AdblockPruner};
 
 pub struct StealthPage {
     target_id: String,
     session_id: String,
     transport: CdpTransport,
-    fetch_task: Option<JoinHandle<()>>,
+    tasks: Vec<JoinHandle<()>>,
     fetch_hits: Arc<AtomicU64>,
-    sniffer_task: Option<JoinHandle<()>>,
-    sniffed_urls: Arc<Mutex<Vec<String>>>,
+    state: Arc<InterceptState>,
+    /// The isolated world of the document last read; a navigation ends it.
+    world: tokio::sync::Mutex<Option<i64>>,
 }
 
 impl StealthPage {
@@ -27,20 +35,109 @@ impl StealthPage {
             target_id,
             session_id,
             transport,
-            fetch_task: None,
+            tasks: Vec::new(),
             fetch_hits: Arc::new(AtomicU64::new(0)),
-            sniffer_task: None,
-            sniffed_urls: Arc::new(Mutex::new(Vec::new())),
+            state: Arc::new(InterceptState::default()),
+            world: tokio::sync::Mutex::new(None),
         }
     }
 
-    pub fn sniffed_urls(&self) -> Vec<String> {
-        self.sniffed_urls.lock().map(|g| g.clone()).unwrap_or_default()
+    pub fn target_id(&self) -> &str {
+        &self.target_id
     }
 
-    /// Enable in-process CDP `Network.responseReceived` AJAX/JSON sniffer.
-    /// Captures download/mirror URLs returned by `fetch`/`XHR` (e.g. `admin-ajax.php`,
-    /// `/api/mirrors`, Passster, React APIs) directly off the CDP wire.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn transport(&self) -> &CdpTransport {
+        &self.transport
+    }
+
+    pub fn fetch_hits(&self) -> u64 {
+        self.fetch_hits.load(Ordering::Relaxed)
+    }
+
+    pub fn sniffed_urls(&self) -> Vec<String> {
+        self.state.sniffed_urls.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn redirect_locations(&self) -> Vec<String> {
+        self.state.redirect_locations.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn json_direct_urls(&self) -> Vec<String> {
+        self.state.json_direct_urls.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn post_requests(&self) -> Vec<CapturedPost> {
+        self.state.post_requests.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn captured_downloads(&self) -> Vec<CapturedDownload> {
+        self.state.downloads.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// Set extra HTTP headers for all requests on this page via `Network.setExtraHTTPHeaders`.
+    pub async fn set_extra_http_headers(
+        &self,
+        headers: HashMap<String, String>,
+    ) -> Result<(), String> {
+        self.transport
+            .send("Network.enable", json!({}), Some(&self.session_id))
+            .await?;
+        self.transport
+            .send(
+                "Network.setExtraHTTPHeaders",
+                json!({ "headers": headers }),
+                Some(&self.session_id),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Deny browser disk downloads and capture `Browser.downloadWillBegin` events.
+    pub async fn enable_download_capture(
+        &mut self,
+        browser_context_id: Option<&str>,
+    ) -> Result<(), String> {
+        let mut params = json!({
+            "behavior": "deny",
+            "eventsEnabled": true,
+        });
+        if let Some(ctx_id) = browser_context_id {
+            params["browserContextId"] = Value::String(ctx_id.to_owned());
+        }
+        self.transport
+            .send("Browser.setDownloadBehavior", params, None)
+            .await?;
+        let handle = spawn_download_listener(self.transport.clone(), Arc::clone(&self.state));
+        self.tasks.push(handle);
+        Ok(())
+    }
+
+    /// Auto-dismiss JS alert/confirm/prompt dialogs (`Page.javascriptDialogOpening`).
+    pub fn enable_dialog_guard(&mut self) {
+        let handle = spawn_dialog_guard(self.transport.clone(), self.session_id.clone());
+        self.tasks.push(handle);
+    }
+
+    /// Auto-close ad popunder pages spawned from this page (`Target.targetCreated`).
+    pub async fn enable_popup_guard(&mut self, allowed_hosts: Vec<String>) -> Result<(), String> {
+        self.transport
+            .send("Target.setDiscoverTargets", json!({ "discover": true }), None)
+            .await?;
+        let handle = spawn_popup_guard(
+            self.transport.clone(),
+            self.target_id.clone(),
+            allowed_hosts,
+        );
+        self.tasks.push(handle);
+        Ok(())
+    }
+
+    /// Enable in-process CDP `Network` sniffer capturing AJAX URLs, JSON direct links,
+    /// 3xx `Location` redirects, and `POST` requests directly off the CDP wire.
     pub async fn enable_ajax_sniffer(&mut self) -> Result<(), String> {
         self.transport
             .send("Network.enable", json!({}), Some(&self.session_id))
@@ -48,62 +145,113 @@ impl StealthPage {
         let mut rx = self.transport.subscribe();
         let transport = self.transport.clone();
         let sid = self.session_id.clone();
-        let out = Arc::clone(&self.sniffed_urls);
+        let state = Arc::clone(&self.state);
 
         let handle = tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(evt)
-                        if evt.session_id.as_deref() == Some(sid.as_str())
-                            && evt.method == "Network.responseReceived" =>
-                    {
-                        let rtype = evt.params.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                        if rtype != "XHR" && rtype != "Fetch" {
-                            continue;
-                        }
-                        let req_id = match evt.params.get("requestId").and_then(|v| v.as_str()) {
-                            Some(id) => id.to_owned(),
-                            None => continue,
-                        };
-                        let resp_url = evt
-                            .params
-                            .pointer("/response/url")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let mime = evt
-                            .params
-                            .pointer("/response/mimeType")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        if !mime.contains("json") && !mime.contains("html") && !mime.contains("text") {
-                            continue;
-                        }
-                        if is_protected_challenge_url(resp_url) {
-                            continue;
-                        }
-                        let transport_req = transport.clone();
-                        let sid_req = sid.clone();
-                        let out_req = Arc::clone(&out);
-                        tokio::spawn(async move {
-                            if let Ok(body_val) = transport_req
-                                .send("Network.getResponseBody", json!({ "requestId": req_id }), Some(&sid_req))
-                                .await
-                            {
-                                if let Some(body) = body_val.get("body").and_then(|v| v.as_str()) {
-                                    let found = extract_http_urls_fast(body);
-                                    if !found.is_empty() {
-                                        if let Ok(mut guard) = out_req.lock() {
-                                            for u in found {
-                                                if guard.len() < 120 && !guard.contains(&u) {
-                                                    guard.push(u);
-                                                }
-                                            }
+                    Ok(evt) if evt.session_id.as_deref() == Some(sid.as_str()) => {
+                        match evt.method.as_str() {
+                            "Network.requestWillBeSent" => {
+                                let method = evt
+                                    .params
+                                    .pointer("/request/method")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if method.eq_ignore_ascii_case("POST") {
+                                    let url = evt
+                                        .params
+                                        .pointer("/request/url")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_owned();
+                                    let post_data = evt
+                                        .params
+                                        .pointer("/request/postData")
+                                        .and_then(|v| v.as_str())
+                                        .map(ToOwned::to_owned);
+                                    if let Ok(mut guard) = state.post_requests.lock() {
+                                        if guard.len() < 120 {
+                                            guard.push(CapturedPost {
+                                                url,
+                                                method: "POST".to_owned(),
+                                                post_data,
+                                            });
                                         }
                                     }
                                 }
+                                if let Some(redirect_resp) = evt.params.get("redirectResponse") {
+                                    let status = redirect_resp
+                                        .get("status")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0) as u16;
+                                    let base = redirect_resp
+                                        .get("url")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let headers = redirect_resp
+                                        .get("headers")
+                                        .unwrap_or(&Value::Null);
+                                    if let Some(loc) = extract_redirect_location(status, headers, base) {
+                                        InterceptState::push_unique(&state.redirect_locations, loc, 120);
+                                    }
+                                }
                             }
-                        });
+                            "Network.responseReceived" => {
+                                let status = evt
+                                    .params
+                                    .pointer("/response/status")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0) as u16;
+                                let resp_url = evt
+                                    .params
+                                    .pointer("/response/url")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if let Some(headers) = evt.params.pointer("/response/headers") {
+                                    if let Some(loc) = extract_redirect_location(status, headers, resp_url) {
+                                        InterceptState::push_unique(&state.redirect_locations, loc, 120);
+                                    }
+                                }
+                                let rtype = evt.params.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                                if rtype != "XHR" && rtype != "Fetch" {
+                                    continue;
+                                }
+                                let Some(req_id) = evt.params.get("requestId").and_then(|v| v.as_str()).map(ToOwned::to_owned) else {
+                                    continue;
+                                };
+                                let mime = evt
+                                    .params
+                                    .pointer("/response/mimeType")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                if (!mime.contains("json") && !mime.contains("html") && !mime.contains("text"))
+                                    || is_protected_challenge_url(resp_url)
+                                {
+                                    continue;
+                                }
+                                let t_req = transport.clone();
+                                let s_req = sid.clone();
+                                let st_req = Arc::clone(&state);
+                                tokio::spawn(async move {
+                                    if let Ok(body_val) = t_req
+                                        .send("Network.getResponseBody", json!({ "requestId": req_id }), Some(&s_req))
+                                        .await
+                                    {
+                                        if let Some(body) = body_val.get("body").and_then(|v| v.as_str()) {
+                                            for u in extract_json_direct_urls(body) {
+                                                InterceptState::push_unique(&st_req.json_direct_urls, u, 120);
+                                            }
+                                            for u in extract_http_urls_fast(body) {
+                                                InterceptState::push_unique(&st_req.sniffed_urls, u, 120);
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                            _ => {}
+                        }
                     }
                     Ok(_) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -111,16 +259,27 @@ impl StealthPage {
                 }
             }
         });
-        self.sniffer_task = Some(handle);
+        self.tasks.push(handle);
         Ok(())
     }
 
-    pub fn session_id(&self) -> &str {
-        &self.session_id
+    /// Start a navigation. Answers with the browser's error when it did not lead to a document.
+    pub async fn navigate(&self, url: &str) -> Result<Option<String>, String> {
+        self.navigate_with_referer(url, None).await
     }
 
-    pub fn fetch_hits(&self) -> u64 {
-        self.fetch_hits.load(Ordering::Relaxed)
+    /// Start a navigation with an optional HTTP Referer header.
+    pub async fn navigate_with_referer(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let mut params = json!({ "url": url });
+        if let Some(r) = referer.filter(|s| !s.is_empty()) {
+            params["referrer"] = Value::String(r.to_owned());
+        }
+        let res = self.transport.send("Page.navigate", params, Some(&self.session_id)).await?;
+        Ok(res["errorText"].as_str().filter(|e| !e.is_empty()).map(str::to_owned))
     }
 
     /// Navigate to `url` and wait for `Page.loadEventFired`.
@@ -171,87 +330,73 @@ impl StealthPage {
         if let Some(exc) = res.get("exceptionDetails") {
             return Err(format!("JS evaluation exception: {exc}"));
         }
-        Ok(res
-            .get("result")
-            .and_then(|r| r.get("value"))
-            .cloned()
-            .unwrap_or(Value::Null))
+        Ok(res.get("result").and_then(|r| r.get("value")).cloned().unwrap_or(Value::Null))
     }
 
-    /// Evaluate a JS expression in an isolated world (zero main-world pollution).
+    /// Evaluate in an isolated world, which the page can neither see nor tamper with. The world is kept between calls,
+    /// so what one call stores on `window` the next one finds, until the page navigates.
     pub async fn evaluate_isolated(&self, expression: &str) -> Result<Value, String> {
-        let tree = self
-            .transport
-            .send("Page.getFrameTree", json!({}), Some(&self.session_id))
-            .await?;
-        let frame_id = tree
-            .pointer("/frameTree/frame/id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| "Page.getFrameTree missing root frame id".to_owned())?;
-
-        let world = self
+        let mut world = self.world.lock().await;
+        if let Some(id) = *world {
+            match self.evaluate_in(id, expression).await {
+                Err(e) if e.contains("Cannot find context") || e.contains("context was destroyed") => *world = None,
+                other => return other,
+            }
+        }
+        let made = self
             .transport
             .send(
                 "Page.createIsolatedWorld",
-                json!({
-                    "frameId": frame_id,
-                    "worldName": "",
-                    "grantUniveralAccess": true,
-                }),
+                // The top frame's id is the page's target id.
+                json!({ "frameId": self.target_id, "worldName": "", "grantUniveralAccess": true }),
                 Some(&self.session_id),
             )
             .await?;
-        let ctx_id = world
+        let id = made
             .get("executionContextId")
-            .and_then(|v| v.as_i64())
+            .and_then(Value::as_i64)
             .ok_or_else(|| "Page.createIsolatedWorld missing executionContextId".to_owned())?;
+        *world = Some(id);
+        self.evaluate_in(id, expression).await
+    }
 
+    async fn evaluate_in(&self, context: i64, expression: &str) -> Result<Value, String> {
         let res = self
             .transport
             .send(
                 "Runtime.evaluate",
-                json!({
-                    "expression": expression,
-                    "contextId": ctx_id,
-                    "awaitPromise": true,
-                    "returnByValue": true,
-                }),
+                json!({ "expression": expression, "contextId": context, "awaitPromise": true, "returnByValue": true }),
                 Some(&self.session_id),
             )
             .await?;
         if let Some(exc) = res.get("exceptionDetails") {
             return Err(format!("Isolated JS evaluation exception: {exc}"));
         }
-        Ok(res
-            .get("result")
-            .and_then(|r| r.get("value"))
-            .cloned()
-            .unwrap_or(Value::Null))
+        Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 
     pub async fn content(&self) -> Result<String, String> {
         let val = self
-            .evaluate("document.documentElement ? document.documentElement.outerHTML : ''")
+            .evaluate_isolated("document.documentElement ? document.documentElement.outerHTML : ''")
             .await?;
         Ok(val.as_str().unwrap_or_default().to_owned())
     }
 
     pub async fn title(&self) -> Result<String, String> {
-        let val = self.evaluate("document.title || ''").await?;
+        let val = self.evaluate_isolated("document.title || ''").await?;
         Ok(val.as_str().unwrap_or_default().to_owned())
     }
 
     pub async fn url(&self) -> Result<String, String> {
-        let val = self.evaluate("location.href || ''").await?;
+        let val = self.evaluate_isolated("location.href || ''").await?;
         Ok(val.as_str().unwrap_or_default().to_owned())
     }
 
     pub async fn user_agent(&self) -> Result<String, String> {
-        let val = self.evaluate("navigator.userAgent || ''").await?;
+        let val = self.evaluate_isolated("navigator.userAgent || ''").await?;
         Ok(val.as_str().unwrap_or_default().to_owned())
     }
 
-    /// Wait until interactive links/controls stop changing instead of blocking 4s on networkidle.
     pub async fn wait_for_link_stability(
         &self,
         max_wait: Duration,
@@ -301,25 +446,16 @@ impl StealthPage {
             .transport
             .send("Network.getCookies", json!({}), Some(&self.session_id))
             .await?;
-        Ok(res
-            .get("cookies")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default())
+        Ok(res.get("cookies").and_then(|v| v.as_array()).cloned().unwrap_or_default())
     }
 
     pub async fn set_cookies(&self, cookies: Vec<Value>) -> Result<(), String> {
         self.transport
-            .send(
-                "Network.setCookies",
-                json!({ "cookies": cookies }),
-                Some(&self.session_id),
-            )
+            .send("Network.setCookies", json!({ "cookies": cookies }), Some(&self.session_id))
             .await?;
         Ok(())
     }
 
-    /// Click an element's center using real trusted mouse events (`isTrusted: true`).
     pub async fn click_point(&self, x: f64, y: f64) -> Result<(), String> {
         for evt_type in ["mouseMoved", "mousePressed", "mouseReleased"] {
             let mut params = json!({
@@ -338,16 +474,83 @@ impl StealthPage {
         Ok(())
     }
 
-    /// Enable in-process Rust `Fetch.requestPaused` interception (zero Node/Python IPC hops).
-    /// `should_block(url, resource_type)` returns `true` to abort with `BlockedByClient`.
+    pub async fn wheel_at(&self, x: f64, y: f64, delta_y: f64) -> Result<(), String> {
+        self.transport
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseMoved", "x": x, "y": y, "button": "none" }),
+                Some(&self.session_id),
+            )
+            .await?;
+        self.transport
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": 0.0, "deltaY": delta_y }),
+                Some(&self.session_id),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn go_back(&self) -> Result<bool, String> {
+        let hist = self
+            .transport
+            .send("Page.getNavigationHistory", json!({}), Some(&self.session_id))
+            .await?;
+        let idx = hist.get("currentIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let Some(entries) = hist.get("entries").and_then(Value::as_array) else {
+            return Ok(false);
+        };
+        if idx == 0 || idx > entries.len() {
+            return Ok(false);
+        }
+        let Some(prev_id) = entries.get(idx - 1).and_then(|e| e.get("id")).and_then(Value::as_i64) else {
+            return Ok(false);
+        };
+        self.transport
+            .send("Page.navigateToHistoryEntry", json!({ "entryId": prev_id }), Some(&self.session_id))
+            .await?;
+        Ok(true)
+    }
+
+    pub async fn screenshot_jpeg_base64(&self, quality: u8) -> Result<String, String> {
+        let res = self
+            .transport
+            .send(
+                "Page.captureScreenshot",
+                json!({ "format": "jpeg", "quality": quality, "fromSurface": true }),
+                Some(&self.session_id),
+            )
+            .await?;
+        res.get("data")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| "Page.captureScreenshot missing data".to_owned())
+    }
+
+    /// Enable in-process Rust `Fetch.requestPaused` interception with a simple predicate.
     pub async fn enable_fetch_intercept<F>(&mut self, should_block: F) -> Result<(), String>
     where
         F: Fn(&str, &str) -> bool + Send + Sync + 'static,
     {
+        self.enable_intercept_with_config(InterceptConfig {
+            block_predicate: Some(Arc::new(should_block)),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Enable full Fetch interception with navigation-host allowlist, `Fetch.authRequired`
+    /// -> `Fetch.continueWithAuth`, and subresource pruning.
+    pub async fn enable_intercept_with_config(&mut self, config: InterceptConfig) -> Result<(), String> {
+        let handle_auth = config.proxy_auth.is_some();
         self.transport
             .send(
                 "Fetch.enable",
-                json!({ "patterns": [{ "urlPattern": "*" }] }),
+                json!({
+                    "patterns": [{ "urlPattern": "*" }],
+                    "handleAuthRequests": handle_auth,
+                }),
                 Some(&self.session_id),
             )
             .await?;
@@ -360,51 +563,59 @@ impl StealthPage {
         let handle = tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(evt)
-                        if evt.session_id.as_deref() == Some(sid.as_str())
-                            && evt.method == "Fetch.requestPaused" =>
-                    {
-                        hits.fetch_add(1, Ordering::Relaxed);
-                        let req_id = match evt.params.get("requestId").and_then(|v| v.as_str()) {
-                            Some(id) => id.to_owned(),
-                            None => continue,
-                        };
-                        let url = evt
-                            .params
-                            .pointer("/request/url")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let rtype = evt
-                            .params
-                            .get("resourceType")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Other");
+                    Ok(evt) if evt.session_id.as_deref() == Some(sid.as_str()) => {
+                        match evt.method.as_str() {
+                            "Fetch.requestPaused" => {
+                                hits.fetch_add(1, Ordering::Relaxed);
+                                let Some(req_id) = evt.params.get("requestId").and_then(|v| v.as_str()).map(ToOwned::to_owned) else {
+                                    continue;
+                                };
+                                let url = evt.params.pointer("/request/url").and_then(|v| v.as_str()).unwrap_or("");
+                                let rtype = evt.params.get("resourceType").and_then(|v| v.as_str()).unwrap_or("Other");
 
-                        let block = should_block(url, rtype);
-                        let transport_req = transport.clone();
-                        let sid_req = sid.clone();
-                        tokio::spawn(async move {
-                            if block {
-                                let _ = transport_req
-                                    .send(
-                                        "Fetch.failRequest",
-                                        json!({
-                                            "requestId": req_id,
-                                            "errorReason": "BlockedByClient",
-                                        }),
-                                        Some(&sid_req),
-                                    )
-                                    .await;
-                            } else {
-                                let _ = transport_req
-                                    .send(
-                                        "Fetch.continueRequest",
-                                        json!({ "requestId": req_id }),
-                                        Some(&sid_req),
-                                    )
-                                    .await;
+                                let nav_blocked = rtype == "Document"
+                                    && !is_nav_host_allowed(url, &config.allowed_nav_hosts);
+                                let pred_blocked = config
+                                    .block_predicate
+                                    .as_ref()
+                                    .is_some_and(|p| p(url, rtype));
+
+                                let t_req = transport.clone();
+                                let s_req = sid.clone();
+                                tokio::spawn(async move {
+                                    if nav_blocked || pred_blocked {
+                                        let _ = t_req
+                                            .send(
+                                                "Fetch.failRequest",
+                                                json!({ "requestId": req_id, "errorReason": "BlockedByClient" }),
+                                                Some(&s_req),
+                                            )
+                                            .await;
+                                    } else {
+                                        let _ = t_req
+                                            .send(
+                                                "Fetch.continueRequest",
+                                                json!({ "requestId": req_id }),
+                                                Some(&s_req),
+                                            )
+                                            .await;
+                                    }
+                                });
                             }
-                        });
+                            "Fetch.authRequired" => {
+                                if let Some(req_id) = evt.params.get("requestId").and_then(|v| v.as_str()) {
+                                    let payload = build_auth_response(req_id, config.proxy_auth.as_ref());
+                                    let t_req = transport.clone();
+                                    let s_req = sid.clone();
+                                    tokio::spawn(async move {
+                                        let _ = t_req
+                                            .send("Fetch.continueWithAuth", payload, Some(&s_req))
+                                            .await;
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                     Ok(_) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -412,24 +623,17 @@ impl StealthPage {
                 }
             }
         });
-        self.fetch_task = Some(handle);
+        self.tasks.push(handle);
         Ok(())
     }
 
     pub async fn close(mut self) -> Result<(), String> {
-        if let Some(handle) = self.fetch_task.take() {
-            handle.abort();
-        }
-        if let Some(handle) = self.sniffer_task.take() {
+        for handle in self.tasks.drain(..) {
             handle.abort();
         }
         let _ = self
             .transport
-            .send(
-                "Target.closeTarget",
-                json!({ "targetId": self.target_id }),
-                None,
-            )
+            .send("Target.closeTarget", json!({ "targetId": self.target_id }), None)
             .await;
         Ok(())
     }
@@ -437,168 +641,8 @@ impl StealthPage {
 
 impl Drop for StealthPage {
     fn drop(&mut self) {
-        if let Some(handle) = self.fetch_task.take() {
+        for handle in self.tasks.drain(..) {
             handle.abort();
         }
-        if let Some(handle) = self.sniffer_task.take() {
-            handle.abort();
-        }
-    }
-}
-
-pub fn is_protected_challenge_url(url: &str) -> bool {
-    let low = url.to_ascii_lowercase();
-    const PROTECTED_MARKERS: &[&str] = &[
-        "challenges.cloudflare.com",
-        "cdn-cgi/",
-        "turnstile",
-        "hcaptcha.com",
-        "recaptcha",
-        "gstatic.com/recaptcha",
-        "arkoselabs.com",
-        "funcaptcha.com",
-        "ddos-guard",
-    ];
-    PROTECTED_MARKERS.iter().any(|m| low.contains(m))
-}
-
-/// Real `adblock-rust` EasyList-compatible filter engine wrapped with
-/// fingerprint-safe challenge preservation and heavy media/font pruning.
-pub struct AdblockPruner {
-    engine: AdblockEngine,
-}
-
-impl AdblockPruner {
-    pub fn from_rules(rules: &[&str]) -> Self {
-        let engine = AdblockEngine::new_with_list_text(rules.join("\n"));
-        Self { engine }
-    }
-
-    pub fn default_pruner() -> Self {
-        const BUILTIN_RULES: &[&str] = &[
-            "||doubleclick.net^",
-            "||googlesyndication.com^",
-            "||googletagmanager.com^",
-            "||google-analytics.com^",
-            "||adnxs.com^",
-            "||popads.net^",
-            "||popcash.net^",
-            "||exoclick.com^",
-            "||juicyads.com^",
-            "||propellerads.com^",
-            "||mc.yandex.ru^",
-            "||connect.facebook.net^",
-            "||histats.com^",
-            "||adsterra.com^",
-            "||onclickalgo.com^",
-            "||hilltopads.net^",
-        ];
-        Self::from_rules(BUILTIN_RULES)
-    }
-
-    pub fn should_block(&self, url: &str, source_url: &str, resource_type: &str) -> bool {
-        if is_protected_challenge_url(url) {
-            return false;
-        }
-        if matches!(resource_type, "Image" | "Media" | "Font") {
-            return true;
-        }
-        let rtype = match resource_type {
-            "Script" => "script",
-            "Stylesheet" => "stylesheet",
-            "XHR" | "Fetch" => "xmlhttprequest",
-            "SubFrame" => "subdocument",
-            _ => "other",
-        };
-        if let Ok(req) = AdblockRequest::new(url, source_url, rtype, "") {
-            let res = self.engine.check_network_request(&req);
-            if res.filter.is_some() && res.exception.is_none() {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-fn extract_http_urls_fast(body: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = body;
-    while let Some(pos) = rest.find("http") {
-        let slice = &rest[pos..];
-        if slice.starts_with("http://") || slice.starts_with("https://") {
-            let end = slice
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | '\\'))
-                .unwrap_or(slice.len());
-            let candidate = &slice[..end];
-            let low = candidate.to_ascii_lowercase();
-            let is_asset = [".webp", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".css", ".js", ".woff", ".woff2"]
-                .iter()
-                .any(|ext| low.split('?').next().unwrap_or(&low).ends_with(ext))
-                || low.contains("w3.org/2000/svg");
-            if candidate.len() > 12 && !is_asset {
-                out.push(candidate.to_owned());
-            }
-            rest = &slice[end..];
-        } else {
-            rest = &slice[4..];
-        }
-    }
-    out
-}
-
-/// Fingerprint-safe subresource pruning for Clearcote renders (stateless helper).
-pub fn should_prune_asset(url: &str, resource_type: &str) -> bool {
-    if is_protected_challenge_url(url) {
-        return false;
-    }
-    if matches!(resource_type, "Image" | "Media" | "Font") {
-        return true;
-    }
-    const AD_HOSTS: &[&str] = &[
-        "doubleclick.net",
-        "googlesyndication.com",
-        "googletagmanager.com",
-        "google-analytics.com",
-        "adnxs.com",
-        "popads.net",
-        "popcash.net",
-        "exoclick.com",
-        "juicyads.com",
-        "propellerads.com",
-        "yandex.ru/metrika",
-        "mc.yandex.ru",
-        "facebook.net/en_us/fbevents",
-    ];
-    let low = url.to_ascii_lowercase();
-    AD_HOSTS.iter().any(|h| low.contains(h))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn asset_pruner_preserves_challenges_and_blocks_bloat() {
-        assert!(!should_prune_asset("https://challenges.cloudflare.com/turnstile/v0/api.js", "Script"));
-        assert!(!should_prune_asset("https://example.com/cdn-cgi/challenge-platform/h/b/orchestrate", "Image"));
-        assert!(!should_prune_asset("https://site.example/app.js", "Script"));
-        assert!(should_prune_asset("https://site.example/banner.png", "Image"));
-        assert!(should_prune_asset("https://site.example/font.woff2", "Font"));
-        assert!(should_prune_asset("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "Script"));
-    }
-
-    #[test]
-    fn adblock_engine_blocks_ads_and_preserves_turnstile() {
-        let pruner = AdblockPruner::default_pruner();
-        assert!(pruner.should_block("https://cdn.popads.net/pop.js", "https://game.example/", "Script"));
-        assert!(!pruner.should_block("https://challenges.cloudflare.com/turnstile/v0/api.js", "https://game.example/", "Script"));
-        assert!(!pruner.should_block("https://game.example/api/mirrors", "https://game.example/", "Fetch"));
-    }
-
-    #[test]
-    fn ajax_url_extractor_filters_static_assets() {
-        let body = r#"{"mirror":"https://vikingfile.com/f/abc","icon":"https://site.test/a.webp","ns":"http://www.w3.org/2000/svg"}"#;
-        let urls = extract_http_urls_fast(body);
-        assert_eq!(urls, vec!["https://vikingfile.com/f/abc".to_owned()]);
     }
 }

@@ -87,10 +87,15 @@ export interface Download {
   packagePartNumber?: number | null;
   packagePartCount?: number | null;
   selectedItemIds?: string[] | null;
+  /** Whether the server supports HTTP Range resume (false = Accept-Ranges: none). */
+  acceptRanges?: boolean | null;
 }
+
+export type SpeedBandKind = "active" | "paused" | "captcha";
 
 export interface DownloadWithHistory extends Download {
   speedHistory: number[];
+  speedBands?: SpeedBandKind[];
   selected: boolean;
 }
 
@@ -183,6 +188,10 @@ export interface ArchiveDownloadOptions {
   releaseName?: string;
   /** A second copy of a link that is already in Downloads. */
   addAnyway?: boolean;
+  /** Optional HTTP request headers extracted by pure-Rust Paste-as-cURL. */
+  requestHeaders?: Record<string, string>;
+  /** Optional proxy URL extracted by pure-Rust Paste-as-cURL. */
+  proxyUrl?: string;
 }
 
 export interface AppSettings {
@@ -211,6 +220,8 @@ export interface AppSettings {
   deleteArchivesAfterExtract?: boolean;
   /** Which breaker decides when a host is cooling down (engine/host_control.py). */
   hostControl?: "python" | "shadow" | "rust";
+  /** Which orchestrator owns live download scheduling. */
+  orchestratorMode?: "legacy" | "shadow" | "rust_direct" | "rust_authoritative";
   mediaMode?: "video_audio" | "audio_only" | "video_only";
   mediaMaxResolution?: "best" | "2160" | "1440" | "1080" | "720" | "480" | "360";
   mediaContainer?: "auto" | "mp4" | "mkv" | "webm";

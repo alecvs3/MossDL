@@ -71,15 +71,31 @@ def _rust_test_command() -> list[str]:
             "--manifest-path", "src-tauri/Cargo.toml",
             "--workspace",
             "--features", "transfer-core/test-helpers",
-            "--lib", "--bins",
+            "--tests",
+            "--test-threads", "4",  # nextest does not read RUST_TEST_THREADS
         ]
     return [
         "cargo", "test",
         "--manifest-path", "src-tauri/Cargo.toml",
         "--workspace",
         "--features", "transfer-core/test-helpers",
-        "--lib", "--bins",
+        "--tests",
     ]
+
+
+# Folders and files the native app (rust_migration/mossdl-ui) is built from.
+NATIVE_UI_SOURCES = (
+    "rust_migration/mossdl-ui/",
+    "src-tauri/crates/ui-model/",
+    "src-tauri/crates/engine-host/",
+    "src-tauri/crates/platform-shell/",
+    "src-tauri/crates/file-types/",
+    "src-tauri/crates/control-plane/",
+    "src/figma/assets/",
+    "src/i18n/locales/",
+    "engine/settings_schema.json",
+    "engine/file_types.json",
+)
 
 
 def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
@@ -144,16 +160,36 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
             "--manifest-path", "src-tauri/Cargo.toml",
             "--workspace",
             "--features", "transfer-core/test-helpers",
-            "--lib", "--bins",
+            "--tests",
         ],
-        timeout=180,
+        timeout=300,
     )
     rust_tests = CheckSpec(
         "rust-tests",
         _rust_test_command(),
-        timeout=240,
+        timeout=600,
         extra_env={"RUST_TEST_THREADS": "4"},
     )
+    # Runs in its own folder: Cargo reads the 8 MB stack GPUI needs from the .cargo folder there.
+    native_ui_dir = ROOT / "rust_migration" / "mossdl-ui"
+    native_ui = [
+        CheckSpec(
+            "native-ui-tests",
+            ["cargo", "test", "--features", "driver", "--lib", "--test", "ui"],
+            timeout=900,
+            extra_env={"RUST_TEST_THREADS": "4"},
+            cwd=native_ui_dir,
+        ),
+        CheckSpec(
+            "python-rust-parity",
+            [
+                python, "-m", "unittest",
+                "rust_migration.parity.test_wave1_differential",
+                "rust_migration.parity.test_wave2_differential",
+            ],
+            timeout=60,
+        ),
+    ] if (native_ui_dir / "Cargo.toml").is_file() else []
     py_tests = CheckSpec(
         "python-tests",
         [
@@ -190,6 +226,8 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
             touched_py = any(p.startswith(("engine/", "tests/", "benchmark/explore_corpus/")) and p.endswith(".py") for p in changed)
             touched_fe = any(p.startswith(("src/", "i18n/")) or (p.startswith("tests/") and p.endswith((".ts", ".mjs"))) for p in changed)
             touched_rust = any(p.startswith("src-tauri/") for p in changed)
+            touched_native_ui = any(p.startswith(NATIVE_UI_SOURCES) for p in changed)
+            touched_parity = any(p.startswith(("engine/", "rust_migration/parity/")) for p in changed)
             touched_ext = any(p.startswith("browser_extension/") for p in changed)
             touched_shared = any(p in {"package.json", "tsconfig.json"} or p.startswith("scripts/") for p in changed)
             touched_vcr = any(
@@ -233,6 +271,10 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
                     selected.append(ext_tests)
             if touched_rust:
                 selected.append(rust_tests)
+            if touched_native_ui:
+                selected.extend(native_ui)
+            elif touched_parity:
+                selected.extend(spec for spec in native_ui if spec.name == "python-rust-parity")
             if len(selected) > 1:
                 return selected
 
@@ -257,6 +299,7 @@ def _build_checks(args: argparse.Namespace) -> list[CheckSpec]:
         fe_tests,
         fe_build,
         rust_tests,
+        *native_ui,
     ]
     if has_ext_deps:
         checks.append(ext_tests)

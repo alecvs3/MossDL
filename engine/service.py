@@ -27,11 +27,12 @@ from urllib.parse import urlsplit
 from .db import EngineInstanceLock, EngineInstanceLockedError, RevisionConflict, TaskStore
 from .transfer_phase import ItemProgress, TransferPhases
 from .archive_backend import ArchiveBackend, ArchiveNoSpace, ArchiveStalled, completion_sentinel_path
-from .errors import (DownloadCanceled, DownloadPaused, NeedsCaptcha, NeedsUser,
+from .errors import (DownloadCanceled, DownloadPaused, LeaseOwnershipError, NeedsCaptcha, NeedsUser, is_rust_lease,
                      ProviderMappedError, ProviderUnavailable, classify_provider_failure, is_account_quota)
 from .captcha import CaptchaChallenge, CaptchaManager, CaptchaStatus, CaptchaType, solution_token
 from .failure_reasons import failure_reason
-from .file_ownership import STAGING_DIR, claim_targets, file_digest, files_to_delete, free_path, path_key
+from . import recycle_bin, rust_handover
+from .file_ownership import PARTIAL_SUFFIXES, STAGING_DIR, claim_targets, file_digest, files_to_delete, free_path, path_key
 from .archive_joiner import ArchiveOrchestrator, BinaryPartJoiner, MultiPartDetector, produced_file_manifest
 from . import archive_policy, archive_preview, inner_archives, integrity_check, multipart_check, remote_extract
 from .shortlink_resolver import RecursiveShortlinkResolver
@@ -53,9 +54,10 @@ from . import duplicates, other_hosts
 from .paths import effective_directory, validate_directory, validate_save_directory
 from .routes import RouteManager
 from . import captcha_turn, challenge_lifecycle, route_http, task_stops
-from .wg_tunnels import TunnelSupervisor
+from .wg_tunnels import HostTunnels, TunnelSupervisor
 from .fallback import ProviderFallback
 from . import activity_history
+from . import host_link
 from . import intake_analysis
 from . import multipart_gate
 from .provider_widths import ServerSample, update_provider_widths
@@ -309,6 +311,7 @@ class EngineService:
         from .media_components import MediaComponents
         self.media_components = MediaComponents(self.data_dir / "media-tools")
         self._managed_by_rust = os.environ.get("TRANSFER_MANAGED_BY_RUST_CONTROL_PLANE") == "1"
+        self._scheduler_owner = os.environ.get("MOSSDL_SCHEDULER_OWNER", "python").strip().lower()
         self._browser_bridge_sessions: dict[str, Any] = {}
         self._instance_lock = EngineInstanceLock(self.data_dir / "engine.lock")
         try:
@@ -333,6 +336,7 @@ class EngineService:
         except Exception:
             self._instance_lock.release()
             raise
+        self._ui_settings_write = threading.RLock()
         self._ui_settings_cache: dict[str, dict[str, Any]] | None = None
         self._ui_settings_cache_sig: tuple[int, int, int, int] | None = None
         self._archive_reconcile_needed = True
@@ -359,7 +363,7 @@ class EngineService:
         self.routes = RouteManager(self.store)
         from . import vpn_providers
         from .vpn_orchestrator import VpnRotationOrchestrator
-        self.tunnels = TunnelSupervisor(
+        self.tunnels = (HostTunnels if self._managed_by_rust else TunnelSupervisor)(
             lambda ref: self.secrets.resolve_operation(ref),
             prepare_config=vpn_providers.prepare_tunnel_config,
         )
@@ -445,11 +449,7 @@ class EngineService:
         self.captcha.set_manual_required_callback(
             self._on_captcha_manual_required, lambda challenge: captcha_turn.second_try(self, challenge) is None)
         self._captcha_auto_solve_attempted: set[str] = set()
-        try:
-            self.captcha.twocaptcha.api_key = self.secrets.resolve("keychain://captcha-2captcha") or ""
-        except Exception:
-            # Keychain backends may be unavailable in headless/test installs.
-            pass
+        self.captcha.restore_config(lambda: self.secrets)
         self.archive_orchestrator = ArchiveOrchestrator(self.archive_backend)
         stored_flare = str(self.store.get_setting("flaresolverr_endpoint", "http://127.0.0.1:8191"))
         self.flaresolverr = FlareSolverrClient(endpoint=stored_flare)
@@ -537,7 +537,7 @@ class EngineService:
         self._pump_task: asyncio.Task | None = None
         self._engine_paused = bool(self.store.get_setting("engine_paused", False))
         self._clipboard_watcher = ClipboardWatcher(self._ingest_clipboard)
-        if bool(self.store.get_setting("clipboard_watcher_enabled", False)):
+        if not self._managed_by_rust and bool(self.store.get_setting("clipboard_watcher_enabled", False)):
             self._clipboard_watcher.start()
         self._cnl_server_instance: Any = None
         if not self._managed_by_rust and bool(initial_ui_settings["general"].get("clickNLoad", False)):
@@ -570,10 +570,19 @@ class EngineService:
                         context={"cleared_count": cleared_count},
                     )
             for task in self.store.list():
-                # Rust reconciles interrupted native tasks before this lazy engine starts.
-                if self._managed_by_rust and task.backend == "rust-direct" and task.state == "downloading":
-                    telemetry_bus.record(level="INFO", subsystem="engine:boot",
-                                         message="Preserving active Rust download", context={"task_id": task.id})
+                # Rust reconciles interrupted native tasks before this lazy engine starts,
+                # and any task carrying a live rust:* lease belongs strictly to Rust.
+                if is_rust_lease(task.lease_id) or (
+                    self._managed_by_rust
+                    and task.backend == "rust-direct"
+                    and task.state in {"downloading", "resolving", "queued", "retrying"}
+                ) or (task.state == "queued" and rust_handover.rust_schedules(self)):
+                    telemetry_bus.record(
+                        level="INFO",
+                        subsystem="engine:boot",
+                        message="[BOOT_PRESERVED_RUST_TASK] Preserving Rust-owned task on Python boot",
+                        context={"task_id": task.id, "state": task.state, "lease_id": task.lease_id, "backend": task.backend},
+                    )
                 elif task.state in {"queued", "pending_probe", "resolving", "preflight", "downloading", "verifying",
                                   "postprocessing", "retrying"}:
                     # Nothing starts on its own after a relaunch: unfinished downloads
@@ -615,6 +624,8 @@ class EngineService:
         # Self-heal multipart package keys and link leaders
         all_init_tasks = self.store.list()
         for task in all_init_tasks:
+            if is_rust_lease(task.lease_id):
+                continue
             is_mp, canonical_key, pnum = self._task_multipart_info(task)
             if is_mp:
                 changed = False
@@ -946,36 +957,40 @@ class EngineService:
         return defaults
 
     def _save_ui_settings(self, changes: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[str], int]:
-        settings = self._ui_settings()
-        changed: list[str] = []
-        for section, values in changes.items():
-            if section not in settings or not isinstance(values, dict):
-                raise ValueError(f"unknown UI settings section: {section}")
-            for key, value in values.items():
-                if key not in settings[section]:
-                    raise ValueError(f"unknown UI setting: {section}.{key}")
-                _validate_ui_setting(section, key, value)
-                if key == "hostControl" and value not in _HOST_CONTROL_MODES:
-                    raise ValueError(f"{section}.{key} must be one of {', '.join(_HOST_CONTROL_MODES)}")
-                settings[section][key] = value
-                changed.append(f"{section}.{key}")
-        self._validate_proxy_settings(settings)
-        self._canonicalize_route_settings(settings, changes)
-        self.store.set_setting("ui_settings", settings)
-        if "general" in changes and "savePath" in changes["general"]:
-            self.store.set_setting("download_directory", changes["general"]["savePath"])
-        if "routes" in changes and ("activeLocation" in changes["routes"] or "routeType" in changes["routes"]):
-            prev_route = str(self.store.get_setting("active_route_profile", "direct") or "direct")
-            next_route = settings["routes"]["activeLocation"]
-            if prev_route != next_route or "routeType" in changes["routes"]:
-                self.store.set_setting("active_route_profile", next_route)
-                self._sync_active_route()
-        if changes.get("routes", {}).get("allowDirectFallback") and route_http.blocked_route():
-            self._sync_active_route()  # requests blocked while the VPN was off may go now
-        revision = int(self.store.get_setting("ui_settings_revision", 0) or 0) + 1
-        self.store.set_setting("ui_settings_revision", revision)
-        self._invalidate_ui_settings_cache()
-        self._apply_runtime_settings(settings, changed)
+        # Two changes at once must both stay: each one writes all settings back.
+        with self._ui_settings_write:
+            settings = self._ui_settings()
+            changed: list[str] = []
+            route_changed = False
+            for section, values in changes.items():
+                if section not in settings or not isinstance(values, dict):
+                    raise ValueError(f"unknown UI settings section: {section}")
+                for key, value in values.items():
+                    if key not in settings[section]:
+                        raise ValueError(f"unknown UI setting: {section}.{key}")
+                    _validate_ui_setting(section, key, value)
+                    if key == "hostControl" and value not in _HOST_CONTROL_MODES:
+                        raise ValueError(f"{section}.{key} must be one of {', '.join(_HOST_CONTROL_MODES)}")
+                    settings[section][key] = value
+                    changed.append(f"{section}.{key}")
+            self._validate_proxy_settings(settings)
+            self._canonicalize_route_settings(settings, changes)
+            self.store.set_setting("ui_settings", settings)
+            if "general" in changes and "savePath" in changes["general"]:
+                self.store.set_setting("download_directory", changes["general"]["savePath"])
+            if "routes" in changes and ("activeLocation" in changes["routes"] or "routeType" in changes["routes"]):
+                prev_route = str(self.store.get_setting("active_route_profile", "direct") or "direct")
+                next_route = settings["routes"]["activeLocation"]
+                if prev_route != next_route or "routeType" in changes["routes"]:
+                    self.store.set_setting("active_route_profile", next_route)
+                    route_changed = True
+            revision = int(self.store.get_setting("ui_settings_revision", 0) or 0) + 1
+            self.store.set_setting("ui_settings_revision", revision)
+            self._invalidate_ui_settings_cache()
+        # Requests blocked while the VPN was off may go once the normal connection is allowed.
+        if route_changed or (changes.get("routes", {}).get("allowDirectFallback") and route_http.blocked_route()):
+            self._sync_active_route()
+        self._apply_runtime_settings(self._ui_settings(), changed)  # with what another change saved meanwhile
         self._wake_pump()
         telemetry_bus.record(
             level="INFO",
@@ -1367,6 +1382,18 @@ class EngineService:
         elif self.store.get_setting("active_route_profile") == "settings-proxy":
             self.store.set_setting("active_route_profile", "direct")
         self._sync_active_route()
+
+    def _own_express_region(self) -> str | None:
+        """The ExpressVPN location MossDL connected; the app remembers it when it runs this engine."""
+        if self._managed_by_rust:
+            return self.tunnels.vpn_started()
+        return getattr(self, "_express_region", None)
+
+    def _remember_express_region(self, region: str | None) -> None:
+        if self._managed_by_rust:
+            self.tunnels.vpn_started(region)
+        else:
+            self._express_region = region
 
     def _vpn_required(self) -> bool:
         """The user turned off going without the VPN (vpn_guard)."""
@@ -2257,10 +2284,13 @@ class EngineService:
             pending[2][os.path.abspath(str(path))] = True
 
     def _delete_task_files(self, task: DownloadTask, *, include_final: bool = True,
-                           records: dict[str, bool] | None = None) -> None:
-        """Remove a task's partial files and, when include_final, the finished files it created."""
+                           records: dict[str, bool] | None = None, recycle: bool = False) -> list[Path]:
+        """Remove a task's partial files and, when include_final, the finished files it created.
+
+        With ``recycle`` the finished files go to the Recycle Bin. Returns those that could not be moved there.
+        """
         if not task.destination:
-            return
+            return []
         if records is None:
             records = self.store.task_files(task.id)
         dest = Path(task.destination).expanduser().resolve()
@@ -2269,7 +2299,20 @@ class EngineService:
             fp = Path(task.folder_path).expanduser().resolve()
             if fp.is_dir():
                 candidate_dirs.append(fp)
-        for target in files_to_delete(task, records, include_final=include_final):
+        targets = files_to_delete(task, records, include_final=include_final)
+        left: list[Path] = []
+        if recycle:
+            finished = {path for path in targets if not path.name.endswith(PARTIAL_SUFFIXES)}
+            targets -= finished
+            left = recycle_bin.recycle(finished)
+            if left:
+                telemetry_bus.record(
+                    level="WARN",
+                    subsystem="engine:delete_task",
+                    message=f"[RECYCLE_FAILED] {len(left)} file(s) could not be moved to the Recycle Bin and were kept",
+                    context={"task_id": task.id, "files": len(left)},
+                )
+        for target in targets:
             self._safe_unlink(target)
 
         # Clean per-task DASH staging directory (<dest>/.mossdl-staging/<id[:12]>)
@@ -2300,7 +2343,7 @@ class EngineService:
                         d.rmdir()
                 except Exception:
                     pass
-
+        return left
 
     def _progress(self, task: DownloadTask, count: int, item_index: int | None = None, item_bytes: int | None = None) -> None:
         if task.size and count > task.size:
@@ -2420,11 +2463,13 @@ class EngineService:
                     task_stops.stop_solving(self, task.id, reason)
                     previous = task.state
                     task.state, task.paused_reason = "paused", reason
+                    rust_handover.ended(self, task)
                     self.store.save_with_event(task, "TaskPaused", task.to_dict(), from_state=previous)
                     affected.append(task.id)
                 elif task.state == "queued":
                     task.paused_reason = "Waiting for global resume"
                     task.state = "paused"
+                    rust_handover.ended(self, task)
                     self.store.save_with_event(task, "TaskPaused", task.to_dict(), from_state="queued")
                     affected.append(task.id)
                 else:
@@ -2450,6 +2495,7 @@ class EngineService:
                     task_stops.stop_solving(self, task.id, "all downloads stopped")
                     previous = task.state
                     task.state, task.error, task.paused_reason = "canceled", "Canceled by global stop", None
+                    rust_handover.ended(self, task)
                     self.store.save_with_event(task, "TaskCanceled", task.to_dict(), from_state=previous)
                     affected.append(task.id)
                 else:
@@ -2484,6 +2530,7 @@ class EngineService:
             self.store.save(task)
         else:
             self.store.save_if_revision(task, int(expected_revision))
+        rust_handover.ended(self, task)
         self.store.record_transition(task.id, task.revision, previous, state, "TaskStateChanged")
         return task.to_dict()
 
@@ -2512,6 +2559,7 @@ class EngineService:
                            {"event": event_type})
             return
         task.state, task.error = state, error
+        rust_handover.ended(self, task)
         if state == "downloading":
             task.backend = task.backend or "rust"
             task.attempt_count = max(task.attempt_count, task.retry_count + 1)
@@ -3360,6 +3408,7 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
           service: EngineService | None = None, token: str | None = None) -> None:
     """Serve authenticated JSON-RPC over stdio using the same headless gate as HTTP."""
     owned_service = service is None
+    link = host_link.open_stdio() if owned_service and input_stream is None and output_stream is None and host_link.managed() else None
     service = service or EngineService(data_dir)
     bridge_server = None
     if owned_service:
@@ -3401,7 +3450,7 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
                     tier="engine",
                 )
                 bridge_server = None
-    if input_stream is None and hasattr(sys.stdin, "reconfigure"):
+    if link is None and input_stream is None and hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if output_stream is None and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -3416,7 +3465,7 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
             return str(auth.get("token") or auth.get("bearer") or "")
         return str(request.get("token") or "")
 
-    emit_lock = threading.Lock()
+    emit_lock = link.write_lock if link else threading.Lock()
 
     def emit(response: dict[str, Any]) -> None:
         try:
@@ -3468,7 +3517,7 @@ def serve(data_dir: str, *, input_stream: Any | None = None, output_stream: Any 
     pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="engine-rpc") if concurrent_stdio else None
 
     try:
-        for line in input_stream:
+        for line in link.requests() if link else input_stream:
             if not line.strip():
                 continue
             try:

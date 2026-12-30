@@ -1,0 +1,2886 @@
+{
+  "scenario_id": "s08_fault_injection_and_stress",
+  "checkpoints": {
+    "after_fault_injection": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": false,
+        "clear": false,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "fault-target.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": true,
+      "context_menu_open": false,
+      "toasts": [
+        "1 item1 downloading19.1 MB 1.9 MB/s",
+        "Simulated engine lock timeout"
+      ]
+    },
+    "stress_250_filtered": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "stress-file-123.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": true,
+      "active_element_role": "input",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": true,
+      "context_menu_open": false,
+      "toasts": [
+        "250 items1 downloading166 queued83 completed287 MB 1.9 MB/s",
+        "Simulated engine lock timeout"
+      ]
+    },
+    "fuzz_complete": {
+      "active_page": "downloads",
+      "theme": "midnight",
+      "open_modals": [],
+      "toolbar_buttons": {
+        "resume": false,
+        "pause": true,
+        "stop": true,
+        "retry": false,
+        "dedupe": true,
+        "clear": true,
+        "folder": true,
+        "delete": false,
+        "copy": false,
+        "add-url": true
+      },
+      "sidebar_badges": {},
+      "visible_rows": [
+        {
+          "name": "fault-target.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-001.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-002.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-004.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-005.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-007.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-008.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-010.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-011.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-013.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-014.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-016.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-017.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-019.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-020.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-022.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-023.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-025.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-026.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-028.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-029.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-031.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-032.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-034.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-035.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-037.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-038.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-040.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-041.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-043.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-044.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-046.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-047.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-049.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-050.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-052.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-053.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-055.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-056.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-058.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-059.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-061.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-062.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-064.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-065.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-067.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-068.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-070.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-071.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-073.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-074.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-076.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-077.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-079.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-080.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-082.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-083.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-085.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-086.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-088.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-089.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-091.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-092.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-094.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-095.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-097.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-098.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-100.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-101.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-103.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-104.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-106.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-107.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-109.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-110.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-112.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-113.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-115.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-116.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-118.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-119.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-121.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-122.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-124.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-125.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-127.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-128.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-130.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-131.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-133.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-134.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-136.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-137.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-139.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-140.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-142.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-143.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-145.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-146.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-148.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-149.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-151.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-152.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-154.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-155.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-157.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-158.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-160.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-161.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-163.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-164.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-166.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-167.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-169.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-170.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-172.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-173.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-175.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-176.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-178.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-179.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-181.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-182.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-184.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-185.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-187.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-188.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-190.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-191.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-193.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-194.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-196.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-197.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-199.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-200.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-202.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-203.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-205.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-206.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-208.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-209.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-211.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-212.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-214.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-215.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-217.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-218.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-220.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-221.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-223.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-224.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-226.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-227.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-229.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-230.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-232.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-233.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-235.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-236.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-238.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-239.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-241.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-242.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-244.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-245.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-247.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-248.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-000.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-003.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-006.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-009.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-012.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-015.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-018.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-021.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-024.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-027.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-030.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-033.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-036.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-039.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-042.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-045.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-048.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-051.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-054.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-057.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-060.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-063.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-066.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-069.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-072.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-075.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-078.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-081.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-084.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-087.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-090.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-093.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-096.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-099.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-102.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-105.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-108.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-111.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-114.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-117.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-120.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-123.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-126.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-129.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-132.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-135.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-138.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-141.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-144.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-147.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-150.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-153.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-156.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-159.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-162.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-165.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-168.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-171.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-174.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-177.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-180.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-183.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-186.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-189.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-192.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-195.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-198.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-201.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-204.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-207.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-210.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-213.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-216.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-219.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-222.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-225.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-228.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-231.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-234.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-237.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-240.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-243.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        },
+        {
+          "name": "stress-file-246.bin",
+          "status": "",
+          "selected": false,
+          "is_package": false,
+          "expanded": false,
+          "progress_text": ""
+        }
+      ],
+      "selected_row_count": 0,
+      "history_row_count": 0,
+      "search_focused": false,
+      "active_element_role": "button",
+      "zoom_percent": 100,
+      "wizard_visible": false,
+      "tour_visible": false,
+      "details_sheet_open": true,
+      "context_menu_open": false,
+      "toasts": [
+        "250 items1 downloading164 queued83 completed281 MB 1.9 MB/s"
+      ]
+    }
+  },
+  "rpc_contract": [
+    {
+      "cmd": "set_window_material",
+      "method": "set_window_material",
+      "ok": true
+    },
+    {
+      "cmd": "set_window_theme_dark",
+      "method": "set_window_theme_dark",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "tray_set_labels",
+      "method": "tray_set_labels",
+      "ok": true
+    },
+    {
+      "cmd": "tray_available",
+      "method": "tray_available",
+      "ok": true
+    },
+    {
+      "cmd": "window_action",
+      "method": "window_action",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "get_download_directory",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "favicons_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "pause_task",
+      "ok": false
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "update_check",
+      "method": "update_check",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "cnl_get_status",
+      "ok": true
+    },
+    {
+      "cmd": "browser_status",
+      "method": "browser_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "browser_sessions_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "clearcote_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "camoufox_status",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_settings_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "camoufox_install_progress",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_settings_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "routes_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "vpn_get_default",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "route_health",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "captcha_history",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_settings_get",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "log_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ui_snapshot",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "list_events",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "capture_review_list",
+      "ok": true
+    },
+    {
+      "cmd": "engine_request",
+      "method": "ack_event",
+      "ok": true
+    }
+  ]
+}

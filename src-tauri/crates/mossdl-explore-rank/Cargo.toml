@@ -1,0 +1,18 @@
+[package]
+name = "mossdl-explore-rank"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+description = "Pure, zero-I/O Explore DOM cleaning, scoring, GBDT/ISAB ranking, and goal-directed link picking."
+
+[dependencies]
+mossdl-file-types = { path = "../file-types" }
+base64.workspace = true
+ego-tree = "0.10"
+regex.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+url.workspace = true

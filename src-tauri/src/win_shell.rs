@@ -4,8 +4,7 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::Mutex;
+use std::sync::mpsc;
 
 /// Process holding an open handle on a queried path (reported by Restart Manager).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -340,56 +339,7 @@ pub fn copy_files_to_clipboard(paths: &[PathBuf]) -> Result<(), String> {
     }
 }
 
-/// Reliably restore and surface `hwnd` using `ShowWindow`, `SetForegroundWindow`,
-/// `AttachThreadInput`, and a topmost toggle fallback.
-pub fn bring_to_front(hwnd: isize) {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::HWND;
-        use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            BringWindowToTop, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-            IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST,
-            HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
-            WS_EX_TOPMOST,
-        };
-        if hwnd == 0 {
-            return;
-        }
-        let h = hwnd as HWND;
-        unsafe {
-            if IsIconic(h) != 0 {
-                ShowWindow(h, SW_RESTORE);
-            } else {
-                ShowWindow(h, SW_SHOW);
-            }
-            if SetForegroundWindow(h) != 0 && GetForegroundWindow() == h {
-                return;
-            }
-            let front = GetForegroundWindow();
-            let theirs = GetWindowThreadProcessId(front, std::ptr::null_mut());
-            let mine = GetCurrentThreadId();
-            let attached = theirs != 0 && theirs != mine && AttachThreadInput(mine, theirs, 1) != 0;
-            BringWindowToTop(h);
-            SetForegroundWindow(h);
-            if attached {
-                AttachThreadInput(mine, theirs, 0);
-            }
-            if GetForegroundWindow() != h {
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
-                let was_topmost = (GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST) != 0;
-                SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, flags);
-                if !was_topmost {
-                    SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
-                }
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = hwnd;
-    }
-}
+pub use mossdl_platform_shell::win_dwm::bring_to_front;
 
 /// Release unused process pages back to Windows' standby list (ideal when hiding to tray).
 pub fn trim_working_set() {
@@ -689,59 +639,7 @@ pub fn resume_webview_if_suspended(window: &tauri::WebviewWindow) {
     }
 }
 
-/// Keeps the system awake (allowing display dimming) while downloads are active
-/// using a dedicated holder thread that owns `SetThreadExecutionState`.
-#[derive(Default)]
-pub struct KeepAwakeController {
-    holder: Mutex<Option<Sender<()>>>,
-}
-
-impl KeepAwakeController {
-    pub fn set_active(&self, active: bool) -> bool {
-        let Ok(mut guard) = self.holder.lock() else {
-            return false;
-        };
-        match (active, guard.is_some()) {
-            (true, false) => {
-                let (tx, rx) = mpsc::channel::<()>();
-                let spawned = std::thread::Builder::new()
-                    .name("mossdl-keep-awake".into())
-                    .spawn(move || {
-                        #[cfg(windows)]
-                        {
-                            use windows_sys::Win32::System::Power::{
-                                SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
-                            };
-                            unsafe {
-                                SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
-                            }
-                            let _ = rx.recv();
-                            unsafe {
-                                SetThreadExecutionState(ES_CONTINUOUS);
-                            }
-                        }
-                        #[cfg(not(windows))]
-                        {
-                            let _ = rx.recv();
-                        }
-                    });
-                if spawned.is_ok() {
-                    *guard = Some(tx);
-                }
-            }
-            (false, true) => {
-                *guard = None;
-            }
-            _ => {}
-        }
-        guard.is_some()
-    }
-
-    #[cfg(test)]
-    pub fn is_active(&self) -> bool {
-        self.holder.lock().map(|g| g.is_some()).unwrap_or(false)
-    }
-}
+pub use mossdl_platform_shell::keep_awake::KeepAwakeController;
 
 /// Query Windows Restart Manager (in a bounded-timeout thread with per-resource fallback)
 /// for processes holding `path` open.
@@ -980,16 +878,6 @@ fn from_wide(buf: &[u16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn keep_awake_controller_toggles_cleanly() {
-        let ctrl = KeepAwakeController::default();
-        assert!(!ctrl.is_active());
-        assert!(ctrl.set_active(true));
-        assert!(ctrl.is_active());
-        assert!(!ctrl.set_active(false));
-        assert!(!ctrl.is_active());
-    }
 
     #[cfg(windows)]
     #[test]

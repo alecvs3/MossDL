@@ -1,6 +1,6 @@
 //! Clearcote Chromium process launcher & isolated BrowserContext manager.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +31,10 @@ pub const CLEARCOTE_SAFE_ARGS: &[&str] = &[
     "--disable-gpu-shader-disk-cache",
     "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,SpareRendererForSitePerProcess,BackForwardCache",
     "--window-size=1280,720",
+    // Solves share one browser: a tab behind another must run at full speed. Playwright passes the same three.
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
 ];
 
 #[derive(Debug, Clone)]
@@ -55,11 +59,22 @@ pub struct StealthBrowser {
     user_data_dir: PathBuf,
     transport: CdpTransport,
     closed: bool,
+    /// Ends the browser with this program, however that ends.
+    #[cfg(windows)]
+    _job: Option<crate::job::Job>,
 }
 
 impl StealthBrowser {
     pub async fn launch(opts: LaunchOptions) -> Result<Self, String> {
         let user_data_dir = create_ephemeral_profile_dir()?;
+        let result = Self::launch_in(opts, user_data_dir.clone()).await;
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&user_data_dir);
+        }
+        result
+    }
+
+    async fn launch_in(opts: LaunchOptions, user_data_dir: PathBuf) -> Result<Self, String> {
 
         let mut cmd = Command::new(&opts.executable_path);
         cmd.arg("--remote-debugging-port=0")
@@ -81,6 +96,9 @@ impl StealthBrowser {
             .spawn()
             .map_err(|e| format!("Failed to spawn Clearcote ({}): {e}", opts.executable_path.display()))?;
 
+        #[cfg(windows)]
+        let job = child.raw_handle().and_then(crate::job::Job::holding);
+
         let stderr = child
             .stderr
             .take()
@@ -97,7 +115,13 @@ impl StealthBrowser {
             user_data_dir,
             transport,
             closed: false,
+            #[cfg(windows)]
+            _job: job,
         })
+    }
+
+    pub fn is_alive(&self) -> bool {
+        !self.transport.is_closed()
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -135,8 +159,14 @@ impl StealthBrowser {
         let _ = self.transport.send("Browser.close", json!({}), None).await;
         let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
         let _ = self.child.kill().await;
-        let _ = std::fs::remove_dir_all(&self.user_data_dir);
-        Ok(())
+        // Its helper processes let go of their files a moment later.
+        for _ in 0..10 {
+            match std::fs::remove_dir_all(&self.user_data_dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => tokio::time::sleep(Duration::from_millis(100)).await,
+                _ => return Ok(()),
+            }
+        }
+        Err(format!("profile left behind for the next sweep: {}", self.user_data_dir.display()))
     }
 }
 
@@ -200,6 +230,10 @@ impl StealthContext {
         self.transport
             .send("Page.enable", json!({}), Some(&session_id))
             .await?;
+        // Checks wait for a page that has the focus, and only one tab can really have it.
+        self.transport
+            .send("Emulation.setFocusEmulationEnabled", json!({ "enabled": true }), Some(&session_id))
+            .await?;
 
         Ok(StealthPage::new(target_id, session_id, self.transport.clone()))
     }
@@ -214,6 +248,55 @@ impl StealthContext {
             .await?;
         Ok(())
     }
+
+    /// Context-scoped cookies via `Storage.getCookies(browserContextId)`.
+    pub async fn cookies(&self) -> Result<Vec<Value>, String> {
+        let res = self
+            .transport
+            .send(
+                "Storage.getCookies",
+                json!({ "browserContextId": self.context_id }),
+                None,
+            )
+            .await?;
+        Ok(res
+            .get("cookies")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Context-scoped cookie injection via `Storage.setCookies(browserContextId)`.
+    pub async fn set_cookies(&self, cookies: Vec<Value>) -> Result<(), String> {
+        self.transport
+            .send(
+                "Storage.setCookies",
+                json!({
+                    "browserContextId": self.context_id,
+                    "cookies": cookies,
+                }),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Configure browser download capture (`behavior: "deny"`, `eventsEnabled: true`)
+    /// scoped to this `BrowserContext`.
+    pub async fn set_download_behavior_deny(&self) -> Result<(), String> {
+        self.transport
+            .send(
+                "Browser.setDownloadBehavior",
+                json!({
+                    "behavior": "deny",
+                    "browserContextId": self.context_id,
+                    "eventsEnabled": true,
+                }),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
 }
 
 async fn read_ws_endpoint(stderr: tokio::process::ChildStderr) -> Result<String, String> {
@@ -222,11 +305,34 @@ async fn read_ws_endpoint(stderr: tokio::process::ChildStderr) -> Result<String,
         if let Some(pos) = line.find("DevTools listening on ") {
             let url = line[pos + "DevTools listening on ".len()..].trim();
             if url.starts_with("ws://") {
-                return Ok(url.to_owned());
+                let url = url.to_owned();
+                // A browser whose messages nobody reads stops once the pipe is full.
+                tokio::spawn(async move { while let Ok(Some(_)) = reader.next_line().await {} });
+                return Ok(url);
             }
         }
     }
     Err("Clearcote exited before publishing DevTools WebSocket URL".to_owned())
+}
+
+const PROFILE_PREFIX: &str = "mossdl-clearcote-";
+
+/// Remove profiles that programs left behind when they ended. On Windows a running browser holds its lock file open,
+/// so only one that is just starting has to be spared; elsewhere age alone decides.
+pub fn sweep_old_profiles() -> usize {
+    let spare = Duration::from_secs(if cfg!(windows) { 600 } else { 86_400 });
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return 0 };
+    let own = format!("{PROFILE_PREFIX}{}-", std::process::id());
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(PROFILE_PREFIX) && !n.starts_with(&own)))
+        .filter(|e| e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > spare))
+        .filter(|e| match std::fs::remove_file(e.path().join("lockfile")) {
+            Ok(()) => true,
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        })
+        .filter(|e| std::fs::remove_dir_all(e.path()).is_ok())
+        .count()
 }
 
 fn create_ephemeral_profile_dir() -> Result<PathBuf, String> {
@@ -235,7 +341,7 @@ fn create_ephemeral_profile_dir() -> Result<PathBuf, String> {
         .unwrap_or_default()
         .as_nanos();
     let dir = std::env::temp_dir().join(format!(
-        "mossdl-clearcote-{}-{}",
+        "{PROFILE_PREFIX}{}-{}",
         std::process::id(),
         nanos
     ));
@@ -245,22 +351,5 @@ fn create_ephemeral_profile_dir() -> Result<PathBuf, String> {
 }
 
 pub fn default_clearcote_path() -> Option<PathBuf> {
-    if let Ok(env_dir) = std::env::var("CLEARCOTE_DIR") {
-        let p = Path::new(&env_dir).join(if cfg!(windows) { "chrome.exe" } else { "chrome" });
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    #[cfg(windows)]
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let p = Path::new(&local)
-            .join("TransferManager")
-            .join("solvers")
-            .join("clearcote")
-            .join("chrome.exe");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    crate::manager::find_clearcote_executable()
 }

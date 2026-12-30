@@ -346,4 +346,29 @@ mod tests {
     fn an_unusable_proxy_is_an_error_not_a_direct_client() {
         assert!(build_client(Some("http://")).is_err());
     }
+
+    /// archive.org sends the name back as it is, brackets included; tower-http 0.6.8 then returned the 302 itself.
+    #[tokio::test]
+    async fn a_redirect_with_brackets_in_the_name_is_followed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let answer = if buf[..n].starts_with(b"GET /download/") {
+                    format!("HTTP/1.1 302 Found\r\nLocation: http://{addr}/items/Film [x264]-[YTS.LT].mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfile".to_string()
+                };
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        let client = build_client(None).unwrap();
+        let answer = client.get(format!("http://{addr}/download/Film-[YTS.LT].mp4")).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.text().await.unwrap(), "file");
+        server.abort();
+    }
 }

@@ -105,9 +105,22 @@ def _save_result(name: str, **update: Any) -> None:
     path.write_text(json.dumps({**(_json(path) if path.is_file() else {}), **update}, indent=1), encoding="utf-8")
 
 
+_ENGINE_PATHS: tuple[str, ...] = (
+    "engine",
+    "plugins",
+    "src-tauri/crates/mossdl-explore-rank",
+    "src-tauri/crates/mossdl-explore",
+    "src-tauri/crates/transfer-core",
+    "src-tauri/crates/stealth-cdp",
+    "src-tauri/crates/control-plane",
+    "src-tauri/crates/mossdl-plugins",
+    "src-tauri/crates/mossdl-solver",
+)
+
+
 def _engine_state() -> str:
-    """Changes when any engine or provider file does, so an old pass is not taken for a current one."""
-    listed = _git("ls-files", "-s", "engine", "plugins") + _git("diff", "HEAD", "--", "engine", "plugins")
+    """Changes when any Python or Rust engine/Explore/provider file does, so an old pass is not taken for current."""
+    listed = _git("ls-files", "-s", "--", *_ENGINE_PATHS) + _git("diff", "HEAD", "--", *_ENGINE_PATHS)
     return subprocess.run(["git", "hash-object", "--stdin"], input=listed.encode(), capture_output=True, check=True).stdout.decode().strip()[:16]
 
 

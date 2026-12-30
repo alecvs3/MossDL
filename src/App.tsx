@@ -71,13 +71,13 @@ import { isActiveStage, type HistoryItem } from "./figma/types";
 import FigmaAppSurface, { type AppSettings as FigmaAppSettings } from "./figma/FigmaApp";
 import { useLegacyOutputs } from "./lib/useLegacyOutputs";
 import { tasksToFigmaDownloads, tasksToFigmaHistory, resolveDestinationWithPackage } from "./figma/liveAdapters";
-import { useSpeedHistory } from "./hooks/useSpeedHistory";
+import { useSpeedBands, useSpeedHistory } from "./hooks/useSpeedHistory";
 import { settingDefinition, validateSetting } from "./figma/settingsSchema";
 import { useTranslation } from "react-i18next";
 import i18next from "./i18n";
 import { preloadCamoufoxStatus, preloadClearcoteStatus } from "./figma/ui/useClearcoteInstall";
 import { checkPythonEnvironment } from "./api";
-import { cacheAppearance, cachedAppearance } from "./figma/themes";
+import { cacheAppearance, cachedAppearance, THEMES } from "./figma/themes";
 import { toast } from "./figma/ui/Toasts";
 import { asOneAction, beginAdding, noteDuplicate, suggestSameFile } from "./figma/duplicateNotice";
 
@@ -228,6 +228,7 @@ export default function App() {
     };
   }, [openFreshSandboxWizard]);
   const speedHistory = useSpeedHistory(tasks);
+  const speedBands = useSpeedBands(tasks);
 
   const lastEventIdRef = useRef<number>(0);
   const lastCnlFocusRef = useRef(0);
@@ -247,6 +248,7 @@ export default function App() {
   const onboardingOpenRef = useRef(onboardingOpen);
   onboardingOpenRef.current = onboardingOpen;
   const tasksCountRef = useRef(0);
+  const settingUpdateQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Reveal the native window immediately after first React paint using the cached
   // appearance, rather than blocking visibility on Python engine boot & hydration.
@@ -590,7 +592,10 @@ export default function App() {
 
   const { i18n, t } = useTranslation();
   const legacyOutputs = useLegacyOutputs(tasks, historyRecords);
-  const figmaDownloads = useMemo(() => tasksToFigmaDownloads(tasks, speedHistory, legacyOutputs), [tasks, speedHistory, legacyOutputs, i18n.language]);
+  const figmaDownloads = useMemo(
+    () => tasksToFigmaDownloads(tasks, speedHistory, legacyOutputs, speedBands),
+    [tasks, speedHistory, legacyOutputs, speedBands, i18n.language]
+  );
   // Live finished tasks (fresh) over the recorded history (lasting), one row per download.
   // Skip recomputing on every 500ms tasks tick while the History tab is inactive.
   const figmaHistory = useMemo(() => {
@@ -729,6 +734,8 @@ export default function App() {
           nameIsLinkText: archiveOptions?.nameIsLinkText,
           releaseName: archiveOptions?.releaseName,
           addAnyway: archiveOptions?.addAnyway,
+          requestHeaders: archiveOptions?.requestHeaders,
+          proxyUrl: archiveOptions?.proxyUrl,
         }
       );
       if (task.duplicate) {
@@ -830,7 +837,7 @@ export default function App() {
   }
 
   async function updateSetting(tab: SettingsTab, key: string, value: string | boolean) {
-    try {
+    const run = settingUpdateQueueRef.current.then(async () => {
       const definition = settingDefinition(tab, key);
       const normalized = definition?.type === "number" ? Number(value) : value;
       if (definition) {
@@ -842,6 +849,15 @@ export default function App() {
       if (tab === "appearance" && key === "colorMode" && typeof normalized === "string") {
         const mode = normalized.toLowerCase();
         patch.themeName = mode === "light" ? "daylight" : mode === "system" ? "system" : "midnight";
+      }
+      // Keep themeName and its matching accent in one atomic update so they never race.
+      if (tab === "appearance" && key === "themeName" && typeof normalized === "string") {
+        const matchedTheme = THEMES.find((theme) => theme.id === normalized.toLowerCase());
+        if (matchedTheme) patch.colorAccent = matchedTheme.accent;
+      }
+      // Disabling CAPTCHA acknowledgement must disable the master switch in the same patch.
+      if (tab === "captcha" && key === "captchaAcknowledged" && normalized === false) {
+        patch.captchaMaster = false;
       }
       // An address is only entered while the proxy is switched on; saving both together
       // means the switch can never look on without the proxy being applied.
@@ -865,6 +881,10 @@ export default function App() {
         if (key === "captchaFlareEndpoint" && typeof normalized === "string") await configureFlareSolverr(normalized);
       }
       setMessage("Setting saved");
+    });
+    settingUpdateQueueRef.current = run.catch(() => undefined);
+    try {
+      await run;
     } catch (error) {
       reportError("Could not save setting", error);
       throw error;

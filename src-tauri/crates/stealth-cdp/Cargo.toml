@@ -8,11 +8,17 @@ edition.workspace = true
 [dependencies]
 adblock.workspace = true
 futures-util.workspace = true
+hex.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-tungstenite = "0.26"
 url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 [[bin]]
 name = "bench-stealth-cdp"
@@ -21,3 +27,7 @@ path = "src/bin/bench_stealth_cdp.rs"
 [[bin]]
 name = "stealth-cdp-render"
 path = "src/bin/stealth_cdp_render.rs"
+
+[[bin]]
+name = "solve-probe"
+path = "src/bin/solve_probe.rs"

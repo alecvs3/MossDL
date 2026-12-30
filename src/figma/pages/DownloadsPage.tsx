@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState, useMemo } from "react";
+import React, { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { archiveTargets } from "../archiveTargets";
 import { InnerArchivesDialog, InnerArchivesPrompt } from "../components/InnerArchivesDialog";
@@ -36,6 +36,12 @@ import { copyText } from "../ui/copyText";
 import { downloadMenu, type DownloadMenuAction } from "../components/downloadMenu";
 import { isFailedPart, isPausablePart, isRunningPart } from "../packageActions";
 import { DownloadSheet } from "../components/DownloadSheet";
+import { MultiSelectionInspector } from "../components/MultiSelectionInspector";
+import {
+  NonResumablePauseGuard,
+  findNonResumableAtRisk,
+  type PauseGuardRequest,
+} from "../components/NonResumablePauseGuard";
 import { DownloadPackageRow } from "../components/DownloadPackageRow";
 import { DownloadRow } from "../components/DownloadRow";
 import { DownloadsStatusBar } from "../components/DownloadsStatusBar";
@@ -123,7 +129,30 @@ export function DownloadsPage({
   const [packedTask, setPackedTask] = useState<DownloadWithHistory | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; d: DownloadWithHistory; packageTaskIds?: string[] } | null>(null);
   const [renameState, setRenameState] = useState<{ id: string; value: string } | null>(null);
-  const sheet = sheetId ? downloads.find((x) => x.id === sheetId) ?? null : null;
+  const [pauseGuard, setPauseGuard] = useState<PauseGuardRequest | null>(null);
+  const [multiInspectorOpen, setMultiInspectorOpen] = useState(false);
+
+  // Two-phase selection: `selectedIds` updates at 60fps during marquee drag while
+  // `committedSelectedIds` only updates on drag end / discrete selection so
+  // MultiSelectionInspector never thrashes Rust/store queries mid-drag.
+  const [committedSelectedIds, setCommittedSelectedIds] = useState<string[]>(selectedIds);
+  const isMarqueeDraggingRef = useRef(false);
+  const marqueeRafRef = useRef<number | null>(null);
+  const marqueeOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const marqueeSelectedRef = useRef<string[]>(selectedIds);
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    if (!isMarqueeDraggingRef.current) {
+      setCommittedSelectedIds(selectedIds);
+    }
+    if (selectedIds.length < 2) {
+      setMultiInspectorOpen(false);
+    }
+  }, [selectedIds]);
+
+  const sheet = sheetId && committedSelectedIds.length < 2 ? downloads.find((x) => x.id === sheetId) ?? null : null;
 
   const latestRef = useRef({
     selectedIds,
@@ -168,11 +197,16 @@ export function DownloadsPage({
   const columns = useColumnLayout(DOWNLOAD_COLUMNS_KEY, DOWNLOAD_COLUMNS);
   const [sortKey, setSortKey] = useState<"name" | "size" | "speed" | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  // Dual-order live sorting: when sorting by live `speed` and the pointer is over
+  // the list, freeze the display order so rows never jump under the cursor.
+  const [pinnedSpeedOrder, setPinnedSpeedOrder] = useState<string[] | null>(null);
+  const [listHovered, setListHovered] = useState(false);
   const toggleSort = (k: "name" | "size" | "speed") => {
+    setPinnedSpeedOrder(null);
     if (sortKey === k) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     else {
       setSortKey(k);
-      setSortDir("asc");
+      setSortDir(k === "speed" ? "desc" : "asc");
     }
   };
 
@@ -226,27 +260,52 @@ export function DownloadsPage({
   const solveBannerChallenge = () => {
     if (bannerChallenge && !solvingEngine) void onCaptchaSolve?.(bannerChallenge.id, {});
   };
+  // Guard every pause entry point against accidental loss on Accept-Ranges: none downloads.
+  const guardedPauseTasks = useCallback((targets: DownloadWithHistory[]) => {
+    const pausable = targets.filter(isPausablePart);
+    if (pausable.length === 0) return;
+    const atRisk = findNonResumableAtRisk(pausable);
+    if (atRisk.length > 0) {
+      const atRiskSet = new Set(atRisk.map((t) => t.id));
+      setPauseGuard({
+        allTasks: pausable,
+        nonResumableTasks: atRisk,
+        safeTasks: pausable.filter((t) => !atRiskSet.has(t.id)),
+      });
+      return;
+    }
+    const cur = latestRef.current;
+    if (pausable.length === 1 && cur.onTaskAction) cur.onTaskAction(pausable[0], "pause");
+    else cur.onBulkAction?.("pause", pausable.map((t) => t.id));
+  }, []);
+
   const toggleDl = useCallback((id: string) => {
     const cur = latestRef.current;
     const task = cur.viewDownloads.find((d) => d.id === id);
     if (!task) return;
+    if (task.status === "downloading") {
+      guardedPauseTasks([task]);
+      return;
+    }
     const action =
-      task.status === "downloading"
-        ? "pause"
-        : task.status === "paused"
+      task.status === "paused"
         ? "resume"
         : task.status === "error" || task.status === "cancelled"
         ? "restart"
         : "resume";
     cur.onTaskAction?.(task, action);
-  }, []);
+  }, [guardedPauseTasks]);
   const promptDelete = useCallback((ids: string[]) => latestRef.current.onRequestDelete?.(ids), []);
 
   const removeDl = useCallback((id: string) => {
     latestRef.current.onRequestDelete?.([id]);
   }, []);
   const selectedTasks = () => selectedIds.flatMap((id) => taskById(id) ?? []);
-  const bulkPause = () => onBulkAction?.("pause", selectedTasks().filter(isPausablePart).map((t) => t.id));
+  const committedTasks = useMemo(
+    () => committedSelectedIds.flatMap((id) => viewDownloads.find((d) => d.id === id) ?? []),
+    [committedSelectedIds, viewDownloads]
+  );
+  const bulkPause = () => guardedPauseTasks(selectedTasks());
   const selectedFailedCount = selectedTasks().filter(isFailedPart).length;
   const bulkRetryFailed = () => onBulkAction?.("restart", selectedTasks().filter(isFailedPart).map((t) => t.id));
   const bulkResume = () => onBulkAction?.("resume", selectedIds);
@@ -304,12 +363,12 @@ export function DownloadsPage({
       case "toggle":
         if (targetIds.length > 1) {
           const targets = targetIds.flatMap((tid) => taskById(tid) ?? []);
-          if (targets.some(isRunningPart)) onBulkAction?.("pause", targets.filter(isPausablePart).map((t) => t.id));
+          if (targets.some(isRunningPart)) guardedPauseTasks(targets);
           else onBulkAction?.("resume", targetIds);
         } else {
           // Same rule as the menu's label, so "Pause" never resumes.
           const task = taskById(id);
-          if (task && isRunningPart(task)) onTaskAction?.(task, "pause");
+          if (task && isRunningPart(task)) guardedPauseTasks([task]);
           else toggleDl(id);
         }
         break;
@@ -342,7 +401,7 @@ export function DownloadsPage({
                   extractSelected: async (paths: string[]) => {
                     const targetDir = await onPickDirectory?.();
                     if (!targetDir) return null;
-                    return extractRemoteZipSelected(single.url!, targetDir, paths);
+                    return extractRemoteZipSelected(single.url!, targetDir, paths, single.id);
                   },
                 }
               : {}),
@@ -394,18 +453,59 @@ export function DownloadsPage({
     return viewDownloads.filter((d) => d.name.toLowerCase().includes(q));
   }, [viewDownloads, search]);
 
-  const sortItems = useCallback((items: DownloadWithHistory[]) => {
+  const sortItemsLive = useCallback((items: DownloadWithHistory[]) => {
     if (!sortKey) return items;
     return [...items].sort((a, b) => {
       const av = sortKey === "name" ? a.name : sortKey === "size" ? a.size : a.speed;
       const bv = sortKey === "name" ? b.name : sortKey === "size" ? b.size : b.speed;
-      if (typeof av === "string" && typeof bv === "string")
-        return sortDir === "asc" ? nameCollator.compare(av, bv) : nameCollator.compare(bv, av);
-      return sortDir === "asc" ? (av as number) - (bv as number) : (bv as number) - (av as number);
+      const cmp =
+        typeof av === "string" && typeof bv === "string"
+          ? sortDir === "asc" ? nameCollator.compare(av, bv) : nameCollator.compare(bv, av)
+          : sortDir === "asc" ? (av as number) - (bv as number) : (bv as number) - (av as number);
+      if (cmp !== 0) return cmp;
+      // Deterministic secondary tie-breaker so 0 B/s rows never jitter.
+      return nameCollator.compare(a.name, b.name) || a.id.localeCompare(b.id);
     });
   }, [sortKey, sortDir]);
 
-  const visibleOrder = useMemo(() => sortItems(filtered), [filtered, sortKey, sortDir]);
+  const liveVisibleOrder = useMemo(() => sortItemsLive(filtered), [filtered, sortItemsLive]);
+  const liveOrderIds = useMemo(() => liveVisibleOrder.map((d) => d.id), [liveVisibleOrder]);
+
+  // Pin display order while hovering during a live speed sort; clear pin on mouse leave.
+  useEffect(() => {
+    if (sortKey !== "speed" || !listHovered) {
+      if (pinnedSpeedOrder !== null) setPinnedSpeedOrder(null);
+      return;
+    }
+    if (pinnedSpeedOrder === null && liveOrderIds.length > 0) {
+      setPinnedSpeedOrder(liveOrderIds);
+    }
+  }, [sortKey, listHovered, pinnedSpeedOrder, liveOrderIds]);
+
+  const sortItems = useCallback((items: DownloadWithHistory[]) => {
+    const liveSorted = sortItemsLive(items);
+    if (sortKey !== "speed" || !pinnedSpeedOrder) return liveSorted;
+    const rank = new Map(pinnedSpeedOrder.map((id, idx) => [id, idx]));
+    return [...liveSorted].sort((a, b) => {
+      const ra = rank.get(a.id);
+      const rb = rank.get(b.id);
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return 0;
+    });
+  }, [sortItemsLive, sortKey, pinnedSpeedOrder]);
+
+  const sortOrderDrifted = useMemo(() => {
+    if (sortKey !== "speed" || !pinnedSpeedOrder) return false;
+    const pinnedSet = new Set(pinnedSpeedOrder);
+    const pinnedPresent = pinnedSpeedOrder.filter((id) => liveOrderIds.includes(id));
+    const livePresent = liveOrderIds.filter((id) => pinnedSet.has(id));
+    if (pinnedPresent.length !== livePresent.length) return false;
+    return pinnedPresent.some((id, idx) => id !== livePresent[idx]);
+  }, [sortKey, pinnedSpeedOrder, liveOrderIds]);
+
+  const visibleOrder = useMemo(() => sortItems(filtered), [filtered, sortItems]);
 
   // Partition all filtered downloads into unified multi-part packages and standalone downloads
   const { multiPackagesMap, standaloneMap } = useMemo(() => {
@@ -521,16 +621,88 @@ export function DownloadsPage({
 
   const handleRowTaskAction = useCallback(
     (task: DownloadWithHistory, action: "pause" | "resume" | "stop" | "restart") => {
+      if (action === "pause") {
+        guardedPauseTasks([task]);
+        return;
+      }
       latestRef.current.onTaskAction?.(task, action);
     },
-    []
+    [guardedPauseTasks]
   );
   const handleRowBulkAction = useCallback(
     (action: "pause" | "resume" | "stop" | "restart", ids: string[]) => {
+      if (action === "pause") {
+        const targets = ids.flatMap((id) => latestRef.current.viewDownloads.find((d) => d.id === id) ?? []);
+        guardedPauseTasks(targets);
+        return;
+      }
       latestRef.current.onBulkAction?.(action, ids);
     },
-    []
+    [guardedPauseTasks]
   );
+
+  // Two-phase marquee drag selection: updates `selectedIds` via rAF at 60fps
+  // and commits `committedSelectedIds` only on pointerup.
+  const handleMarqueePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, input, a, [role='columnheader'], .dl-select-bar")) return;
+    const wrap = tableWrapRef.current;
+    if (!wrap) return;
+    marqueeOriginRef.current = { x: e.clientX, y: e.clientY };
+
+    const onMove = (ev: PointerEvent) => {
+      const origin = marqueeOriginRef.current;
+      if (!origin) return;
+      const dx = ev.clientX - origin.x;
+      const dy = ev.clientY - origin.y;
+      if (!isMarqueeDraggingRef.current && Math.hypot(dx, dy) < 8) return;
+      isMarqueeDraggingRef.current = true;
+
+      if (marqueeRafRef.current !== null) cancelAnimationFrame(marqueeRafRef.current);
+      marqueeRafRef.current = requestAnimationFrame(() => {
+        const rect = wrap.getBoundingClientRect();
+        const left = Math.min(origin.x, ev.clientX);
+        const right = Math.max(origin.x, ev.clientX);
+        const top = Math.min(origin.y, ev.clientY);
+        const bottom = Math.max(origin.y, ev.clientY);
+        setMarqueeRect({
+          left: left - rect.left,
+          top: top - rect.top,
+          width: right - left,
+          height: bottom - top,
+        });
+        const hitIds: string[] = [];
+        wrap.querySelectorAll<HTMLElement>("[data-task-id]").forEach((el) => {
+          const r = el.getBoundingClientRect();
+          if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+            const id = el.dataset.taskId;
+            if (id) hitIds.push(id);
+          }
+        });
+        marqueeSelectedRef.current = hitIds;
+        latestRef.current.onSelectionChange?.(hitIds);
+      });
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (marqueeRafRef.current !== null) {
+        cancelAnimationFrame(marqueeRafRef.current);
+        marqueeRafRef.current = null;
+      }
+      marqueeOriginRef.current = null;
+      if (isMarqueeDraggingRef.current) {
+        isMarqueeDraggingRef.current = false;
+        setMarqueeRect(null);
+        setCommittedSelectedIds(marqueeSelectedRef.current);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, []);
   const handleSelectAllPackage = useCallback((tasks: DownloadWithHistory[], select: boolean) => {
     const cur = latestRef.current;
     const pkgIds = tasks.map((t) => t.id);
@@ -553,6 +725,23 @@ export function DownloadsPage({
       {previewing && <ArchivePreviewDialog request={previewing} close={() => setPreviewing(null)} />}
       {packedTask && <InnerArchivesDialog task={packedTask} close={() => setPackedTask(null)} />}
       {passwordRequest && <ArchivePasswordDialog request={passwordRequest} close={() => setPasswordRequest(null)} />}
+      <NonResumablePauseGuard
+        request={pauseGuard}
+        onCancel={() => setPauseGuard(null)}
+        onPauseSafeOnly={(safeIds) => {
+          setPauseGuard(null);
+          if (safeIds.length > 0) onBulkAction?.("pause", safeIds);
+        }}
+        onPauseAllAnyway={(allIds) => {
+          setPauseGuard(null);
+          if (allIds.length === 1 && onTaskAction) {
+            const task = viewDownloads.find((d) => d.id === allIds[0]);
+            if (task) onTaskAction(task, "pause");
+          } else if (allIds.length > 0) {
+            onBulkAction?.("pause", allIds);
+          }
+        }}
+      />
       {archiveError && <button role="alert" className="dlg-button" onClick={() => setArchiveError(false)}>
         Could not restart extraction. Check the job status. Dismiss
       </button>}
@@ -699,7 +888,43 @@ export function DownloadsPage({
         )}
 
         {/* ── List: header pinned inside the one scroll container ── */}
-        <div className="dl-table-wrap">
+        <div
+          ref={tableWrapRef}
+          className="dl-table-wrap relative"
+          onPointerDown={handleMarqueePointerDown}
+          onMouseEnter={() => setListHovered(true)}
+          onMouseLeave={() => setListHovered(false)}
+        >
+        {marqueeRect && (
+          <div
+            className="pointer-events-none absolute z-30 rounded-sm"
+            style={{
+              left: marqueeRect.left,
+              top: marqueeRect.top,
+              width: marqueeRect.width,
+              height: marqueeRect.height,
+              background: "rgba(59,130,246,0.14)",
+              border: "1px solid rgba(96,165,250,0.65)",
+            }}
+          />
+        )}
+        {sortOrderDrifted && (
+          <button
+            type="button"
+            onClick={() => setPinnedSpeedOrder(liveOrderIds)}
+            className="absolute right-4 top-10 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-semibold shadow-md cursor-pointer"
+            style={{
+              background: "rgba(59,130,246,0.22)",
+              color: "var(--accent-light)",
+              border: "1px solid rgba(59,130,246,0.4)",
+              backdropFilter: "blur(6px)",
+            }}
+            title="Live speed order pinned while hovering — click to re-sort now"
+          >
+            <Icon d={ic.refreshCw} size={9} />
+            Order paused · Re-sort
+          </button>
+        )}
         <DownloadsFind value={search} onChange={setSearch} />
         <TableScroll
           layout={columns}
@@ -960,6 +1185,16 @@ export function DownloadsPage({
                 color: "var(--ink-60)",
                 bg: "var(--surface-08)",
               }] : []),
+              ...(selectedCount > 1 ? [{
+                label: "Inspect",
+                icon: ic.layers,
+                onClick: () => {
+                  setSheetId(null);
+                  setMultiInspectorOpen((v) => !v);
+                },
+                color: multiInspectorOpen ? "var(--accent-light)" : "var(--ink-60)",
+                bg: multiInspectorOpen ? "rgba(59,130,246,0.18)" : "var(--surface-08)",
+              }] : []),
             ].map((b) => (
               <button
                 key={b.label}
@@ -994,15 +1229,28 @@ export function DownloadsPage({
         </div>
         <DownloadsStatusBar downloads={downloads} selectedCount={selectedIds.length} />
 
-        {/* ── Detail sheet ─────────────────────────────────── */}
-        <DownloadSheet
-          d={sheet}
-          defaultSavePath={defaultSavePath}
-          onClose={() => setSheetId(null)}
-          onOpenFolder={onOpenFolder}
-          onOpenSettings={onOpenSettings}
-          onNavigate={onNavigate}
-        />
+        {/* ── Detail sheet (single item) or Aggregate Inspector (multi-selection) ── */}
+        {committedSelectedIds.length > 1 && multiInspectorOpen ? (
+          <MultiSelectionInspector
+            committedIds={committedSelectedIds}
+            tasks={committedTasks}
+            open={multiInspectorOpen}
+            onClose={() => setMultiInspectorOpen(false)}
+            onPause={bulkPause}
+            onResume={bulkResume}
+            onRetryFailed={bulkRetryFailed}
+            onRemove={bulkRemove}
+          />
+        ) : (
+          <DownloadSheet
+            d={sheet}
+            defaultSavePath={defaultSavePath}
+            onClose={() => setSheetId(null)}
+            onOpenFolder={onOpenFolder}
+            onOpenSettings={onOpenSettings}
+            onNavigate={onNavigate}
+          />
+        )}
       </div>
     </InnerArchivesPrompt.Provider>
     </ArchivePrompt.Provider>

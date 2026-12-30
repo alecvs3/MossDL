@@ -288,6 +288,22 @@ class VpnAndQuotaFailoverTests(unittest.TestCase):
         self.assertIn("latency_ms", res)
         self.assertIn("error", res)
 
+    def test_a_failed_proxy_check_says_why_in_plain_words(self) -> None:
+        import socket
+        from urllib.error import HTTPError, URLError
+        from engine.routes import proxy_problem
+        for exc, words in (
+            (URLError(ConnectionRefusedError(10061, "refused")), "Nothing answers at this address"),
+            (URLError(TimeoutError("timed out")), "No answer in time"),
+            (TimeoutError("timed out"), "No answer in time"),
+            (URLError(socket.gaierror(11001, "getaddrinfo failed")), "The proxy's address was not found"),
+            (HTTPError("http://x.test", 407, "auth", None, None), "The proxy asks for a user name and password"),
+            (HTTPError("http://x.test", 502, "bad", None, None), "The proxy answered HTTP 502"),
+            (ConnectionResetError(10054, "reset"), "The proxy closed the connection"),
+            (ValueError("odd"), "odd"),
+        ):
+            self.assertEqual(proxy_problem(exc), words)
+
 
 if __name__ == "__main__":
     unittest.main()

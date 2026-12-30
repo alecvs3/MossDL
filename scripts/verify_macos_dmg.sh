@@ -22,6 +22,7 @@ mkdir -p "$mount" "$work/profile"
 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount" -quiet
 app="$mount/MossDL.app"
 test -x "$app/Contents/MacOS/MossDL"
+codesign --verify --deep --strict --verbose=2 "$app"
 resources="$app/Contents/Resources"
 
 # Launch with an isolated home, including the Foundation home override.

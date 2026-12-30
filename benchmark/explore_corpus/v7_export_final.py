@@ -53,7 +53,7 @@ from benchmark.explore_corpus.v72_multiroute_train import (
 )
 from engine.explore_features_route import ROUTE_FEATURE_NAMES
 
-RUST_DIR = ROOT / "src-tauri" / "crates" / "transfer-core" / "src" / "transfer_core"
+RUST_DIR = ROOT / "src-tauri" / "crates" / "mossdl-explore-rank" / "src"
 ALL_84_NAMES: list[str] = list(ALL_68_NAMES) + list(ROUTE_FEATURE_NAMES)
 SEEDS = (42, 1337, 2026)
 

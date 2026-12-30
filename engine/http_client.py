@@ -235,6 +235,7 @@ _SESSION_LOCK = threading.Lock()
 _SHARED_STREAM_EXECUTOR: Optional[StreamExecutor] = None
 
 _SHARED_SESSION_KEY = ""
+_THREAD_KEY = "__tid:"  # the shared session is one per thread
 
 # Per-key jars are evicted least-recently-used so a long-lived engine cannot
 # accumulate one session per file it has ever touched. The shared jar is never
@@ -257,7 +258,7 @@ def _get_session(impersonate: str, session_key: str = _SHARED_SESSION_KEY) -> An
     # 0xc0000374 heap corruption). Scope the default shared pool per-thread so
     # sequential multi-step plugin flows on a worker still share TCP/TLS and
     # cookies, while concurrent workers never collide on the same handle.
-    effective_key = session_key or f"__tid:{threading.get_ident()}"
+    effective_key = session_key or f"{_THREAD_KEY}{threading.get_ident()}"
     pool_key = (impersonate, effective_key)
     with _SESSION_LOCK:
         session = _SESSION_POOL.get(pool_key)
@@ -289,8 +290,11 @@ def _new_stream_session(impersonate: str, base_session: Any) -> Any:
 
 
 def _evict_keyed_sessions_locked() -> None:
-    keyed = [k for k in _SESSION_POOL if k[1] != _SHARED_SESSION_KEY]
-    for key in keyed[: max(0, len(keyed) - _MAX_KEYED_SESSIONS)]:
+    """A living thread's own session stays: closing it could hit a request that is running on it."""
+    alive = {f"{_THREAD_KEY}{thread.ident}" for thread in threading.enumerate()}
+    keyed = [k for k in _SESSION_POOL if not k[1].startswith(_THREAD_KEY)]
+    ended = [k for k in _SESSION_POOL if k[1].startswith(_THREAD_KEY) and k[1] not in alive]
+    for key in ended + keyed[: max(0, len(keyed) - _MAX_KEYED_SESSIONS)]:
         session = _SESSION_POOL.pop(key, None)
         try:
             if session is not None:

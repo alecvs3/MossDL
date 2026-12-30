@@ -1,0 +1,7 @@
+[
+  { "id": "direct", "kind": "direct", "endpoint": null, "credential_ref": null, "region": null, "healthcheck_url": null, "enabled": true },
+  { "id": "wg-proton-zurich", "kind": "wireguard", "endpoint": "192.0.2.10:51820", "credential_ref": "sample", "region": "Zurich, CH", "healthcheck_url": null, "enabled": true, "tunnel": "core" },
+  { "id": "wg-proton-oslo", "kind": "wireguard", "endpoint": "192.0.2.24:51820", "credential_ref": "sample", "region": "Oslo, NO", "healthcheck_url": null, "enabled": false, "tunnel": "core" },
+  { "id": "px-http-proxy-example-test-8080", "kind": "http_proxy", "endpoint": "http://proxy.example.test:8080", "credential_ref": null, "region": null, "healthcheck_url": null, "enabled": true },
+  { "id": "px-s5-198-51-100-7-1080", "kind": "socks5", "endpoint": "socks5://198.51.100.7:1080", "credential_ref": "sample", "region": null, "healthcheck_url": null, "enabled": false }
+]

@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import platform
+import re
 import threading
 import time
 import urllib.request
@@ -33,6 +34,8 @@ from .telemetry import telemetry_bus
 logger = logging.getLogger(__name__)
 
 CAMOUFOX_REPO = "daijro/camoufox"
+# The project calls itself Camoucat since 2026-12-13 (159.0-beta.45). Older installs keep the old name.
+NAMES = ("camoucat", "camoufox")
 DEFAULT_INSTALL_DIR = default_solver_root() / "camoufox"
 
 # Directories and files safely excluded when unpacking Camoufox on Windows.
@@ -99,6 +102,13 @@ def _exe_fingerprint(exe: Path) -> tuple[str, int, int]:
 
 def _detect_camoufox_version_fast(exe: Path) -> Optional[str]:
     version_file = exe.parent / "version.json"
+    for ini in (exe.parent / "application.ini", exe.parent.parent / "Resources" / "application.ini"):
+        try:
+            found = re.search(r"^Version=(\S+)", ini.read_text(encoding="utf-8"), re.M)
+        except OSError:
+            continue
+        if found and not version_file.is_file():  # Camoucat has only this one.
+            return found[1]
     try:
         data = json.loads(version_file.read_text(encoding="utf-8"))
         ver = str(data.get("version") or "").strip()
@@ -171,20 +181,10 @@ def camoufox_launch_env() -> dict[str, str]:
 
 def get_camoufox_executable() -> Optional[Path]:
     """Locate Camoufox binary in managed install dir, CAMOUFOX_DIR, local cache, or PATH."""
-    if sys.platform == "win32":
-        exe_name = "camoufox.exe"
-        rel_patterns = (exe_name, f"*/{exe_name}")
-    elif sys.platform == "darwin":
-        exe_name = "camoufox"
-        rel_patterns = (
-            "Camoufox.app/Contents/MacOS/camoufox",
-            "*/Camoufox.app/Contents/MacOS/camoufox",
-            exe_name,
-            f"*/{exe_name}",
-        )
-    else:
-        exe_name = "camoufox-bin"
-        rel_patterns = (exe_name, f"*/{exe_name}")
+    ending = {"win32": ".exe", "darwin": ""}.get(sys.platform, "-bin")
+    exe_names = tuple(name + ending for name in NAMES)
+    apps = [f"{name.title()}.app/Contents/MacOS/{name}" for name in NAMES] if sys.platform == "darwin" else []
+    rel_patterns = tuple(p for path in (*apps, *exe_names) for p in (path, f"*/{path}"))
 
     # 1. Custom or managed slim install dir
     cdir = get_camoufox_dir()
@@ -202,24 +202,24 @@ def get_camoufox_executable() -> Optional[Path]:
     if sys.platform == "win32":
         local_app = os.environ.get("LOCALAPPDATA", "")
         if local_app:
-            cache_roots.append(Path(local_app) / "camoufox" / "camoufox" / "Cache")
+            cache_roots.extend(Path(local_app) / name / name / "Cache" for name in NAMES)
     elif sys.platform == "darwin":
-        cache_roots.append(Path.home() / "Library" / "Caches" / "camoufox")
+        cache_roots.extend(Path.home() / "Library" / "Caches" / name for name in NAMES)
     else:
         xdg_cache = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
-        cache_roots.append(xdg_cache / "camoufox")
+        cache_roots.extend(xdg_cache / name for name in NAMES)
 
     for cache_root in cache_roots:
         if not cache_root.exists():
             continue
-        for pattern in (*rel_patterns, f"browsers/*/*/{exe_name}"):
+        for pattern in (*rel_patterns, *(f"browsers/*/*/{name}" for name in exe_names)):
             matches = sorted(cache_root.glob(pattern), key=lambda p: p.stat().st_mtime_ns if p.is_file() else 0, reverse=True)
             for m in matches:
                 if m.is_file():
                     return m
 
     # 3. System PATH
-    for bin_name in (exe_name, "camoufox"):
+    for bin_name in (*exe_names, *NAMES):
         found = shutil.which(bin_name)
         if found and Path(found).is_file():
             return Path(found)

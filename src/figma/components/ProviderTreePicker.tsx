@@ -65,8 +65,9 @@ export function ProviderTreePicker({
   const renderNode = (node: PickerNode, depth: number): React.ReactNode => {
     const fileIds = descendantFiles(node);
     const isDrm = Boolean(node.drm_protected);
-    const checked = !isDrm && fileIds.length > 0 && fileIds.every((id) => selected.has(id));
-    const partiallyChecked = !isDrm && !checked && fileIds.some((id) => selected.has(id));
+    const blocked = isDrm || Boolean(node.unsupportedReason);
+    const checked = !blocked && fileIds.length > 0 && fileIds.every((id) => selected.has(id));
+    const partiallyChecked = !blocked && !checked && fileIds.some((id) => selected.has(id));
     const isExpanded = expanded.has(node.id);
     const dur = !node.folder ? fmtDuration(node.duration) : "";
     const badge = !node.folder ? node.quality_badge || (isDrm ? "DRM" : null) : null;
@@ -81,9 +82,9 @@ export function ProviderTreePicker({
           className="provider-tree-row"
           style={{
             paddingLeft: `${8 + depth * 16}px`,
-            opacity: isDrm ? 0.55 : 1,
+            opacity: blocked ? 0.55 : 1,
           }}
-          title={isDrm ? t("shellExt.drmProtectedTitle") : undefined}
+          title={isDrm ? t("shellExt.drmProtectedTitle") : node.unsupportedReason}
         >
           {node.folder ? (
             <button
@@ -99,21 +100,21 @@ export function ProviderTreePicker({
           )}
           <button
             type="button"
-            disabled={isDrm}
+            disabled={blocked}
             className={`provider-tree-check${checked ? " checked" : ""}`}
-            onClick={() => !isDrm && toggleFiles(fileIds)}
+            onClick={() => !blocked && toggleFiles(fileIds)}
             aria-label={checked ? t("shellExt.deselectItem", { name: node.display_name }) : t("shellExt.selectItem", { name: node.display_name })}
             aria-pressed={checked}
-            style={isDrm ? { cursor: "not-allowed" } : undefined}
+            style={blocked ? { cursor: "not-allowed" } : undefined}
           >
             {checked ? <Icon d={ic.check} size={9} /> : partiallyChecked ? <span className="provider-tree-mixed" /> : null}
           </button>
           <button
             type="button"
-            disabled={isDrm && !node.folder}
+            disabled={blocked && !node.folder}
             className="provider-tree-label"
-            onClick={() => (node.folder ? toggleExpanded(node.id) : !isDrm && toggleFiles(fileIds))}
-            style={isDrm ? { cursor: "not-allowed" } : undefined}
+            onClick={() => (node.folder ? toggleExpanded(node.id) : !blocked && toggleFiles(fileIds))}
+            style={blocked ? { cursor: "not-allowed" } : undefined}
           >
             <Icon d={node.folder ? ic.folder : ic.fileDown} size={12} />
             {trackLabel && (

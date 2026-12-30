@@ -1,0 +1,20 @@
+{
+  // Declarative Rust recipe for HuggingFace blob/resolve file URLs
+  "schema_version": 1,
+  "provider_id": "huggingface",
+  "allowed_hosts": ["huggingface.co", "www.huggingface.co", "hf.co", "www.hf.co"],
+  "url_regex": "^https?://(?:www\\.)?(?:huggingface\\.co|hf\\.co)/(?P<org>[^/]+)/(?P<repo>[^/]+)/(?:blob|resolve)/(?P<rev>[^/]+)/(?P<path>[^?#]+)",
+  "steps": [
+    {
+      "method": "HEAD",
+      "url_template": "https://huggingface.co/{org}/{repo}/resolve/{rev}/{path}?download=true",
+      "extract": {
+        "size": { "kind": "header", "name": "content-length", "optional": true }
+      }
+    }
+  ],
+  "direct_url_template": "https://huggingface.co/{org}/{repo}/resolve/{rev}/{path}?download=true",
+  "filename_template": "{basename}",
+  "size_var": "size",
+  "accept_ranges": true
+}
