@@ -421,13 +421,6 @@ pub(crate) fn clearcote_status_native() -> Value {
 }
 
 fn find_camoufox_in_dir(dir: &Path) -> Option<PathBuf> {
-    #[cfg(windows)]
-    let exe_name = "camoufox.exe";
-    #[cfg(target_os = "macos")]
-    let exe_name = "camoufox";
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let exe_name = "camoufox-bin";
-
     #[cfg(target_os = "macos")]
     {
         let app_direct = dir.join("Camoufox.app/Contents/MacOS/camoufox");
@@ -442,14 +435,23 @@ fn find_camoufox_in_dir(dir: &Path) -> Option<PathBuf> {
         }
     }
 
-    let direct = dir.join(exe_name);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    for child in sorted_child_dirs(dir, true) {
-        let nested = child.join(exe_name);
-        if nested.is_file() {
-            return Some(nested);
+    #[cfg(windows)]
+    let exe_names: &[&str] = &["camoufox.exe", "camoucat.exe"];
+    #[cfg(target_os = "macos")]
+    let exe_names: &[&str] = &["camoufox"];
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let exe_names: &[&str] = &["camoufox-bin"];
+
+    for candidate_name in exe_names {
+        let direct = dir.join(candidate_name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        for child in sorted_child_dirs(dir, true) {
+            let nested = child.join(candidate_name);
+            if nested.is_file() {
+                return Some(nested);
+            }
         }
     }
     None
@@ -466,11 +468,11 @@ fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) ->
     }
 
     #[cfg(windows)]
-    let exe_name = "camoufox.exe";
+    let exe_names: &[&str] = &["camoufox.exe", "camoucat.exe"];
     #[cfg(target_os = "macos")]
-    let exe_name = "camoufox";
+    let exe_names: &[&str] = &["camoufox"];
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let exe_name = "camoufox-bin";
+    let exe_names: &[&str] = &["camoufox-bin"];
 
     let mut cache_roots: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
@@ -503,9 +505,11 @@ fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) ->
             let mut matches: Vec<(u128, PathBuf)> = Vec::new();
             for d1 in sorted_child_dirs(&browsers_dir, true) {
                 for d2 in sorted_child_dirs(&d1, true) {
-                    let candidate = d2.join(exe_name);
-                    if let Some((_, _, mtime)) = file_fingerprint(&candidate) {
-                        matches.push((mtime, candidate));
+                    for candidate_name in exe_names {
+                        let candidate = d2.join(candidate_name);
+                        if let Some((_, _, mtime)) = file_fingerprint(&candidate) {
+                            matches.push((mtime, candidate));
+                        }
                     }
                 }
             }
@@ -516,7 +520,7 @@ fn find_camoufox_executable(cdir: Option<&Path>, allow_system_fallback: bool) ->
         }
     }
 
-    for bin_name in [exe_name, "camoufox"] {
+    for bin_name in exe_names.iter().copied().chain(["camoufox"]) {
         if let Some(found) = find_in_path(bin_name) {
             return Some(found);
         }
