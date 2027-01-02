@@ -119,6 +119,12 @@ fn protocol_error(request: Option<&Value>, code: &str, message: &str) -> Value {
     })
 }
 
+pub fn requests_focus(message: &Value) -> bool {
+    message["version"] == PROTOCOL_VERSION
+        && message["type"] == "candidate_batch"
+        && message["focus_app"] == true
+}
+
 fn validate_hello(message: &Value) -> Result<(String, Value), (&'static str, &'static str)> {
     if message.get("version").and_then(Value::as_str) != Some(PROTOCOL_VERSION) {
         return Err(("unsupported_version", "unsupported browser capture protocol version"));
@@ -240,7 +246,6 @@ fn handle_client(stream: TcpStream, token: String, stop: Arc<AtomicBool>, forwar
     let _ = reader.get_ref().set_read_timeout(None);
 
     let conn_id = new_connection_id();
-    let mut ready = false;
     let mut cached_hello: Option<Value> = None;
     let mut forwarded_once = false;
 
@@ -261,7 +266,7 @@ fn handle_client(stream: TcpStream, token: String, stop: Arc<AtomicBool>, forwar
         };
         let msg_type = message.get("type").and_then(Value::as_str).unwrap_or("");
         let response = if msg_type == "hello" {
-            if ready {
+            if cached_hello.is_some() {
                 protocol_error(
                     Some(&message),
                     "invalid_state",
@@ -270,7 +275,6 @@ fn handle_client(stream: TcpStream, token: String, stop: Arc<AtomicBool>, forwar
             } else {
                 match validate_hello(&message) {
                     Ok((req_id, normalized)) => {
-                        ready = true;
                         cached_hello = Some(normalized);
                         json!({
                             "version": PROTOCOL_VERSION,
@@ -284,20 +288,17 @@ fn handle_client(stream: TcpStream, token: String, stop: Arc<AtomicBool>, forwar
                     Err((code, msg)) => protocol_error(Some(&message), code, msg),
                 }
             }
-        } else if !ready {
+        } else if cached_hello.is_none() {
             protocol_error(
                 Some(&message),
                 "handshake_required",
                 "browser capture handshake is required",
             )
         } else {
-            let hello_arg = if !forwarded_once {
-                cached_hello.as_ref()
-            } else {
-                None
-            };
+            // An idle Python engine can restart while the browser port stays open.
+            // Python consumes the hello only when creating a missing session.
             forwarded_once = true;
-            match forward(&conn_id, hello_arg, Some(&message), false) {
+            match forward(&conn_id, cached_hello.as_ref(), Some(&message), false) {
                 Ok(resp) => resp,
                 Err(err) => {
                     eprintln!("[BrowserBridge] Forward to Python engine failed: {err}");
@@ -405,6 +406,20 @@ mod tests {
     }
 
     #[test]
+    fn only_explicit_capture_batches_request_focus() {
+        let mut frame = json!({"version": PROTOCOL_VERSION, "type": "candidate_batch"});
+        assert!(!requests_focus(&frame));
+        frame["focus_app"] = json!("true");
+        assert!(!requests_focus(&frame));
+        frame["focus_app"] = json!(true);
+        assert!(requests_focus(&frame));
+        for kind in ["hello", "session_sync", "challenge_return", "status", "acknowledge"] {
+            frame["type"] = json!(kind);
+            assert!(!requests_focus(&frame));
+        }
+    }
+
+    #[test]
     fn hello_answers_without_waking_forwarder_and_forwards_followups() {
         let dir = temp_dir("hello");
         let calls = Arc::new(AtomicU64::new(0));
@@ -414,7 +429,7 @@ mod tests {
             if close {
                 return Ok(json!({"closed": true}));
             }
-            assert!(hello.is_some(), "first forwarded call must carry cached hello");
+            assert!(hello.is_some(), "each call must be able to initialize a restarted engine");
             let req_id = msg.and_then(|m| m.get("request_id")).cloned().unwrap_or(Value::Null);
             Ok(json!({
                 "version": PROTOCOL_VERSION,
@@ -475,6 +490,15 @@ mod tests {
         assert_eq!(status_ack["type"], "status_ack");
         assert_eq!(status_ack["result"]["ok"], true);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        write_frame(&mut writer, &json!({
+            "version": PROTOCOL_VERSION, "type": "status", "request_id": "req-3"
+        })).unwrap();
+        let next: Value = serde_json::from_slice(
+            &read_frame(&mut reader, MAX_FRAME_BYTES).unwrap().unwrap()
+        ).unwrap();
+        assert_eq!(next["request_id"], "req-3");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         drop(writer);
         drop(reader);

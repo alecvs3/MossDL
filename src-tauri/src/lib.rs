@@ -1379,6 +1379,31 @@ fn is_quiet_mode_active() -> bool {
     win_quiet::is_quiet_mode_active()
 }
 
+fn restore_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    if window.label() == "main" {
+        MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
+        win_shell::resume_webview_if_suspended(window);
+    }
+    window.show()?;
+    window.unminimize()?;
+    // On macOS, Tauri's set_focus also activates the app through AppKit.
+    window.set_focus()?;
+    if let Some(hwnd) = win_dwm::window_hwnd(window) {
+        win_shell::bring_to_front(hwnd);
+    }
+    Ok(())
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        eprintln!("[Window] Cannot show the window: it no longer exists");
+        return;
+    };
+    if let Err(error) = restore_window(&window) {
+        eprintln!("[Window] Could not show the window: {error}");
+    }
+}
+
 #[tauri::command]
 fn window_action(app: tauri::AppHandle, window: tauri::WebviewWindow, action: String) -> Result<(), String> {
     match action.as_str() {
@@ -1416,17 +1441,7 @@ fn window_action(app: tauri::AppHandle, window: tauri::WebviewWindow, action: St
             window.destroy()
         }
         "start_dragging" => window.start_dragging(),
-        "show" => {
-            if window.label() == "main" {
-                MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
-                win_shell::resume_webview_if_suspended(&window);
-            }
-            let res = window.show().and_then(|_| window.unminimize()).and_then(|_| window.set_focus());
-            if let Some(hwnd) = win_dwm::window_hwnd(&window) {
-                win_shell::bring_to_front(hwnd);
-            }
-            res
-        }
+        "show" => restore_window(&window),
         _ => return Err(format!("unknown window action: {action}")),
     }
     .map_err(|error: tauri::Error| error.to_string())
@@ -1726,16 +1741,7 @@ pub fn run() {
             // this instance cleanly and forward any CLI arguments/URLs.
             let pipe_handle = app.handle().clone();
             win_instance::serve(&early_data_dir, move |args| {
-                if let Some(win) = pipe_handle.get_webview_window("main") {
-                    MAIN_WINDOW_SHOWN_ONCE.store(true, Ordering::Release);
-                    win_shell::resume_webview_if_suspended(&win);
-                    let _ = win.unminimize();
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                    if let Some(hwnd) = win_dwm::window_hwnd(&win) {
-                        win_shell::bring_to_front(hwnd);
-                    }
-                }
+                show_main_window(&pipe_handle);
                 let urls: Vec<String> = args
                     .iter()
                     .filter(|a| a.starts_with("http://") || a.starts_with("https://"))
@@ -1856,6 +1862,9 @@ pub fn run() {
                     params["hello"] = h.clone();
                 }
                 if let Some(m) = message {
+                    if browser_bridge::requests_focus(m) {
+                        show_main_window(&bridge_handle);
+                    }
                     params["message"] = m.clone();
                 }
                 if close && !state.is_running() {
@@ -1990,7 +1999,7 @@ pub fn run() {
                             }
                         };
                         let root = default_registration_root(&data_dir);
-                        if let Err(err) = native_host::install(&root, &host, &[], !sandboxed) {
+                        if let Err(err) = native_host::refresh_registration(&root, &host, !sandboxed) {
                             eprintln!("[BrowserBridge] Auto-registration skipped/failed: {err}");
                         }
                     }

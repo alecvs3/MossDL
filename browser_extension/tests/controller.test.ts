@@ -8,7 +8,7 @@ import {isMediaCandidate,normalizeCandidate} from '../src/protocol.ts';
 import {friendlyConnectionError} from '../src/popup.ts';
 
 const event=()=>({listeners:[] as Function[],addListener(fn:Function){this.listeners.push(fn);},emit(...args:any[]){for(const fn of this.listeners) fn(...args);}});
-function fixture(options:{offline?:boolean;engineOffline?:boolean;reject?:boolean;autoHello?:boolean;preferences?:object;sessionData?:Record<string,unknown>}={}) {
+function fixture(options:{offline?:boolean;engineOffline?:boolean;reject?:boolean;autoHello?:boolean;autoAck?:boolean;preferences?:object;sessionData?:Record<string,unknown>}={}) {
   const frames:any[]=[];const order:string[]=[];const messages=event(),disconnect=event();
   const data:any={preferences:options.preferences || {},stats:{capturedCount:0}};
   const sessionData:Record<string,unknown>={...(options.sessionData || {})};
@@ -34,6 +34,7 @@ function fixture(options:{offline?:boolean;engineOffline?:boolean;reject?:boolea
           messages.emit({version:'browser-capture/1',type:'error',request_id:frame.request_id,error:{code:'engine_offline',message:'MossDL is not running.'}});
         } else if(frame.type==='hello') {if(options.autoHello!==false) reply(frame,'hello_ack');}
         else if(options.reject) reply(frame,'error');
+        else if(options.autoAck===false) return;
         else {order.push('ack');reply(frame,frame.type==='candidate_batch'?'ack':frame.type+'_ack',frame.type==='challenge_return'?{outcome:'accepted'}:frame.type==='session_sync'?{domain:frame.session.domain,cookie_count:frame.session.cookies.length}:{accepted:true});}
       });
     }};
@@ -45,6 +46,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 test('delivery waits for native handshake, then acknowledgement',async()=> {
   const f=fixture({autoHello:false});const capture=f.controller.captureMany([{url:'https://example.com/file.zip'}]);
   await tick();assert.deepEqual(f.frames.map(f=>f.type),['hello']);
+  assert.equal(f.frames[0].launch_app,true);
   f.reply(f.frames[0],'hello_ack');assert.equal(await capture,1);assert.equal(f.data.stats.capturedCount,1);
 });
 test('signed URLs are preserved exactly while optional tracking cleanup works',()=> {
@@ -74,6 +76,7 @@ test('engine_offline error disconnects cleanly and preserves error code and mess
 test('large pages are split into bounded batches without dropping files',async()=> {
   const f=fixture();assert.equal(await f.controller.captureMany(Array.from({length:260},(_,i)=>({url:`https://example.com/${i}.zip`}))),260);
   assert.deepEqual(f.frames.filter(x=>x.type==='candidate_batch').map(x=>x.candidates.length),[128,128,4]);
+  assert.deepEqual(f.frames.slice(1).map(frame=>!!frame.focus_app),[true,false,false]);
 });
 test('duplicate links are sent only once',async()=> {
   const f=fixture();assert.equal(await f.controller.captureMany([{url:'https://example.com/a'},{url:'https://example.com/a'}]),1);
@@ -83,6 +86,7 @@ test('session sharing waits for readiness and acknowledgement and returns backen
   await tick();assert.equal(f.frames.length,1);f.reply(f.frames[0],'hello_ack');
   const result=await share;
   assert.equal(f.frames[1].type,'session_sync');
+  assert.ok(f.frames.every(frame=>!frame.launch_app && !frame.focus_app));
   assert.equal(result.cookie_count,1);
 });
 test('disconnect rejects pending work',async()=> {
@@ -110,6 +114,7 @@ test('browser download is cancelled only after native acknowledgement and preser
   assert.deepEqual(f.order,['ack','cancel']);
   const batch=f.frames.find(x=>x.type==='candidate_batch');
   assert.equal(batch.candidates[0].size,4096);
+  assert.ok(f.frames.every(frame=>!frame.launch_app && !frame.focus_app));
 });
 test('web content cannot invoke privileged session sharing',async()=> {
   const f=fixture();installBackgroundCapture(f.controller);await tick();let response:any;
@@ -138,4 +143,50 @@ test('detectBrowserTarget detects firefox when browser.runtime.getBrowserInfo ex
   (globalThis as any).browser={runtime:{getBrowserInfo:async()=>({})}};
   try {assert.equal(detectBrowserTarget(),'firefox');}
   finally {(globalThis as any).browser=prev;}
+});
+
+test('explicit sends focus on an existing connection, including after interception',async()=> {
+  const f=fixture();
+  await f.controller.captureMany([{url:'https://example.com/auto.zip',download:true}],{explicit:false});
+  await f.controller.captureMany([{url:'https://example.com/one.zip'}]);
+  await f.controller.captureMany([{url:'https://example.com/two.zip'}]);
+  assert.ok(f.frames.every(frame=>!frame.launch_app));
+  assert.deepEqual(f.frames.map(frame=>!!frame.focus_app),[false,false,true,true]);
+});
+test('concurrent sends upgrade a failed quiet handshake exactly once',async()=> {
+  const f=fixture({autoHello:false});
+  const startup=assert.rejects(f.controller.connect(),/offline/);
+  const sends=['one','two'].map(name=>f.controller.captureMany([{url:'https://example.com/'+name}]));
+  await tick();
+  f.messages.emit({version:'browser-capture/1',type:'error',request_id:f.frames[0].request_id,
+    error:{code:'engine_offline',message:'offline'}});
+  await startup;await tick();
+  assert.deepEqual(f.frames.map(frame=>!!frame.launch_app),[false,true]);
+  f.reply(f.frames[1],'hello_ack');
+  assert.deepEqual(await Promise.all(sends),[1,1]);
+  assert.equal(f.frames.length,4);
+});
+
+test('context menu and media sends focus once each after quiet startup',async()=> {
+  const f=fixture();installBackgroundCapture(f.controller);await tick();
+  f.api.contextMenus.onClicked.emit({menuItemId:'tm-download-link',linkUrl:'https://example.com/a.zip'},{id:1,url:'https://example.com/'});
+  await tick();
+  const result=await new Promise<any>(resolve=>f.api.runtime.onMessage.emit(
+    {type:'capture_tab_media',pageUrl:'https://example.com/video'},
+    {id:'test-extension',url:'https://example.com/video',tab:{id:1}},resolve));
+  assert.equal(result.capturedCount,1);
+  assert.deepEqual(f.frames.map(frame=>!!frame.focus_app),[false,true,true]);
+  assert.ok(f.frames.every(frame=>!frame.launch_app));
+});
+
+test('an unconfirmed batch never increments accepted statistics',async()=> {
+  for(const mismatch of [false,true]) {
+    const f=fixture({autoAck:false});
+    const capture=f.controller.captureMany([{url:'https://example.com/file.zip'}]);
+    await tick();
+    const frame=f.frames[1];
+    f.reply({...frame,batch_id:mismatch?'wrong':frame.batch_id},'ack',{accepted:mismatch});
+    await assert.rejects(capture,/declined/);
+    assert.equal(f.data.stats.capturedCount,0);
+  }
 });

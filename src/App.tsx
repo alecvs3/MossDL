@@ -411,9 +411,8 @@ export default function App() {
             if (totalCaptured > 1) {
               setPage("explore");
             }
-            void windowAction("show").catch((err) => {
-              console.warn("[App] Failed to surface window on browser capture:", err);
-            });
+            // The authenticated shell handles focus once per explicit send.
+            // Intercepted downloads and subsequent batches share this event.
           }
           const sessionEvents = unseen.filter((e) => e.event_type === "BrowserSessionSynced");
           for (const ev of sessionEvents) {

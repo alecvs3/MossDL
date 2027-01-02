@@ -15,7 +15,7 @@ use tauri::{
     AppHandle, Emitter, Manager, Wry,
 };
 
-use crate::{engine_request_sync, EngineState};
+use crate::{engine_request_sync, show_main_window, EngineState};
 
 /// Holds live references to tray menu items so the frontend can relabel them
 /// immediately whenever the user switches the display language.
@@ -71,19 +71,6 @@ const ENTRIES: &[Option<Entry>] = &[
 
 fn action_for(id: &str) -> Option<TrayAction> {
     ENTRIES.iter().flatten().find(|entry| entry.id == id).map(|entry| entry.action)
-}
-
-fn show_main_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        eprintln!("[Tray] Cannot show the window: it no longer exists");
-        return;
-    };
-    if let Err(error) = window.show().and_then(|_| window.unminimize()).and_then(|_| window.set_focus()) {
-        eprintln!("[Tray] Could not show the window: {error}");
-    }
-    if let Some(hwnd) = crate::win_dwm::window_hwnd(&window) {
-        crate::win_shell::bring_to_front(hwnd);
-    }
 }
 
 fn run_action(app: &AppHandle, id: &str) {

@@ -1,5 +1,11 @@
 export const BROWSER_TARGETS = ["chrome", "edge", "firefox"] as const;
 
+export function nativeHostErrorCode(message=''):string {
+  if(/forbidden/i.test(message)) return 'host_forbidden';
+  if(/not found|no such native application/i.test(message)) return 'host_not_found';
+  return 'disconnected';
+}
+
 function namespace(): Record<string, any> {
   const root = globalThis as any;
   // Prefer chrome for callback-based compatibility (supported in both Chrome and Firefox),
