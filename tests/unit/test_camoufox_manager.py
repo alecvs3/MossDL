@@ -97,6 +97,16 @@ class CamoufoxManagerTests(unittest.TestCase):
                 found = get_camoufox_executable()
             self.assertEqual(found, exe)
 
+    def test_get_camoufox_executable_finds_windows_camoucat_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "camoucat.exe"
+            exe.write_bytes(b"fake")
+            with patch("engine.camoufox_manager.sys.platform", "win32"):
+                with patch("engine.camoufox_manager.shutil.which", return_value=None):
+                    with patch.dict(os.environ, {"CAMOUFOX_DIR": tmp}):
+                        found = get_camoufox_executable()
+            self.assertEqual(found, exe)
+
     def test_install_job_reports_progress_and_failure(self) -> None:
         gate, seen = threading.Event(), []
 

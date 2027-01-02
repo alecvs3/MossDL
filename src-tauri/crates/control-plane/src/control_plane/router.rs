@@ -1617,6 +1617,17 @@ mod tests {
 
         let cf_found = camoufox_status_from_dir(Some(&cf_dir), false);
         assert_eq!(cf_found["installed"], json!(true));
+
+        #[cfg(windows)]
+        {
+            let renamed_dir = dir.join("camoucat");
+            std::fs::create_dir_all(&renamed_dir).unwrap();
+            let renamed_exe = renamed_dir.join("camoucat.exe");
+            std::fs::write(&renamed_exe, b"fake-camoucat-binary").unwrap();
+            let renamed_found = camoufox_status_from_dir(Some(&renamed_dir), false);
+            assert_eq!(renamed_found["installed"], json!(true));
+            assert_eq!(renamed_found["executable"], json!(renamed_exe.display().to_string()));
+        }
         assert_eq!(cf_found["version"], json!("135.0-beta.24"));
         assert_eq!(cf_found["can_run"], json!(true));
 
