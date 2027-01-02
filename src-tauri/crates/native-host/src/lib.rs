@@ -361,7 +361,7 @@ mod platform {
             let app_support = home.join("Library").join("Application Support");
             vec![
                 PosixTarget { name: "chrome", kind: BrowserKind::Chromium, dir: app_support.join("Google").join("Chrome").join("NativeMessagingHosts"), always: true },
-                PosixTarget { name: "edge", kind: BrowserKind::Chromium, dir: app_support.join("Microsoft Edge").join("NativeMessagingHosts"), always: true },
+                PosixTarget { name: "edge", kind: BrowserKind::Chromium, dir: app_support.join("Microsoft Edge").join("NativeMessagingHosts"), always: Path::new("/Applications/Microsoft Edge.app").exists() },
                 PosixTarget { name: "brave", kind: BrowserKind::Chromium, dir: app_support.join("BraveSoftware").join("Brave-Browser").join("NativeMessagingHosts"), always: true },
                 PosixTarget { name: "chromium", kind: BrowserKind::Chromium, dir: app_support.join("Chromium").join("NativeMessagingHosts"), always: false },
                 PosixTarget { name: "vivaldi", kind: BrowserKind::Chromium, dir: app_support.join("Vivaldi").join("NativeMessagingHosts"), always: false },
@@ -437,6 +437,34 @@ mod platform {
     }
 }
 
+/// Keep IDs explicitly registered for local unpacked builds across desktop
+/// launches. Manual registration still replaces the list, including with [].
+pub fn refresh_registration(
+    root: &Path,
+    host: &Path,
+    register_system: bool,
+) -> Result<Value, String> {
+    let ids = match fs::read(root.join("registration.json")) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(state) => state["extra_extension_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|id| is_valid_chromium_id(id))
+                .map(String::from)
+                .collect(),
+            Err(error) => {
+                eprintln!("[BrowserBridge] Rebuilding malformed registration: {error}");
+                Vec::new()
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(format!("read browser registration: {error}")),
+    };
+    install(root, host, &ids, register_system)
+}
+
 pub fn install(
     registration_root: &Path,
     host_path: &Path,
@@ -491,6 +519,9 @@ pub fn install(
             "edge": edge_compat_path.to_string_lossy(),
             "firefox": firefox_path.to_string_lossy(),
         },
+        "extra_extension_ids": extra_extension_ids.iter()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| is_valid_chromium_id(id)).collect::<Vec<_>>(),
         "allowed_origins": chrome_manifest["allowed_origins"],
         "allowed_extensions": firefox_json["allowed_extensions"],
         "system_registered": system_registered,
@@ -756,6 +787,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn automatic_registration_preserves_explicit_ids_until_reset() {
+        let root = temp_dir("refresh");
+        let host = root.join("mossdl-native-host");
+        fs::write(&host, b"stub").unwrap();
+        let id = "efcibeidamfecgiepookfdckcogkagko";
+        install(&root, &host, &[id.into(), "*".into()], false).unwrap();
+        let state = refresh_registration(&root, &host, false).unwrap();
+        assert_eq!(state["extra_extension_ids"], json!([id]));
+        assert!(state["allowed_origins"].as_array().unwrap().contains(&json!(format!("chrome-extension://{id}/"))));
+        install(&root, &host, &[], false).unwrap();
+        assert_eq!(refresh_registration(&root, &host, false).unwrap()["extra_extension_ids"], json!([]));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

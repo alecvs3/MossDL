@@ -4,7 +4,9 @@
 //! stdin/stdout) and forwards frames to the running MossDL engine over its authenticated
 //! loopback bridge (`<data_dir>/browser_bridge.json`). Starts in <10 ms and ~2 MiB RAM.
 
-use mossdl_native_host as native_host;
+mod launch;
+
+use mossdl_native_host::{self as native_host, PROTOCOL_VERSION};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,9 +19,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const PROTOCOL_VERSION: &str = "browser-capture/1";
 const BRIDGE_INFO_FILENAME: &str = "browser_bridge.json";
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LOG_BYTES: u64 = 512 * 1024;
@@ -176,25 +177,38 @@ fn resolve_data_dir(args: &[String]) -> PathBuf {
         .join(".transfer-manager")
 }
 
-fn connect_bridge(data_dir: &Path) -> Result<(TcpStream, u16), String> {
+struct AuthReader<'a>(&'a TcpStream, Instant);
+
+impl Read for AuthReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.1.checked_duration_since(Instant::now())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        self.0.set_read_timeout(Some(remaining))?;
+        self.0.read(buf)
+    }
+}
+
+fn connect_bridge(data_dir: &Path, deadline: Instant) -> Result<(TcpStream, u16), String> {
     let info_path = data_dir.join(BRIDGE_INFO_FILENAME);
     let raw = fs::read_to_string(&info_path)
         .map_err(|e| format!("bridge info unavailable ({}): {e}", info_path.display()))?;
     let info: BridgeInfo = serde_json::from_str(&raw)
         .map_err(|e| format!("bridge info malformed: {e}"))?;
     let addr: SocketAddr = ([127, 0, 0, 1], info.port).into();
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+    let timeout = CONNECT_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
         .map_err(|e| format!("TCP connect to 127.0.0.1:{} failed: {e}", info.port))?;
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(AUTH_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(AUTH_TIMEOUT));
+    let auth_deadline = deadline.min(Instant::now() + AUTH_TIMEOUT);
+    stream.set_write_timeout(Some(auth_deadline.saturating_duration_since(Instant::now())))
+        .map_err(|e| format!("bridge auth timeout setup failed: {e}"))?;
 
     let auth_bytes = serde_json::to_vec(&json!({ "auth": info.token }))
         .map_err(|e| format!("auth serialization failed: {e}"))?;
     write_frame(&mut stream, &auth_bytes)
         .map_err(|e| format!("bridge auth write failed on port {}: {e}", info.port))?;
 
-    let reply_bytes = read_frame(&mut stream)
+    let reply_bytes = read_frame(&mut AuthReader(&stream, auth_deadline))
         .map_err(|e| format!("bridge auth read failed on port {}: {e}", info.port))?
         .ok_or_else(|| format!("bridge closed during auth on port {}", info.port))?;
     let reply: Value = serde_json::from_slice(&reply_bytes)
@@ -208,7 +222,7 @@ fn connect_bridge(data_dir: &Path) -> Result<(TcpStream, u16), String> {
     Ok((stream, info.port))
 }
 
-fn bridge_stdio(stream: TcpStream, data_dir: &Path) -> io::Result<()> {
+fn bridge_stdio(stream: TcpStream, data_dir: &Path, mut in_reader: impl Read) -> io::Result<()> {
     let reader_stream = stream.try_clone()?;
     let writer_stream = stream;
     let browser_closed = Arc::new(AtomicBool::new(false));
@@ -240,8 +254,6 @@ fn bridge_stdio(stream: TcpStream, data_dir: &Path) -> io::Result<()> {
         }
     });
 
-    let stdin = io::stdin();
-    let mut in_reader = BufReader::new(stdin.lock());
     let mut sock_writer = BufWriter::new(writer_stream.try_clone()?);
     let mut write_res = Ok(());
     while let Ok(Some(frame)) = read_frame(&mut in_reader) {
@@ -311,14 +323,25 @@ fn offline_error_payload(request_bytes: &[u8], message: &str) -> Vec<u8> {
     })
 }
 
-fn serve_offline_errors() -> io::Result<()> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut in_reader = BufReader::new(stdin.lock());
-    let mut out_writer = BufWriter::new(stdout.lock());
-    while let Some(frame) = read_frame(&mut in_reader)? {
-        let err = offline_error_payload(&frame, "MossDL is not running. Open MossDL and reconnect.");
-        write_frame(&mut out_writer, &err)?;
+fn serve_offline(data_dir: &Path) -> io::Result<()> {
+    let mut reader = BufReader::new(io::stdin().lock());
+    while let Some(frame) = read_frame(&mut reader)? {
+        let message = if launch::requested(&frame) {
+            match launch::connect(data_dir) {
+                Ok(mut stream) => {
+                    // Keep the same buffered reader so pipelined frames survive startup.
+                    write_frame(&mut stream, &frame)?;
+                    return bridge_stdio(stream, data_dir, reader);
+                }
+                Err(reason) => {
+                    log_diag(data_dir, &format!("desktop launch error: {reason}"));
+                    "Could not start MossDL. Open it manually, repair the browser connection in Settings and retry."
+                }
+            }
+        } else {
+            "MossDL is not running. Open MossDL and reconnect."
+        };
+        write_frame(&mut io::stdout().lock(), &offline_error_payload(&frame, message))?;
     }
     Ok(())
 }
@@ -396,13 +419,13 @@ fn main() -> ExitCode {
     let allow_fallback = args.iter().any(|a| a == "--allow-fallback")
         && !args.iter().any(|a| a == "--no-fallback");
 
-    match connect_bridge(&data_dir) {
+    match connect_bridge(&data_dir, Instant::now() + CONNECT_TIMEOUT + AUTH_TIMEOUT) {
         Ok((stream, port)) => {
             log_diag(
                 &data_dir,
                 &format!("connected to bridge on 127.0.0.1:{port} (data_dir={})", data_dir.display()),
             );
-            return match bridge_stdio(stream, &data_dir) {
+            return match bridge_stdio(stream, &data_dir, BufReader::new(io::stdin().lock())) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     log_diag(&data_dir, &format!("bridge stdio ended with error: {err}"));
@@ -427,7 +450,7 @@ fn main() -> ExitCode {
         }
     }
 
-    match serve_offline_errors() {
+    match serve_offline(&data_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }

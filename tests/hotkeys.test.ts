@@ -25,10 +25,11 @@ assert.equal(normalizeBinding("ctrl"), "", "a modifier on its own is not a short
 assert.equal(normalizeBinding(""), "");
 
 // ── display ───────────────────────────────────────────────────────────────
-assert.equal(formatBinding("ctrl+shift+p"), "Ctrl + Shift + P");
-assert.equal(formatBinding("ctrl+`"), "Ctrl + `");
+const primary = process.platform === "darwin" && typeof navigator !== "undefined" ? "⌘" : "Ctrl";
+assert.equal(formatBinding("ctrl+shift+p"), primary + " + Shift + P");
+assert.equal(formatBinding("ctrl+`"), primary + " + `");
 assert.equal(formatBinding("delete"), "Delete");
-assert.equal(formatBinding("ctrl+,"), "Ctrl + ,");
+assert.equal(formatBinding("ctrl+,"), primary + " + ,");
 
 // ── the shipped defaults ──────────────────────────────────────────────────
 const defaults = resolveBindings({});

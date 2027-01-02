@@ -2,9 +2,6 @@ export const PROTOCOL_VERSION = "browser-capture/1";
 export const MAX_CANDIDATES = 128;
 export const MAX_BATCH_BYTES = 2 * 1024 * 1024;
 export const MAX_REPLAY_BATCHES = 32;
-export const MAX_RECONNECT_ATTEMPTS = 6;
-export const RECONNECT_BASE_DELAY_MS = 250;
-export const RECONNECT_MAX_DELAY_MS = 4000;
 
 const SECRET_QUERY_KEYS = new Set([
   "sig", "signature", "token", "expires", "expiry", "auth", "authorization",
@@ -117,11 +114,6 @@ export function rankCandidates(candidates: Record<string, unknown>[]): Record<st
   }).slice(0, MAX_CANDIDATES);
 }
 
-export function groupKey(details: Record<string, unknown>, sessionRef: string): string {
-  const page = String(details.documentUrl ?? details.originUrl ?? details.pageUrl ?? "");
-  try { return `${sessionRef}:${new URL(page).origin}:${page}`; } catch { return `${sessionRef}:unknown`; }
-}
-
 export class ReplayQueue {
   private readonly batches = new Map<string, Record<string, unknown>>();
 
@@ -141,17 +133,19 @@ export class ReplayQueue {
   pending(): Record<string, unknown>[] { return [...this.batches.values()]; }
 }
 
-export function frameHello(extensionOrigin: string, pageOrigin: string, sessionRef: string): Record<string, unknown> {
+export function frameHello(extensionOrigin: string, pageOrigin: string, sessionRef: string, launchApp = false): Record<string, unknown> {
   return {
     version: PROTOCOL_VERSION, type: "hello", request_id: createRequestId(),
+    ...(launchApp ? { launch_app: true } : {}),
     origin: { extension_origin: extensionOrigin, page_origin: pageOrigin },
     session_ref: sessionRef, capabilities: ["candidate-batches", "review", "direct-import", "replay"],
   };
 }
 
-export function frameBatch(batch: Record<string, unknown>): Record<string, unknown> {
+export function frameBatch(batch: Record<string, unknown>, focusApp = false): Record<string, unknown> {
   const candidates = rankCandidates(Array.isArray(batch.candidates) ? batch.candidates as Record<string, unknown>[] : []);
   const frame = { version: PROTOCOL_VERSION, type: "candidate_batch", request_id: batch.request_id,
+    ...(focusApp ? { focus_app: true } : {}),
     batch_id: batch.batch_id, origin: batch.origin, page: batch.page, session_ref: batch.session_ref, candidates };
   if (new TextEncoder().encode(JSON.stringify(frame)).length > MAX_BATCH_BYTES) throw new Error("candidate batch exceeds extension limit");
   return frame;

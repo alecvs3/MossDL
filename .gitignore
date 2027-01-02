@@ -34,6 +34,11 @@ validation_downloads_final/
 
 # Packaged runtime binaries are produced during builds
 src-tauri/resources/**/*.exe
+src-tauri/resources/**/bundle-manifest.json
+src-tauri/resources/transfer-core/transfer-core
+src-tauri/resources/archive-worker/archive-worker
+src-tauri/resources/native-host/mossdl-native-host
+src-tauri/gen/schemas/macOS-schema.json
 
 # Runtime output: per-task logs, audit logs, and data dirs created by running
 # the engine with a CLI word where the data directory belongs

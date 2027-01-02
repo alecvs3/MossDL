@@ -1,4 +1,4 @@
-import {createBrowserAdapter,callApi} from './browserApi.ts';
+import {createBrowserAdapter,callApi,nativeHostErrorCode} from './browserApi.ts';
 import {loadPreferences,type Preferences} from './preferences.ts';
 import {report} from './diagnostics.ts';
 
@@ -18,10 +18,11 @@ function show(message:string,tone:'info'|'ok'|'error'='info'):void {
 
 export function friendlyConnectionError(rawError?:string,code?:string):string {
   const raw=String(rawError || '').trim();
-  if(code==='host_forbidden' || /forbidden/i.test(raw)) {
+  const reason=code || nativeHostErrorCode(raw);
+  if(reason==='host_forbidden') {
     return 'Browser bridge needs repair: open MossDL (v0.3.2+) or Settings → Repair browser connection.';
   }
-  if(code==='host_not_found' || /not found|no such native application/i.test(raw)) {
+  if(reason==='host_not_found') {
     return 'MossDL bridge is not registered yet. Open MossDL to connect automatically.';
   }
   if(code==='engine_offline' || /not running/i.test(raw)) {
@@ -63,10 +64,10 @@ function connection(state:string,lastError?:string,lastErrorCode?:string):void {
   } else if(state==='reconnecting') {
     bridgeStat.textContent='Connecting…';
   } else {
-    const code=lastErrorCode || (/forbidden/i.test(String(lastError)) ? 'host_forbidden' : /not found|no such native application/i.test(String(lastError)) ? 'host_not_found' : '');
+    const code=lastErrorCode || nativeHostErrorCode(lastError);
     bridgeStat.textContent=code==='host_forbidden' ? 'Bridge needs repair' : code==='host_not_found' ? 'Not registered' : 'Open MossDL to connect';
     openBtn.textContent=lastError ? 'Reconnect' : 'Connect to MossDL';
-    if(lastError) showNotice(friendlyConnectionError(lastError,lastErrorCode));
+    if(lastError) showNotice(friendlyConnectionError(lastError,code));
   }
 }
 
